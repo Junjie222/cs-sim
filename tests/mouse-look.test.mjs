@@ -34,6 +34,18 @@ test('clearing capture discards pending mouse movement and bypass applies it imm
   assert.equal(pose.pitch, 1.53);
 });
 
+test('large turns leave less than one raw count for subsequent frames', () => {
+  const look = createMouseLook();
+  const pose = { yaw: 0, pitch: 0 };
+  look.add(400, -50);
+  look.apply(pose, 1, 1 / 240);
+  assert.ok(Math.abs(pose.yaw + 0.8) <= 0.0015 + 1e-10);
+  assert.ok(Math.abs(pose.pitch - 0.1) <= 0.0015 + 1e-10);
+  look.apply(pose, 1, 0.05);
+  assert.ok(Math.abs(pose.yaw + 0.8) < 1e-10);
+  assert.ok(Math.abs(pose.pitch - 0.1) < 1e-10);
+});
+
 test('raw capture retries ordinary pointer lock only when unsupported', async () => {
   const attempts = [];
   const element = { async requestPointerLock(options) {
@@ -42,4 +54,23 @@ test('raw capture retries ordinary pointer lock only when unsupported', async ()
   } };
   await lockMouse(element, true);
   assert.deepEqual(attempts, [{ unadjustedMovement: true }, undefined]);
+});
+
+test('catch-up ticks get their own turns while the camera can preview newer input', () => {
+  const look = createMouseLook();
+  const pose = { yaw: 0, pitch: 0 };
+  look.add(40, 0, 12);
+  look.add(-40, -20, 20);
+
+  look.apply(pose, 0.5, 1 / 128, false, 16);
+  assert.ok(Math.abs(pose.yaw + 0.04) < 1e-10);
+  const display = { ...pose };
+  look.preview(display, 0.5, false);
+  assert.ok(Math.abs(display.yaw) < 1e-10);
+  assert.equal(display.pitch, 0.02);
+
+  look.apply(pose, 0.5, 1 / 128, false, 24);
+  assert.deepEqual(display, pose);
+  look.apply(pose, 0.5, 1 / 128, false, 32);
+  assert.deepEqual(display, pose);
 });

@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, symlink, truncate, writeFile } from 'node:fs/promis
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { findDirectorPack, readDirectorPack } from '../src/located-pack.cjs';
+import { findDirectorExecutable, findDirectorPack, readDirectorPack } from '../src/located-pack.cjs';
 
 const parts = ['Director', '.local', 'preview', 'app'];
 const weaponPaths = [
@@ -46,6 +46,14 @@ test('finds the newest prepared Haven and reads only the expected files', async 
     assert.ok(bytes instanceof ArrayBuffer);
     assert.equal(Buffer.from(bytes).toString(), relativePath);
   }
+});
+
+test('Director launcher resolves only the known local preview executable', async t => {
+  const { documents, root } = await fixture(t);
+  await put(root, 'Director-Trial.exe');
+  await assert.rejects(findDirectorExecutable(documents));
+  await put(root, 'Director.exe');
+  assert.equal(await findDirectorExecutable(documents), path.join(root, 'Director.exe'));
 });
 
 test('does not discover an incomplete pack or an outside directory link', async t => {
@@ -178,6 +186,30 @@ test('only includes pinned in-directory PNGs for the prepared scene colour layer
   await put(root, `${maps}/${colour}`, `${bindings} `);
   assert.equal(await findDirectorPack(documents), root);
   assert.ok(!(await readDirectorPack(documents)).some(record => record.relativePath.includes('source-colour/')));
+});
+
+test('Haven emissive masks must be pinned to the selected scene and match the manifest hash', async t => {
+  const { documents, root } = await fixture(t);
+  const map = 'packs/haven-20261023/maps/Triad';
+  const file = 'source-emissive/emissive.json';
+  const mask = 'source-emissive/Fixture-emissive-mask.png';
+  const png = Buffer.from('89504e470d0a1a0a', 'hex');
+  const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+  const entry = { Mode: 1, Mask: path.basename(mask), MaskSha256: hash(png), Mult: [2, 1, 0], SourceTexture: 'Fixture_DF' };
+  const payload = JSON.stringify({ Materials: { Fixture: entry, Unbounded: { ...entry, Mask: '../outside.png' } } });
+  for (const relativePath of [`${map}/scene.glb`, ...weaponPaths]) await put(root, relativePath);
+  await put(root, `${map}/map-manifest.json`, JSON.stringify({
+    schema: 'mvm-map-pack-1', name: 'Haven', codename: 'Triad',
+    scene: { file: 'scene.glb', sha256: hash(`${map}/scene.glb`) },
+    layers: { emissive: { file, sha256: hash(payload) } },
+  }));
+  await put(root, `${map}/${file}`, payload);
+  await put(root, `${map}/${mask}`, png);
+  await put(root, `${map}/outside.png`, png);
+  const read = async () => (await readDirectorPack(documents)).map(entry => entry.relativePath).filter(p => p.includes('/source-emissive/'));
+  assert.deepEqual(await read(), [`${map}/${file}`, `${map}/${mask}`]);
+  await put(root, `${map}/${mask}`, Buffer.concat([png, Buffer.from('changed')]));
+  assert.deepEqual(await read(), []);
 });
 
 test('only transfers the prepared Haven sky when both files match the map manifest', async t => {

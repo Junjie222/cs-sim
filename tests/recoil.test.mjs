@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { aimWithRecoil, createRecoil, stepRecoil } from '../src/recoil.mjs';
 import { TICK, TICK_RATE } from '../src/movement.mjs';
+import { OPERATOR_SLOT } from '../src/match.mjs';
 
 test('shots kick the camera and change the aim without editing raw mouse angles', () => {
   const pose = { yaw: 0.4, pitch: 0.1 };
@@ -23,6 +24,18 @@ test('an automatic burst climbs, adds horizontal recoil, and settles after relea
   assert.notEqual(state.yaw, 0);
   for (let tick = 0; tick < 2 * TICK_RATE; tick += 1) stepRecoil(state, 0, false, TICK);
   assert.deepEqual(aimWithRecoil({ yaw: 0, pitch: 0 }, state), { yaw: 0, pitch: 0 });
+});
+
+test('Operator recoil rises through the 25 ms pop and settles during the bolt cycle', () => {
+  const state = createRecoil(OPERATOR_SLOT);
+  stepRecoil(state, OPERATOR_SLOT, true, 0.01);
+  assert.ok(state.pitch > 0);
+  stepRecoil(state, OPERATOR_SLOT, false, 0.015);
+  assert.ok(Math.abs(state.pitch - 3.75 * Math.PI / 180) < 1e-10);
+  stepRecoil(state, OPERATOR_SLOT, false, 0.2);
+  assert.ok(state.pitch > 0 && state.pitch < 3.75 * Math.PI / 180);
+  stepRecoil(state, OPERATOR_SLOT, false, 0.3);
+  assert.equal(state.pitch, 0);
 });
 
 test('Vandal recoil tapers through a spray and keeps its initial lateral direction for six shots', () => {

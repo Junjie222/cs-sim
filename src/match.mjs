@@ -1,10 +1,13 @@
 import { TICK, TICK_RATE } from './movement.mjs';
 
 export const FIREFLY_SLOT = 12;
+export const OPERATOR_SLOT = 16;
+export const KESTREL_SLOT = 17;
+export const MAX_PRACTICE_BOTS = 9;
 
 export const WEAPONS = Object.freeze([
   { name: 'Vandal', category: 'Rifle', magazine: 25, reserve: 75,
-    damage: 28, range: 80, interval: 0.125, reload: 1.65, equip: 0.65, automatic: true },
+    damage: 28, range: 80, interval: 0.125, reload: 1.65, equip: 0.65, ready: 1, automatic: true },
   { name: 'Sheriff', category: 'Pistol', magazine: 6, reserve: 24,
     damage: 34, range: 45, interval: 0.23, reload: 1.2, equip: 0.5, automatic: false },
   { name: 'Marrow', category: 'Pistol', magazine: 6, reserve: 24,
@@ -36,10 +39,25 @@ export const WEAPONS = Object.freeze([
     damage: 23, range: 40, interval: 0.15, reload: 1.5, automatic: false },
   { name: 'Spectre', category: 'SMG', magazine: 30, reserve: 90,
     damage: 20, range: 37, interval: 0.075, reload: 2.2, automatic: true },
+  { name: 'Operator', category: 'Sniper', magazine: 5, reserve: 10,
+    damage: 150, range: 140, interval: 1 / 0.6, reload: 4.5, ready: 1.5, automatic: false },
+  { name: 'Kestrel Bolt', category: 'Sniper', magazine: 5, reserve: 20,
+    damage: 115, range: 140, interval: 1.46, reload: 3.55, ready: 1.25, automatic: false },
 ].map(Object.freeze));
+
+export const usesScope = slot => slot === OPERATOR_SLOT || slot === KESTREL_SLOT;
 
 export function weaponEquipSeconds(slot, clipDuration) {
   return Math.min(clipDuration ?? 0, WEAPONS[slot]?.equip ?? 0.65);
+}
+
+export function weaponReadySeconds(slot) {
+  const weapon = WEAPONS[slot];
+  return weapon?.ready ?? (weapon?.melee ? 0.75 : 1);
+}
+
+export function operatorSteady(pose) {
+  return pose.grounded === true && Math.hypot(pose.vx ?? 0, pose.vz ?? 0) <= 5.13 * 0.15;
 }
 
 const MAX_RANGE = 80;
@@ -122,7 +140,11 @@ function actorBounds(actor) {
 function shoot(match, actor, team, yaw, pitch, damage, range = MAX_RANGE) {
   const from = eyes(actor);
   const vector = direction(yaw, pitch);
-  let distance = traceWorld(match.world, from, vector, range);
+  let distance;
+  if (match.practice) {
+    const { to, impact } = tracePracticeShot(match.map, { ...actor, yaw, pitch }, range);
+    distance = impact ? Math.min(range, Math.hypot(to[0] - from[0], to[1] - from[1], to[2] - from[2])) : range;
+  } else distance = traceWorld(match.world, from, vector, range);
   let target = null;
   for (const candidate of [match.player, ...match.bots]) {
     if (candidate === actor || candidate.health <= 0) continue;
@@ -145,8 +167,12 @@ function shoot(match, actor, team, yaw, pitch, damage, range = MAX_RANGE) {
 export function shotAim(pose, loadout) {
   if (WEAPONS[loadout.weapon].melee) return pose;
   const { shotCount, burst } = loadout.inventory[loadout.weapon];
+  const scoped = Boolean(pose.scopeLevel || pose.scoped);
   const motion = Math.min(1, Math.hypot(pose.vx ?? 0, pose.vz ?? 0) / 6.25);
-  const spread = 0.002 + Math.min(0.022, Math.max(0, burst - 1) * 0.0025) + motion * 0.009;
+  const spread = usesScope(loadout.weapon)
+    ? scoped && operatorSteady(pose) ? 0 : (scoped ? 0.014 : 0.065) + motion * 0.033 + (pose.grounded === false ? 0.065 : 0)
+    : 0.002 + Math.min(0.022, Math.max(0, burst - 1) * 0.0025) + motion * 0.009;
+  if (spread === 0) return pose;
   const phase = shotCount * 2.399963229728653;
   return { ...pose, yaw: pose.yaw + Math.cos(phase) * spread,
     pitch: Math.max(-1.53, Math.min(1.53, pose.pitch + Math.sin(phase) * spread)) };
@@ -264,9 +290,42 @@ function newBot(spawn, id) {
 export function createPracticeLoadout() {
   const inventory = WEAPONS.map(weapon => ({ ammo: weapon.magazine, reserve: weapon.reserve,
     ready: 0, reloadUntil: 0, shotCount: 0, burst: 0, lastShot: -Infinity }));
-  const loadout = { inventory, weapon: 0, tick: 0, fireWasHeld: false, shot: false, shotSecondary: false };
+  const loadout = { inventory, weapon: 0, primaryWeapon: 0, sidearmWeapon: 1,
+    tick: 0, fireWasHeld: false, shot: false, shotSecondary: false };
   publishWeapon(loadout);
   return loadout;
+}
+
+export function createPracticeRange(map, loadout = createPracticeLoadout()) {
+  return Object.assign(loadout, { practice: true, map, bots: [], player: {}, health: 100, playerKills: 0, shotTrace: null });
+}
+
+export function placePracticeBot(range, point) {
+  if (range.bots.length >= MAX_PRACTICE_BOTS || range.bots.some(bot =>
+    Math.abs(bot.y - point.y) < BOT_HEIGHT && horizontalDistance(bot, point) < 0.72)) return false;
+  const bot = newBot(point, range.bots.length);
+  bot.team = 1;
+  bot.fireAt = range.tick + Math.ceil(0.42 * TICK_RATE);
+  range.bots.push(bot);
+  return true;
+}
+
+export function stepPracticeRange(range, player, input, enemyFire) {
+  Object.assign(range.player, player, { health: range.health, team: 0 });
+  stepPracticeLoadout(range, { ...input, canAttack: input.canAttack !== false && range.health > 0 });
+  range.shotTrace = range.shot && range.bots.length ? shootWeapon(range, WEAPONS[range.weapon], range.shotSecondary) : null;
+  for (const bot of range.bots) {
+    bot.shot = false;
+    if (!bot.alive || range.health <= 0) continue;
+    const distance = horizontalDistance(bot, range.player);
+    if (distance > BOT_VIEW) continue;
+    const height = range.player.y + (range.player.crouched ? 0.75 : 1.22);
+    const alignment = face(bot, range.player.x, height, range.player.z);
+    if (!enemyFire || alignment > 0.035 || range.tick < bot.fireAt) continue;
+    bot.fireAt = range.tick + Math.ceil(0.28 * TICK_RATE);
+    const ray = shoot(range, bot, bot.team, bot.yaw, bot.pitch, 22, Math.hypot(distance, height - (bot.y + 1.62)) + 0.4);
+    bot.shot = ray.hit;
+  }
 }
 
 export function createMatch(map) {
@@ -300,6 +359,9 @@ function publishWeapon(loadout) {
 
 export function equipWeapon(loadout, index) {
   if (!Number.isInteger(index) || index < 0 || index >= WEAPONS.length) return false;
+  const weapon = WEAPONS[index];
+  if (weapon.category === 'Pistol') loadout.sidearmWeapon = index;
+  else if (!weapon.melee) loadout.primaryWeapon = index;
   loadout.weapon = index;
   publishWeapon(loadout);
   return true;

@@ -1,9 +1,12 @@
 const { app, BrowserWindow, dialog, net, protocol, session } = require('electron');
-const { rename, rm, writeFile } = require('node:fs/promises');
+const { copyFile, open, readdir, rename, rm, writeFile } = require('node:fs/promises');
+const { COPYFILE_EXCL } = require('node:fs').constants;
 const { randomUUID } = require('node:crypto');
+const { spawn } = require('node:child_process');
+const { once } = require('node:events');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { readDirectorPack } = require('./located-pack.cjs');
+const { findDirectorExecutable, readDirectorPack } = require('./located-pack.cjs');
 
 const origin = 'sandbox://studio';
 const entry = `${origin}/index.html`;
@@ -13,8 +16,52 @@ const formats = new Map([
   ['mvmcine', 'Director project copy'],
   ['csv', 'FPS log'],
 ]);
+const directorFolder = 'VALORANT Movie Maker';
+const localProject = value => typeof value === 'string' && value.length <= 1024 && path.isAbsolute(value) &&
+  !value.startsWith('\\\\') && path.extname(value).toLowerCase() === '.mvmcine';
+
+async function readJsonText(filename, maxBytes) {
+  const handle = await open(filename, 'r');
+  try {
+    const info = await handle.stat();
+    if (!info.isFile() || info.size === 0 || info.size > maxBytes) throw new Error('Invalid Director file size.');
+    const buffer = Buffer.alloc(info.size);
+    const { bytesRead } = await handle.read(buffer);
+    if (bytesRead !== buffer.length) throw new Error('The Director file changed while reading.');
+    return buffer.toString('utf8').replace(/^\uFEFF/, '');
+  } finally { await handle.close(); }
+}
+
+async function directorProjectChoices() {
+  const folder = path.join(app.getPath('documents'), directorFolder, 'Projects');
+  const recents = await readJsonText(path.join(path.dirname(app.getPath('appData')), 'Local', directorFolder, 'recent-projects.json'), 1024 ** 2)
+    .then(JSON.parse).catch(() => null);
+  const entries = await readdir(folder, { withFileTypes: true }).catch(() => []);
+  const filenames = recents?.Format === 'mvm-recent-projects-1' && Array.isArray(recents.Projects)
+    ? recents.Projects.slice(0, 12).map(row => row?.Path).filter(localProject) : [];
+  filenames.push(...entries.filter(row => row.isFile()).map(row => path.join(folder, row.name)).filter(localProject).slice(0, 36));
+  const seen = new Set();
+  return filenames.filter(filename => {
+    const key = path.normalize(filename).toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'sandbox', privileges: { standard: true, secure: true } }]);
+
+async function openInDirector(filePath) {
+  const executable = await findDirectorExecutable(app.getPath('documents')).catch(() => null);
+  if (!executable) return 'The local Director installation was unavailable. Open the saved copy from Director.';
+  try {
+    const child = spawn(executable, [filePath], { cwd: path.dirname(executable), detached: true, stdio: 'ignore' });
+    await once(child, 'spawn');
+    child.unref();
+  } catch {
+    return 'Director could not start. Open the saved copy from Director.';
+  }
+}
 
 app.whenReady().then(() => {
   protocol.handle('sandbox', request => {
@@ -32,6 +79,29 @@ app.whenReady().then(() => {
   const { ipcMain } = require('electron');
   let readingDirectorPack = false;
   const fromStudio = event => event.senderFrame === event.sender.mainFrame && event.senderFrame?.url === entry;
+  let recentProjects = [];
+  ipcMain.handle('director-projects', async event => {
+    if (!fromStudio(event)) throw new Error('Director projects are unavailable.');
+    const choices = await directorProjectChoices();
+    const entries = [];
+    for (const basePath of choices) {
+      try {
+        const text = await readJsonText(basePath, 4 * 1024 ** 2);
+        const project = JSON.parse(text);
+        if (project?.Format !== 'mvm-cine-project-1' || !/^[a-f0-9]{64}$/.test(project.Demo?.Sha256 ?? '')) continue;
+        const name = typeof project.Name === 'string' ? project.Name.slice(0, 128).trim() : '';
+        entries.push({ basePath, name: name || path.basename(basePath, path.extname(basePath)) });
+      } catch { /* Stale projects are omitted. */ }
+    }
+    recentProjects = entries;
+    return recentProjects.map(({ name }, id) => ({ id, name }));
+  });
+  ipcMain.handle('read-director-project', async (event, id) => {
+    const basePath = Number.isInteger(id) ? recentProjects[id]?.basePath : null;
+    if (!fromStudio(event) || !basePath) throw new Error('Choose an available Director project.');
+    const text = await readJsonText(basePath, 4 * 1024 ** 2);
+    return { basePath, text };
+  });
   ipcMain.handle('read-director-pack', async event => {
     if (!fromStudio(event) || readingDirectorPack) throw new Error('Prepared Director files are unavailable.');
     readingDirectorPack = true;
@@ -43,7 +113,7 @@ app.whenReady().then(() => {
     if (event.senderFrame !== event.sender.mainFrame || event.senderFrame.url !== entry || saving) {
       throw new Error('Save is unavailable.');
     }
-    const { extension, name, data, basePath } = exportFile;
+    const { extension, name, data, basePath, openDirector } = exportFile;
     const label = formats.get(extension);
     const bytes = (extension === 'json' || extension === 'mvmcine' || extension === 'csv') && typeof data === 'string' ? Buffer.from(data)
       : (extension === 'mp4' || extension === 'webm') && data instanceof ArrayBuffer ? Buffer.from(data) : null;
@@ -51,6 +121,7 @@ app.whenReady().then(() => {
       throw new Error('Invalid export data.');
     }
     const forDirector = extension === 'mvmcine';
+    if (openDirector === true && !forDirector) throw new Error('Only Director project copies can be opened in Director.');
     if (forDirector && (typeof basePath !== 'string' || !path.isAbsolute(basePath) || path.extname(basePath).toLowerCase() !== '.mvmcine')) {
       throw new Error('Choose a saved Director project first.');
     }
@@ -58,7 +129,9 @@ app.whenReady().then(() => {
     saving = true;
     let temporary;
     try {
-      const { canceled, filePath } = await dialog.showSaveDialog(BrowserWindow.fromWebContents(event.sender), {
+      const { canceled, filePath } = forDirector && openDirector === true
+        ? { filePath: path.join(path.dirname(basePath), `${name}.${extension}`) }
+        : await dialog.showSaveDialog(BrowserWindow.fromWebContents(event.sender), {
         title: `Save ${label.toLowerCase()}`,
         defaultPath: forDirector ? path.join(path.dirname(basePath), `${name}.${extension}`) : `${name}.${extension}`,
         filters: [{ name: label, extensions: [extension] }],
@@ -73,8 +146,11 @@ app.whenReady().then(() => {
       }
       temporary = path.join(path.dirname(filePath), `.cs-sim-${randomUUID()}.tmp`);
       await writeFile(temporary, bytes, { flag: 'wx' });
-      await rename(temporary, filePath);
-      return path.basename(filePath);
+      if (forDirector && openDirector === true) await copyFile(temporary, filePath, COPYFILE_EXCL);
+      else await rename(temporary, filePath);
+      const filename = path.basename(filePath);
+      if (forDirector && openDirector === true) return { filename, launchError: await openInDirector(filePath) };
+      return filename;
     } finally {
       saving = false;
       if (temporary) await rm(temporary, { force: true }).catch(() => {});

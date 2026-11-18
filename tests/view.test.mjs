@@ -3,7 +3,7 @@ import test from 'node:test';
 import * as THREE from 'three';
 import { directorArmBone, directorHandsAnchor } from '../src/director-clips.mjs';
 import { createView } from '../src/view.mjs';
-import { FIREFLY_SLOT } from '../src/match.mjs';
+import { FIREFLY_SLOT, OPERATOR_SLOT } from '../src/match.mjs';
 
 const map = { solids: [] };
 const pose = { x: 0, y: 0, z: 0, vx: 0, vz: 0, yaw: 0, pitch: 0, grounded: true, health: 100, weapon: 0 };
@@ -12,6 +12,31 @@ const renderer = {
   render(scene) { if (scene.name === 'FirstPersonViewmodels') this.viewmodels = scene; scene.updateMatrixWorld(true); },
   clearDepth() {},
 };
+
+test('renders Operator zoom in the world camera with the scope mask and without the held model', () => {
+  const scene = new THREE.Scene();
+  const view = createView(scene, map);
+  const passes = [];
+  const spy = { ...renderer, autoClear: true, render(layer, camera) { passes.push([layer.name, camera.fov, camera.far]); } };
+  view.draw(spy, { ...pose, weapon: OPERATOR_SLOT, scoped: true, reducedDistance: true }, 'pov', 0);
+  assert.deepEqual(passes.map(row => row[0]), ['', 'OperatorScope']);
+  assert.ok(Math.abs(Math.tan(31 * Math.PI / 180) / Math.tan(passes[0][1] * Math.PI / 360) - 2.5) < 1e-10);
+  assert.equal(passes[0][2], 95);
+  assert.equal(spy.autoClear, true);
+  passes.length = 0;
+  view.draw(spy, { ...pose, weapon: OPERATOR_SLOT }, 'pov', 0.1);
+  assert.deepEqual(passes.map(row => row[0]), ['', 'FirstPersonViewmodels']);
+  assert.deepEqual(passes[0].slice(1), [62, 450]);
+});
+
+test('a recorded second Operator zoom magnifies the base camera by five', () => {
+  const world = new THREE.Scene();
+  const fovs = [];
+  const spy = { ...renderer, render(scene, camera) { if (scene === world) fovs.push(camera.fov); } };
+  const view = createView(world, map);
+  view.draw(spy, { ...pose, weapon: OPERATOR_SLOT, scopeLevel: 2, scoped: true }, 'pov', 0);
+  assert.ok(Math.abs(Math.tan(31 * Math.PI / 180) / Math.tan(fovs[0] * Math.PI / 360) - 5) < 1e-10);
+});
 
 function localWeapon(name) {
   const scene = new THREE.Group();
@@ -103,6 +128,19 @@ test('uses the faster draw timeline for live play and new takes while keeping le
   assert.equal(bolt.position.x, 9 + equipAge);
 });
 
+test('draw tail blends into idle regardless of replay seek order', () => {
+  const view = createView(new THREE.Scene(), map, { localWeapons: new Map([[0, localWeapon('fixture-draw')]]) });
+  const xAt = age => {
+    view.draw(renderer, { ...pose, equipAge: age }, 'pov', 0.2);
+    return renderer.viewmodels.getObjectByName('fixture-bolt').position.x;
+  };
+  const end = xAt(0.99);
+  assert.ok(end > 0.2 && end < 2);
+  assert.equal(xAt(1), 0.2);
+  assert.equal(xAt(0.5), 9.5);
+  assert.equal(xAt(0.99), end);
+});
+
 test('a local weapon without an authored inspect can turn the whole viewmodel and return to idle', () => {
   const asset = localWeapon('fallback-inspect-rig');
   asset.animations = asset.animations.filter(clip => !clip.name.includes('Inspect'));
@@ -153,14 +191,38 @@ test('draws firearm tracers in the world, including after weapon switches', () =
   view.draw(renderer, { ...pose, shot: true, tracers: [tracer] }, 'pov', 1);
   const beam = world.getObjectByName('ShotTracers');
   assert.equal(beam.count, 1);
+  const impact = world.getObjectByName('ShotImpacts');
+  assert.equal(impact.count, 1);
+  const position = new THREE.Vector3();
+  const matrix = new THREE.Matrix4();
+  impact.getMatrixAt(0, matrix);
+  assert.deepEqual(position.setFromMatrixPosition(matrix).toArray().map(n => +n.toFixed(4)), tracer.end);
+  beam.getMatrixAt(0, matrix);
+  const firstCenter = position.setFromMatrixPosition(matrix).clone();
   const afterSwitch = { ...pose, weapon: FIREFLY_SLOT, tracers: [{ ...tracer, age: 0.09 }] };
   view.draw(renderer, afterSwitch, 'pov', 1.07);
   assert.equal(beam.count, 1);
-  assert.equal(world.getObjectByName('ShotImpacts').count, 1);
+  assert.equal(impact.count, 1);
+  beam.getMatrixAt(0, matrix);
+  assert.deepEqual(position.setFromMatrixPosition(matrix), firstCenter);
   assert.equal(renderer.viewmodels.getObjectByName('ShotTracers'), undefined);
   view.draw(renderer, { ...afterSwitch, tracers: [{ ...tracer, age: 0.2 }] }, 'pov', 1.18);
   assert.equal(beam.visible, false);
   assert.equal(world.getObjectByName('ShotImpacts').visible, false);
+});
+
+test('firearm flash is mounted on the native muzzle and clears before the shot animation ends', () => {
+  const asset = localWeapon('fixture-muzzle-rig');
+  const socket = new THREE.Bone();
+  socket.name = 'Muzzle';
+  asset.scene.add(socket);
+  const view = createView(new THREE.Scene(), map, { localWeapons: new Map([[0, asset]]) });
+  view.draw(renderer, { ...pose, shot: true, fireAge: 0.015 }, 'pov', 1);
+  const flash = renderer.viewmodels.getObjectByName('LocalMuzzleFlash');
+  assert.equal(flash?.parent.name, 'Muzzle');
+  assert.equal(flash.visible, true);
+  view.draw(renderer, { ...pose, shot: true, fireAge: 0.06 }, 'pov', 1.045);
+  assert.equal(flash.visible, false);
 });
 
 test('reuses the displayed static world across weapon swaps and invalidates it for moving shots or cameras', () => {

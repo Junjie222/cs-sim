@@ -23,7 +23,7 @@ test('derived collision places the player on a walkable spawn and sustains bunny
   const player = createPlayer(spawn);
   const events = [];
   for (let tick = 0; tick < 290; tick++) {
-    events.push(...stepPlayer(player, { forward: 1, jump: tick > 18 }, nearbySolids(player.x, player.z, 1), { autoHop: true }));
+    events.push(...stepPlayer(player, { forward: 1, jump: tick > 48 }, nearbySolids(player.x, player.z, 1), { autoHop: true }));
   }
   assert.ok(events.includes('bhop'));
   assert.ok(Math.hypot(player.x - spawn.x, player.z - spawn.z) > 10);

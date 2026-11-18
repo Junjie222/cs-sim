@@ -2,8 +2,9 @@ import * as THREE from 'three';
 import { clone as cloneRig } from 'three/addons/utils/SkeletonUtils.js';
 import { directorArmBone, directorHandsAnchor } from './director-clips.mjs';
 import { CROUCH_HEIGHT, STAND_HEIGHT } from './movement.mjs';
-import { weaponEquipSeconds, WEAPONS } from './match.mjs';
+import { KESTREL_SLOT, operatorSteady, usesScope, weaponEquipSeconds, WEAPONS } from './match.mjs';
 import { TRACER_SECONDS } from './replay.mjs';
+import { viewmodelMotion } from './viewmodel-motion.mjs';
 
 const poseRotation = new THREE.Euler(0, 0, 0, 'YXZ');
 const vector = new THREE.Vector3();
@@ -17,8 +18,40 @@ const defaultViewmodelFov = 54;
 const viewmodelNear = 0.027;
 const viewmodelOffsetLimit = 0.3;
 const defaultViewmodelOffset = [0, 0, 0];
+const povFov = 62;
+const operatorFov = [povFov, ...[2.5, 5].map(zoom =>
+  THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(povFov / 2)) / zoom)))];
+const equipSettleSeconds = 0.085;
 const maxVisibleTracers = 8;
 const fallbackInspectSeconds = 1.15;
+const muzzleFlashSeconds = 0.036;
+let muzzleFlareMaterial;
+
+function muzzleFlare() {
+  if (!muzzleFlareMaterial) {
+    const size = 32;
+    const rgba = new Uint8Array(size * size * 4);
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const u = (2 * x + 1) / size - 1;
+        const v = (2 * y + 1) / size - 1;
+        const distance = Math.min(1, Math.hypot(u, v));
+        const i = (y * size + x) * 4;
+        rgba[i] = rgba[i + 1] = rgba[i + 2] = 255;
+        rgba[i + 3] = Math.round(255 * (1 - distance) ** 2);
+      }
+    }
+    const map = new THREE.DataTexture(rgba, size, size);
+    map.magFilter = map.minFilter = THREE.LinearFilter;
+    map.needsUpdate = true;
+    muzzleFlareMaterial = new THREE.SpriteMaterial({ map, color: 0xffcb81, toneMapped: false,
+      blending: THREE.AdditiveBlending, depthWrite: false });
+  }
+  const flare = new THREE.Sprite(muzzleFlareMaterial);
+  flare.name = 'LocalMuzzleFlash';
+  flare.visible = false;
+  return flare;
+}
 
 function box(parent, dimensions, location, color) {
   const mesh = new THREE.Mesh(new THREE.BoxGeometry(...dimensions), new THREE.MeshStandardMaterial({ color, roughness: 0.76 }));
@@ -47,11 +80,62 @@ export function findWeaponClip(animations, name) {
       (name !== 'fire' || !clipNames.secondary.test(clip.name)));
 }
 
-function weaponModel(parent, definition) {
+function kestrelModel(weapon, fallback, firstPerson) {
+  const tube = (radius, length, z, y, color) => {
+    const material = new THREE.MeshStandardMaterial({ color, roughness: 0.52, metalness: 0.36 });
+    const part = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, length, 9), material);
+    part.rotation.x = Math.PI / 2;
+    part.position.set(0, y, z);
+    fallback.add(part);
+    return part;
+  };
+  const dark = 0x202b31;
+  const trim = 0xc08a58;
+  const chassis = 0x376369;
+  box(fallback, [0.107, 0.096, 0.55], [0, 0.042, -0.31], chassis);
+  box(fallback, [0.098, 0.046, 0.49], [0, 0.106, -0.36], dark);
+  box(fallback, [0.088, 0.065, 0.32], [0, 0.037, 0.109], chassis).rotation.x = -0.16;
+  box(fallback, [0.09, 0.145, 0.045], [0, 0.018, 0.27], dark);
+  box(fallback, [0.071, 0.16, 0.082], [0, -0.066, 0.014], dark).rotation.x = -0.27;
+  const magazine = box(fallback, [0.081, 0.111, 0.117], [0, -0.043, -0.185], dark);
+  box(fallback, [0.109, 0.014, 0.26], [0, 0.087, -0.478], trim);
+  box(fallback, [0.07, 0.078, 0.108], [0, 0.15, -0.30], dark);
+  tube(0.026, 0.486, -0.72, 0.095, dark);
+  tube(0.039, 0.105, -0.98, 0.095, trim);
+  tube(0.033, 0.35, -0.32, 0.209, dark);
+  tube(0.052, 0.085, -0.505, 0.209, dark);
+  tube(0.042, 0.072, -0.123, 0.209, dark);
+  const glass = tube(0.037, 0.006, -0.085, 0.209, 0x1b666f);
+  glass.material.emissive.setHex(0x102d34);
+  const bolt = new THREE.Group();
+  bolt.position.set(0.043, 0.083, -0.17);
+  box(bolt, [0.057, 0.019, 0.021], [0.028, 0, 0], dark);
+  box(bolt, [0.019, 0.043, 0.022], [0.052, -0.017, 0.013], trim);
+  fallback.add(bolt);
+  if (firstPerson) {
+    const glove = 0x293341;
+    box(fallback, [0.108, 0.089, 0.105], [0.036, -0.054, 0.042], glove).rotation.x = -0.2;
+    box(fallback, [0.106, 0.078, 0.19], [0.068, -0.104, 0.166], 0x333f48).rotation.y = 0.24;
+    box(fallback, [0.133, 0.07, 0.132], [-0.041, -0.025, -0.423], glove).rotation.y = 0.5;
+    box(fallback, [0.105, 0.087, 0.286], [-0.098, -0.101, -0.255], 0x333f48).rotation.set(0.21, 0.43, 0);
+  }
+  const flash = muzzleFlare();
+  flash.position.set(0, 0.095, -1.035);
+  flash.scale.set(0.22, 0.14, 1);
+  fallback.add(flash);
+  weapon.userData = { flash, fallback, bolt, magazine };
+}
+
+function weaponModel(parent, definition, firstPerson = false) {
   const weapon = new THREE.Group();
   const fallback = new THREE.Group();
   weapon.add(fallback);
   const { category } = definition;
+  if (definition === WEAPONS[KESTREL_SLOT]) {
+    kestrelModel(weapon, fallback, firstPerson);
+    parent.add(weapon);
+    return weapon;
+  }
   if (category === 'Melee') {
     weapon.userData = { flash: new THREE.Object3D(), fallback };
     parent.add(weapon);
@@ -101,16 +185,36 @@ function useLocalWeapon(weapon, source, firstPerson = false) {
     for (const clip of new Set(Object.values(clips))) if (clip) mixer.clipAction(clip);
   }
   const reloadMagazine = model.getObjectByName('DirectorReloadMagazine');
-  state.local = { source, model, clips, eye, mixer, reloadMagazine, action: null };
+  const muzzle = model.getObjectByName('Muzzle');
+  const muzzleFlash = muzzle && muzzleFlare();
+  if (muzzleFlash) muzzle.add(muzzleFlash);
+  state.local = { source, model, clips, eye, mixer, reloadMagazine, muzzleFlash, action: null };
   weapon.add(model);
 }
 
 function poseWeapon(weapon, { shot, fireAge, reloadAge, equipAge, equipInterrupted, inspectAge, secondaryShot, quickEquip, weapon: slot }, time) {
-  const { flash, local } = weapon.userData;
-  flash.visible = Boolean(shot);
+  const { flash, local, bolt, magazine } = weapon.userData;
+  const firing = fireAge === undefined ? Boolean(shot) : fireAge >= 0 && fireAge < muzzleFlashSeconds;
+  flash.visible = firing;
+  if (bolt) {
+    const cycle = THREE.MathUtils.smoothstep(fireAge ?? Infinity, 0.26, 0.48) *
+      (1 - THREE.MathUtils.smoothstep(fireAge ?? Infinity, 0.58, 0.86));
+    bolt.position.z = -0.17 + 0.14 * cycle;
+    bolt.rotation.z = 0.85 * cycle;
+    const handling = THREE.MathUtils.smoothstep(reloadAge ?? Infinity, 0.37, 1.13) *
+      (1 - THREE.MathUtils.smoothstep(reloadAge ?? Infinity, 2.22, 2.95));
+    magazine.position.y = -0.043 - 0.19 * handling;
+  }
   if (!local) return;
 
-  const { clips, mixer } = local;
+  const { clips, mixer, muzzleFlash } = local;
+  if (muzzleFlash) {
+    muzzleFlash.visible = firing;
+    if (firing) {
+      const strength = 1 - (fireAge ?? 0) / muzzleFlashSeconds;
+      muzzleFlash.scale.set(0.18 * strength + 0.045, 0.105 * strength + 0.035, 1);
+    }
+  }
   const attack = secondaryShot ? clips.secondary ?? clips.fire : clips.fire;
   const equipDuration = quickEquip ? weaponEquipSeconds(slot, clips.equip?.duration) : clips.equip?.duration;
   let clip = clips.idle;
@@ -134,8 +238,21 @@ function poseWeapon(weapon, { shot, fireAge, reloadAge, equipAge, equipInterrupt
     local.action = clip ? mixer.clipAction(clip).play() : null;
   }
   if (local.action) {
+    const settling = clip === clips.equip && clips.idle
+      ? THREE.MathUtils.smoothstep(clipTime, Math.max(0, clip.duration - equipSettleSeconds), clip.duration)
+      : 0;
+    if (settling) {
+      const idle = local.settleAction ??= mixer.clipAction(clips.idle).play();
+      idle.paused = true;
+      idle.time = time % clips.idle.duration;
+      idle.setEffectiveWeight(settling);
+    } else if (local.settleAction) {
+      if (local.settleAction !== local.action) local.settleAction.stop();
+      local.settleAction = undefined;
+    }
     local.action.paused = true;
     local.action.time = clipTime;
+    local.action.setEffectiveWeight(1 - settling);
     mixer.update(0);
   }
   if (local.reloadMagazine) local.reloadMagazine.visible = Boolean(clip && clip === clips.reload);
@@ -150,7 +267,7 @@ function poseWeapon(weapon, { shot, fireAge, reloadAge, equipAge, equipInterrupt
 
 function actorModel(color) {
   const actor = new THREE.Group();
-  box(actor, [0.53, 0.62, 0.37], [0, 1.06, 0], color);
+  const vest = box(actor, [0.53, 0.62, 0.37], [0, 1.06, 0], color);
   box(actor, [0.49, 0.19, 0.38], [0, 0.79, 0.012], 0x232b2e);
   box(actor, [0.28, 0.31, 0.27], [0, 1.57, 0], 0x263134);
   box(actor, [0.265, 0.086, 0.038], [0, 1.59, -0.147], 0xc3c9ae);
@@ -166,7 +283,7 @@ function actorModel(color) {
   });
   const weapon = weaponModel(actor, WEAPONS[0]);
   weapon.position.set(0.23, 1.20, -0.22);
-  actor.userData = { legs, weapon };
+  actor.userData = { legs, weapon, vest };
   return actor;
 }
 
@@ -206,7 +323,8 @@ function createShotEffects(scene) {
   const end = new THREE.Vector3();
   const travel = new THREE.Vector3();
   const color = new THREE.Color();
-  const amber = new THREE.Color(0xffcf83);
+  const tracerColor = new THREE.Color(0xffe1b1);
+  const impactColor = new THREE.Color(0xe7c9a4);
 
   return function update(tracers) {
     if (!tracers?.length && !beams.visible && !impacts.visible) return;
@@ -219,25 +337,25 @@ function createShotEffects(scene) {
         end.fromArray(to);
         const distance = travel.subVectors(end, start).length();
         const remaining = 1 - age / TRACER_SECONDS;
-        const head = distance * Math.min(1, 0.25 + age / 0.08);
-        const length = Math.min(head, 7);
-        color.copy(amber).multiplyScalar(0.4 + 0.6 * remaining);
+        const length = Math.min(distance, 4);
         if (length > 0.01) {
           travel.divideScalar(distance);
-          transform.position.copy(start).addScaledVector(travel, head - length * 0.5);
+          // The shot resolves immediately. Leave a thin, stationary streak that fades in place.
+          transform.position.copy(start).addScaledVector(travel, length * 0.5);
           transform.quaternion.setFromUnitVectors(THREE.Object3D.DEFAULT_UP, travel);
-          const radius = 0.012 * remaining;
+          const radius = 0.0055 * remaining ** 2;
           transform.scale.set(radius, length, radius);
           transform.updateMatrix();
           beams.setMatrixAt(beamCount, transform.matrix);
-          beams.setColorAt(beamCount++, color);
+          beams.setColorAt(beamCount++, color.copy(tracerColor).multiplyScalar(remaining ** 2));
         }
-        if (impact && head === distance && impactCount < maxVisibleTracers) {
+        if (impact && impactCount < maxVisibleTracers) {
           transform.position.copy(end);
-          transform.scale.setScalar(0.042 * remaining);
+          transform.quaternion.identity();
+          transform.scale.setScalar(0.024 * remaining);
           transform.updateMatrix();
           impacts.setMatrixAt(impactCount, transform.matrix);
-          impacts.setColorAt(impactCount++, color);
+          impacts.setColorAt(impactCount++, color.copy(impactColor).multiplyScalar(remaining));
         }
       }
     }
@@ -272,14 +390,15 @@ function createStillView() {
   let sourceRenderer;
   let sourceInfo;
   let texture;
-  let width, height;
+  let width, height, fov, far;
   let ready = false;
   let still = false;
 
   return (renderer, world, camera, canReuse) => {
     const canvas = renderer.domElement;
     const stationary = canReuse && still && sourceRenderer === renderer && sourceInfo === renderer.info &&
-      width === canvas.width && height === canvas.height && position.equals(camera.position) && rotation.equals(camera.rotation);
+      width === canvas.width && height === canvas.height && fov === camera.fov && far === camera.far &&
+      position.equals(camera.position) && rotation.equals(camera.rotation);
     if (stationary && ready) {
       renderer.render(scene, screenCamera);
       return;
@@ -303,9 +422,45 @@ function createStillView() {
       sourceInfo = renderer.info;
       width = canvas.width;
       height = canvas.height;
+      fov = camera.fov;
+      far = camera.far;
       position.copy(camera.position);
       rotation.copy(camera.rotation);
     }
+  };
+}
+
+function createScopeView() {
+  const scene = new THREE.Scene();
+  scene.name = 'OperatorScope';
+  const camera = new THREE.Camera();
+  const material = new THREE.ShaderMaterial({
+    uniforms: { aspect: { value: 1 }, steady: { value: 0 } }, transparent: true, depthTest: false, depthWrite: false,
+    vertexShader: 'varying vec2 screenUv; void main() { screenUv = uv; gl_Position = vec4(position.xy, 0., 1.); }',
+    fragmentShader: `uniform float aspect, steady;
+      varying vec2 screenUv;
+      void main() {
+        vec2 p = (screenUv - 0.5) * vec2(aspect, 1.0);
+        float radius = length(p);
+        float aperture = smoothstep(0.421, 0.426, radius);
+        vec2 stroke = abs(p);
+        float reticle = (1.0 - smoothstep(0.00062, 0.00125, min(stroke.x, stroke.y))) *
+          smoothstep(0.003, 0.0045, max(stroke.x, stroke.y));
+        float center = 1.0 - smoothstep(0.0011, 0.00245, radius);
+        vec3 dark = vec3(0.006, 0.008, 0.009);
+        vec3 dotColor = mix(dark, vec3(0.85, 0.19, 0.13), steady);
+        gl_FragColor = vec4(mix(dark, dotColor, center), max(max(aperture, reticle), center));
+      }`,
+  });
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
+  mesh.frustumCulled = false;
+  scene.add(mesh);
+  return (renderer, aspect, steady) => {
+    material.uniforms.aspect.value = aspect;
+    material.uniforms.steady.value = Number(steady);
+    const { autoClear } = renderer;
+    renderer.autoClear = false;
+    try { renderer.render(scene, camera); } finally { renderer.autoClear = autoClear; }
   };
 }
 
@@ -324,12 +479,13 @@ export function createView(scene, map, { localWeapons = new Map() } = {}) {
   scene.add(camera);
   const updateShotEffects = createShotEffects(scene);
   const drawStillView = scene.userData.staticScenery ? createStillView() : null;
+  const drawScope = createScopeView();
   const viewmodelScene = new THREE.Scene();
   viewmodelScene.name = 'FirstPersonViewmodels';
   const viewmodelCamera = new THREE.PerspectiveCamera(defaultViewmodelFov, 1, viewmodelNear, 10);
   viewmodelScene.add(viewmodelCamera);
   const weaponRack = new THREE.Group();
-  const viewWeapons = WEAPONS.map(definition => weaponModel(weaponRack, definition));
+  const viewWeapons = WEAPONS.map(definition => weaponModel(weaponRack, definition, true));
   let held;
   const viewmodelFill = new THREE.AmbientLight(0xffffff, 1.4);
   const viewmodelKey = new THREE.DirectionalLight(0xffffff, 2.0);
@@ -354,13 +510,19 @@ export function createView(scene, map, { localWeapons = new Map() } = {}) {
     const { x, y, z, yaw, pitch, crouched, vx, vz } = pose;
     const speed = Math.hypot(vx, vz);
     const { width, height } = renderer.domElement;
+    const scopeLevel = mode === 'pov' && usesScope(pose.weapon) && pose.health > 0
+      ? pose.scopeLevel ?? Number(Boolean(pose.scoped)) : 0;
+    const dead = pose.health === 0;
+    const fall = dead ? THREE.MathUtils.smoothstep(pose.deathAge ?? Infinity, 0, 0.48) : 0;
     camera.aspect = width / height;
-    camera.fov = mode === 'wide' ? 53 : 62;
+    camera.fov = mode === 'wide' ? 53 : operatorFov[scopeLevel];
+    camera.far = pose.reducedDistance ? 95 : 450;
     camera.updateProjectionMatrix();
     origin.set(x, pose.eyeY ?? y + (crouched ? CROUCH_HEIGHT : STAND_HEIGHT) - 0.13, z);
     if (mode === 'pov') {
       camera.position.copy(origin);
-      camera.rotation.copy(poseRotation.set(pitch, yaw, 0, 'YXZ'));
+      camera.position.y = THREE.MathUtils.lerp(origin.y, y + 0.28, fall);
+      camera.rotation.copy(poseRotation.set(pitch - fall * 0.24, yaw, fall * 0.9, 'YXZ'));
     } else {
       vector.set(mode === 'wide' ? 5.2 : 0.48, mode === 'wide' ? 2.5 : 0.55, mode === 'wide' ? 7.8 : 3.75);
       if (mode === 'follow') vector.applyAxisAngle(THREE.Object3D.DEFAULT_UP, yaw);
@@ -372,9 +534,9 @@ export function createView(scene, map, { localWeapons = new Map() } = {}) {
         if (!blocker.containsPoint(origin) && ray.intersectBox(blocker, hit)) distance = Math.min(distance, Math.max(0.14, hit.distanceTo(origin) - 0.13));
       }
       camera.position.copy(origin).addScaledVector(direction, distance);
-      camera.lookAt(x, y + 1.12 * (1 - (pose.stanceBlend ?? Number(Boolean(crouched))) * 0.32), z);
+      camera.lookAt(x, y + (1.12 - 0.85 * fall) * (1 - (pose.stanceBlend ?? Number(Boolean(crouched))) * 0.32), z);
     }
-    playerModel.visible = mode !== 'pov' && (pose.health ?? 100) > 0;
+    playerModel.visible = mode !== 'pov';
     if (playerModel.visible) {
       if (playerModel.userData.weaponIndex !== (pose.weapon ?? 0)) {
         const oldWeapon = playerModel.userData.weapon;
@@ -389,13 +551,19 @@ export function createView(scene, map, { localWeapons = new Map() } = {}) {
       useLocalWeapon(playerModel.userData.weapon, localWeapons.get(pose.weapon));
       playerModel.userData.weapon.visible = Number.isInteger(pose.weapon);
       poseActor(playerModel, pose, time, speed);
+      playerModel.rotation.z = fall * 1.45;
+      playerModel.position.y += fall * 0.19;
     }
     for (const [index, model] of bots.entries()) {
       const row = pose.bots?.[index];
       model.visible = Boolean(row && row[5] > 0);
-      if (model.visible) poseActor(model, { x: row[0], y: row[1], z: row[2], yaw: row[3], pitch: row[4], shot: row[6] }, time + index * 0.23, 1.8);
+      if (model.visible) {
+        model.userData.vest.material.color.setHex(pose.practiceBots || index >= 4 ? 0xb26352 : 0x578785);
+        poseActor(model, { x: row[0], y: row[1], z: row[2], yaw: row[3], pitch: row[4], shot: row[6] },
+          time + index * 0.23, pose.practiceBots ? 0 : 1.8);
+      }
     }
-    const nextHeld = mode === 'pov' && pose.health > 0 ? viewWeapons[pose.weapon] : undefined;
+    const nextHeld = mode === 'pov' && pose.health > 0 && !scopeLevel ? viewWeapons[pose.weapon] : undefined;
     if (nextHeld !== held) {
       // Leave inactive rigs off the render tree so their bones never update per frame.
       if (held) weaponRack.add(held);
@@ -406,18 +574,24 @@ export function createView(scene, map, { localWeapons = new Map() } = {}) {
       const model = held;
       const index = pose.weapon;
       useLocalWeapon(model, localWeapons.get(index), true);
-      const bob = pose.grounded ? Math.min(speed, 8) * 0.0023 : 0;
+      const motion = viewmodelMotion(pose, time);
       const melee = WEAPONS[index].category === 'Melee';
       const recoil = pose.shot && !melee && !model.userData.local?.clips.fire;
       const authored = Boolean(model.userData.local?.eye);
       const [offsetX, offsetY, offsetZ] = pose.viewmodelOffset ?? defaultViewmodelOffset;
-      model.position.set((authored ? 0 : 0.23) + Math.sin(time * 8) * bob + localOffset(offsetX),
-        (authored ? 0 : melee ? -0.21 : -0.29) + Math.abs(Math.cos(time * 8)) * bob + localOffset(offsetY),
+      model.position.set((authored ? 0 : 0.23) + motion.x + localOffset(offsetX),
+        (authored ? 0 : melee ? -0.21 : -0.29) + motion.y + localOffset(offsetY),
         (authored ? 0 : melee ? -0.52 : -0.41) + (recoil ? 0.038 : 0) - localOffset(offsetZ));
       const local = model.userData.local;
-      const inspect = local && !local.clips.inspect && pose.inspectAge >= 0 && pose.inspectAge < fallbackInspectSeconds
+      const inspect = (index === KESTREL_SLOT || (local && !local.clips.inspect)) && pose.inspectAge >= 0 && pose.inspectAge < fallbackInspectSeconds
         ? Math.sin(Math.PI * pose.inspectAge / fallbackInspectSeconds) : 0;
-      model.rotation.set((recoil ? 0.035 : 0) - 0.19 * inspect, -0.36 * inspect, 0.24 * inspect);
+      model.rotation.set((recoil ? 0.035 : 0) - 0.19 * inspect + motion.pitch, -0.36 * inspect + motion.yaw, 0.24 * inspect + motion.roll);
+      if (index === KESTREL_SLOT) {
+        const lowering = pose.equipInterrupted ? 0 : 1 - THREE.MathUtils.smoothstep(pose.equipAge ?? Infinity, 0, 0.88);
+        model.position.y -= lowering * 0.36;
+        model.rotation.x += lowering * 0.47;
+        model.rotation.z -= lowering * 0.21;
+      }
       model.position.x -= 0.05 * inspect;
       poseWeapon(model, pose, time);
     }
@@ -426,6 +600,7 @@ export function createView(scene, map, { localWeapons = new Map() } = {}) {
       const stillWorld = mode === 'pov' && !pose.bots?.length && !pose.tracers?.length && !renderer.getRenderTarget();
       drawStillView(renderer, scene, camera, stillWorld);
     } else renderer.render(scene, camera);
+    if (scopeLevel) drawScope(renderer, camera.aspect, operatorSteady(pose));
     if (!held) return;
 
     // As in Director's viewmodel viewport, the nearby camera gets its own light and depth.

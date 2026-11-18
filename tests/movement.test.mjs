@@ -37,6 +37,21 @@ test('air strafing accelerates sideways above the projection cap but forward inp
   assert.equal(player.grounded, false);
 });
 
+test('KZTimer air acceleration uses uncapped wish speed and a 30 unit projection cap', () => {
+  const player = createPlayer({ x: 0, y: 8, z: 0 });
+  player.vx = -6;
+
+  tick(player, { strafe: 1 }, []);
+  assert.equal(player.vx, -6 + 100 * (250 / 40) / 128);
+
+  tick(player, { strafe: 1 }, []);
+  assert.equal(player.vx, 30 / 40);
+
+  player.vx = -3;
+  tick(player, { strafe: 0.5 }, []);
+  assert.equal(player.vx, -3 + 100 * (125 / 40) / 128);
+});
+
 test('the hard cap limits diagonal travel without changing heading or vertical speed', () => {
   const player = createPlayer({ x: 0, y: 8, z: 0 });
   Object.assign(player, { vx: 12, vz: -16, vy: 11 });

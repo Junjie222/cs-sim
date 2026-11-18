@@ -1,9 +1,22 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { BoxGeometry, Group, Mesh, MeshStandardMaterial, Texture } from 'three'
-import { createLocalWorld, createLocalWorldFromModel, loadHavenSourceColors, loadHavenTerrainTexture, parseLocalScene, validateLocalGlb } from '../src/local-scene.mjs'
+import { createLocalWorld, createLocalWorldFromModel, loadHavenSourceColors, loadHavenSun, loadHavenTerrainTexture, parseLocalScene, validateLocalGlb } from '../src/local-scene.mjs'
 
 const floor = { x: 0, y: -1, z: 0, w: 20, h: 2, d: 20 }
+
+test('prepared Haven sun uses the scene axes and authored color', async () => {
+  const fixture = { Type: 'DirectionalLightComponent',
+    Outer: { ObjectName: "DirectionalLight'Triad_Lighting:PersistentLevel.LightSource'" },
+    Properties: { RelativeRotation: { Pitch: -30, Yaw: -90 }, LightColor: { R: 255, G: 240, B: 216 } } }
+  const { toLight, color } = await loadHavenSun(new Blob([JSON.stringify(fixture)]))
+  assert.ok(Math.abs(toLight.x) < 1e-10)
+  assert.ok(Math.abs(toLight.y - 0.5) < 1e-10)
+  assert.ok(Math.abs(toLight.z - Math.sqrt(3) / 2) < 1e-10)
+  assert.equal(color.getHexString(), 'fff0d8')
+  fixture.Properties.RelativeRotation.Pitch = 30
+  assert.equal(await loadHavenSun(new Blob([JSON.stringify(fixture)])), undefined)
+})
 
 function scene(overrides = {}) {
   return JSON.stringify({

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  createMatch, createPracticeLoadout, equipWeapon, FIREFLY_SLOT, matchSnapshot,
-  resetRound, shotAim, stepMatch, stepPracticeLoadout, tracePracticeShot, WEAPONS,
+  createMatch, createPracticeLoadout, createPracticeRange, equipWeapon, FIREFLY_SLOT, matchSnapshot, OPERATOR_SLOT,
+  placePracticeBot, resetRound, shotAim, stepMatch, stepPracticeLoadout, stepPracticeRange, tracePracticeShot, WEAPONS, weaponReadySeconds,
 } from '../src/match.mjs';
 import { TICK_RATE } from '../src/movement.mjs';
 
@@ -65,7 +65,7 @@ test('the sidearm uses a fresh click and weapons preserve their own magazine sta
 test('the buy menu can equip every category without discarding magazine state', () => {
   const match = createMatch(arena());
   assert.equal(FIREFLY_SLOT, 12);
-  assert.deepEqual(WEAPONS.slice(FIREFLY_SLOT + 1).map(weapon => weapon.name), ['Phantom', 'Classic', 'Spectre']);
+  assert.deepEqual(WEAPONS.slice(FIREFLY_SLOT + 1).map(weapon => weapon.name), ['Phantom', 'Classic', 'Spectre', 'Operator', 'Kestrel Bolt']);
   assert.deepEqual(WEAPONS.slice(0, 2).map(({ name, magazine }) => [name, magazine]), [['Vandal', 25], ['Sheriff', 6]]);
   assert.deepEqual(new Set(WEAPONS.map(weapon => weapon.category)), new Set(['Pistol', 'SMG', 'Rifle', 'Shotgun', 'Sniper', 'Heavy', 'Melee']));
   for (const [index, weapon] of WEAPONS.entries()) {
@@ -94,6 +94,52 @@ test('sustained fire and movement widen the deterministic tracer direction', () 
   const running = shotAim({ ...player, vz: 6 }, loadout);
   assert.ok(spread(running) > spread(burst));
   assert.deepEqual(shotAim(player, loadout), burst);
+});
+
+test('weapon readiness uses gameplay timing even when draw footage has a longer tail', () => {
+  assert.equal(weaponReadySeconds(OPERATOR_SLOT), 1.5);
+  assert.equal(weaponReadySeconds(0), 1);
+});
+
+test('Operator spread is zero when scoped and steady, and increases in the air', () => {
+  const loadout = createPracticeLoadout();
+  equipWeapon(loadout, OPERATOR_SLOT);
+  const aim = { ...player, grounded: true, scopeLevel: 2 };
+  assert.equal(shotAim(aim, loadout).yaw, aim.yaw);
+  assert.notEqual(shotAim({ ...aim, grounded: false }, loadout).yaw, aim.yaw);
+  assert.notEqual(shotAim({ ...aim, scopeLevel: 0 }, loadout).yaw, aim.yaw);
+});
+
+test('equipping a sidearm or knife keeps the selected primary and its magazine', () => {
+  const loadout = createPracticeLoadout();
+  equipWeapon(loadout, OPERATOR_SLOT);
+  stepPracticeLoadout(loadout, { fire: true, firePressed: true });
+  equipWeapon(loadout, 14);
+  equipWeapon(loadout, FIREFLY_SLOT);
+  assert.equal(loadout.sidearmWeapon, 14);
+  assert.equal(loadout.primaryWeapon, OPERATOR_SLOT);
+  equipWeapon(loadout, loadout.primaryWeapon);
+  assert.equal(loadout.weapon, OPERATOR_SLOT);
+  assert.equal(loadout.ammo, 4);
+});
+
+test('a placed practice enemy holds position, respects cover, and kills during live fire', () => {
+  const wall = { x: 0, y: 1.5, z: 5, w: 3, h: 3, d: 0.1 };
+  const map = arena(wall);
+  const range = createPracticeRange(map);
+  const enemy = { x: 0, y: 0, z: 1, yaw: Math.PI };
+  assert.equal(placePracticeBot(range, enemy), true);
+  assert.equal(placePracticeBot(range, enemy), false);
+  for (let i = 0; i < 2 * TICK_RATE; i++) stepPracticeRange(range, player, {}, true);
+  assert.equal(range.health, 100);
+  const exposed = { ...player, z: 3 };
+  for (let i = 0; i < 2 * TICK_RATE; i++) stepPracticeRange(range, exposed, {}, false);
+  assert.equal(range.health, 100);
+  for (let i = 0; i < 2 * TICK_RATE; i++) stepPracticeRange(range, exposed, {}, true);
+  assert.equal(range.health, 0);
+  assert.deepEqual(matchSnapshot(range)[0].slice(0, 3), [enemy.x, enemy.y, enemy.z]);
+  stepPracticeRange(range, exposed, { fire: true }, true);
+  assert.equal(range.shot, false);
 });
 
 test('practice reuses weapon switching, shot pulses and magazine reload', () => {

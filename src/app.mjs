@@ -1,12 +1,12 @@
-import { createLocalWorld, createLocalWorldFromModel, loadEmbeddedGlb, loadHavenSky, loadHavenSourceColors, loadHavenTerrainTexture, MAX_LOCAL_SCENE_GLB_BYTES, MAX_LOCAL_SCENE_TEXT_BYTES, parseLocalScene } from './local-scene.mjs';
+import { createLocalWorld, createLocalWorldFromModel, loadEmbeddedGlb, loadHavenEmissive, loadHavenFog, loadHavenSky, loadHavenSourceColors, loadHavenSun, loadHavenTerrainTexture, MAX_LOCAL_SCENE_GLB_BYTES, MAX_LOCAL_SCENE_TEXT_BYTES, parseLocalScene } from './local-scene.mjs';
 import { openLocalLibrary } from './local-library.mjs';
 import { loadLocalWeapon } from './local-weapon.mjs';
 import { resolveHavenPack } from './haven-pack.mjs';
 import { deriveMeshCollision } from './mesh-collision.mjs';
 import { loadDirectorWeapon, resolveDirectorWeaponFiles } from './director-weapons.mjs';
-import { STAND_HEIGHT, TICK, TICK_RATE, createPlayer, stepPlayer, toggleNoclip } from './movement.mjs';
+import { STAND_HEIGHT, TICK, TICK_RATE, createPlayer, standingPosition, stepPlayer, toggleNoclip } from './movement.mjs';
 import { loadMovementBindings, mouseButtonInput, movementActionForInput, movementKeyLabel, movementKeyPressed, rebindMovementKey, wheelInput } from './movement-bindings.mjs';
-import { createMatch, createPracticeLoadout, equipWeapon, FIREFLY_SLOT, matchSnapshot, resetRound, shotAim, stepMatch, stepPracticeLoadout, tracePracticeShot, WEAPONS } from './match.mjs';
+import { createMatch, createPracticeRange, equipWeapon, FIREFLY_SLOT, KESTREL_SLOT, MAX_PRACTICE_BOTS, matchSnapshot, OPERATOR_SLOT, placePracticeBot, resetRound, shotAim, stepMatch, stepPracticeRange, tracePracticeShot, usesScope, WEAPONS, weaponReadySeconds } from './match.mjs';
 import { createRecorder, replayDuration, sampleReplay, TRACER_SECONDS } from './replay.mjs';
 import { aimWithRecoil, createRecoil, stepRecoil } from './recoil.mjs';
 import { createFrameLog } from './frame-log.mjs';
@@ -15,6 +15,7 @@ import { createCrouchView, stepCrouchView } from './crouch-view.mjs';
 import { createRenderer, createView, findWeaponClip } from './view.mjs';
 import { renderVideo } from './video.mjs';
 import { buildDirectorProject, describeDirectorProject } from './director.mjs';
+import { DEFAULT_VIEWMODEL_MOTION, stepViewmodelSway } from './viewmodel-motion.mjs';
 
 const $ = id => document.getElementById(id);
 const elements = Object.fromEntries([...document.querySelectorAll('[id]')].map(element => [element.id, element]));
@@ -29,6 +30,7 @@ const localWeapons = new Map();
 const requiredSlots = [0, 1];
 const frameLog = createFrameLog();
 const mouseLook = createMouseLook();
+const scopeSensitivity = [1, 0.4, 0.2];
 const eventNames = { jump: 'Jump', bhop: 'Bunny hop', jumpbug: 'Jumpbug', edgebug: 'Edgebug' };
 
 let stored = {};
@@ -42,12 +44,22 @@ $('pixel-surf-mode').value = stored.pixelSurfMode === 'creative' ? 'creative' : 
 $('render-scale').value = ['0.5', '0.65', '0.85', '1'].includes(stored.renderScale) ? stored.renderScale : '0.85';
 $('viewmodel-fov').value = Number.isFinite(stored.viewmodelFov) ? stored.viewmodelFov : 54;
 $('show-fps').checked = stored.showFps !== false;
+$('reduced-distance').checked = stored.reducedDistance === true;
 const viewmodelControls = ['x', 'y', 'z'].map(axis => $(`viewmodel-${axis}`));
 const viewmodelOffset = viewmodelControls.map((control, axis) => {
   const value = stored.viewmodelOffset?.[axis];
   control.value = Number.isFinite(value) ? value : 0;
   return control.valueAsNumber;
 });
+const motionControls = ['cl_bobamt_lat', 'cl_bobamt_vert', 'cl_bobcycle', 'cl_wpn_sway_scale'].map($);
+const viewmodelMotion = motionControls.map((control, index) => {
+  const value = stored.viewmodelMotion?.[index];
+  control.value = Number.isFinite(value) ? value : DEFAULT_VIEWMODEL_MOTION[index];
+  return control.valueAsNumber;
+});
+const sway = [0, 0];
+const weaponAvailable = slot => slot === KESTREL_SLOT || localWeapons.has(slot);
+$('live-bot-fire').checked = stored.liveBotFire === true;
 
 let map = null;
 let checkpoint = null;
@@ -58,10 +70,15 @@ let mode = 'practice';
 let atMenu = true;
 let overlay = null;
 let practiceLoadout = null;
+const savedSlot = (slot, fallback) => Number.isInteger(slot) && WEAPONS[slot] ? slot : fallback;
+let practiceWeapon = savedSlot(stored.practiceWeapon, 0);
+let practicePrimary = savedSlot(stored.practicePrimary, 0);
+let practiceSidearm = savedSlot(stored.practiceSidearm, 1);
 let replay = null;
 let recorder = null;
 let recordedTicks = 0;
 let reviewing = false;
+let reviewDetails = false;
 let playing = false;
 let time = 0;
 let trimIn = 0;
@@ -73,6 +90,8 @@ let noclipPulse = false;
 let fire = false;
 let firePulse = false;
 let secondaryAttack = false;
+let scopeRequested = false;
+let scopeLevel = 0;
 let attackBeforeSwitch = false;
 let reload = false;
 let inspectRequested = false;
@@ -88,7 +107,8 @@ let secondaryShot = false;
 const recentTracers = [];
 let reloadAt = -Infinity;
 let equipAt = 0;
-let queuedEquipAttack;
+let weaponReadyAt = 0;
+let deathAt = Infinity;
 let inspectAt = -Infinity;
 let inspectQueuedUntil = -Infinity;
 let recoil = createRecoil();
@@ -97,7 +117,7 @@ let resized = true;
 let needsDraw = true;
 
 function tell(message = '') {
-  for (const id of ['status', 'live-status']) $(id).textContent = message;
+  for (const id of ['status', 'live-status', 'take-status']) $(id).textContent = message;
 }
 function spawnPlayer(point) {
   const state = createPlayer(point);
@@ -105,8 +125,9 @@ function spawnPlayer(point) {
   return state;
 }
 function gameplayPose() {
-  return { ...aimWithRecoil(player, recoil), eyeY: crouchView.eyeY, stanceBlend: crouchView.stanceBlend };
+  return { ...aimWithRecoil(player, recoil), eyeY: crouchView.eyeY, stanceBlend: crouchView.stanceBlend, scopeLevel };
 }
+const zoomSensitivity = () => scopeSensitivity[scopeLevel];
 function clock(seconds) {
   const cs = Math.floor(Math.max(seconds, 0) * 100 + 1e-6);
   return `${String(Math.floor(cs / 6000)).padStart(2, '0')}:${String(Math.floor(cs / 100) % 60).padStart(2, '0')}.${String(cs % 100).padStart(2, '0')}`;
@@ -116,7 +137,8 @@ function saveSettings() {
     localStorage.setItem('settings', JSON.stringify({
       ...bindings, autoHop: $('auto-hop').checked, sensitivity: elements.sensitivity.value, renderScale: $('render-scale').value,
       mouseSmoothing: $('mouse-smoothing').checked, rawMouse: $('raw-mouse').checked, pixelSurfMode: $('pixel-surf-mode').value,
-      viewmodelFov: Number($('viewmodel-fov').value), viewmodelOffset, showFps: $('show-fps').checked,
+      viewmodelFov: Number($('viewmodel-fov').value), viewmodelOffset, viewmodelMotion, liveBotFire: $('live-bot-fire').checked, showFps: $('show-fps').checked,
+      reducedDistance: $('reduced-distance').checked, practiceWeapon, practicePrimary, practiceSidearm,
     }));
   } catch { /* Settings work for this session. */ }
 }
@@ -167,12 +189,15 @@ function installLocalScene(course, scene) {
   maps.set(course.id, course);
 }
 
-async function prepareHaven(manifest, model, { terrainBase: terrainImage, sourceColors, skyModel, skyTexture }) {
+async function prepareHaven(manifest, model, { terrainBase: terrainImage, sourceColors, skyModel, skyTexture, fogFile, emissiveManifest, emissiveMasks, sunFile }) {
   if (model.size > MAX_LOCAL_SCENE_GLB_BYTES) throw new Error('The Haven GLB must fit within 256 MiB.');
   const terrainBase = terrainImage ? await loadHavenTerrainTexture(terrainImage).catch(() => undefined) : undefined;
   const multiDraw = renderer.extensions.has('WEBGL_multi_draw');
   const sky = await loadHavenSky(skyModel, skyTexture).catch(() => undefined);
-  const options = { terrainBase, sourceColors, multiDraw, sky };
+  const fog = await loadHavenFog(fogFile).catch(() => undefined);
+  const emissive = await loadHavenEmissive(emissiveManifest, emissiveMasks).catch(() => undefined);
+  const sun = await loadHavenSun(sunFile).catch(() => undefined);
+  const options = { terrainBase, sourceColors, multiDraw, sky, fog, emissive, sun };
   if (manifest) {
     const course = parseLocalScene(manifest);
     if (course.id !== HAVEN_ID) throw new Error('Set the Haven manifest ID to “haven”.');
@@ -186,8 +211,7 @@ async function prepareHaven(manifest, model, { terrainBase: terrainImage, source
 async function loadWeaponRecord(entry) {
   const asset = entry.kind === 'director' ? await loadDirectorWeapon(entry) : await loadLocalWeapon(await entry.model.arrayBuffer());
   const animations = asset.firstPerson?.animations ?? asset.animations;
-  asset.clipTimings = Object.fromEntries(['equip', 'reload'].map(name =>
-    [name, findWeaponClip(animations, name)?.duration]));
+  asset.reloadSeconds = findWeaponClip(animations, 'reload')?.duration;
   if (entry.slot === FIREFLY_SLOT && entry.kind === 'director') asset.displayName = entry.filename;
   return asset;
 }
@@ -198,9 +222,10 @@ function resetInputs() {
   inputKeys.clear();
   inputPulses.clear();
   mouseLook.reset();
-  noclipPulse = jumpPulse = fire = firePulse = secondaryAttack = attackBeforeSwitch = reload = inspectRequested = false;
+  sway[0] = sway[1] = 0;
+  scopeLevel = 0;
+  scopeRequested = noclipPulse = jumpPulse = fire = firePulse = secondaryAttack = attackBeforeSwitch = reload = inspectRequested = false;
   weapon = undefined;
-  queuedEquipAttack = undefined;
   accumulator = 0;
   inspectQueuedUntil = -Infinity;
 }
@@ -247,19 +272,40 @@ function openBuy() {
   refresh();
 }
 
-function selectMap(course, waypoint = course.checkpoints[0]) {
+function restorePracticeLoadout(placed = []) {
+  const loadout = createPracticeRange(map);
+  if (weaponAvailable(practicePrimary) && WEAPONS[practicePrimary].category !== 'Pistol' && !WEAPONS[practicePrimary].melee) {
+    equipWeapon(loadout, practicePrimary);
+  }
+  if (localWeapons.has(practiceSidearm) && WEAPONS[practiceSidearm].category === 'Pistol') equipWeapon(loadout, practiceSidearm);
+  equipWeapon(loadout, weaponAvailable(practiceWeapon) ? practiceWeapon : loadout.primaryWeapon);
+  for (const { x, y, z, yaw } of placed) placePracticeBot(loadout, { x, y, z, yaw });
+  return loadout;
+}
+
+function rememberPracticeWeapon(slot) {
+  if (mode !== 'practice' || slot === practiceWeapon) return;
+  if (WEAPONS[slot].category === 'Pistol') practiceSidearm = slot;
+  else if (!WEAPONS[slot].melee) practicePrimary = slot;
+  practiceWeapon = slot;
+  saveSettings();
+}
+
+function selectMap(course, waypoint = course.checkpoints[0], placed) {
   map = course;
   checkpoint = waypoint;
   if (!map.matchSpawns && mode === 'match') mode = 'practice';
   player = spawnPlayer(mode === 'match' ? map.spawn : checkpoint);
   crouchView = createCrouchView(player);
-  practiceLoadout = mode === 'practice' ? createPracticeLoadout() : null;
+  practiceLoadout = mode === 'practice' ? restorePracticeLoadout(placed) : null;
   match = mode === 'match' ? createMatch(map) : null;
   shotAt = reloadAt = -Infinity;
   secondaryShot = false;
+  scopeLevel = 0;
+  deathAt = Infinity;
   recentTracers.length = 0;
   equipAt = simulated;
-  queuedEquipAttack = undefined;
+  weaponReadyAt = simulated + weaponReadySeconds((match ?? practiceLoadout).weapon);
   inspectAt = -Infinity;
   inspectQueuedUntil = -Infinity;
   recoil = createRecoil();
@@ -292,7 +338,8 @@ function refresh() {
     binding = null;
     $('binding-status').textContent = 'Select a binding to change it.';
   }
-  document.body.className = atMenu ? 'screen-menu' : reviewing ? 'screen-review' : 'screen-live';
+  document.body.className = atMenu ? 'screen-menu' : reviewing ? (reviewDetails ? 'screen-review' : 'screen-handoff') : 'screen-live';
+  elements['take-ready'].hidden = !reviewing || reviewDetails;
   elements['stage-map'].textContent = map?.name ?? 'Haven';
   elements['stage-mode'].textContent = reviewing ? 'Replay view' : mode === 'match' ? '5v5 elimination' : 'Practice view';
   $('pause-heading').textContent = `Settings · ${map?.name ?? 'Haven'}`;
@@ -304,7 +351,8 @@ function refresh() {
   elements.record.replaceChildren(document.createElement('i'), document.createTextNode(recorder ? ' Stop take ' : ' Record take '), document.createElement('kbd'));
   elements.record.firstElementChild.className = 'rec-dot';
   elements.record.lastElementChild.textContent = 'F9';
-  for (const id of ['seek', 'play', 'camera', 'rate', 'mark-in', 'mark-out', 'live', 'save', 'director', 'video']) $(id).disabled = !available;
+  for (const id of ['seek', 'play', 'camera', 'rate', 'mark-in', 'mark-out', 'live', 'save', 'director',
+    'video', 'review-save', 'review-director', 'review-take', 'resume-take']) $(id).disabled = !available;
   $('review-menu').disabled = $('return-menu').disabled = busy;
   const missing = missingHavenAssets();
   $('play-haven').disabled = busy || restoringLibrary || missing.length > 0;
@@ -318,28 +366,34 @@ function refresh() {
   elements.reset.disabled = busy || reviewing || Boolean(recorder);
   elements.reset.textContent = mode === 'match' ? 'Restart round' : 'Reset position';
   elements.routes.hidden = mode === 'match';
+  $('practice-bots').hidden = mode !== 'practice';
+  const botCount = practiceLoadout?.bots.length ?? 0;
+  $('bot-count').textContent = `${botCount} / ${MAX_PRACTICE_BOTS}`;
+  $('place-bot').disabled = !practiceLoadout || practiceLoadout.health <= 0 || Boolean(recorder) || botCount >= MAX_PRACTICE_BOTS;
+  $('clear-bots').disabled = !botCount || Boolean(recorder);
   elements.checkpoints.disabled = busy || reviewing || Boolean(recorder);
   elements['settings-buy'].disabled = !map || Boolean(match && (match.health <= 0 || match.phase !== 'playing'));
   if (overlay === 'buy') {
     const loadout = match ?? practiceLoadout;
     elements['buy-round'].textContent = match ? `${map.name} · Round ${match.round}` : `${map.name} · Practice`;
     $('buy-done').textContent = match ? 'Play round' : 'Resume';
-    elements.weapons.replaceChildren(...[...localWeapons.keys()].sort((a, b) => a - b).map(index => {
+    elements.weapons.replaceChildren(...[...localWeapons.keys(), KESTREL_SLOT].sort((a, b) => a - b).map(index => {
       const item = WEAPONS[index];
       const button = document.createElement('button');
       const category = document.createElement('small');
       button.type = 'button';
-      category.textContent = localWeapons.has(index) ? `${item.category} · Local model` : item.category;
+      category.textContent = index === KESTREL_SLOT ? 'Sniper · Bolt-action' : `${item.category} · Local model`;
       button.append(document.createTextNode(weaponName(index)), category);
       button.setAttribute('aria-pressed', String(index === loadout.weapon));
       button.onclick = () => {
         const priorWeapon = loadout.weapon;
         if (equipWeapon(loadout, index)) {
           if (loadout.weapon !== priorWeapon) {
+            rememberPracticeWeapon(loadout.weapon);
             shotAt = reloadAt = -Infinity;
             secondaryShot = false;
             equipAt = simulated;
-            queuedEquipAttack = undefined;
+            weaponReadyAt = simulated + weaponReadySeconds(loadout.weapon);
             inspectAt = -Infinity;
             recoil = createRecoil(loadout.weapon);
           }
@@ -366,6 +420,7 @@ function openReplay(take) {
   overlay = null;
   replay = take;
   reviewing = true;
+  reviewDetails = false;
   unlock();
   playing = false;
   trimIn = time = 0;
@@ -373,6 +428,7 @@ function openReplay(take) {
   if (trimOut <= 0) throw new Error('The take needs at least two frames.');
   map = maps.get(take.mapId);
   checkpoint = map.checkpoints.find(point => point.id === take.checkpointId) ?? map.checkpoints[0];
+  elements['take-summary'].textContent = `${map.name} · ${clock(trimOut)}`;
   elements.seek.max = String(trimOut);
   elements.markers.replaceChildren(...markerLimit(replay.events).map(event => {
     const mark = document.createElement('i');
@@ -382,14 +438,18 @@ function openReplay(take) {
     return mark;
   }));
   refresh();
+  elements.director.focus();
 }
 
 function combatSnapshot(equip = false, inspect = false, tracer) {
   const loadout = match ?? practiceLoadout;
   return {
-    ...(match && { bots: matchSnapshot(match) }), health: match?.health ?? 100,
+    ...(loadout.bots.length > 0 && { bots: matchSnapshot(loadout) }),
+    ...(practiceLoadout?.bots.length > 0 && { practiceBots: true }),
+    ...(sway.some(Boolean) && { sway }), health: loadout.health,
     weapon: loadout.weapon, shot: Boolean(loadout.shot), reloading: loadout.reloading,
-    ...(equip && { equip }), ...(inspect && { inspect }),
+    ...(equip && { equip }), ...(inspect && { inspect }), ...(scopeLevel > 0 && { scoped: true }),
+    ...(scopeLevel === 2 && { scopeLevel }),
     ...(loadout.shotSecondary && { secondaryShot: true }), ...(tracer && { tracer }),
   };
 }
@@ -412,7 +472,7 @@ function record() {
     const take = recorder.finish();
     recorder = null;
     if (!take || replayDuration(take) <= 0) { tell('Enter the sandbox and move before stopping the take.'); refresh(); return; }
-    tell('Take ready. Choose a camera or mark an export range.');
+    tell();
     openReplay(take);
     return;
   }
@@ -427,12 +487,14 @@ function record() {
 
 function resetPosition() {
   if (match) { resetRound(match); player = spawnPlayer(map.spawn); }
-  else { practiceLoadout = createPracticeLoadout(); player = spawnPlayer(checkpoint); }
+  else { practiceLoadout = restorePracticeLoadout(practiceLoadout.bots); player = spawnPlayer(checkpoint); }
   shotAt = reloadAt = -Infinity;
   secondaryShot = false;
+  scopeLevel = 0;
+  deathAt = Infinity;
   recentTracers.length = 0;
   equipAt = simulated;
-  queuedEquipAttack = undefined;
+  weaponReadyAt = simulated + weaponReadySeconds((match ?? practiceLoadout).weapon);
   inspectAt = -Infinity;
   inspectQueuedUntil = -Infinity;
   recoil = createRecoil();
@@ -448,7 +510,8 @@ function advance() {
   const verticalTravel = Math.abs(player.vy) * TICK;
   const solids = map.nearbySolids?.(player.x, player.z, 0.8 + travel,
     player.y - 2.5 - verticalTravel, player.y + STAND_HEIGHT + 1.3 + verticalTravel) ?? map.solids;
-  const canMove = !match || (match.health > 0 && match.phase === 'playing');
+  const loadout = match ?? practiceLoadout;
+  const canMove = loadout.health > 0 && (!match || match.phase === 'playing');
   if (noclipPulse && canMove) {
     toggleNoclip(player, solids);
     crouchView = createCrouchView(player);
@@ -461,35 +524,37 @@ function advance() {
   }, solids, { autoHop: $('auto-hop').checked }) : [];
   stepCrouchView(crouchView, player, solids);
 
-  const loadout = match ?? practiceLoadout;
   const priorWeapon = loadout.weapon;
   // Give a click that arrived before a swap this tick to the outgoing weapon.
   const deferSwitch = attackBeforeSwitch && weapon !== undefined && weapon !== priorWeapon;
   const requestedWeapon = deferSwitch ? undefined : weapon;
   const target = requestedWeapon ?? priorWeapon;
-  const timings = localWeapons.get(target)?.clipTimings;
-  const equipDuration = timings?.equip ?? 0;
-  const reloadDuration = timings?.reload;
-  const supportsInspect = localWeapons.has(target);
+  const reloadDuration = localWeapons.get(target)?.reloadSeconds;
+  const supportsInspect = weaponAvailable(target);
   const ready = target === priorWeapon;
-  const drawn = ready && simulated - equipAt >= equipDuration;
-  if (queuedEquipAttack?.slot !== target) queuedEquipAttack = undefined;
-  if (!ready && (firePulse || secondaryAttack)) {
-    queuedEquipAttack = { slot: target, fire: firePulse, secondaryAttack };
+  const drawn = ready && simulated >= weaponReadyAt;
+  if (drawn && canMove && usesScope(target) && scopeRequested && !loadout.reloading) {
+    scopeLevel = (scopeLevel + 1) % 3;
   }
-  const input = { fire: ready && (fire || firePulse || queuedEquipAttack?.fire),
-    firePressed: ready && (firePulse || queuedEquipAttack?.fire),
-    secondaryAttack: ready && (secondaryAttack || queuedEquipAttack?.secondaryAttack),
-    reload: drawn && reload, weapon: requestedWeapon, canAttack: ready, reloadSeconds: reloadDuration };
-  if (ready) queuedEquipAttack = undefined;
+  const input = { fire: drawn && (fire || firePulse), firePressed: drawn && firePulse, secondaryAttack: drawn && secondaryAttack,
+    reload: drawn && reload, weapon: requestedWeapon, canAttack: drawn, reloadSeconds: reloadDuration };
   const aim = gameplayPose();
+  if (input.firePressed) mouseLook.preview(aim, elements.sensitivity.valueAsNumber * zoomSensitivity(), false);
   if (match) stepMatch(match, aim, input);
-  else stepPracticeLoadout(practiceLoadout, input);
+  else stepPracticeRange(practiceLoadout, aim, input, Boolean(recorder) || $('live-bot-fire').checked);
+  if (canMove && loadout.health <= 0) {
+    deathAt = simulated + TICK;
+    player.vx = player.vy = player.vz = 0;
+    mouseLook.reset();
+  }
   const equipped = loadout.weapon !== priorWeapon;
   if (equipped) {
+    rememberPracticeWeapon(loadout.weapon);
     shotAt = reloadAt = -Infinity;
     secondaryShot = false;
+    scopeLevel = 0;
     equipAt = simulated + TICK;
+    weaponReadyAt = equipAt + weaponReadySeconds(loadout.weapon);
   }
   let tracer;
   if (loadout.shot) {
@@ -498,15 +563,21 @@ function advance() {
     secondaryShot = Boolean(loadout.shotSecondary);
     const usedWeapon = WEAPONS[loadout.weapon];
     if (!usedWeapon.melee) {
-      tracer = shotTracer(match ? match.shot : tracePracticeShot(map, shotAim(aim, loadout), usedWeapon.range), aim.yaw);
+      const shot = match?.shot ?? practiceLoadout?.shotTrace ?? tracePracticeShot(map, shotAim(aim, loadout), usedWeapon.range);
+      tracer = shotTracer(shot, aim.yaw);
       recentTracers.push({ tracer, seconds: shotAt });
     }
+  }
+  if (loadout.shot || loadout.reloading || !canMove || loadout.health <= 0) scopeLevel = 0;
+  if (scopeLevel) {
+    inspectAt = -Infinity;
+    equipAt = -Infinity;
   }
   stepRecoil(recoil, loadout.weapon, Boolean(loadout.shot));
   if (equipped || loadout.shot || input.reload) inspectQueuedUntil = -Infinity;
   if (inspectRequested && !loadout.shot && !input.reload) inspectQueuedUntil = simulated + 0.35;
   const interruptInspect = equipped || loadout.reloading || loadout.shot;
-  const inspected = !interruptInspect && ready && supportsInspect && simulated <= inspectQueuedUntil;
+  const inspected = !scopeLevel && !interruptInspect && ready && supportsInspect && simulated <= inspectQueuedUntil;
   if (interruptInspect) inspectAt = -Infinity;
   if (inspected) {
     inspectAt = simulated + TICK;
@@ -515,7 +586,7 @@ function advance() {
   }
   if (!loadout.reloading) reloadAt = -Infinity;
   else if (!Number.isFinite(reloadAt)) reloadAt = simulated + TICK;
-  noclipPulse = jumpPulse = firePulse = secondaryAttack = attackBeforeSwitch = reload = inspectRequested = false;
+  scopeRequested = noclipPulse = jumpPulse = firePulse = secondaryAttack = attackBeforeSwitch = reload = inspectRequested = false;
   inputPulses.clear();
   if (!deferSwitch) weapon = undefined;
   simulated += TICK;
@@ -524,7 +595,7 @@ function advance() {
     elements['move-event'].textContent = events.filter(event => event !== 'jump').map(event => eventNames[event]).join(' · ');
     lastEventUntil = simulated + 1.25;
   }
-  if (!player.noclipOrigin && player.y < map.spawn.y - 45) {
+  if (loadout.health > 0 && !player.noclipOrigin && player.y < map.spawn.y - 45) {
     player = spawnPlayer(mode === 'match' ? map.spawn : checkpoint);
     crouchView = createCrouchView(player);
   }
@@ -545,6 +616,27 @@ function switchMode(next) {
 }
 
 elements.engage.onclick = lock;
+$('live-bot-fire').onchange = saveSettings;
+$('clear-bots').onclick = () => {
+  if (!practiceLoadout || recorder) return;
+  practiceLoadout.bots.length = 0;
+  tell();
+  refresh();
+};
+$('place-bot').onclick = () => {
+  if (!practiceLoadout || recorder || practiceLoadout.health <= 0) return;
+  const aim = gameplayPose();
+  const hit = tracePracticeShot(map, aim, 28);
+  const [x, y, z] = hit.to;
+  const yaw = Math.atan2(x - player.x, z - player.z);
+  const solids = map.nearbySolids?.(x, z, 0.7, y - 0.1, y + STAND_HEIGHT + 0.1) ?? map.solids;
+  const point = hit.impact && Math.hypot(x - player.x, z - player.z) >= 2
+    ? standingPosition({ x, y, z, yaw }, solids) : null;
+  if (!point) tell('Aim at a clear floor at least two metres away, then pause again.');
+  else if (!placePracticeBot(practiceLoadout, point)) tell('That spot is too close to another enemy.');
+  else tell('Enemy placed. Start recording to enable enemy fire.');
+  refresh();
+};
 $('buy-done').onclick = lock;
 $('settings-buy').onclick = openBuy;
 $('return-menu').onclick = goMenu;
@@ -553,7 +645,7 @@ elements.record.onclick = record;
 elements.practice.onclick = () => switchMode('practice');
 elements.match.onclick = () => switchMode('match');
 elements.reset.onclick = resetPosition;
-elements.checkpoints.onchange = () => selectMap(map, map.checkpoints.find(point => point.id === elements.checkpoints.value));
+elements.checkpoints.onchange = () => selectMap(map, map.checkpoints.find(point => point.id === elements.checkpoints.value), practiceLoadout?.bots);
 elements.sensitivity.oninput = () => { $('sensitivity-value').textContent = Number(elements.sensitivity.value).toFixed(2); saveSettings(); };
 $('auto-hop').onchange = saveSettings;
 $('pixel-surf-mode').onchange = saveSettings;
@@ -579,7 +671,17 @@ for (const [axis, control] of viewmodelControls.entries()) {
   update();
   control.oninput = () => { update(); needsDraw = true; saveSettings(); };
 }
+for (const [index, control] of motionControls.entries()) {
+  control.oninput = () => {
+    viewmodelMotion[index] = control.valueAsNumber;
+    control.nextElementSibling.textContent = viewmodelMotion[index].toFixed(2);
+    saveSettings();
+    needsDraw = true;
+  };
+  control.nextElementSibling.textContent = viewmodelMotion[index].toFixed(2);
+}
 $('show-fps').onchange = saveSettings;
+$('reduced-distance').onchange = () => { needsDraw = true; saveSettings(); };
 $('save-fps-log').onclick = async () => {
   busy = true;
   refresh();
@@ -611,7 +713,7 @@ window.addEventListener('blur', () => {
   }
 });
 document.addEventListener('mousemove', event => {
-  if (active()) mouseLook.add(event.movementX, event.movementY);
+  if (active() && (match ?? practiceLoadout).health > 0) mouseLook.add(event.movementX, event.movementY, event.timeStamp);
 });
 
 function captureBinding(code) {
@@ -682,6 +784,8 @@ document.addEventListener('mousedown', event => {
     if (inputKeys.has(code)) return;
     inputKeys.add(code);
     pulseBinding(action, code);
+  } else if (event.button === 2 && usesScope(weapon ?? (match ?? practiceLoadout).weapon)) {
+    scopeRequested = true;
   } else if (event.button === 0 || (event.button === 2 && WEAPONS[weapon ?? (match ?? practiceLoadout).weapon].melee)) {
     if (weapon === undefined) attackBeforeSwitch = true;
     if (event.button === 0) fire = firePulse = true;
@@ -720,21 +824,28 @@ document.addEventListener('keydown', event => {
   if (event.repeat) return;
   pulseBinding(movementActionForInput(bindings, event.code), event.code);
   if (event.code === 'KeyR') reload = true;
-  if (event.code === 'Digit1') weapon = 0;
-  if (event.code === 'Digit2') weapon = 1;
+  if (event.code === 'Digit1') weapon = (match ?? practiceLoadout).primaryWeapon;
+  if (event.code === 'Digit2') weapon = (match ?? practiceLoadout).sidearmWeapon;
   if (event.code === 'Digit3' && localWeapons.has(FIREFLY_SLOT)) weapon = FIREFLY_SLOT;
   if (event.code === 'KeyB') openBuy();
   if (event.code === 'Enter' && match?.phase === 'ended') { resetPosition(); openBuy(); }
+  else if (event.code === 'Enter' && practiceLoadout?.health <= 0 && !recorder) resetPosition();
 }, true);
 
-elements.live.onclick = () => {
+elements.live.onclick = elements['resume-take'].onclick = () => {
   reviewing = playing = false;
   overlay = 'settings';
   replay = null;
   elements.markers.replaceChildren();
   time = 0;
-  selectMap(map, checkpoint);
+  selectMap(map, checkpoint, practiceLoadout?.bots);
   tell();
+};
+elements['review-take'].onclick = () => {
+  reviewDetails = true;
+  resized = true;
+  refresh();
+  elements.play.focus();
 };
 elements.play.onclick = () => {
   if (!playing && (time >= trimOut || time < trimIn)) time = trimIn;
@@ -750,7 +861,7 @@ async function saveFile(extension, data, suffix, basePath) {
   const saved = await window.studio.save({ extension, data, name: takeName(suffix), basePath });
   tell(saved ? `Saved ${saved}.` : 'Save canceled.');
 }
-elements.save.onclick = async () => {
+elements.save.onclick = elements['review-save'].onclick = async () => {
   busy = true;
   refresh();
   try { await saveFile('json', JSON.stringify(replay), 'take'); }
@@ -777,7 +888,7 @@ elements.video.onclick = async () => {
     const result = await renderVideo({
       canvas, duration: trimOut - trimIn, fps, signal,
       draw(seconds) {
-        const pose = { ...sampleReplay(replay, trimIn + seconds), viewmodelFov: Number($('viewmodel-fov').value), viewmodelOffset };
+        const pose = { ...sampleReplay(replay, trimIn + seconds), viewmodelFov: Number($('viewmodel-fov').value), viewmodelOffset, viewmodelMotion };
         view.draw(encoderView, pose, elements.camera.value, trimIn + seconds);
       },
       onProgress(fraction) { elements.progress.value = fraction; },
@@ -796,33 +907,96 @@ elements.video.onclick = async () => {
 };
 elements.cancel.onclick = () => videoJob?.abort();
 
-elements.director.onclick = () => elements['director-file'].click();
+const directorDialog = $('director-dialog');
+const directorProject = $('director-project');
+const directorStatus = $('director-status');
+let directorSelection = 0;
+let browsedProject;
+function setDirectorProject(base, request) {
+  if (request !== directorSelection || !directorDialog.open) return;
+  try {
+    const info = describeDirectorProject(base.text);
+    if (!info.actors.length) throw new Error('Save the project with a world-attached actor in Director first.');
+    directorBase = base;
+    $('director-actor').replaceChildren(...info.actors.map(actor => new Option(actor.name, actor.id)));
+    $('director-start').value = info.playheadMs / 1000;
+    $('director-placement').hidden = false;
+    $('director-submit').disabled = false;
+    directorStatus.textContent = '';
+  } catch (error) { directorStatus.textContent = error.message; }
+}
+function clearDirectorProject() {
+  directorBase = null;
+  $('director-placement').hidden = true;
+  $('director-submit').disabled = true;
+  directorStatus.textContent = '';
+  return ++directorSelection;
+}
+elements.director.onclick = elements['review-director'].onclick = async () => {
+  playing = false;
+  updateTimeline();
+  const request = clearDirectorProject();
+  browsedProject = undefined;
+  directorProject.replaceChildren(new Option('Choose a project', ''));
+  directorProject.disabled = true;
+  directorStatus.textContent = 'Looking for local projects…';
+  directorDialog.showModal();
+  try {
+    const projects = await window.studio.listDirectorProjects();
+    if (request !== directorSelection || !directorDialog.open) return;
+    directorProject.append(...projects.map(({ id, name }) => new Option(name, id)));
+    directorProject.disabled = projects.length === 0;
+    directorStatus.textContent = projects.length ? '' : 'Use Browse to choose your saved Haven project.';
+  } catch {
+    if (request === directorSelection) directorStatus.textContent = 'Use Browse to choose your saved Haven project.';
+  }
+};
+$('director-browse').onclick = () => elements['director-file'].click();
+directorProject.onchange = async () => {
+  const request = clearDirectorProject();
+  if (!directorProject.value) return;
+  if (directorProject.value === 'browsed') {
+    setDirectorProject(browsedProject, request);
+    return;
+  }
+  try { setDirectorProject(await window.studio.readDirectorProject(Number(directorProject.value)), request); }
+  catch (error) { if (request === directorSelection) directorStatus.textContent = error.message; }
+};
 $('director-file').onchange = async () => {
   const input = $('director-file');
   const file = input.files[0];
   input.value = '';
   if (!file || !replay || busy) return;
+  directorProject.value = '';
+  const request = clearDirectorProject();
   try {
     if (file.size > 4 * 1024 ** 2) throw new Error('The Director project exceeds 4 MiB.');
     const basePath = window.studio.pathForFile(file);
-    const text = await file.text();
-    const info = describeDirectorProject(text);
-    if (!info.actors.length) throw new Error('Add a world-attached actor in Director, save the project, and choose the saved file.');
-    directorBase = { text, basePath };
-    $('director-actor').replaceChildren(...info.actors.map(actor => new Option(actor.name, actor.id)));
-    $('director-start').value = info.playheadMs / 1000;
-    $('director-dialog').showModal();
-  } catch (error) { tell(error.message); }
+    const base = { text: await file.text(), basePath };
+    setDirectorProject(base, request);
+    if (directorBase && request === directorSelection) {
+      browsedProject = base;
+      directorProject.querySelector('option[value=browsed]')?.remove();
+      directorProject.append(new Option(file.name, 'browsed', true, true));
+      directorProject.disabled = false;
+    }
+  } catch (error) { if (request === directorSelection) directorStatus.textContent = error.message; }
 };
-$('director-cancel').onclick = () => $('director-dialog').close();
+$('director-cancel').onclick = () => directorDialog.close();
 $('director-form').onsubmit = async event => {
   event.preventDefault();
-  $('director-dialog').close();
+  if (!directorBase || busy) return;
+  directorDialog.close();
   busy = true;
   refresh();
   try {
     const text = buildDirectorProject({ ...directorBase, replay, actorId: $('director-actor').value, startMs: Math.round(Number($('director-start').value) * 1000), inSeconds: trimIn, outSeconds: trimOut });
-    await saveFile('mvmcine', text, 'director', directorBase.basePath);
+    const result = await window.studio.save({
+      extension: 'mvmcine', data: text, name: takeName('director'), basePath: directorBase.basePath, openDirector: true,
+    });
+    if (!result) tell('Save canceled.');
+    else if (result.launchError) tell(`Saved ${result.filename}. ${result.launchError}`);
+    else tell(`Opened ${result.filename} in Director.`);
   } catch (error) { tell(error.message); }
   finally { busy = false; refresh(); }
 };
@@ -848,7 +1022,14 @@ async function prepareDirectorAssets(library) {
   const skyPrefix = found.scene.webkitRelativePath.replace(/scene\.glb$/, 'sky/');
   const skyModel = files.find(file => file.webkitRelativePath === `${skyPrefix}triad-sky-main.glb`);
   const skyTexture = files.find(file => file.webkitRelativePath === `${skyPrefix}Skybox_M3_DF.png`);
-  const mapLayers = { terrainBase, sourceColors, skyModel, skyTexture };
+  const fogPath = found.scene.webkitRelativePath.replace(/scene\.glb$/, 'source-fog/Triad_Lighting--ExponentialHeightFog_1--HeightFogComponent0.json');
+  const fogFile = files.find(file => file.webkitRelativePath === fogPath);
+  const emissivePrefix = found.scene.webkitRelativePath.replace(/scene\.glb$/, 'source-emissive/');
+  const emissiveManifest = files.find(file => file.webkitRelativePath === `${emissivePrefix}emissive.json`);
+  const emissiveMasks = files.filter(file => file.webkitRelativePath.startsWith(emissivePrefix) && file.name.endsWith('-emissive-mask.png'));
+  const sunPath = found.scene.webkitRelativePath.replace(/scene\.glb$/, 'source-lighting/Triad_Lighting--LightSource--LightComponent0.json');
+  const sunFile = files.find(file => file.webkitRelativePath === sunPath);
+  const mapLayers = { terrainBase, sourceColors, skyModel, skyTexture, fogFile, emissiveManifest, emissiveMasks, sunFile };
   const records = await resolveDirectorWeaponFiles(files);
   const weaponRecords = records.filter(entry => requiredSlots.includes(entry.slot));
   const [{ course, scene }, ...models] = await Promise.all([
@@ -878,7 +1059,8 @@ async function prepareDirectorAssets(library) {
   }
   if (library) {
     await library.putHavenPack({
-      scene: { id: HAVEN_ID, name: course.name, manifest, model: found.scene, terrainBase, skyModel, skyTexture }, weapons: weaponRecords,
+      scene: { id: HAVEN_ID, name: course.name, manifest, model: found.scene,
+        terrainBase, skyModel, skyTexture, fogFile, emissiveManifest, emissiveMasks, sunFile }, weapons: weaponRecords,
     }).catch(() => {});
   }
 }
@@ -894,13 +1076,26 @@ async function bootstrapAssets() {
     if (!missingHavenAssets().length) {
       const course = maps.get(HAVEN_ID);
       const spawn = spawnPlayer(course.checkpoints[0]);
-      // Upload the first view and bake static shadows before the player can enter.
-      // This uses the same renderer, map and camera direction as the live scene.
+      // Upload scenery from the main lanes before the player can enter.
       try {
+        $('haven-status').textContent = 'Preparing Haven graphics…';
         const scale = Math.min(1, 640 / window.innerWidth);
         renderer.setSize(Math.max(1, Math.round(window.innerWidth * scale)), Math.max(1, Math.round(window.innerHeight * scale)), false);
-        for (const weapon of localWeapons.keys()) {
-          viewFor(course).draw(renderer, { ...spawn, weapon, health: 100 }, 'pov', 0);
+        const view = viewFor(course);
+        const lanes = course.nearbySolids ? [[10, 3, -93], [3.9, 1, -77.5], [-9, 1.5, -82.8], [-22, 7, -32]] : [];
+        for (const [x, y, z] of [[spawn.x, spawn.y, spawn.z], ...lanes]) {
+          for (let angle = 0; angle < 8; angle++) {
+            view.draw(renderer, { ...spawn, x, y, z, yaw: angle * Math.PI / 4, health: 0 }, 'pov', 0);
+          }
+          await new Promise(resolve => requestAnimationFrame(resolve));
+        }
+        const warmTracer = { start: [spawn.x, spawn.y + 1.5, spawn.z], end: [spawn.x + 5, spawn.y + 1.5, spawn.z], age: 0, impact: true };
+        for (const weapon of [...localWeapons.keys(), KESTREL_SLOT]) {
+          const firearm = !WEAPONS[weapon].melee;
+          view.draw(renderer, { ...spawn, weapon, health: 100, ...(firearm && { fireAge: 0, tracers: [warmTracer] }) }, 'pov', 0);
+        }
+        if (localWeapons.has(OPERATOR_SLOT)) {
+          view.draw(renderer, { ...spawn, weapon: OPERATOR_SLOT, health: 100, scoped: true }, 'pov', 0);
         }
       } catch (error) {
         console.warn('Haven graphics warm-up failed.', error);
@@ -922,7 +1117,7 @@ function frame(now) {
   const frameMs = Math.max(0, now - previous);
   const elapsed = Math.min(0.1, frameMs / 1000);
   previous = now;
-  if (videoJob || atMenu) {
+  if (videoJob || atMenu || (reviewing && !reviewDetails)) {
     if (fpsWasRunning) frameLog.pause();
     fpsWasRunning = false;
     return;
@@ -940,10 +1135,15 @@ function frame(now) {
   const simulationStart = performance.now();
   let ticks = 0;
   if (running) {
-    mouseLook.apply(player, elements.sensitivity.valueAsNumber, elapsed, $('mouse-smoothing').checked);
+    const sensitivity = elements.sensitivity.valueAsNumber;
+    const smoothMouse = $('mouse-smoothing').checked;
     accumulator += elapsed;
     while (accumulator >= TICK && active()) {
       accumulator -= TICK;
+      const { yaw, pitch } = player;
+      mouseLook.apply(player, sensitivity * zoomSensitivity(), TICK, smoothMouse && !firePulse,
+        now - accumulator * 1000);
+      stepViewmodelSway(sway, player.yaw - yaw, player.pitch - pitch, TICK);
       advance();
       ticks += 1;
     }
@@ -962,10 +1162,13 @@ function frame(now) {
   const fireAge = simulated - shotAt;
   const sampled = reviewing ? sampleReplay(replay, time) : {
     ...gameplayPose(), ...combatSnapshot(), shot: fireAge <= 0.065, fireAge,
+    deathAge: simulated - deathAt,
     secondaryShot, tracers: recentTracers.map(({ tracer, seconds }) => ({ ...tracer, age: simulated - seconds })),
     reloadAge: simulated - reloadAt, equipAge: simulated - equipAt, inspectAge: simulated - inspectAt,
   };
-  const pose = { ...sampled, viewmodelFov: Number($('viewmodel-fov').value), viewmodelOffset };
+  if (running) mouseLook.preview(sampled, elements.sensitivity.valueAsNumber * zoomSensitivity(), $('mouse-smoothing').checked);
+  const pose = { ...sampled, viewmodelFov: Number($('viewmodel-fov').value), viewmodelOffset, viewmodelMotion,
+    reducedDistance: $('reduced-distance').checked };
   if (redraw) {
     const renderStart = performance.now();
     renderer.info.reset();
@@ -986,7 +1189,7 @@ function frame(now) {
   $('save-fps-log').disabled = busy || !fps;
   $('fps-readout').hidden = reviewing || !running || !$('show-fps').checked;
   $('fps-readout').textContent = fps ? `${Math.round(fps.fps)} FPS · ${fps.p95FrameMs.toFixed(1)} ms P95` : 'Measuring FPS…';
-  elements.crosshair.hidden = reviewing || !active();
+  elements.crosshair.hidden = reviewing || !active() || Boolean(pose.scopeLevel) || pose.health <= 0;
   $('practice-hud').hidden = reviewing;
   $('game-keys').hidden = reviewing || Boolean(overlay);
   elements.surface.textContent = pose.noclipOrigin ? 'Noclip' : pose.pixelSurfing ? 'Surfing' : pose.edgebugSkid ? 'Sliding' : pose.grounded ? 'Grounded' : 'Airborne';
@@ -1003,7 +1206,10 @@ function frame(now) {
     const item = WEAPONS[practiceLoadout.weapon];
     const ammunition = practiceLoadout.reloading ? 'Reloading' : `${practiceLoadout.ammo} / ${practiceLoadout.reserve}`;
     const name = weaponName(practiceLoadout.weapon);
-    $('match-hud').textContent = item.melee ? name : `${name} · ${ammunition}`;
+    const weaponHud = item.melee ? name : `${name} · ${ammunition}`;
+    $('match-hud').textContent = practiceLoadout.health <= 0
+      ? (recorder ? 'Eliminated · F9 to finish recording' : 'Eliminated · Enter to reset')
+      : practiceLoadout.bots.length ? `${practiceLoadout.health} HP · ${weaponHud}` : weaponHud;
   }
 }
 refresh();

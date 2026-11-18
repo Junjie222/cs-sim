@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { OPERATOR_SLOT } from '../src/match.mjs';
 import {
   createRecorder, MAX_REPLAY_TEXT_LENGTH, parseReplay, replayDuration, sampleReplay,
 } from '../src/replay.mjs';
@@ -55,6 +56,34 @@ test('allows the pose at exactly 180 seconds, then caps the recording', () => {
   assert.equal(take.full, true);
   assert.equal(take.capture(pose), false);
   assert.equal(replayDuration(take.finish()), 180);
+});
+
+test('keeps both Operator zoom stages when saving and scrubbing a take', () => {
+  const take = recorder();
+  take.capture(pose, [], { weapon: OPERATOR_SLOT, scoped: true });
+  take.capture(pose, [], { weapon: OPERATOR_SLOT, scoped: true, scopeLevel: 2 });
+  take.capture(pose, [], { weapon: OPERATOR_SLOT, shot: true });
+  const replay = parseReplay(JSON.stringify(take.finish()), ['harbor']);
+  assert.equal(sampleReplay(replay, 0).scoped, true);
+  assert.equal(sampleReplay(replay, 1 / 128).scopeLevel, 2);
+  assert.equal(sampleReplay(replay, 2 / 128).scopeLevel, undefined);
+  replay.frames[1].scopeLevel = 3;
+  assert.throws(() => parseReplay(JSON.stringify(replay), ['harbor']), /combat state|replay frame/i);
+});
+
+test('keeps placed enemy fire and interpolates sway while the death camera starts on the hit tick', () => {
+  const take = recorder();
+  const alive = { weapon: 0, health: 22, practiceBots: true, bots: [[0, 0, 1, 0, 0, 100, false]] };
+  take.capture(pose, [], alive);
+  take.capture(pose, [], { ...alive, health: 0, sway: [0.1, -0.05], bots: [[0, 0, 1, 0, 0, 100, true]] });
+  take.capture(pose, [], { ...alive, health: 0 });
+  const loaded = parseReplay(JSON.stringify(take.finish()), ['harbor']);
+  assert.equal(sampleReplay(loaded, 0.5 / 128).deathAge, undefined);
+  assert.deepEqual(sampleReplay(loaded, 0.5 / 128).sway, [0.05, -0.025]);
+  const dead = sampleReplay(loaded, 1.5 / 128);
+  assert.equal(dead.deathAge, 0.5 / 128);
+  assert.equal(dead.bots[0][6], true);
+  assert.equal(dead.practiceBots, true);
 });
 
 test('returns null if no starting pose was captured', () => {

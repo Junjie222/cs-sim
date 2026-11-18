@@ -1,5 +1,5 @@
 import { defaultEyeY } from './crouch-view.mjs';
-import { FIREFLY_SLOT } from './match.mjs';
+import { FIREFLY_SLOT, usesScope } from './match.mjs';
 
 const FORMAT = 'valorant-source-replay';
 const VERSION = 1;
@@ -7,7 +7,7 @@ const MAX_TICK_RATE = 256;
 const ANGLE_TURN = 2 * Math.PI;
 const IDENTIFIER = /^[a-z0-9][a-z0-9_-]{0,79}$/i;
 const EVENT_TYPES = new Set(['jump', 'bhop', 'jumpbug', 'edgebug']);
-const COMBAT_FLAGS = ['shot', 'reloading', 'equip', 'inspect', 'secondaryShot'];
+const COMBAT_FLAGS = ['shot', 'reloading', 'equip', 'inspect', 'secondaryShot', 'scoped', 'practiceBots'];
 const MAX_BOTS = 9;
 const MAX_WEAPON_INDEX = 31;
 const SHOT_FLASH_SECONDS = 0.065;
@@ -69,6 +69,15 @@ function checkedCombat(combat, tick) {
       throw invalid();
     }
     fields[flag] = value;
+  }
+  if (combat.scopeLevel !== undefined) {
+    if (!usesScope(weapon) || combat.scoped !== true || ![1, 2].includes(combat.scopeLevel)) throw invalid();
+    fields.scopeLevel = combat.scopeLevel;
+  }
+  if (combat.sway !== undefined) {
+    if (!Array.isArray(combat.sway) || combat.sway.length !== 2 ||
+        ![combat.sway[0], combat.sway[1]].every(value => bounded(value, 0.18))) throw invalid();
+    fields.sway = combat.sway.map(compact);
   }
   if (combat.tracer !== undefined) {
     const { start, end, impact } = combat.tracer ?? {};
@@ -272,11 +281,13 @@ function weaponTimingFor(replay) {
   const reloadTicks = new Int32Array(replay.frames.length);
   const equipTicks = new Int32Array(replay.frames.length);
   const inspectTicks = new Int32Array(replay.frames.length);
+  const deathTicks = new Int32Array(replay.frames.length);
   let weapon = replay.frames[0].weapon;
   let shotTick = -1;
   let reloadTick = -1;
   let equipTick = 0;
   let inspectTick = -1;
+  let deathTick = -1;
   let drawCut = false;
   const drawCuts = new Uint8Array(replay.frames.length);
   for (const [tick, frame] of replay.frames.entries()) {
@@ -297,10 +308,14 @@ function weaponTimingFor(replay) {
     reloadTicks[tick] = reloadTick;
     equipTicks[tick] = equipTick;
     inspectTicks[tick] = inspectTick;
+    if (frame.health === 0) {
+      if (deathTick < 0) deathTick = tick;
+    } else deathTick = -1;
+    deathTicks[tick] = deathTick;
     drawCuts[tick] = Number(Boolean(drawCut));
   }
 
-  const timing = { shotTicks, reloadTicks, equipTicks, inspectTicks, drawCuts };
+  const timing = { shotTicks, reloadTicks, equipTicks, inspectTicks, deathTicks, drawCuts };
   weaponTimings.set(replay, timing);
   return timing;
 }
@@ -333,9 +348,11 @@ export function sampleReplay(replay, seconds) {
     if (a.stanceBlend !== undefined || b.stanceBlend !== undefined) {
       sample.stanceBlend = lerp(a.stanceBlend ?? Number(a.crouched), b.stanceBlend ?? Number(b.crouched));
     }
+    if (a.sway || b.sway) sample.sway = [0, 1].map(axis => lerp(a.sway?.[axis] ?? 0, b.sway?.[axis] ?? 0));
   }
 
-  const { shotTicks, reloadTicks, equipTicks, inspectTicks, drawCuts } = weaponTimingFor(replay);
+  const { shotTicks, reloadTicks, equipTicks, inspectTicks, deathTicks, drawCuts } = weaponTimingFor(replay);
+  if (deathTicks[index] >= 0) sample.deathAge = (tick - deathTicks[index]) / replay.tickRate;
   const lastShotTick = shotTicks[index];
   const reloadStart = reloadTicks[index];
   const inspectStart = inspectTicks[index];

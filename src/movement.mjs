@@ -8,13 +8,14 @@ export const MOVEMENT = Object.freeze({
   runSpeed: 6.25,
   maxHorizontalSpeed: 7.5, // 300 Source units per second at 40 units per metre.
   crouchSpeed: 2.6,
-  groundAcceleration: 12,
-  airAcceleration: 12,
-  airSpeedCap: 0.76,
-  friction: 5.4,
+  // CS:GO KZTimer coefficients, with speed and impulse converted at 40 units/metre.
+  groundAcceleration: 6.5,
+  airAcceleration: 100,
+  airSpeedCap: 30 / 40,
+  friction: 5,
   stopSpeed: 2.25,
   gravity: 20,
-  jumpSpeed: 7,
+  jumpSpeed: 301.993377 / 40,
   stepHeight: 0.42,
   edgebugFallSpeed: 4,
 });
@@ -64,6 +65,14 @@ function fits(position, height, solids) {
   return !solids.some((solid) => coversFeet(solid, position)
     && position.y < solid.y + solid.h / 2 - EPSILON
     && position.y + height > solid.y - solid.h / 2 + EPSILON);
+}
+
+export function standingPosition(point, solids) {
+  const probe = { ...point, y: point.y + 0.06 };
+  const floor = floorBetween(probe, point.y - 0.06, solids);
+  if (floor === null) return null;
+  const position = { ...point, y: floor };
+  return fits(position, STAND_HEIGHT, solids) ? position : null;
 }
 
 export function toggleNoclip(player, solids) {

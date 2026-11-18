@@ -1,4 +1,5 @@
 import { TICK } from './movement.mjs';
+import { KESTREL_SLOT, OPERATOR_SLOT } from './match.mjs';
 
 const profiles = [
   // Vandal and Sheriff use separate camera offsets in radians. The authored clips animate their rigs.
@@ -21,6 +22,15 @@ function recoveryRemaining(seconds, profile) {
 
 export function stepRecoil(state, weapon, fired, seconds = TICK) {
   if (state.weapon !== weapon) Object.assign(state, createRecoil(weapon));
+  if (weapon === OPERATOR_SLOT || weapon === KESTREL_SLOT) {
+    // Prepared BoltSniper camera pop: 3 degrees scaled by the pitch curve's 1.25 peak.
+    // Use the measured 25 ms rise and recover during the sandbox's bolt cycle.
+    state.sinceShot = fired ? seconds : state.sinceShot + seconds;
+    const age = state.sinceShot;
+    const pop = age < 0.025 ? age / 0.025 : Math.max(0, 1 - (age - 0.025) / 0.425) ** 2;
+    state.pitch = (weapon === KESTREL_SLOT ? 4.4 : 3.75) * Math.PI / 180 * pop;
+    return;
+  }
   const profile = profiles[weapon];
   if (!profile || (!fired && state.shots === 0)) return;
 

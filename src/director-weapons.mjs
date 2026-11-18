@@ -2,6 +2,7 @@ import { Group, MeshLambertMaterial, Quaternion, RepeatWrapping, SRGBColorSpace,
 import { clone as cloneRig } from 'three/addons/utils/SkeletonUtils.js';
 import { directorAnimationClips, directorArmBone, directorGripName, directorHandsAnchor, directorIdleGripRotation, selectDirectorClipSlices } from './director-clips.mjs';
 import { loadLocalWeapon, MAX_LOCAL_WEAPON_GLB_BYTES } from './local-weapon.mjs';
+import { OPERATOR_SLOT } from './match.mjs';
 
 const slots = {
   0: { name: 'Vandal', code: 'AK', material: 'AK_S0_MI' },
@@ -9,7 +10,9 @@ const slots = {
   13: { name: 'Phantom', code: 'Carbine', material: 'Carbine_S0_MI' },
   14: { name: 'Classic', code: 'BasePistol', material: 'BasePistol_S0_MI' },
   15: { name: 'Spectre', code: 'MP5', material: 'MP5_S0_MI' },
+  [OPERATOR_SLOT]: { name: 'Operator', code: 'Boltsniper', material: 'Boltsniper_S0_MI' },
 };
+const operatorScopeMaterials = ['Boltsniper_S0_Scope_MI', 'Boltsniper_S0_Glass_MI'];
 export const directorButterflyName = "Yoru's Stylish Butterfly Comb";
 const butterfly = {
   slot: 12, name: directorButterflyName, code: 'Melee', material: 'Melee_Anime2_MI',
@@ -88,6 +91,14 @@ export async function resolveDirectorWeaponFiles(files) {
       if (color) record.magazineTexture = selected(color, 'attachments', '.png');
       if (weapon.attachments.some(item => item.socket === 'Magazine_Extra' && item.rig?.file === magazine.rig.file)) {
         record.reloadMagazine = true;
+      }
+    }
+    if (slot === OPERATOR_SLOT) {
+      const scope = weapon.attachments?.find(item => item.socket === 'Reflex' && item.root_bone === 'ScopeRoot');
+      if (scope?.rig) {
+        record.scopeModel = selected(scope.rig, 'attachments', '.glb');
+        [record.scopeMetal, record.scopeGlass] = operatorScopeMaterials.map(name =>
+          selected(scope.materials?.find(item => item.name === name)?.base_color, 'attachments', '.png'));
       }
     }
     records.push(record);
@@ -210,7 +221,8 @@ async function prepareFirstPerson(weapon, clips, handsModel, handsTexture) {
   return animations.some(clip => clip.name === 'idle') ? { scene, animations } : null;
 }
 
-export async function loadDirectorWeapon({ slot, model, texture, magazine, magazineTexture, reloadMagazine, directorClips, handsModel, handsTexture }) {
+export async function loadDirectorWeapon({ slot, model, texture, magazine, magazineTexture, reloadMagazine,
+  scopeModel, scopeMetal, scopeGlass, directorClips, handsModel, handsTexture }) {
   const definition = slot === butterfly.slot ? butterfly : Number.isInteger(slot) && slots[slot];
   if (!definition) throw new Error('Choose a supported Director weapon slot.');
   const { material, name } = definition;
@@ -259,6 +271,24 @@ export async function loadDirectorWeapon({ slot, model, texture, magazine, magaz
         extra.visible = false;
         extraSocket.add(extra);
       }
+    }
+    if (slot === OPERATOR_SLOT && scopeModel) {
+      const socket = weapon.scene.getObjectByName('Reflex');
+      const { scene: optic } = await loadModel(scopeModel);
+      optic.updateMatrixWorld(true);
+      const opticRoot = optic.getObjectByName('ScopeRoot');
+      if (!socket || !opticRoot) throw new Error('The Operator scope is missing its prepared mount.');
+      for (const [index, color] of [scopeMetal, scopeGlass].entries()) {
+        await checkPng(color);
+        textures.push(await diffuseTexture(color));
+        assignDiffuse(optic, operatorScopeMaterials[index], textures.at(-1));
+      }
+      const mount = new Group();
+      mount.name = 'DirectorOperatorOptic';
+      mount.matrixAutoUpdate = false;
+      mount.matrix.copy(opticRoot.matrixWorld).invert();
+      mount.add(optic);
+      socket.add(mount);
     }
   } catch (error) {
     for (const materialTexture of textures) {

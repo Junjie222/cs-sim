@@ -19,11 +19,17 @@ const extraWeaponFiles = [
   ['Carbine', 'GN_Carbine_Magazine_S0_Staticmesh'],
   ['BasePistol', 'GN_BasePistol_Magazine_S0_Staticmesh'],
   ['MP5', 'GN_MP5_Magazine_S0_Skelmesh'],
+  ['Boltsniper', 'GN_Boltsniper_Magazine_S0_Staticmesh'],
 ].map(([code, attachment]) => [
   [`source-pov/weapons/${code}.glb`, 64 * megabyte],
   [`source-pov/weapons/${code}-${code}_S0_MI.png`, 16 * megabyte],
   [`source-pov/attachments/${attachment}.glb`, 32 * megabyte],
   [`source-pov/attachments/${attachment}-${code}_S0_MI.png`, 16 * megabyte],
+  ...(code === 'Boltsniper' ? [
+    ['source-pov/attachments/GN_Boltsniper_SniperScope_S0_Skelmesh.glb', 32 * megabyte],
+    ['source-pov/attachments/GN_Boltsniper_SniperScope_S0_Skelmesh-Boltsniper_S0_Scope_MI.png', 16 * megabyte],
+    ['source-pov/attachments/GN_Boltsniper_SniperScope_S0_Skelmesh-Boltsniper_S0_Glass_MI.png', 16 * megabyte],
+  ] : []),
 ]);
 const animationsFile = 'source-pov/pov-animations.bin';
 const fireflyFile = 'source-pov/weapons/RGX-11z-Pro-Firefly.glb';
@@ -35,6 +41,9 @@ const havenStoneTransferName = 'source-materials/Haven-RoughStoneTiles.png';
 const colourBindingsFile = 'source-colour/source-colour-bindings.json';
 const skyMeshFile = 'sky/triad-sky-main.glb';
 const skyTextureFile = 'sky/Skybox_M3_DF.png';
+const fogFile = 'source-fog/Triad_Lighting--ExponentialHeightFog_1--HeightFogComponent0.json';
+const emissiveFile = 'source-emissive/emissive.json';
+const sunFile = 'source-lighting/Triad_Lighting--LightSource--LightComponent0.json';
 const pngSignature = Buffer.from('89504e470d0a1a0a', 'hex');
 // The installed cosmetic manifest identifies this pair as Anime2, Yoru's Stylish Butterfly Comb.
 const butterflyCombFiles = [
@@ -99,6 +108,12 @@ async function findDirectorPack(documents) {
   return (await locatePack(documents))?.root ?? null;
 }
 
+async function findDirectorExecutable(documents) {
+  const root = await realpath(documents);
+  const preview = path.join(root, ...directorProject, ...directorPreview);
+  return (await inspectFile(preview, 'Director.exe', 128 * megabyte)).filename;
+}
+
 function sameFile(expected, current) {
   return current.isFile() && expected.dev === current.dev && expected.ino === current.ino
     && expected.size === current.size && expected.mtimeNs === current.mtimeNs;
@@ -138,11 +153,40 @@ async function readPreparedMapLayers(root, scene) {
   const sceneHash = sha256(scene.bytes);
   if (manifest?.schema !== 'mvm-map-pack-1' || manifest.codename !== 'Triad' || manifest.name !== 'Haven'
     || manifest.scene?.file !== 'scene.glb' || manifest.scene.sha256 !== sceneHash) return [];
-  const [colors, sky] = await Promise.all([
+  const [colors, sky, fog, emissive, sun] = await Promise.all([
     readColourLayer(read, manifest.layers?.colour, sceneHash).catch(() => []),
     readSkyLayer(read, manifest.layers?.sky_dome).catch(() => []),
+    readPinnedLayer(read, manifest.layers?.fog, fogFile).catch(() => []),
+    readEmissiveLayer(read, manifest.layers?.emissive).catch(() => []),
+    readPinnedLayer(read, manifest.layers?.sun?.sun, sunFile).catch(() => []),
   ]);
-  return [...colors, ...sky];
+  return [...colors, ...sky, ...fog, ...emissive, ...sun];
+}
+
+async function readPinnedLayer(read, layer, fileName) {
+  if (layer?.file !== fileName) return [];
+  const file = await read(fileName, 32 * 1024);
+  return sha256(file.bytes) === layer.sha256 ? [file] : [];
+}
+
+async function readEmissiveLayer(read, emissive) {
+  if (emissive?.file !== emissiveFile) return [];
+  const file = await read(emissiveFile, 32 * 1024);
+  if (sha256(file.bytes) !== emissive.sha256) return [];
+  const { Materials } = parseLocalJson(file);
+  if (!Materials || Array.isArray(Materials) || typeof Materials !== 'object' || Object.keys(Materials).length > 32) return [];
+  const masks = new Map();
+  let bytes = file.bytes.byteLength;
+  for (const { Mode, Mask, MaskSha256 } of Object.values(Materials).filter(Boolean)) {
+    if (Mode !== 1 || typeof Mask !== 'string' || !/^[a-z0-9_-]{1,120}-emissive-mask\.png$/i.test(Mask) ||
+        typeof MaskSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(MaskSha256) || masks.has(Mask)) continue;
+    const mask = await read(`source-emissive/${Mask}`, megabyte).catch(() => null);
+    if (!mask || sha256(mask.bytes) !== MaskSha256 || !Buffer.from(mask.bytes).subarray(0, 8).equals(pngSignature)) continue;
+    bytes += mask.bytes.byteLength;
+    if (bytes > 2 * megabyte) break;
+    masks.set(Mask, mask);
+  }
+  return masks.size ? [file, ...masks.values()] : [];
 }
 
 async function readColourLayer(read, colour, sceneHash) {
@@ -191,4 +235,4 @@ async function readDirectorPack(documents) {
   return [...files, ...mapLayers];
 }
 
-module.exports = { findDirectorPack, readDirectorPack };
+module.exports = { findDirectorExecutable, findDirectorPack, readDirectorPack };

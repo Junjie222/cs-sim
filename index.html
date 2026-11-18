@@ -16,6 +16,19 @@
     <div class="menu-actions"><button id="play-haven" type="button" class="primary" disabled>Play</button></div>
     <p class="fine-print">Unofficial fan project.</p>
   </main>
+  <main id="take-ready" class="take-ready" hidden aria-labelledby="take-ready-heading">
+    <div class="take-ready-panel">
+      <h1 id="take-ready-heading">Clip recorded</h1>
+      <p id="take-summary" class="fine-print"></p>
+      <button id="director" class="primary" type="button" disabled>Open in Director</button>
+      <div class="take-ready-actions">
+        <button id="save" type="button" disabled>Save take</button>
+        <button id="review-take" type="button" disabled>Review clip</button>
+        <button id="resume-take" type="button" disabled>Back to sandbox</button>
+      </div>
+      <p id="take-status" role="status" class="fine-print"></p>
+    </div>
+  </main>
   <header class="topbar">
     <div class="identity"><span class="brand-mark" aria-hidden="true">CS</span><h1>cs-sim</h1></div>
     <span class="offline"><i></i>Offline sandbox</span>
@@ -52,9 +65,9 @@
     <aside class="inspector" aria-label="Cinematic export">
       <section class="exports">
         <h2>Cinematic export</h2>
-        <div class="row"><button id="save" type="button" disabled>Save take</button><button id="video" class="primary" type="button" disabled>Render video</button></div>
+        <button id="review-director" class="primary" type="button" disabled>Open in Director</button>
+        <div class="row"><button id="review-save" type="button" disabled>Save take</button><button id="video" type="button" disabled>Render video</button></div>
         <label class="look video-settings" for="video-fps"><span>1080p video</span><select id="video-fps"><option value="60">60 fps</option><option value="30">30 fps</option></select></label>
-        <button id="director" type="button" disabled>Export to Director project</button>
         <div id="progress-box" class="row" hidden><progress id="progress" value="0" max="1"></progress><button id="cancel" type="button">Cancel</button></div>
         <p id="status" role="status" class="fine-print"></p>
       </section>
@@ -74,6 +87,12 @@
         <h3>Session</h3>
         <div class="segment" aria-label="Mode"><button id="practice" aria-pressed="true" type="button">Practice</button><button id="match" aria-pressed="false" type="button">5v5 bots</button></div>
         <div id="routes"><label for="checkpoints">Start point</label><select id="checkpoints"></select><p id="route-info" class="fine-print"></p></div>
+        <div id="practice-bots" class="practice-bots">
+          <h3>Practice enemies <output id="bot-count"></output></h3>
+          <p class="fine-print">Aim at the floor before pausing. Enemies fire while you record.</p>
+          <div class="row"><button id="place-bot" type="button">Place at crosshair</button><button id="clear-bots" type="button">Clear enemies</button></div>
+          <label class="check"><input id="live-bot-fire" type="checkbox"> Let enemies fire outside recordings</label>
+        </div>
         <button id="reset" type="button">Reset position <kbd>R</kbd></button>
         <div class="row settings-actions"><button id="return-menu" type="button">Main menu</button><button id="settings-buy" type="button">Weapons</button><button id="record" type="button">Record take <kbd>F9</kbd></button></div>
       </section>
@@ -113,12 +132,19 @@
           <label class="look" for="viewmodel-y"><span>Y · Up</span><input id="viewmodel-y" type="range" min="-0.30" max="0.30" step="0.01" value="0"><output>0.00</output></label>
           <label class="look" for="viewmodel-z"><span>Z · Forward</span><input id="viewmodel-z" type="range" min="-0.30" max="0.30" step="0.01" value="0"><output>0.00</output></label>
         </div>
+        <div class="viewmodel-motion" role="group" aria-label="Viewmodel bob and sway">
+          <label class="look" for="cl_bobamt_lat"><span>Lateral bob</span><input id="cl_bobamt_lat" type="range" min="0" max="2" step="0.05" value="0.4"><output>0.40</output></label>
+          <label class="look" for="cl_bobamt_vert"><span>Vertical bob</span><input id="cl_bobamt_vert" type="range" min="0" max="2" step="0.05" value="0.25"><output>0.25</output></label>
+          <label class="look" for="cl_bobcycle"><span>Bob cycle (s)</span><input id="cl_bobcycle" type="range" min="0.2" max="1.5" step="0.01" value="0.78"><output>0.78</output></label>
+          <label class="look" for="cl_wpn_sway_scale"><span>Turn sway</span><input id="cl_wpn_sway_scale" type="range" min="0" max="2" step="0.05" value="0.65"><output>0.65</output></label>
+        </div>
       </section>
       <section id="settings-graphics" data-settings-panel="graphics" aria-label="Graphics" hidden>
         <h3>Graphics</h3>
         <label class="look setting-select" for="render-scale"><span>Render scale</span><select id="render-scale">
           <option value="0.5">50%</option><option value="0.65">65%</option><option value="0.85" selected>85%</option><option value="1">100%</option>
         </select></label>
+        <label class="check"><input id="reduced-distance" type="checkbox"> Reduced view distance</label>
         <div class="row graphics-actions">
           <label class="check"><input id="show-fps" type="checkbox" checked> Show FPS</label>
           <button id="save-fps-log" type="button" disabled>Save FPS log</button>
@@ -136,11 +162,16 @@
   <input id="director-file" type="file" accept=".mvmcine" hidden>
   <dialog id="director-dialog">
     <form id="director-form">
-      <h2>Place movement in Director</h2>
-      <p>Choose an authored actor. Its position and heading align the start of the marked range. Choose a time that fits the original replay, then save the copy beside the original project.</p>
-      <label for="director-actor">Actor</label><select id="director-actor" required></select>
-      <label for="director-start">Director timeline time (seconds)</label><input type="number" id="director-start" min="0" step="0.001" required>
-      <div class="row"><button id="director-cancel" type="button">Cancel</button><button class="primary" type="submit">Save project copy</button></div>
+      <h2>Open in Director</h2>
+      <p class="fine-print director-note">Choose a Haven project to place your clip.</p>
+      <label for="director-project">Project</label>
+      <div class="director-project-row"><select id="director-project"></select><button id="director-browse" type="button">Browse…</button></div>
+      <p id="director-status" role="status" class="fine-print"></p>
+      <div id="director-placement" hidden>
+        <label for="director-actor">Actor</label><select id="director-actor"></select>
+        <label for="director-start">Timeline start (seconds)</label><input type="number" id="director-start" min="0" step="0.001" required>
+      </div>
+      <div class="row"><button id="director-cancel" type="button">Cancel</button><button id="director-submit" class="primary" type="submit" disabled>Save and open</button></div>
     </form>
   </dialog>
 </body>

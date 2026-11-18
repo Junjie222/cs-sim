@@ -308,7 +308,7 @@ export async function loadEmbeddedGlb(bytes, options) {
   }
 }
 
-async function loadPreparedHavenPng(blob, name, dimensionLimit) {
+async function loadPreparedHavenPng(blob, name, dimensionLimit, colorSpace = THREE.SRGBColorSpace) {
   if (!(blob instanceof Blob) || blob.size < 24 || blob.size > 2 * 1024 ** 2) {
     throw new Error('Invalid prepared Haven texture.')
   }
@@ -322,7 +322,7 @@ async function loadPreparedHavenPng(blob, name, dimensionLimit) {
   const bitmap = await createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' })
   const texture = new THREE.Texture(bitmap)
   texture.name = name
-  texture.colorSpace = THREE.SRGBColorSpace
+  texture.colorSpace = colorSpace
   texture.flipY = false
   texture.wrapS = texture.wrapT = THREE.RepeatWrapping
   texture.needsUpdate = true
@@ -354,6 +354,41 @@ export async function loadHavenSky(model, image) {
   return scene
 }
 
+export async function loadHavenFog(file) {
+  if (!(file instanceof Blob) || file.size > 32 * 1024) return undefined
+  const document = JSON.parse((await file.text()).replace(/^\uFEFF/, ''))
+  const properties = document?.Properties
+  if (document?.Type !== 'ExponentialHeightFogComponent' || !properties ||
+      document.Outer?.ObjectName !== "ExponentialHeightFog'Triad_Lighting:PersistentLevel.ExponentialHeightFog_1'") return undefined
+  const { FogDensity, FogMaxOpacity, StartDistance, FogInscatteringLuminance } = properties
+  const color = FogInscatteringLuminance?.Hex
+  if (!/^[a-f0-9]{6}$/i.test(color) || ![FogDensity, FogMaxOpacity, StartDistance].every(Number.isFinite) ||
+      FogDensity < 0 || FogDensity > 1 || FogMaxOpacity < 0 || FogMaxOpacity > 1 || StartDistance < 0 || StartDistance > 25000) return undefined
+  return { color: `#${color}`, density: FogDensity / 10, opacity: FogMaxOpacity, start: StartDistance / 100 }
+}
+
+function installHavenFog(scene, materials, { color, density, opacity, start }) {
+  scene.fog = new THREE.Fog(color, start, 450)
+  for (const material of materials) {
+    if (!material.fog) continue
+    const prepare = material.onBeforeCompile
+    const key = material.customProgramCacheKey()
+    material.customProgramCacheKey = () => `${key}:prepared-haven-fog`
+    material.onBeforeCompile = function(shader, renderer) {
+      prepare.call(this, shader, renderer)
+      shader.uniforms.havenFogDensity = { value: density }
+      shader.uniforms.havenFogOpacity = { value: opacity }
+      shader.fragmentShader = 'uniform float havenFogDensity, havenFogOpacity;\n' + shader.fragmentShader.replace('#include <fog_fragment>',
+        `#ifdef USE_FOG
+          float fogDistance = max(0.0, vFogDepth - fogNear);
+          float haze = min(havenFogOpacity, 1.0 - exp2(-fogDistance * havenFogDensity));
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, fogColor, haze);
+        #endif`)
+    }
+    material.needsUpdate = true
+  }
+}
+
 export async function loadHavenSourceColors(files) {
   const manifest = files.find(file => /^packs\/haven-\d{8}\/maps\/Triad\/source-colour\/source-colour-bindings\.json$/.test(file.webkitRelativePath))
   if (!manifest || manifest.size > 512 * 1024) return new Map()
@@ -382,6 +417,50 @@ export async function loadHavenSourceColors(files) {
   return colors
 }
 
+export async function loadHavenEmissive(manifest, masks) {
+  const recovered = new Map()
+  if (!(manifest instanceof Blob) || manifest.size > 32 * 1024 || !masks?.length) return recovered
+  const { Materials } = JSON.parse(await manifest.text())
+  if (!Materials || Array.isArray(Materials) || typeof Materials !== 'object' || Object.keys(Materials).length > 32) return recovered
+  const images = new Map(masks.map(file => [file.name, file]))
+  for (const [name, entry] of Object.entries(Materials)) {
+    // The off variant uses the same mask as its powered fixture in the prepared pack.
+    if (entry?.Mode !== 1 || name.endsWith('_Off') || typeof entry.SourceTexture !== 'string' ||
+        !Array.isArray(entry.Mult) || entry.Mult.length !== 3 ||
+        entry.Mult.some(value => !Number.isFinite(value) || value < 0 || value > 100)) continue
+    const image = images.get(entry.Mask)
+    if (!image) continue
+    const texture = await loadPreparedHavenPng(image, entry.Mask, 1024, THREE.NoColorSpace).catch(() => null)
+    if (texture) recovered.set(name, { source: entry.SourceTexture, multiplier: entry.Mult, texture })
+  }
+  return recovered
+}
+
+function applyEmissive(material, recovered) {
+  if (!recovered || recovered.source !== material.map.name || material.transparent) return
+  const { texture, multiplier } = recovered
+  texture.channel = material.map.channel
+  texture.offset.copy(material.map.offset)
+  texture.repeat.copy(material.map.repeat)
+  texture.center.copy(material.map.center)
+  texture.rotation = material.map.rotation
+  texture.wrapS = material.map.wrapS
+  texture.wrapT = material.map.wrapT
+  material.emissive.setRGB(...multiplier)
+  material.emissiveMap = texture
+  material.emissiveIntensity = 1
+  const previousCompile = material.onBeforeCompile.bind(material)
+  const key = material.customProgramCacheKey()
+  material.customProgramCacheKey = () => `${key}:prepared-haven-emissive`
+  material.onBeforeCompile = (shader, renderer) => {
+    previousCompile(shader, renderer)
+    // Match Director's baked input: linear base color × mask × authored tint.
+    shader.fragmentShader = shader.fragmentShader.replace('#include <emissivemap_fragment>',
+      '#include <emissivemap_fragment>\ntotalEmissiveRadiance *= diffuseColor.rgb;')
+  }
+  material.needsUpdate = true
+}
+
 function restoreOpaqueColors(materials, sourceColors) {
   if (!sourceColors?.size) return
   const recoveredMaps = new Map()
@@ -401,7 +480,7 @@ function restoreOpaqueColors(materials, sourceColors) {
   }
 }
 
-function applyHavenMaterials(materials, terrainBase, sourceColors) {
+function applyHavenMaterials(materials, terrainBase, sourceColors, emissive) {
   const authored = Array.from(materials).filter(material => {
     const source = material.userData.mvmSourceMaterial
     return material.map && typeof source === 'string' && source.endsWith(`/${material.name}.uasset`)
@@ -432,6 +511,8 @@ function applyHavenMaterials(materials, terrainBase, sourceColors) {
       material.needsUpdate = true
     }
 
+    applyEmissive(material, emissive?.get(material.name))
+
     // Restore some of the fill missing from the prepared foliage lighting.
     // Keep the source cutoff so sky remains visible between the leaves.
     if (/^(Tree|Foliage|Plant|Grass)_/.test(material.name) && material.alphaTest > 0 &&
@@ -444,13 +525,35 @@ function applyHavenMaterials(materials, terrainBase, sourceColors) {
   }
 }
 
-function addLocalLights(scene, point, hasAuthoredLights, staticShadows) {
+export async function loadHavenSun(file) {
+  if (!(file instanceof Blob) || file.size > 32 * 1024) return undefined
+  const data = JSON.parse(await file.text())
+  if (data?.Type !== 'DirectionalLightComponent' ||
+      data.Outer?.ObjectName !== "DirectionalLight'Triad_Lighting:PersistentLevel.LightSource'") return undefined
+  const { RelativeRotation: rotation, LightColor: color } = data.Properties ?? {}
+  const { Pitch: pitch, Yaw: yaw } = rotation ?? {}
+  const { R: r, G: g, B: b } = color ?? {}
+  if (!Number.isFinite(pitch) || pitch >= 0 || pitch < -90 || !Number.isFinite(yaw) || Math.abs(yaw) > 360 ||
+      ![r, g, b].every(value => Number.isInteger(value) && value >= 0 && value <= 255) || r + g + b === 0) return undefined
+  const elevation = THREE.MathUtils.degToRad(pitch)
+  const bearing = THREE.MathUtils.degToRad(yaw)
+  const flat = Math.cos(elevation)
+  // The map GLB converts UE's (X, Y, Z) into (X, Z, Y). Place the light opposite its ray direction.
+  return {
+    toLight: new THREE.Vector3(-flat * Math.cos(bearing), -Math.sin(elevation), -flat * Math.sin(bearing)),
+    color: new THREE.Color().setRGB(r / 255, g / 255, b / 255, THREE.SRGBColorSpace),
+  }
+}
+
+function addLocalLights(scene, point, hasAuthoredLights, staticShadows, sun) {
   scene.add(new THREE.HemisphereLight('#eff5ff', '#606474', hasAuthoredLights ? 0.55 : 1.75))
   if (hasAuthoredLights) return
 
-  const key = new THREE.DirectionalLight('#fff2db', 2.1)
-  key.position.set(point.x - 25, point.y + 36, point.z + 12)
+  const key = new THREE.DirectionalLight(sun?.color ?? '#fff2db', 2.1)
   key.target.position.set(point.x, point.y, point.z)
+  key.position.copy(key.target.position)
+  if (sun) key.position.addScaledVector(sun.toLight, 45)
+  else key.position.add(new THREE.Vector3(-25, 36, 12))
   key.castShadow = true
   key.shadow.mapSize.set(2048, 2048)
   Object.assign(key.shadow.camera, { left: -45, right: 45, top: 45, bottom: -45, near: 1, far: 115 })
@@ -469,7 +572,7 @@ export async function createLocalWorld(map, glbArrayBuffer, options) {
   return createLocalWorldFromModel(map, model, options)
 }
 
-export function createLocalWorldFromModel(map, model, { castShadows = true, terrainBase, sourceColors, multiDraw, sky } = {}) {
+export function createLocalWorldFromModel(map, model, { castShadows = true, terrainBase, sourceColors, multiDraw, sky, fog, emissive, sun } = {}) {
   const scene = new THREE.Scene()
   scene.background = new THREE.Color(map.palette.sky)
   if (sky && map.id === 'local-haven') scene.add(sky)
@@ -491,10 +594,11 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
     }
   })
   if (!hasGeometry) throw new Error('The GLB default scene does not contain any triangle meshes.')
-  if (havenMaterials) applyHavenMaterials(havenMaterials, terrainBase, sourceColors)
+  if (havenMaterials) applyHavenMaterials(havenMaterials, terrainBase, sourceColors, emissive)
   const preparedHaven = havenMaterials && !hasAuthoredLights &&
     Array.from(havenMaterials).some(material => typeof material.userData.mvmSourceMaterial === 'string')
   if (preparedHaven) {
+    if (fog) installHavenFog(scene, havenMaterials, fog)
     for (const material of havenMaterials) {
       if (material.transparent && material.side === THREE.DoubleSide && !material.transmission) material.forceSinglePass = true
       if (material.map) material.map.anisotropy = 4
@@ -506,7 +610,7 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
     batchStaticMap(model, { multiDraw })
     scene.userData.staticScenery = true
   }
-  addLocalLights(scene, map.spawn, hasAuthoredLights, preparedHaven)
+  addLocalLights(scene, map.spawn, hasAuthoredLights, preparedHaven, preparedHaven && sun)
   scene.add(model)
   return scene
 }
