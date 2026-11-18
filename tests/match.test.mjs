@@ -1,0 +1,259 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  createMatch, createPracticeLoadout, equipWeapon, FIREFLY_SLOT, matchSnapshot,
+  resetRound, shotAim, stepMatch, stepPracticeLoadout, tracePracticeShot, WEAPONS,
+} from '../src/match.mjs';
+import { TICK_RATE } from '../src/movement.mjs';
+
+const player = { x: 0, y: 0, z: 9, yaw: 0, pitch: 0, crouched: false };
+const ground = { x: 0, y: -0.5, z: 0, w: 28, h: 1, d: 30 };
+
+function arena(wall) {
+  return {
+    spawn: player,
+    solids: wall ? [ground, wall] : [ground],
+    matchSpawns: [
+      [-9, -6, 6, 9].map(x => ({ x, y: 0, z: 8 })),
+      [0, -9, -6, 6, 9].map(x => ({ x, y: 0, z: -9, yaw: Math.PI })),
+    ],
+  };
+}
+
+test('starts with exactly four allied bots and five enemy bots, with replay-ready poses', () => {
+  const match = createMatch(arena());
+  assert.equal(match.bots.filter(bot => bot.team === 0).length, 4);
+  assert.equal(match.bots.filter(bot => bot.team === 1).length, 5);
+  assert.equal(match.health, 100);
+  assert.equal(match.phase, 'playing');
+  const rows = matchSnapshot(match);
+  assert.deepEqual(rows[4], [0, 0, -9, Math.PI, 0, 100, false]);
+  assert.equal(rows.length, 9);
+});
+
+test('player weapon shots drain the magazine, hit enemies, and stop at cover', () => {
+  const clear = createMatch(arena());
+  stepMatch(clear, player, { fire: true });
+  assert.equal(clear.ammo, WEAPONS[0].magazine - 1);
+  assert.ok(clear.bots[4].health < 100);
+  assert.ok(clear.shot.hit);
+
+  const blocked = createMatch(arena({ x: 0, y: 2, z: 0, w: 7, h: 4, d: 1 }));
+  stepMatch(blocked, player, { fire: true });
+  assert.equal(blocked.bots[4].health, 100);
+  assert.equal(blocked.shot.hit, false);
+  assert.equal(blocked.shot.to[2], 0.5);
+});
+
+test('the sidearm uses a fresh click and weapons preserve their own magazine state', () => {
+  const match = createMatch(arena());
+  stepMatch(match, player, { weapon: 1, fire: true });
+  for (let tick = 0; tick < 90; tick += 1) stepMatch(match, player, { fire: true });
+  assert.equal(match.ammo, WEAPONS[1].magazine - 1);
+  stepMatch(match, player, { fire: false });
+  stepMatch(match, player, { fire: true });
+  assert.equal(match.ammo, WEAPONS[1].magazine - 2);
+  stepMatch(match, player, { weapon: 0 });
+  assert.equal(match.ammo, WEAPONS[0].magazine);
+  stepMatch(match, player, { weapon: 1, reload: true });
+  assert.ok(match.reloading);
+  for (let tick = 0; tick < 250; tick += 1) stepMatch(match, player);
+  assert.equal(match.ammo, WEAPONS[1].magazine);
+  assert.equal(match.reserve, WEAPONS[1].reserve - 2);
+});
+
+test('the buy menu can equip every category without discarding magazine state', () => {
+  const match = createMatch(arena());
+  assert.equal(FIREFLY_SLOT, 12);
+  assert.deepEqual(WEAPONS.slice(FIREFLY_SLOT + 1).map(weapon => weapon.name), ['Phantom', 'Classic', 'Spectre']);
+  assert.deepEqual(WEAPONS.slice(0, 2).map(({ name, magazine }) => [name, magazine]), [['Vandal', 25], ['Sheriff', 6]]);
+  assert.deepEqual(new Set(WEAPONS.map(weapon => weapon.category)), new Set(['Pistol', 'SMG', 'Rifle', 'Shotgun', 'Sniper', 'Heavy', 'Melee']));
+  for (const [index, weapon] of WEAPONS.entries()) {
+    assert.equal(equipWeapon(match, index), true);
+    assert.equal(match.weapon, index);
+    assert.equal(match.ammo, weapon.magazine);
+  }
+  assert.equal(equipWeapon(match, -1), false);
+  assert.equal(equipWeapon(match, WEAPONS.length), false);
+  assert.equal(match.weapon, WEAPONS.length - 1);
+  equipWeapon(match, FIREFLY_SLOT - 1);
+  stepMatch(match, player, { fire: true });
+  equipWeapon(match, FIREFLY_SLOT);
+  equipWeapon(match, FIREFLY_SLOT - 1);
+  assert.equal(match.ammo, WEAPONS[FIREFLY_SLOT - 1].magazine - 1);
+});
+
+test('sustained fire and movement widen the deterministic tracer direction', () => {
+  const loadout = createPracticeLoadout();
+  stepPracticeLoadout(loadout, { fire: true });
+  const first = shotAim(player, loadout);
+  const spread = aim => Math.hypot(aim.yaw - player.yaw, aim.pitch - player.pitch);
+  for (let tick = 0; tick < TICK_RATE / 2; tick++) stepPracticeLoadout(loadout, { fire: true });
+  const burst = shotAim(player, loadout);
+  assert.ok(spread(burst) > spread(first));
+  const running = shotAim({ ...player, vz: 6 }, loadout);
+  assert.ok(spread(running) > spread(burst));
+  assert.deepEqual(shotAim(player, loadout), burst);
+});
+
+test('practice reuses weapon switching, shot pulses and magazine reload', () => {
+  const loadout = createPracticeLoadout();
+  assert.equal(loadout.weapon, 0);
+  assert.equal(loadout.ammo, WEAPONS[0].magazine);
+  stepPracticeLoadout(loadout, { weapon: 1, fire: true, canAttack: false });
+  assert.equal(loadout.shot, false);
+  assert.equal(loadout.weapon, 1);
+  assert.equal(loadout.ammo, WEAPONS[1].magazine);
+  stepPracticeLoadout(loadout);
+  stepPracticeLoadout(loadout, { fire: true });
+  assert.equal(loadout.shot, true);
+  assert.equal(loadout.ammo, WEAPONS[1].magazine - 1);
+  stepPracticeLoadout(loadout, { reload: true });
+  assert.equal(loadout.shot, false);
+  assert.equal(loadout.reloading, true);
+  for (let tick = 0; tick < 200; tick += 1) stepPracticeLoadout(loadout);
+  assert.equal(loadout.reloading, false);
+  assert.equal(loadout.ammo, WEAPONS[1].magazine);
+  assert.equal(loadout.reserve, WEAPONS[1].reserve - 1);
+});
+
+test('a compatible clip can set reload duration within sandbox limits', () => {
+  for (const [reloadSeconds, duration] of [[0.2, 0.2], [0.01, 0.05], [12, 8], [NaN, WEAPONS[0].reload]]) {
+    const loadout = createPracticeLoadout();
+    stepPracticeLoadout(loadout, { fire: true });
+    stepPracticeLoadout(loadout, { reload: true, reloadSeconds });
+    const durationTicks = Math.ceil(TICK_RATE * duration);
+    for (let tick = 1; tick < durationTicks; tick += 1) stepPracticeLoadout(loadout);
+    assert.equal(loadout.reloading, true);
+    assert.equal(loadout.ammo, WEAPONS[0].magazine - 1);
+    stepPracticeLoadout(loadout);
+    assert.equal(loadout.reloading, false);
+    assert.equal(loadout.ammo, WEAPONS[0].magazine);
+  }
+});
+
+test('the Firefly swing has click and cooldown timing without ammo or reload', () => {
+  const loadout = createPracticeLoadout();
+  assert.equal(WEAPONS[FIREFLY_SLOT].name, 'RGX 11z Pro Firefly');
+  stepPracticeLoadout(loadout, { weapon: FIREFLY_SLOT, fire: true });
+  assert.equal(loadout.shot, true);
+  for (let tick = 0; tick < 130; tick += 1) {
+    stepPracticeLoadout(loadout, { fire: true });
+    assert.equal(loadout.shot, false);
+  }
+  stepPracticeLoadout(loadout, { reload: true });
+  assert.equal(loadout.reloading, false);
+  stepPracticeLoadout(loadout, { fire: true });
+  assert.equal(loadout.shot, true);
+  stepPracticeLoadout(loadout);
+  stepPracticeLoadout(loadout, { fire: true });
+  assert.equal(loadout.shot, false);
+  assert.equal(loadout.ammo, 0);
+  assert.equal(loadout.reserve, 0);
+});
+
+test('a match swing uses short range', () => {
+  const farMatch = createMatch(arena());
+  stepMatch(farMatch, player, { weapon: FIREFLY_SLOT, fire: true });
+  assert.equal(farMatch.shot.hit, false);
+  assert.equal(farMatch.bots[4].health, 100);
+
+  const closeMatch = createMatch(arena());
+  stepMatch(closeMatch, { ...player, z: -7.4 }, { weapon: FIREFLY_SLOT, fire: true });
+  assert.equal(closeMatch.shot.hit, true);
+  assert.equal(closeMatch.bots[4].health, 100 - WEAPONS[FIREFLY_SLOT].damage);
+});
+
+test('secondary is a knife-only attack that shares cooldown with primary swings', () => {
+  const loadout = createPracticeLoadout();
+  stepPracticeLoadout(loadout, { secondaryAttack: true });
+  assert.equal(loadout.shot, false);
+  assert.equal(loadout.shotSecondary, false);
+  assert.equal(loadout.ammo, WEAPONS[0].magazine);
+
+  stepPracticeLoadout(loadout, { weapon: FIREFLY_SLOT, secondaryAttack: true, canAttack: false });
+  assert.equal(loadout.shot, false);
+  stepPracticeLoadout(loadout, { secondaryAttack: true });
+  assert.equal(loadout.shot, true);
+  assert.equal(loadout.shotSecondary, true);
+  assert.equal(loadout.ammo, 0);
+  stepPracticeLoadout(loadout, { fire: true });
+  assert.equal(loadout.shot, false);
+  assert.equal(loadout.shotSecondary, false);
+
+  for (let tick = 0; tick < Math.ceil(WEAPONS[FIREFLY_SLOT].secondary.interval * TICK_RATE); tick += 1) stepPracticeLoadout(loadout);
+  stepPracticeLoadout(loadout, { fire: true });
+  assert.equal(loadout.shot, true);
+  assert.equal(loadout.shotSecondary, false);
+  stepPracticeLoadout(loadout, { secondaryAttack: true });
+  assert.equal(loadout.shot, false);
+});
+
+test('match secondary strikes damage close enemies without emitting a firearm shot', () => {
+  const match = createMatch(arena());
+  stepMatch(match, { ...player, z: -7.5 }, { weapon: FIREFLY_SLOT, secondaryAttack: true });
+  assert.equal(match.shotSecondary, true);
+  assert.equal(match.shot.secondary, true);
+  assert.equal(match.shot.melee, true);
+  assert.equal(match.shot.hit, true);
+  assert.equal(match.bots[4].health, 100 - WEAPONS[FIREFLY_SLOT].secondary.damage);
+  stepMatch(match, player);
+  assert.equal(match.shot, null);
+  assert.equal(match.shotSecondary, false);
+});
+
+test('practice shot traces stop at the first impact with indexed or authored collision', () => {
+  const wall = { x: 0, y: 2, z: 2, w: 7, h: 4, d: 1 };
+  const behindWall = { ...wall, z: -8 };
+  const solids = [ground, behindWall, wall];
+  const crouched = { ...player, crouched: true, eyeY: 1.1 };
+  const expected = { from: [0, 1.1, 9], to: [0, 1.1, 2.5], impact: true };
+  assert.deepEqual(tracePracticeShot({ solids }, crouched, 80), expected);
+
+  let queried = 0;
+  const nearbySolids = (x, z, radius, low, high) => {
+    queried += 1;
+    return solids.filter(box => Math.abs(x - box.x) <= radius + box.w / 2 && Math.abs(z - box.z) <= radius + box.d / 2 &&
+      high >= box.y - box.h / 2 && low <= box.y + box.h / 2);
+  };
+  assert.deepEqual(tracePracticeShot({ nearbySolids }, crouched, 80), expected);
+  assert.ok(queried <= 3);
+  assert.deepEqual(tracePracticeShot({ solids }, crouched, 3), { from: [0, 1.1, 9], to: [0, 1.1, 6], impact: false });
+});
+
+test('short-range scatter weapons hit at close range while a sniper reaches across the lane', () => {
+  const scatter = WEAPONS.findIndex(weapon => weapon.category === 'Shotgun');
+  const sniper = WEAPONS.findIndex(weapon => weapon.category === 'Sniper');
+  const farMatch = createMatch(arena());
+  stepMatch(farMatch, player, { weapon: scatter, fire: true });
+  assert.equal(farMatch.shot.hit, false);
+  assert.equal(farMatch.bots[4].health, 100);
+  const closeMatch = createMatch(arena());
+  stepMatch(closeMatch, { ...player, z: -6 }, { weapon: scatter, fire: true });
+  assert.equal(closeMatch.shot.hit, true);
+  assert.ok(closeMatch.bots[4].health < 100 - WEAPONS[scatter].damage);
+  const sniperMatch = createMatch(arena());
+  stepMatch(sniperMatch, player, { weapon: sniper, fire: true });
+  assert.equal(sniperMatch.shot.hit, true);
+  assert.equal(sniperMatch.bots[4].health, 100 - WEAPONS[sniper].damage);
+});
+
+test('bots navigate around cover and complete a round without player firing', () => {
+  const wall = { x: 0, y: 2, z: 0, w: 24, h: 4, d: 1 };
+  const match = createMatch(arena(wall));
+  let traversedCorner = false;
+  for (let tick = 0; tick < 128 * 90 && match.phase === 'playing'; tick += 1) {
+    stepMatch(match, player);
+    traversedCorner ||= match.bots.some(bot => Math.abs(bot.x) > 12.3 && Math.abs(bot.z) < 1);
+    assert.ok(match.bots.every(bot => Math.abs(bot.x) > 12.24 || Math.abs(bot.z) >= 0.74));
+  }
+  assert.ok(traversedCorner);
+  assert.equal(match.phase, 'ended');
+  assert.equal(match.score[0] + match.score[1], 1);
+  const score = [...match.score];
+  resetRound(match);
+  assert.equal(match.round, 2);
+  assert.equal(match.phase, 'playing');
+  assert.equal(match.health, 100);
+  assert.deepEqual(match.score, score);
+});

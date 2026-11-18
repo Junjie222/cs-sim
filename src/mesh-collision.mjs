@@ -1,0 +1,290 @@
+import { Box3, Matrix4, Vector3 } from 'three';
+import { MOVEMENT, PLAYER_RADIUS, STAND_HEIGHT } from './movement.mjs';
+
+const CELL = 0.45;
+const HEIGHT = 0.05;
+const DOMAIN = 112;
+const TRIANGLE_CELL_LIMIT = 26_000_000;
+const EPSILON = 1e-6;
+const FLOOR_NAME = /(?:floor|ground|terrain|walkway|platform)/i;
+const SPAWN_NAME = /(?:atk|attack(?:er)?)[_\s-]*spawn/i;
+const DECORATION = /(?:^|[_\s])(?:sky(?:box|dome)?|fog|decal|billboard|leaves|foliage|canopy|plant|wires?|cables?|cloud|vfx|fx|water|vista|background)(?:$|[_\s\d])/i;
+const COLLISION_HELPER = /blocking[_ ]?volume|player[_ ]?clip|collision[_ ]?(?:proxy|volume)|invisible[_ ]?wall/i;
+
+function inspectMeshes(scene) {
+  const meshes = [];
+  const markers = [];
+  const matrix = new Matrix4();
+  const box = new Box3();
+  const center = new Vector3();
+  const size = new Vector3();
+  scene.updateMatrixWorld(true);
+  scene.traverseVisible(node => {
+    if (!node.isMesh || !node.geometry.attributes.position || DECORATION.test(node.name) ||
+        [node.name, node.userData.mvmSourceOwner, node.userData.mvmSourceComponent].some(name => COLLISION_HELPER.test(name ?? ''))) return;
+    const materials = Array.isArray(node.material) ? node.material : [node.material];
+    if (materials.every(material => material?.visible === false || (material?.transparent && material.opacity < 0.4))) return;
+    if (!node.geometry.boundingBox) node.geometry.computeBoundingBox();
+    const add = transform => {
+      box.copy(node.geometry.boundingBox).applyMatrix4(transform);
+      box.getSize(size);
+      if (box.isEmpty() || !Number.isFinite(size.lengthSq()) || size.x > 280 || size.y > 160 || size.z > 280) return;
+      meshes.push({ geometry: node.geometry, transform: transform.clone(), bounds: box.clone() });
+      if (size.x < 1.6 || size.z < 1.6 || size.y > Math.min(size.x, size.z) * 0.7) return;
+      box.getCenter(center);
+      const area = Math.min(size.x, 40) * Math.min(size.z, 40);
+      const floor = FLOOR_NAME.test(node.name);
+      markers.push({
+        x: center.x, y: box.max.y, z: center.z, rank: area + (floor ? 2000 : 0) + (floor && SPAWN_NAME.test(node.name) ? 10000 : 0),
+      });
+    };
+    if (node.isInstancedMesh) {
+      for (let index = 0; index < node.count; index++) {
+        node.getMatrixAt(index, matrix);
+        add(matrix.premultiply(node.matrixWorld));
+      }
+    } else add(node.matrixWorld);
+  });
+  markers.sort((a, b) => b.rank - a.rank);
+  return { meshes, markers };
+}
+
+// A triangle's projected edge separates a cell only if its full XZ square is on the other side.
+function projectedEdge(ax, az, bx, bz, oppositeX, oppositeZ) {
+  const dx = bx - ax;
+  const dz = bz - az;
+  const bias = dz * ax - dx * az;
+  const otherSide = dx * oppositeZ - dz * oppositeX + bias;
+  const reach = (Math.abs(dx) + Math.abs(dz)) * CELL / 2 + EPSILON;
+  return { dx, dz, bias, min: Math.min(0, otherSide) - reach, max: Math.max(0, otherSide) + reach };
+}
+
+function edgeContainsCell(edge, x, z) {
+  const side = edge.dx * z - edge.dz * x + edge.bias;
+  return side >= edge.min && side <= edge.max;
+}
+
+function clipPolygon(input, output, count, axis, plane, direction) {
+  let written = 0;
+  for (let i = 0, j = count - 1; i < count; j = i++) {
+    const start = 3 * j, end = 3 * i;
+    const a = direction * (input[start + axis] - plane);
+    const b = direction * (input[end + axis] - plane);
+    const inside = b >= 0;
+    if (inside !== (a >= 0)) {
+      const t = a / (a - b);
+      for (let k = 0; k < 3; k++) output[written++] = input[start + k] + t * (input[end + k] - input[start + k]);
+    }
+    if (inside) for (let k = 0; k < 3; k++) output[written++] = input[end + k];
+  }
+  return written / 3;
+}
+
+function collisionGrid(meshes, origin) {
+  const startX = Math.floor((origin.x - DOMAIN) / CELL) * CELL;
+  const startZ = Math.floor((origin.z - DOMAIN) / CELL) * CELL;
+  const stepCount = Math.ceil(2 * DOMAIN / CELL);
+  const endX = startX + stepCount * CELL;
+  const endZ = startZ + stepCount * CELL;
+  const lowY = Math.floor((origin.y - 32) / HEIGHT) * HEIGHT;
+  const highY = Math.ceil((origin.y + 40) / HEIGHT) * HEIGHT;
+  const columns = new Map();
+  const vector = new Vector3();
+  const triangle = new Float64Array(9);
+  const polygon = new Float64Array(24);
+  const scratch = new Float64Array(24);
+  let cellVisits = 0;
+
+  for (const { geometry, transform, bounds } of meshes) {
+    if (bounds.max.x < startX || bounds.min.x > endX || bounds.max.z < startZ || bounds.min.z > endZ ||
+        bounds.max.y < lowY || bounds.min.y > highY) continue;
+    const position = geometry.attributes.position;
+    const index = geometry.index;
+    const vertices = new Float64Array(position.count * 3);
+    for (let i = 0; i < position.count; i++) {
+      vector.fromBufferAttribute(position, i).applyMatrix4(transform);
+      vector.toArray(vertices, i * 3);
+    }
+
+    const count = index?.count ?? position.count;
+    for (let i = 0; i + 2 < count; i += 3) {
+      const a = (index ? index.getX(i) : i) * 3;
+      const b = (index ? index.getX(i + 1) : i + 1) * 3;
+      const c = (index ? index.getX(i + 2) : i + 2) * 3;
+      const ax = vertices[a], ay = vertices[a + 1], az = vertices[a + 2];
+      const bx = vertices[b], by = vertices[b + 1], bz = vertices[b + 2];
+      const cx = vertices[c], cy = vertices[c + 1], cz = vertices[c + 2];
+      const minY = Math.max(lowY, Math.min(ay, by, cy));
+      const maxY = Math.min(highY, Math.max(ay, by, cy));
+      if (!Number.isFinite(ax + ay + az + bx + by + bz + cx + cy + cz) || minY > maxY) continue;
+
+      const fromX = Math.max(0, Math.floor((Math.min(ax, bx, cx) - startX) / CELL));
+      const toX = Math.min(stepCount - 1, Math.max(fromX, Math.floor((Math.max(ax, bx, cx) - startX - EPSILON) / CELL)));
+      const fromZ = Math.max(0, Math.floor((Math.min(az, bz, cz) - startZ) / CELL));
+      const toZ = Math.min(stepCount - 1, Math.max(fromZ, Math.floor((Math.max(az, bz, cz) - startZ - EPSILON) / CELL)));
+      if (Math.max(ax, bx, cx) < startX || Math.min(ax, bx, cx) > endX ||
+          Math.max(az, bz, cz) < startZ || Math.min(az, bz, cz) > endZ || fromX > toX || fromZ > toZ) continue;
+      cellVisits += (toX - fromX + 1) * (toZ - fromZ + 1);
+      if (cellVisits > TRIANGLE_CELL_LIMIT) throw new Error('This scene is too detailed to derive movement collision. Choose a compact scene or supply a collision manifest.');
+
+      const nx = (by - ay) * (cz - az) - (bz - az) * (cy - ay);
+      const ny = (bz - az) * (cx - ax) - (bx - ax) * (cz - az);
+      const nz = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+      const normalSquared = nx * nx + ny * ny + nz * nz;
+      if (normalSquared < EPSILON * EPSILON) continue;
+      const walkableAngle = ny * ny >= normalSquared * 0.54;
+      const edgeA = projectedEdge(ax, az, bx, bz, cx, cz);
+      const edgeB = projectedEdge(bx, bz, cx, cz, ax, az);
+      const edgeC = projectedEdge(cx, cz, ax, az, bx, bz);
+      const lower = Math.floor((minY - lowY) / HEIGHT + EPSILON);
+      const upper = Math.max(lower + 1, Math.ceil((maxY - lowY) / HEIGHT - EPSILON));
+      const clipToCell = !walkableAngle && upper - lower > 6 && (fromX !== toX || fromZ !== toZ);
+      if (clipToCell) triangle.set([ax, ay, az, bx, by, bz, cx, cy, cz]);
+
+      for (let row = fromZ; row <= toZ; row++) {
+        const z = startZ + (row + 0.5) * CELL;
+        for (let col = fromX; col <= toX; col++) {
+          const x = startX + (col + 0.5) * CELL;
+          if (!edgeContainsCell(edgeA, x, z) || !edgeContainsCell(edgeB, x, z) || !edgeContainsCell(edgeC, x, z)) continue;
+          let bottom = lower;
+          let top = upper;
+          if (walkableAngle) {
+            const y = ay - (nx * (x - ax) + nz * (z - az)) / ny;
+            const surface = Math.max(minY, Math.min(maxY, y));
+            top = Math.round((surface - lowY) / HEIGHT);
+            bottom = top - 1;
+          } else if (clipToCell) {
+            // A steep triangle can cross many columns. Only its local height span
+            // belongs in each cell, especially along roof and parapet edges.
+            const half = CELL / 2 + EPSILON;
+            let count = clipPolygon(triangle, polygon, 3, 0, x - half, 1);
+            count = clipPolygon(polygon, scratch, count, 0, x + half, -1);
+            count = clipPolygon(scratch, polygon, count, 2, z - half, 1);
+            count = clipPolygon(polygon, scratch, count, 2, z + half, -1);
+            if (!count) continue;
+            let cellLow = Infinity, cellHigh = -Infinity;
+            for (let i = 0; i < count; i++) {
+              cellLow = Math.min(cellLow, scratch[i * 3 + 1]);
+              cellHigh = Math.max(cellHigh, scratch[i * 3 + 1]);
+            }
+            if (cellHigh < lowY || cellLow > highY) continue;
+            bottom = Math.min(upper - 1, Math.max(lower, Math.floor((cellLow - lowY) / HEIGHT + EPSILON)));
+            top = Math.min(upper, Math.max(bottom + 1, Math.ceil((cellHigh - lowY) / HEIGHT - EPSILON)));
+          }
+          const key = row * stepCount + col;
+          let intervals = columns.get(key);
+          if (!intervals) columns.set(key, intervals = new Set());
+          intervals.add((bottom << 16) | top);
+        }
+      }
+    }
+  }
+
+  const solids = [];
+  const boxesByColumn = new Map();
+  for (const [key, intervals] of columns) {
+    const col = key % stepCount;
+    const row = Math.floor(key / stepCount);
+    const x = startX + (col + 0.5) * CELL;
+    const z = startZ + (row + 0.5) * CELL;
+    const boxes = [];
+    const add = (bottom, top) => {
+      const h = (top - bottom) * HEIGHT;
+      const box = { x, y: lowY + top * HEIGHT - h / 2, z, w: CELL, h, d: CELL };
+      boxes.push(box);
+      solids.push(box);
+    };
+    let low = -Infinity;
+    let high = -Infinity;
+    for (const encoded of [...intervals].sort((a, b) => a - b)) {
+      const bottom = encoded >> 16;
+      const top = encoded & 0xffff;
+      if (bottom > high) {
+        if (high > low) add(low, high);
+        low = bottom;
+      }
+      high = Math.max(high, top);
+    }
+    if (high > low) add(low, high);
+    boxesByColumn.set(key, boxes);
+  }
+
+  function nearbySolids(x, z, radius, minY = -Infinity, maxY = Infinity) {
+    const fromX = Math.max(0, Math.floor((x - radius - startX) / CELL));
+    const toX = Math.min(stepCount - 1, Math.floor((x + radius - startX) / CELL));
+    const fromZ = Math.max(0, Math.floor((z - radius - startZ) / CELL));
+    const toZ = Math.min(stepCount - 1, Math.floor((z + radius - startZ) / CELL));
+    const nearby = [];
+    for (let row = fromZ; row <= toZ; row++) {
+      for (let col = fromX; col <= toX; col++) {
+        const boxes = boxesByColumn.get(row * stepCount + col);
+        if (!boxes) continue;
+        for (const box of boxes) {
+          if (box.y + box.h / 2 >= minY && box.y - box.h / 2 <= maxY) nearby.push(box);
+        }
+      }
+    }
+    return nearby;
+  }
+  return { solids, nearbySolids };
+}
+
+function findStandingHeight(x, z, expectedY, below, above, nearbySolids) {
+  const neighbors = nearbySolids(x, z, PLAYER_RADIUS, expectedY - below, expectedY + above + STAND_HEIGHT)
+    .filter(box => Math.abs(x - box.x) < box.w / 2 + PLAYER_RADIUS - EPSILON &&
+                   Math.abs(z - box.z) < box.d / 2 + PLAYER_RADIUS - EPSILON);
+  const minY = expectedY - below - EPSILON;
+  const maxY = expectedY + above + EPSILON;
+  const heights = neighbors.map(box => box.y + box.h / 2).filter(y => y >= minY && y <= maxY)
+    .sort((a, b) => Math.abs(a - expectedY) - Math.abs(b - expectedY));
+  return heights.find(y => !neighbors.some(box => box.y + box.h / 2 > y + EPSILON &&
+                                                box.y - box.h / 2 < y + STAND_HEIGHT - EPSILON));
+}
+
+function pickSpawn(markers, nearbySolids) {
+  for (const mark of markers.slice(0, 10)) {
+    let preferred;
+    let score = -Infinity;
+    for (const radius of [0, 1, 2, 4, 7, 11]) {
+      const samples = radius === 0 ? 1 : 12;
+      for (let index = 0; index < samples; index++) {
+        const angle = 2 * Math.PI * index / samples;
+        const x = mark.x + Math.cos(angle) * radius;
+        const z = mark.z + Math.sin(angle) * radius;
+        const y = findStandingHeight(x, z, mark.y, 1.3, MOVEMENT.stepHeight, nearbySolids);
+        if (y === undefined) continue;
+        for (let heading = 0; heading < 8; heading++) {
+          const yaw = heading * Math.PI / 4;
+          let nextY = y;
+          let runway = 0;
+          for (const distance of [0.5, 1, 2, 3, 4, 6, 8, 10, 12, 15]) {
+            const height = findStandingHeight(x - Math.sin(yaw) * distance, z - Math.cos(yaw) * distance,
+              nextY, MOVEMENT.stepHeight * 1.5, MOVEMENT.stepHeight, nearbySolids);
+            if (height === undefined) break;
+            nextY = height;
+            runway = distance;
+          }
+          const nextScore = runway - radius * 0.45;
+          if (nextScore > score) {
+            score = nextScore;
+            preferred = { x, y, z, yaw: yaw <= Math.PI ? yaw : yaw - 2 * Math.PI, pitch: 0 };
+          }
+        }
+      }
+      if (score >= 12) break;
+    }
+    if (preferred && score >= 1) return preferred;
+  }
+  return null;
+}
+
+/** Approximate movement collision from a locally supplied static visual scene. */
+export function deriveMeshCollision(scene) {
+  const { meshes, markers } = inspectMeshes(scene);
+  if (!markers.length) throw new Error('No walkable floor was found in the scene. Choose a collision manifest.');
+  const { solids, nearbySolids } = collisionGrid(meshes, markers[0]);
+  const spawn = pickSpawn(markers, nearbySolids);
+  if (!spawn) throw new Error('A walkable spawn with standing clearance could not be derived. Choose a collision manifest.');
+  const checkpoints = [{ ...spawn, id: 'spawn', name: 'Spawn', description: 'Return to the start of the map.' }];
+  return { spawn, checkpoints, solids, nearbySolids };
+}

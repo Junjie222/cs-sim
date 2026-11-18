@@ -1,0 +1,273 @@
+import { Group, MeshLambertMaterial, Quaternion, RepeatWrapping, SRGBColorSpace, Texture, Vector3 } from 'three';
+import { clone as cloneRig } from 'three/addons/utils/SkeletonUtils.js';
+import { directorAnimationClips, directorArmBone, directorGripName, directorHandsAnchor, directorIdleGripRotation, selectDirectorClipSlices } from './director-clips.mjs';
+import { loadLocalWeapon, MAX_LOCAL_WEAPON_GLB_BYTES } from './local-weapon.mjs';
+
+const slots = {
+  0: { name: 'Vandal', code: 'AK', material: 'AK_S0_MI' },
+  1: { name: 'Sheriff', code: 'Revolver', material: 'Revolver_S0_MI' },
+  13: { name: 'Phantom', code: 'Carbine', material: 'Carbine_S0_MI' },
+  14: { name: 'Classic', code: 'BasePistol', material: 'BasePistol_S0_MI' },
+  15: { name: 'Spectre', code: 'MP5', material: 'MP5_S0_MI' },
+};
+export const directorButterflyName = "Yoru's Stylish Butterfly Comb";
+const butterfly = {
+  slot: 12, name: directorButterflyName, code: 'Melee', material: 'Melee_Anime2_MI',
+  variant: '3b8e5479cb7c8814bb69',
+  model: 'source-cosmetics/library/c1bb052de24be136139f1bbc84b1e7d6ba3ba7afaaaa2e30edba4db4a74afbd3.glb',
+  texture: 'source-cosmetics/library/15b8f99620ddaa4844d917c95fe06cfaadb828894f4a5ca08402fd3caad77723.png',
+};
+const maxManifestBytes = 16 * 1024 ** 2;
+const maxTextureBytes = 16 * 1024 ** 2;
+const maxTextureSide = 4096;
+const preparedHands = {
+  model: 'agents/AggroBot.glb',
+  texture: 'agents/AggroBot-FP_AggroBot_S0_MI.png',
+  material: 'FP_AggroBot_S0_MI',
+};
+const handsCache = new WeakMap();
+
+function packagePath(value, folder, extension) {
+  if (typeof value !== 'string' || !value.startsWith(`${folder}/`) || !value.toLowerCase().endsWith(extension) ||
+      /[\\:\u0000-\u001f]/u.test(value) || value.split('/').some(part => !part || part === '.' || part === '..')) {
+    throw new Error(`The Director weapon manifest contains an invalid ${folder} relative path.`);
+  }
+  return value;
+}
+
+/** Pick the needed files from a directory selection by its Director manifest. */
+export async function resolveDirectorWeaponFiles(files) {
+  const paths = new Map();
+  const manifests = [];
+  for (const file of files) {
+    const path = file.webkitRelativePath || file.name;
+    if (paths.has(path)) throw new Error('The Director folder selection contains duplicate file paths.');
+    paths.set(path, file);
+    if (path.split('/').at(-1) === 'pov-manifest.json') manifests.push(path);
+  }
+  const roots = manifests.filter(path => !manifests.some(other => other !== path && path.startsWith(other.slice(0, -'pov-manifest.json'.length))));
+  if (roots.length !== 1) throw new Error('Choose a Director source-pov folder containing one root pov-manifest.json.');
+
+  const path = roots[0];
+  const manifestFile = paths.get(path);
+  if (manifestFile.size > maxManifestBytes) throw new Error('The Director weapon manifest exceeds 16 MiB.');
+  let manifest;
+  try {
+    manifest = JSON.parse((await manifestFile.text()).replace(/^\uFEFF/, ''));
+  } catch (cause) {
+    throw new Error('The Director weapon manifest is not valid JSON.', { cause });
+  }
+  if (manifest?.schema !== 'mvm-pov-rigs-1' || !Array.isArray(manifest.weapons)) {
+    throw new Error('The Director weapon manifest format is unsupported.');
+  }
+
+  const directory = path.slice(0, path.lastIndexOf('/') + 1);
+  const animation = manifest.animation_binary?.file === 'pov-animations.bin' ? paths.get(`${directory}pov-animations.bin`) : undefined;
+  function selected(descriptor, folder, extension) {
+    const relative = packagePath(descriptor?.file, folder, extension);
+    const file = paths.get(`${directory}${relative}`);
+    if (!file) throw new Error(`The selected Director folder is missing ${relative}.`);
+    return file;
+  }
+
+  const records = [];
+  for (const [key, { code, material }] of Object.entries(slots)) {
+    const slot = Number(key);
+    const weapon = manifest.weapons.find(entry => entry?.code === code);
+    if (!weapon) continue;
+    if (slot >= 13 && !paths.has(`${directory}${weapon.rig?.file}`)) continue;
+    const model = selected(weapon.rig, 'weapons', '.glb');
+    const texture = selected(Array.isArray(weapon.materials) && weapon.materials.find(item => item?.name === material)?.base_color, 'weapons', '.png');
+    const record = { slot, filename: model.name, model, kind: 'director', texture };
+    const directorClips = await selectDirectorClipSlices(manifest, animation, code);
+    if (directorClips) record.directorClips = directorClips;
+    const magazine = Array.isArray(weapon.attachments) && weapon.attachments.find(item => item?.socket === 'Magazine_Main');
+    if (magazine?.rig) {
+      record.magazine = selected(magazine.rig, 'attachments', '.glb');
+      const color = Array.isArray(magazine.materials) && magazine.materials.find(item => item?.name === material)?.base_color;
+      if (color) record.magazineTexture = selected(color, 'attachments', '.png');
+      if (weapon.attachments.some(item => item.socket === 'Magazine_Extra' && item.rig?.file === magazine.rig.file)) {
+        record.reloadMagazine = true;
+      }
+    }
+    records.push(record);
+  }
+  if (directory === 'source-pov/' || directory.endsWith('/source-pov/')) {
+    const parent = directory.slice(0, -'source-pov/'.length);
+    const model = paths.get(`${parent}${butterfly.model}`);
+    const texture = paths.get(`${parent}${butterfly.texture}`);
+    if (model && texture) {
+      const route = manifest.native_clip_routes?.find(entry => entry?.variant_key === butterfly.variant && entry.weapon_code === butterfly.code);
+      const directorClips = route?.states && await selectDirectorClipSlices(manifest, animation, butterfly.code, route.states);
+      const record = { slot: butterfly.slot, filename: butterfly.name, model, kind: 'director', texture };
+      if (directorClips) record.directorClips = directorClips;
+      records.push(record);
+    }
+  }
+  if (!records.length) throw new Error('The selected Director folder has no prepared Vandal or Sheriff.');
+  const handsModel = paths.get(`${directory}${preparedHands.model}`);
+  const handsTexture = paths.get(`${directory}${preparedHands.texture}`);
+  if (handsModel && handsTexture) {
+    for (const record of records) Object.assign(record, { handsModel, handsTexture });
+  }
+  return records;
+}
+
+async function checkPng(blob) {
+  if (!(blob instanceof Blob) || blob.size < 24 || blob.size > maxTextureBytes) {
+    throw new Error('Choose a Director PNG texture up to 16 MiB.');
+  }
+  const header = new DataView(await blob.slice(0, 24).arrayBuffer());
+  if (header.getUint32(0) !== 0x89504E47 || header.getUint32(4) !== 0x0D0A1A0A ||
+      header.getUint32(8) !== 13 || header.getUint32(12) !== 0x49484452 ||
+      [header.getUint32(16), header.getUint32(20)].some(side => side < 1 || side > maxTextureSide)) {
+    throw new Error('The Director PNG texture must be valid and at most 4096 × 4096 pixels.');
+  }
+}
+
+async function diffuseTexture(blob) {
+  try {
+    const bitmap = await createImageBitmap(new Blob([blob], { type: 'image/png' }), { colorSpaceConversion: 'none' });
+    const texture = new Texture(bitmap);
+    texture.colorSpace = SRGBColorSpace;
+    texture.flipY = false;
+    texture.wrapS = texture.wrapT = RepeatWrapping;
+    texture.needsUpdate = true;
+    return texture;
+  } catch (cause) {
+    throw new Error('The Director PNG texture could not be decoded.', { cause });
+  }
+}
+
+function assignDiffuse(model, materialName, texture) {
+  const converted = new Map();
+  model.traverse(object => {
+    if (!object.isMesh) return;
+    function diffuse(material) {
+      if (material?.name !== materialName) return material;
+      if (!converted.has(material)) {
+        // The prepared Director binding is diffuse sRGB, displayed by its viewmodel viewport.
+        converted.set(material, new MeshLambertMaterial({ name: material.name, map: texture,
+          side: material.side, alphaTest: material.alphaTest, transparent: material.transparent,
+          opacity: material.opacity, depthWrite: material.depthWrite, toneMapped: false }));
+        material.dispose();
+      }
+      return converted.get(material);
+    }
+    object.material = Array.isArray(object.material) ? object.material.map(diffuse) : diffuse(object.material);
+  });
+  if (!converted.size) throw new Error(`The Director GLB does not contain the expected ${materialName} material.`);
+}
+
+async function loadModel(blob) {
+  if (!(blob instanceof Blob) || blob.size > MAX_LOCAL_WEAPON_GLB_BYTES) {
+    throw new Error('Choose a Director weapon GLB up to 64 MiB.');
+  }
+  return loadLocalWeapon(await blob.arrayBuffer());
+}
+
+async function loadHandsTemplate(model, texture) {
+  await checkPng(texture);
+  const { scene } = await loadModel(model);
+  const diffuse = await diffuseTexture(texture);
+  try {
+    assignDiffuse(scene, preparedHands.material, diffuse);
+    return scene;
+  } catch (error) {
+    diffuse.image.close();
+    diffuse.dispose();
+    throw error;
+  }
+}
+
+async function prepareFirstPerson(weapon, clips, handsModel, handsTexture) {
+  if (!(handsModel instanceof Blob) || !(handsTexture instanceof Blob) ||
+      !clips?.some(clip => clip.state === 'idle' && clip.target === 'arms')) return null;
+  const cached = handsCache.get(handsModel);
+  const template = cached?.texture === handsTexture ? cached.template : loadHandsTemplate(handsModel, handsTexture);
+  handsCache.set(handsModel, { texture: handsTexture, template });
+
+  const arms = cloneRig(await template);
+  const hand = arms.getObjectByName('R_WeaponPoint');
+  if (!hand?.isBone || !arms.getObjectByName('Camera')?.isBone) return null;
+  arms.traverse(node => { if (node.isBone) node.name = directorArmBone(node.name); });
+
+  const gun = cloneRig(weapon);
+  gun.updateMatrixWorld(true);
+  const root = gun.getObjectByName('Root');
+  if (!root?.isBone) return null;
+  const attachment = new Group();
+  attachment.matrixAutoUpdate = false;
+  attachment.matrix.copy(root.matrixWorld).invert();
+  attachment.add(gun);
+  hand.add(attachment);
+
+  const scene = new Group();
+  scene.name = directorHandsAnchor;
+  scene.matrixAutoUpdate = false;
+  scene.add(arms);
+  const animations = await directorAnimationClips(clips, gun, arms);
+  return animations.some(clip => clip.name === 'idle') ? { scene, animations } : null;
+}
+
+export async function loadDirectorWeapon({ slot, model, texture, magazine, magazineTexture, reloadMagazine, directorClips, handsModel, handsTexture }) {
+  const definition = slot === butterfly.slot ? butterfly : Number.isInteger(slot) && slots[slot];
+  if (!definition) throw new Error('Choose a supported Director weapon slot.');
+  const { material, name } = definition;
+  await checkPng(texture);
+  if (magazineTexture) await checkPng(magazineTexture);
+
+  const weapon = await loadModel(model);
+  const root = weapon.scene.getObjectByName('Root');
+  const grip = root?.getWorldPosition(new Vector3()) ?? new Vector3();
+  const mountedMagazine = magazine ? await loadModel(magazine) : null;
+  const magazineSocket = weapon.scene.getObjectByName('Magazine_Main');
+  if (mountedMagazine && !magazineSocket) throw new Error(`${name} has no Director magazine socket.`);
+
+  const gripOffset = new Group();
+  gripOffset.position.copy(grip).negate();
+  gripOffset.add(weapon.scene);
+  const direction = new Group();
+  // Director's +X forward becomes the sandbox's -Z while preserving +Y up.
+  direction.rotation.y = Math.PI / 2;
+  if (slot === butterfly.slot) {
+    const heldRotation = await directorIdleGripRotation(directorClips, root?.getWorldQuaternion(new Quaternion()) ?? new Quaternion());
+    if (heldRotation) direction.quaternion.copy(heldRotation);
+    else direction.rotation.set(-Math.PI / 2, 0, 0);
+  }
+  direction.add(gripOffset);
+  const gripMotion = new Group();
+  gripMotion.name = directorGripName;
+  gripMotion.add(direction);
+  const alignedWeapon = new Group();
+  alignedWeapon.name = slot === butterfly.slot ? 'DirectorYoruButterfly' : `Director${name}`;
+  alignedWeapon.add(gripMotion);
+  const playback = await directorAnimationClips(directorClips, alignedWeapon);
+
+  const textures = [];
+  try {
+    textures.push(await diffuseTexture(texture));
+    assignDiffuse(weapon.scene, material, textures[0]);
+    if (mountedMagazine) {
+      if (magazineTexture) textures.push(await diffuseTexture(magazineTexture));
+      assignDiffuse(mountedMagazine.scene, material, textures.at(-1));
+      magazineSocket.add(mountedMagazine.scene);
+      const extraSocket = reloadMagazine && weapon.scene.getObjectByName('Magazine_Extra');
+      if (extraSocket) {
+        const extra = cloneRig(mountedMagazine.scene);
+        extra.name = 'DirectorReloadMagazine';
+        extra.visible = false;
+        extraSocket.add(extra);
+      }
+    }
+  } catch (error) {
+    for (const materialTexture of textures) {
+      materialTexture.image.close();
+      materialTexture.dispose();
+    }
+    throw error;
+  }
+
+  const firstPerson = await prepareFirstPerson(weapon.scene, directorClips, handsModel, handsTexture).catch(() => null);
+  return { scene: alignedWeapon, animations: [...playback, ...weapon.animations], ...(firstPerson && { firstPerson }) };
+}

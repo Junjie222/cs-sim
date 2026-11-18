@@ -1,0 +1,372 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import {
+  createPlayer, stepPlayer, toggleNoclip, TICK, TICK_RATE, MOVEMENT,
+  PLAYER_RADIUS, STAND_HEIGHT, CROUCH_HEIGHT,
+} from '../src/movement.mjs';
+
+const floor = { x: 0, y: -0.5, z: 0, w: 160, h: 1, d: 160 };
+const speed = (player) => Math.hypot(player.vx, player.vz);
+
+function tick(player, commands = {}, solids = [floor], options) {
+  return stepPlayer(player, commands, solids, options);
+}
+
+test('walking uses the player yaw, caps diagonal input, and slows on release', () => {
+  assert.equal(TICK, 1 / TICK_RATE);
+  const player = createPlayer({ x: 1, y: 0, z: 2, yaw: Math.PI / 2 });
+  for (let frame = 0; frame < TICK_RATE; frame++) tick(player, { forward: 1, strafe: 1 });
+
+  assert.ok(player.x < 1 && player.z < 2);
+  assert.ok(Math.abs(speed(player) - MOVEMENT.runSpeed) < 0.001);
+  assert.ok(player.grounded);
+  for (let frame = 0; frame < TICK_RATE; frame++) tick(player);
+  assert.equal(speed(player), 0);
+});
+
+test('air strafing accelerates sideways above the projection cap but forward input does not', () => {
+  const player = createPlayer({ x: 0, y: 8, z: 0, yaw: 0 });
+  player.vz = -6.25;
+  tick(player, { forward: 1 });
+  assert.equal(player.vz, -6.25);
+
+  tick(player, { strafe: 1 });
+  assert.ok(player.vx > 0);
+  assert.ok(speed(player) > 6.25);
+  assert.equal(player.grounded, false);
+});
+
+test('the hard cap limits diagonal travel without changing heading or vertical speed', () => {
+  const player = createPlayer({ x: 0, y: 8, z: 0 });
+  Object.assign(player, { vx: 12, vz: -16, vy: 11 });
+  assert.equal(MOVEMENT.maxHorizontalSpeed, 7.5);
+
+  tick(player, {}, []);
+
+  assert.equal(player.vx, 4.5);
+  assert.equal(player.vz, -6);
+  assert.equal(player.x, player.vx * TICK);
+  assert.equal(player.z, player.vz * TICK);
+  assert.equal(player.vy, 11 - MOVEMENT.gravity * TICK);
+});
+
+test('continuous air strafing reaches the speed cap and cannot exceed it', () => {
+  const player = createPlayer({ x: 0, y: 8, z: 0 });
+  player.vz = -MOVEMENT.runSpeed;
+  const cap = MOVEMENT.maxHorizontalSpeed;
+  let reached = false;
+
+  for (let frame = 0; frame < 160; frame++) {
+    const yaw = Math.atan2(-player.vx, -player.vz);
+    tick(player, { strafe: 1, yaw }, []);
+    reached ||= Math.abs(speed(player) - cap) < 1e-10;
+    assert.ok(speed(player) <= cap + 1e-10);
+  }
+  assert.ok(reached);
+});
+
+test('manual jumping respects button edges and an immediate second jump preserves speed', () => {
+  const player = createPlayer({ x: 0, y: 0, z: 0, yaw: 0 });
+  for (let frame = 0; frame < 80; frame++) tick(player, { forward: 1 });
+  const runningSpeed = speed(player);
+  assert.deepEqual(tick(player, { jump: true }), ['jump']);
+  for (let frame = 0; frame < 120 && !player.grounded; frame++) {
+    assert.deepEqual(tick(player, { jump: true }), []);
+  }
+  assert.ok(player.grounded);
+  tick(player);
+  assert.deepEqual(tick(player, { jump: true }), ['bhop']);
+  assert.ok(speed(player) > runningSpeed * 0.94);
+});
+
+test('auto-hop repeats while jump is held', () => {
+  const player = createPlayer({ x: 0, y: 0, z: 0 });
+  player.vz = -7;
+  const events = [];
+  for (let frame = 0; frame < 250; frame++) {
+    events.push(...tick(player, { jump: true }, [floor], { autoHop: true }));
+  }
+
+  assert.equal(events[0], 'jump');
+  assert.ok(events.filter((event) => event === 'bhop').length >= 2);
+  assert.equal(speed(player), 7);
+});
+
+test('swept hull does not tunnel through a thin wall and slides along it', () => {
+  const wall = { x: 0, y: 3, z: 0, w: 0.04, h: 6, d: 8 };
+  const player = createPlayer({ x: -PLAYER_RADIUS - wall.w / 2 - 0.02, y: 2, z: 0 });
+  player.vx = 6;
+  player.vz = 4;
+  tick(player, {}, [wall]);
+
+  assert.ok(Math.abs(player.x - (-PLAYER_RADIUS - wall.w / 2)) < 1e-6);
+  assert.equal(player.vx, 0);
+  assert.equal(player.z, 4 * TICK);
+  assert.equal(player.vz, 4);
+});
+
+test('a walkable stair raises the grounded hull while a higher wall blocks it', () => {
+  const stair = { x: 0, y: 0.15, z: -2, w: 3, h: 0.3, d: 2 };
+  const wall = { x: 0, y: 0.7, z: -3, w: 3, h: 1.4, d: 0.1 };
+  const player = createPlayer({ x: 0, y: 0, z: 0 });
+  for (let frame = 0; frame < 105; frame++) tick(player, { forward: 1 }, [floor, stair, wall]);
+
+  assert.ok(Math.abs(player.y - 0.3) < 1e-6);
+  assert.ok(Math.abs(player.z - (wall.z + wall.d / 2 + PLAYER_RADIUS)) < 1e-6);
+  assert.ok(player.grounded);
+});
+
+test('crouching fits a low clearance and a stand attempt remains crouched until clear', () => {
+  const roof = { x: 0, y: 1.4, z: -2, w: 3, h: 0.2, d: 2 };
+  const player = createPlayer({ x: 0, y: 0, z: 0 });
+  assert.ok(CROUCH_HEIGHT < 1.3 && STAND_HEIGHT > 1.3);
+  for (let frame = 0; frame < 140; frame++) tick(player, { crouch: true, forward: 1 }, [floor, roof]);
+  assert.ok(player.z < -1 && player.z > -3);
+  tick(player, {}, [floor, roof]);
+  assert.ok(player.crouched);
+  for (let frame = 0; frame < 200; frame++) tick(player, { forward: 1 }, [floor, roof]);
+  assert.ok(player.z < -3);
+  assert.equal(player.crouched, false);
+});
+
+test('jumpbug requires a descending crouch release and jump at reachable ground', () => {
+  const player = createPlayer({ x: 0, y: 4, z: 0 });
+  player.vz = 7;
+  for (let frame = 0; frame < 150 && player.y > STAND_HEIGHT - CROUCH_HEIGHT; frame++) {
+    tick(player, { crouch: true });
+  }
+  assert.ok(player.y > 0 && player.vy < -4);
+  const early = { ...player, y: 1 };
+  assert.deepEqual(tick(early, { jump: true }), []);
+  const held = { ...player };
+  assert.deepEqual(tick(held, { jump: true, crouch: true }), []);
+  const noJump = { ...player };
+  assert.deepEqual(tick(noJump), []);
+  assert.ok(noJump.grounded);
+
+  assert.deepEqual(tick(player, { jump: true }), ['jumpbug']);
+  assert.ok(player.vy > 0 && player.vz === 7);
+  assert.equal(player.grounded, false);
+  assert.equal(player.crouched, false);
+});
+
+test('edgebug clips a fall only when the hull clears the ledge in its impact tick', () => {
+  const ledge = { x: 0, y: 3, z: 0, w: 2, h: 2, d: 6 };
+  const edge = ledge.w / 2 + PLAYER_RADIUS;
+  const player = createPlayer({ x: edge - 0.04, y: 4.02, z: 0 });
+  player.vx = MOVEMENT.maxHorizontalSpeed;
+  player.vy = -8;
+  const ordinaryLanding = { ...player, x: 0 };
+  const cleanMiss = { ...player, x: edge + 0.04 };
+
+  assert.deepEqual(tick(ordinaryLanding, {}, [ledge]), []);
+  assert.ok(ordinaryLanding.grounded);
+  assert.deepEqual(tick(cleanMiss, {}, [ledge]), []);
+  assert.ok(cleanMiss.vy < -8);
+
+  assert.deepEqual(tick(player, {}, [ledge]), ['edgebug']);
+  assert.ok(player.x > edge);
+  assert.equal(player.vx, MOVEMENT.maxHorizontalSpeed);
+  assert.equal(player.vy, 0);
+  assert.equal(player.grounded, false);
+  tick(player, {}, [ledge]);
+  assert.ok(player.y < 4 && player.vy < 0);
+});
+
+test('jumpbug assist handles crouch timing while held and respects overhead clearance', () => {
+  const player = createPlayer({ x: 0, y: 4, z: 0 });
+  player.vz = 7;
+  let observedCrouch = false;
+  const events = [];
+  for (let frame = 0; frame < 150 && !events.includes('jumpbug'); frame++) {
+    events.push(...tick(player, { jumpbugAssist: true }));
+    observedCrouch ||= player.crouched;
+  }
+  assert.ok(observedCrouch);
+  assert.deepEqual(events, ['jumpbug']);
+  assert.ok(player.vy > 0 && player.vz === 7 && !player.crouched);
+
+  const roof = { x: 0, y: 1.43, z: 0, w: 3, h: 0.2, d: 3 };
+  const obstructed = createPlayer({ x: 0, y: 0.1, z: 0 });
+  obstructed.crouched = true;
+  obstructed.vy = -5;
+  for (let frame = 0; frame < 15; frame++) {
+    assert.deepEqual(tick(obstructed, { jumpbugAssist: true }, [floor, roof]), []);
+  }
+  assert.ok(obstructed.crouched && obstructed.grounded);
+});
+
+test('the automatic jumpbug tuck retains normal sideways air acceleration', () => {
+  const assisted = createPlayer({ x: 0, y: 0.08, z: 0 });
+  assisted.vy = -7;
+  assisted.vz = -6;
+  const reference = { ...assisted };
+  tick(assisted, { strafe: 1, jumpbugAssist: true });
+  tick(reference, { strafe: 1 });
+  assert.ok(assisted.crouched);
+  assert.equal(assisted.vx, reference.vx);
+  assert.equal(assisted.vz, reference.vz);
+});
+
+test('jumpbug catches a diagonal landing beyond the starting hull footprint', () => {
+  const ledge = { x: 1.5, y: 3, z: 0, w: 2, h: 2, d: 5 };
+  const player = createPlayer({ x: 0.15, y: 4.04, z: 0 });
+  player.vx = 7;
+  player.vy = -8;
+  assert.deepEqual(tick(player, { jumpbugAssist: true }, [ledge]), ['jumpbug']);
+  assert.equal(player.vx, 7);
+  assert.ok(player.vy > 0);
+});
+
+test('manual crouch brakes sprint momentum promptly on level ground', () => {
+  const player = createPlayer({ x: 0, y: 0, z: 0 });
+  player.vz = -7.5;
+  for (let i = 0; i < 14; i++) tick(player, { crouch: true, forward: 1 });
+  assert.equal(player.crouched, true);
+  assert.ok(speed(player) <= MOVEMENT.crouchSpeed + 1e-9);
+});
+
+test('pixel surf clips only downward speed while falling nearly flush with a wall', () => {
+  const wall = { x: 1.5, y: 4, z: 0, w: 1, h: 8, d: 8 };
+  const near = createPlayer({ x: 1 - PLAYER_RADIUS, y: 5, z: 0 });
+  near.vz = -4;
+  near.vy = -5;
+  const far = { ...near, x: near.x - 0.12 };
+  tick(near, { pixelSurf: true }, [wall]);
+  tick(far, { pixelSurf: true }, [wall]);
+  assert.ok(near.pixelSurfing && near.vy >= -0.5 && near.vy < 0);
+  assert.equal(near.vz, -4);
+  assert.equal(near.vx, 0);
+  assert.ok(!far.pixelSurfing && far.vy < -5);
+  tick(near, {}, [wall]);
+  assert.ok(!near.pixelSurfing && near.vy < -0.5);
+});
+
+test('creative wall surf stays flush and level until the bind is released', () => {
+  const wall = { x: 1.5, y: 4, z: 0, w: 1, h: 8, d: 20 };
+  const player = createPlayer({ x: 0.663, y: 5, z: 0 });
+  player.vz = -4;
+  player.vy = -5;
+  const creative = { pixelSurf: true, pixelSurfMode: 'creative' };
+  tick(player, creative, [wall]);
+  const contact = { ...player };
+  assert.ok(contact.pixelSurfing && contact.vy === 0);
+  for (let i = 0; i < 100; i++) tick(player, { ...creative, strafe: -1 }, [wall]);
+  assert.equal(player.x, 1 - PLAYER_RADIUS);
+  assert.equal(player.y, contact.y);
+  assert.ok(player.z < contact.z - 3);
+  tick(player, {}, [wall]);
+  assert.ok(!player.pixelSurfing && player.y < contact.y);
+});
+
+test('the held Edgebug bind keeps landing momentum and clips the next fall when the hull clears the edge', () => {
+  const ledge = { x: 0, y: 3, z: 0, w: 4, h: 2, d: 6 };
+  const player = createPlayer({ x: 0, y: 4.04, z: 0 });
+  player.vx = 7;
+  player.vy = -8;
+  assert.deepEqual(tick(player, { edgebugAssist: true }, [ledge]), []);
+  assert.ok(!player.grounded && player.edgebugSkid);
+  assert.equal(player.vx, 7);
+
+  const released = { ...player };
+  tick(released, {}, [ledge]);
+  assert.ok(released.grounded && released.vx < 7 && !released.edgebugSkid);
+
+  const events = [];
+  for (let frame = 0; frame < 70 && !events.includes('edgebug'); frame++) {
+    events.push(...tick(player, { edgebugAssist: true }, [ledge]));
+  }
+  assert.deepEqual(events, ['edgebug']);
+  assert.ok(player.x > ledge.w / 2 + PLAYER_RADIUS);
+  assert.equal(player.vx, 7);
+  assert.equal(player.vy, 0);
+  assert.ok(!player.grounded && !player.edgebugSkid);
+});
+
+test('holding Edgebug never pulls a stationary player toward a nearby ledge', () => {
+  const ledge = { x: 0, y: 3, z: 0, w: 3, h: 2, d: 6 };
+  const player = createPlayer({ x: 1.3, y: 4.02, z: 0, yaw: -Math.PI / 2 });
+  player.vy = -6;
+  for (let frame = 0; frame < 100; frame++) {
+    assert.deepEqual(tick(player, { edgebugAssist: true }, [ledge]), []);
+  }
+  assert.equal(player.x, 1.3);
+  assert.equal(player.z, 0);
+  assert.equal(player.y, 4);
+  assert.equal(speed(player), 0);
+  assert.ok(!player.grounded && !player.edgebugSkid);
+});
+
+test('slides across tiled collision seams without inventing horizontal acceleration', () => {
+  const tiles = Array.from({ length: 5 }, (_, column) => ({
+    x: column * 0.45, y: 1.95, z: 0, w: 0.45, h: 0.1, d: 8,
+  }));
+  const player = createPlayer({ x: 0.9, y: 2, z: 0 });
+  player.vx = 5;
+  const events = [];
+  for (let frame = 0; frame < 60 && !events.includes('edgebug'); frame++) {
+    events.push(...tick(player, { edgebugAssist: true }, [...tiles, floor]));
+  }
+  assert.deepEqual(events, ['edgebug']);
+  assert.ok(player.x > tiles.at(-1).x + tiles.at(-1).w / 2 + PLAYER_RADIUS);
+  assert.equal(player.y, 2);
+  assert.equal(player.vy, 0);
+  assert.equal(player.vx, 5);
+  assert.equal(player.vz, 0);
+});
+
+test('the held bind keeps walls solid and restores held auto-hop when released', () => {
+  const wall = { x: 1.8, y: 1.5, z: 0, w: 0.2, h: 3, d: 12 };
+  const player = createPlayer({ x: 0, y: 0, z: 0 });
+  player.vx = 6;
+  const options = { autoHop: true };
+  for (let frame = 0; frame < 60; frame++) {
+    assert.deepEqual(tick(player, { jump: true, edgebugAssist: true }, [floor, wall], options), []);
+  }
+  assert.ok(player.x <= wall.x - wall.w / 2 - PLAYER_RADIUS + 1e-9);
+  assert.equal(player.y, 0);
+  assert.ok(!player.grounded);
+  assert.deepEqual(tick(player, { jump: true }, [floor, wall], options), ['jump']);
+  assert.ok(player.vy > 0);
+});
+
+test('Edgebug gives A/D normal air steering without redirecting existing momentum', () => {
+  const player = createPlayer({ x: 0, y: 0, z: 0 });
+  player.vz = -5;
+  for (let i = 0; i < 8; i++) tick(player, { edgebugAssist: true, strafe: 1 });
+  assert.ok(player.vx > 0 && player.vx <= MOVEMENT.airSpeedCap + 1e-9);
+  for (let i = 0; i < 8; i++) tick(player, { edgebugAssist: true, strafe: -1 });
+  assert.ok(player.vx < 0 && player.vx >= -MOVEMENT.airSpeedCap - 1e-9);
+  assert.equal(player.vz, -5);
+});
+
+test('steps up a real tread under a low overhang without slowing to a stop', () => {
+  const tread = { x: 1.6, y: 0.09, z: 0, w: 1.4, h: 0.18, d: 4 };
+  const ceiling = { x: 0.5, y: 2.18, z: 0, w: 4, h: 0.26, d: 4 };
+  const player = createPlayer({ x: 0.56, y: 0, z: 0 });
+  player.vx = 4;
+  tick(player, { strafe: 1 }, [floor, tread, ceiling]);
+  assert.ok(Math.abs(player.y - 0.18) < 1e-9 && player.grounded);
+  assert.ok(Math.abs(player.stepOffset - 0.18) < 1e-9 && player.vx >= 4);
+});
+
+test('noclip flies through geometry and restores the start when disabled inside a wall', () => {
+  const wall = { x: 0, y: 1.5, z: -1.5, w: 5, h: 3, d: 1 };
+  const player = createPlayer({ x: 0, y: 0, z: 0 });
+  toggleNoclip(player, [floor, wall]);
+  for (let i = 0; i < 22; i++) tick(player, { forward: 1, edgebugAssist: true }, [floor, wall]);
+  assert.ok(player.z < -1 && player.z > -2);
+  toggleNoclip(player, [floor, wall]);
+  assert.equal(player.z, 0);
+  assert.ok(player.grounded && !player.noclipOrigin);
+  toggleNoclip(player, [floor, wall]);
+  for (let i = 0; i < 55; i++) tick(player, { forward: 1, jump: true }, [floor, wall]);
+  assert.ok(player.z < -1.5 && player.y > 1.5);
+  const exit = { ...player };
+  toggleNoclip(player, [floor, wall]);
+  assert.equal(player.z, exit.z);
+  assert.equal(player.y, exit.y);
+  tick(player, {}, [floor, wall]);
+  assert.ok(player.y < exit.y, 'gravity resumes when exiting in open air');
+});

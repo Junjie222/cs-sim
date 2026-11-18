@@ -1,0 +1,266 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import * as THREE from 'three';
+import { directorArmBone, directorHandsAnchor } from '../src/director-clips.mjs';
+import { createView } from '../src/view.mjs';
+import { FIREFLY_SLOT } from '../src/match.mjs';
+
+const map = { solids: [] };
+const pose = { x: 0, y: 0, z: 0, vx: 0, vz: 0, yaw: 0, pitch: 0, grounded: true, health: 100, weapon: 0 };
+const renderer = {
+  domElement: { width: 1280, height: 720 },
+  render(scene) { if (scene.name === 'FirstPersonViewmodels') this.viewmodels = scene; scene.updateMatrixWorld(true); },
+  clearDepth() {},
+};
+
+function localWeapon(name) {
+  const scene = new THREE.Group();
+  scene.name = name;
+  const bolt = new THREE.Group();
+  bolt.name = 'fixture-bolt';
+  const light = new THREE.PointLight();
+  light.name = 'fixture-light';
+  scene.add(bolt, light);
+  const animations = [
+    new THREE.AnimationClip('Viewmodel_Idle', 1, [new THREE.NumberKeyframeTrack('fixture-bolt.position[x]', [0, 1], [0, 1])]),
+    new THREE.AnimationClip('Viewmodel_Fire', 1, [new THREE.NumberKeyframeTrack('fixture-bolt.position[x]', [0, 1], [3, 4])]),
+    new THREE.AnimationClip('Viewmodel_Reload', 1, [new THREE.NumberKeyframeTrack('fixture-bolt.position[x]', [0, 1], [6, 7])]),
+    new THREE.AnimationClip('Viewmodel_Draw', 1, [new THREE.NumberKeyframeTrack('fixture-bolt.position[x]', [0, 1], [9, 10])]),
+    new THREE.AnimationClip('Viewmodel_Inspect', 1, [new THREE.NumberKeyframeTrack('fixture-bolt.position[x]', [0, 1], [12, 13])]),
+    new THREE.AnimationClip('secondary', 1, [new THREE.NumberKeyframeTrack('fixture-bolt.position[x]', [0, 1], [15, 16])]),
+  ];
+  return { scene, animations };
+}
+
+test('local weapons replace the selected slot in live views and can be removed', () => {
+  const world = new THREE.Scene();
+  const localWeapons = new Map();
+  const view = createView(world, map, { localWeapons });
+  const first = localWeapon('fixture-local-vandal');
+  const second = localWeapon('fixture-local-sheriff');
+  localWeapons.set(0, first);
+  localWeapons.set(1, second);
+
+  view.draw(renderer, pose, 'pov', 0);
+  const imported = renderer.viewmodels.getObjectByName('fixture-local-vandal');
+  assert.ok(imported);
+  assert.notEqual(imported, first.scene);
+  assert.equal(imported.parent.parent, renderer.viewmodels);
+  assert.equal(first.scene.parent, null);
+  assert.equal(imported.getObjectByName('fixture-light').visible, false);
+  assert.equal(first.scene.getObjectByName('fixture-light').visible, true);
+
+  view.draw(renderer, { ...pose, weapon: 1 }, 'pov', 0);
+  assert.ok(renderer.viewmodels.getObjectByName('fixture-local-sheriff'));
+  assert.equal(renderer.viewmodels.getObjectByName('fixture-local-vandal'), undefined);
+  view.draw(renderer, pose, 'pov', 0);
+  assert.equal(renderer.viewmodels.getObjectByName('fixture-local-vandal'), imported);
+
+  localWeapons.delete(0);
+  view.draw(renderer, pose, 'pov', 0);
+  assert.equal(renderer.viewmodels.getObjectByName('fixture-local-vandal'), undefined);
+  assert.equal(imported.parent, null);
+
+  localWeapons.set(0, localWeapon('fixture-replacement'));
+  view.draw(renderer, pose, 'pov', 0);
+  assert.ok(renderer.viewmodels.getObjectByName('fixture-replacement'));
+});
+
+test('local weapon clips scrub at pose time without touching the source rig', () => {
+  const world = new THREE.Scene();
+  const asset = localWeapon('fixture-animated-rig');
+  const view = createView(world, map, { localWeapons: new Map([[0, asset]]) });
+  view.draw(renderer, { ...pose, reloadAge: 0.75 }, 'pov', 4);
+  const bolt = renderer.viewmodels.getObjectByName('fixture-bolt');
+  assert.equal(bolt.position.x, 6.75);
+
+  view.draw(renderer, { ...pose, fireAge: 0.5 }, 'pov', 1);
+  assert.equal(bolt.position.x, 3.5);
+
+  view.draw(renderer, { ...pose, equipAge: 0.5 }, 'pov', 0.5);
+  assert.equal(bolt.position.x, 9.5);
+
+  view.draw(renderer, { ...pose, inspectAge: 0.25, fireAge: 0.15 }, 'pov', 1);
+  assert.equal(bolt.position.x, 12.25);
+
+  view.draw(renderer, pose, 'pov', 2.25);
+  assert.equal(bolt.position.x, 0.25);
+  assert.equal(asset.scene.getObjectByName('fixture-bolt').position.x, 0);
+});
+
+test('uses the faster draw timeline for live play and new takes while keeping legacy timing', () => {
+  const asset = localWeapon('fixture-draw');
+  const view = createView(new THREE.Scene(), map, { localWeapons: new Map([[0, asset]]) });
+  const equipAge = 0.325;
+  view.draw(renderer, { ...pose, equipAge, quickEquip: true }, 'pov', 1);
+  const bolt = renderer.viewmodels.getObjectByName('fixture-bolt');
+  assert.equal(bolt.position.x, 9.5);
+
+  view.draw(renderer, { ...pose, equipAge: 0.66, quickEquip: true }, 'pov', 1);
+  assert.equal(bolt.position.x, 0);
+
+  view.draw(renderer, { ...pose, equipAge }, 'pov', 1);
+  assert.equal(bolt.position.x, 9 + equipAge);
+});
+
+test('a local weapon without an authored inspect can turn the whole viewmodel and return to idle', () => {
+  const asset = localWeapon('fallback-inspect-rig');
+  asset.animations = asset.animations.filter(clip => !clip.name.includes('Inspect'));
+  const view = createView(new THREE.Scene(), map, { localWeapons: new Map([[0, asset]]) });
+  view.draw(renderer, { ...pose, inspectAge: 0.5 }, 'pov', 1);
+  const rig = renderer.viewmodels.getObjectByName('fallback-inspect-rig').parent;
+  assert.ok(rig.rotation.y < -0.2 && rig.rotation.z > 0.1);
+  view.draw(renderer, { ...pose, inspectAge: Infinity }, 'pov', 2);
+  assert.ok(rig.rotation.y === 0);
+  assert.equal(rig.rotation.z, 0);
+});
+
+test('third-person playback uses an independent attachment', () => {
+  const world = new THREE.Scene();
+  const asset = localWeapon('fixture-third-person-rig');
+  const view = createView(world, map, { localWeapons: new Map([[0, asset]]) });
+  view.draw(renderer, pose, 'pov', 0);
+  const firstPerson = renderer.viewmodels.getObjectByName('fixture-third-person-rig');
+
+  view.draw(renderer, { ...pose, fireAge: 0.5, stanceBlend: 0.5 }, 'follow', 1);
+  const otherViews = [];
+  world.traverse(object => {
+    if (object.name === 'fixture-third-person-rig' && object !== firstPerson) otherViews.push(object);
+  });
+  assert.equal(otherViews.length, 1);
+  assert.equal(otherViews[0].getObjectByName('fixture-bolt').position.x, 3.5);
+  assert.ok(Math.abs(otherViews[0].parent.parent.scale.y - 0.84) < 1e-6);
+  assert.equal(firstPerson.getObjectByName('fixture-bolt').position.x, 0);
+  assert.equal(renderer.viewmodels.getObjectByName('fixture-third-person-rig'), undefined);
+});
+
+test('uses the distinct secondary knife animation and preserves the primary attack', () => {
+  const asset = localWeapon('fixture-knife');
+  const weapon = FIREFLY_SLOT;
+  const view = createView(new THREE.Scene(), map, { localWeapons: new Map([[weapon, asset]]) });
+  const attack = { ...pose, weapon, shot: true, fireAge: 0.25 };
+  view.draw(renderer, { ...attack, secondaryShot: true }, 'pov', 1);
+  const bolt = renderer.viewmodels.getObjectByName('fixture-bolt');
+  assert.equal(bolt.position.x, 15.25);
+  view.draw(renderer, attack, 'pov', 1);
+  assert.equal(bolt.position.x, 3.25);
+});
+
+test('draws firearm tracers in the world, including after weapon switches', () => {
+  const world = new THREE.Scene();
+  const view = createView(world, map);
+  const tracer = { start: [0, 1.4, -1], end: [0, 1.6, -12], age: 0.02, impact: true };
+  view.draw(renderer, { ...pose, shot: true, tracers: [tracer] }, 'pov', 1);
+  const beam = world.getObjectByName('ShotTracers');
+  assert.equal(beam.count, 1);
+  const afterSwitch = { ...pose, weapon: FIREFLY_SLOT, tracers: [{ ...tracer, age: 0.09 }] };
+  view.draw(renderer, afterSwitch, 'pov', 1.07);
+  assert.equal(beam.count, 1);
+  assert.equal(world.getObjectByName('ShotImpacts').count, 1);
+  assert.equal(renderer.viewmodels.getObjectByName('ShotTracers'), undefined);
+  view.draw(renderer, { ...afterSwitch, tracers: [{ ...tracer, age: 0.2 }] }, 'pov', 1.18);
+  assert.equal(beam.visible, false);
+  assert.equal(world.getObjectByName('ShotImpacts').visible, false);
+});
+
+test('reuses the displayed static world across weapon swaps and invalidates it for moving shots or cameras', () => {
+  const world = new THREE.Scene();
+  world.userData.staticScenery = true;
+  const view = createView(world, map);
+  let worldPasses = 0;
+  let copies = 0;
+  const spy = {
+    ...renderer,
+    render(scene) { if (scene === world) worldPasses++; },
+    copyFramebufferToTexture() { copies++; },
+    getRenderTarget() { return null; },
+  };
+  view.draw(spy, pose, 'pov', 0);
+  view.draw(spy, pose, 'pov', 0.1);
+  view.draw(spy, { ...pose, weapon: 1, equipAge: 0 }, 'pov', 0.2);
+  assert.equal(worldPasses, 2);
+  assert.equal(copies, 1);
+
+  view.draw(spy, { ...pose, tracers: [{ start: [0, 1, -1], end: [0, 1, -5], age: 0.01 }] }, 'pov', 0.3);
+  view.draw(spy, { ...pose, yaw: 0.02 }, 'pov', 0.4);
+  assert.equal(worldPasses, 4);
+  assert.equal(copies, 1);
+});
+
+test('first-person models render in a dedicated lit pass and preserve map fog and background', () => {
+  const world = new THREE.Scene();
+  const background = new THREE.Color(0x204060);
+  const fog = new THREE.Fog(0x204060, 1, 15);
+  world.background = background;
+  world.fog = fog;
+  const asset = localWeapon('fixture-camera-rig');
+  const view = createView(world, map, { localWeapons: new Map([[0, asset]]) });
+  const frames = [];
+  const tracker = {
+    ...renderer,
+    autoClear: true,
+    render(scene, camera) { frames.push([scene, scene.background, scene.fog, camera, this.autoClear]); },
+    clearDepth() { frames.push('clearDepth'); },
+  };
+  view.draw(tracker, pose, 'pov', 0);
+  assert.equal(frames.length, 3);
+  assert.deepEqual(frames[0].slice(0, 3), [world, background, fog]);
+  assert.equal(frames[1], 'clearDepth');
+  const [viewmodels, viewBackground, viewFog, viewCamera, viewClears] = frames[2];
+  assert.notEqual(viewmodels, world);
+  assert.equal(frames[0][3].fov, 62);
+  assert.equal(viewCamera.fov, 54);
+  assert.deepEqual([viewBackground, viewFog, viewClears], [null, null, false]);
+  assert.ok(viewCamera.position.lengthSq() === 0);
+  assert.equal(world.background, background);
+  assert.equal(world.fog, fog);
+  assert.equal(tracker.autoClear, true);
+  assert.ok(viewmodels.getObjectByName('fixture-camera-rig'));
+  assert.equal(world.getObjectByName('fixture-camera-rig'), undefined);
+  view.draw(tracker, { ...pose, viewmodelFov: 65, eyeY: 1.25 }, 'pov', 1);
+  assert.equal(frames[3][3].position.y, 1.25);
+  assert.equal(frames[3][3].fov, 62);
+  assert.equal(frames[5][3].fov, 65);
+});
+
+test('prepared hands follow their camera in POV and stay outside the world pass', () => {
+  const world = new THREE.Scene();
+  const asset = localWeapon('fixture-world-rig');
+  const source = new THREE.Group();
+  source.name = directorHandsAnchor;
+  source.matrixAutoUpdate = false;
+  const cameraBone = new THREE.Bone();
+  cameraBone.name = directorArmBone('Camera');
+  cameraBone.position.set(0, 1.75, 0);
+  source.add(cameraBone);
+  const tracks = [new THREE.NumberKeyframeTrack(`${cameraBone.name}.position[y]`, [0, 1], [1.75, 2.25])];
+  asset.firstPerson = { scene: source, animations: [new THREE.AnimationClip('inspect', 1, tracks)] };
+  const view = createView(world, map, { localWeapons: new Map([[0, asset]]) });
+
+  view.draw(renderer, { ...pose, inspectAge: 0.5 }, 'pov', 0.5);
+  const animated = renderer.viewmodels.getObjectByName(cameraBone.name);
+  assert.equal(animated.position.y, 2);
+  assert.ok(animated.getWorldPosition(new THREE.Vector3()).length() < 1e-6);
+  assert.equal(world.getObjectByName(cameraBone.name), undefined);
+  assert.equal(cameraBone.position.y, 1.75);
+
+  view.draw(renderer, { ...pose, viewmodelOffset: [0.12, -0.07, 0.2] }, 'pov', 0.5);
+  assert.ok(animated.getWorldPosition(new THREE.Vector3()).distanceTo(new THREE.Vector3(0.12, -0.07, -0.2)) < 1e-6);
+  view.draw(renderer, pose, 'pov', 0.5);
+  assert.ok(animated.getWorldPosition(new THREE.Vector3()).length() < 1e-6);
+});
+
+test('refreshes static world shadows only when the active renderer changes', () => {
+  const world = new THREE.Scene();
+  const sun = new THREE.DirectionalLight();
+  sun.shadow.autoUpdate = false;
+  world.add(sun);
+  const view = createView(world, map);
+  view.draw(renderer, pose, 'pov', 0);
+  assert.equal(sun.shadow.needsUpdate, true);
+  sun.shadow.needsUpdate = false;
+  view.draw(renderer, pose, 'pov', 1);
+  assert.equal(sun.shadow.needsUpdate, false);
+  view.draw({ ...renderer }, pose, 'pov', 2);
+  assert.equal(sun.shadow.needsUpdate, true);
+});

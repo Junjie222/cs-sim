@@ -1,0 +1,41 @@
+{
+  "name": "cs-sim",
+  "version": "0.13.0",
+  "private": true,
+  "description": "An offline movement sandbox and cinematic replay studio.",
+  "main": "src/main.cjs",
+  "scripts": {
+    "build": "esbuild src/app.mjs --bundle --platform=browser --format=iife --outfile=build/renderer.js",
+    "start": "npm run build && electron .",
+    "test": "node --test",
+    "package:win": "npm run build && electron-builder --win portable --x64 --publish never"
+  },
+  "build": {
+    "appId": "local.cssim.sandbox",
+    "productName": "cs-sim",
+    "artifactName": "cs-sim-${version}-Windows-x64.${ext}",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "index.html",
+      "build/renderer.js",
+      "src/main.cjs",
+      "src/preload.cjs",
+      "src/located-pack.cjs",
+      "src/styles.css",
+      "assets/icon.svg",
+      "!node_modules/**"
+    ],
+    "win": {
+      "signAndEditExecutable": false
+    }
+  },
+  "devDependencies": {
+    "electron": "42.11.18",
+    "electron-builder": "26.18.0",
+    "esbuild": "0.28.1",
+    "mediabunny": "1.66.0",
+    "three": "0.187.0"
+  }
+}

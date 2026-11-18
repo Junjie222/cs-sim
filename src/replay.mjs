@@ -1,0 +1,377 @@
+import { defaultEyeY } from './crouch-view.mjs';
+import { FIREFLY_SLOT } from './match.mjs';
+
+const FORMAT = 'valorant-source-replay';
+const VERSION = 1;
+const MAX_TICK_RATE = 256;
+const ANGLE_TURN = 2 * Math.PI;
+const IDENTIFIER = /^[a-z0-9][a-z0-9_-]{0,79}$/i;
+const EVENT_TYPES = new Set(['jump', 'bhop', 'jumpbug', 'edgebug']);
+const COMBAT_FLAGS = ['shot', 'reloading', 'equip', 'inspect', 'secondaryShot'];
+const MAX_BOTS = 9;
+const MAX_WEAPON_INDEX = 31;
+const SHOT_FLASH_SECONDS = 0.065;
+const BOT_YAW_LIMIT = Math.floor(Math.PI * 1000) / 1000;
+const BOT_PITCH_LIMIT = Math.floor(Math.PI * 500) / 1000;
+const weaponTimings = new WeakMap();
+
+export const MAX_REPLAY_SECONDS = 180;
+export const MAX_REPLAY_TEXT_LENGTH = 32 * 1024 * 1024;
+export const TRACER_SECONDS = 0.18;
+
+function normalizeYaw(yaw) {
+  if (yaw >= -Math.PI && yaw < Math.PI) {
+    return yaw;
+  }
+  return ((yaw + Math.PI) % ANGLE_TURN + ANGLE_TURN) % ANGLE_TURN - Math.PI;
+}
+
+function bounded(value, limit) {
+  return Number.isFinite(value) && Math.abs(value) <= limit;
+}
+
+function validHealth(value) {
+  return Number.isFinite(value) && value >= 0 && value <= 100;
+}
+
+function compact(value) {
+  return Math.round(value * 1000) / 1000;
+}
+
+function compactAngle(value, limit) {
+  return Math.max(-limit, Math.min(limit, compact(value)));
+}
+
+function checkedCombat(combat, tick) {
+  const invalid = () => new Error(`Invalid combat data at replay frame ${tick}.`);
+  if (!combat || typeof combat !== 'object') {
+    throw invalid();
+  }
+
+  const { bots, weapon, health } = combat;
+  const fields = {};
+  if (weapon !== undefined) {
+    if (!Number.isInteger(weapon) || weapon < 0 || weapon > MAX_WEAPON_INDEX) {
+      throw invalid();
+    }
+    fields.weapon = weapon;
+  }
+  if (health !== undefined) {
+    if (!validHealth(health)) {
+      throw invalid();
+    }
+    fields.health = compact(health);
+  }
+  for (const flag of COMBAT_FLAGS) {
+    const value = combat[flag];
+    if (value === undefined) continue;
+    if (typeof value !== 'boolean') {
+      throw invalid();
+    }
+    fields[flag] = value;
+  }
+  if (combat.tracer !== undefined) {
+    const { start, end, impact } = combat.tracer ?? {};
+    const checkedPoint = point => {
+      if (!Array.isArray(point) || point.length !== 3) throw invalid();
+      return Array.from(point, coordinate => {
+        if (!bounded(coordinate, 101000)) throw invalid();
+        return compact(coordinate);
+      });
+    };
+    if (impact !== undefined && typeof impact !== 'boolean') throw invalid();
+    fields.tracer = { start: checkedPoint(start), end: checkedPoint(end), ...(impact !== undefined && { impact }) };
+  }
+  if (bots !== undefined) {
+    if (!Array.isArray(bots) || bots.length > MAX_BOTS) {
+      throw invalid();
+    }
+    fields.bots = Array.from(bots, row => {
+      if (!Array.isArray(row) || row.length !== 7) {
+        throw invalid();
+      }
+      const [x, y, z, yaw, pitch, hp, fired] = row;
+      if (!bounded(x, 100000) || !bounded(y, 100000) || !bounded(z, 100000) ||
+          !bounded(yaw, 1000000) || !bounded(pitch, Math.PI / 2) ||
+          !validHealth(hp) || typeof fired !== 'boolean') {
+        throw invalid();
+      }
+      return [
+        compact(x), compact(y), compact(z),
+        compactAngle(normalizeYaw(yaw), BOT_YAW_LIMIT), compactAngle(pitch, BOT_PITCH_LIMIT),
+        compact(hp), fired,
+      ];
+    });
+  }
+  return fields;
+}
+
+function checkedFrame(frame, tick, combat = frame) {
+  if (!frame || typeof frame !== 'object') {
+    throw new Error(`Invalid replay frame ${tick}.`);
+  }
+
+  const { x, y, z, vx, vy, vz, yaw, pitch, grounded, crouched, eyeY, stanceBlend } = frame;
+  if (!bounded(x, 100000) || !bounded(y, 100000) || !bounded(z, 100000) ||
+      !bounded(vx, 10000) || !bounded(vy, 10000) || !bounded(vz, 10000) ||
+      !bounded(yaw, 1000000) || !bounded(pitch, Math.PI / 2) ||
+      typeof grounded !== 'boolean' || typeof crouched !== 'boolean' ||
+      (eyeY !== undefined && (!Number.isFinite(eyeY) || !bounded(eyeY - y, 2.5))) ||
+      (stanceBlend !== undefined && (!Number.isFinite(stanceBlend) || stanceBlend < 0 || stanceBlend > 1))) {
+    throw new Error(`Invalid replay frame ${tick}.`);
+  }
+
+  return {
+    x, y, z, vx, vy, vz, yaw: normalizeYaw(yaw), pitch, grounded, crouched,
+    ...(eyeY !== undefined && { eyeY: compact(eyeY) }),
+    ...(stanceBlend !== undefined && { stanceBlend: compact(stanceBlend) }),
+    ...checkedCombat(combat, tick),
+  };
+}
+
+function frameLimit(tickRate) {
+  if (!Number.isInteger(tickRate) || tickRate < 1 || tickRate > MAX_TICK_RATE) {
+    throw new Error('Invalid replay tick rate.');
+  }
+  return MAX_REPLAY_SECONDS * tickRate + 1;
+}
+
+function validateIdentifiers(mapId, checkpointId) {
+  if (typeof mapId !== 'string' || !IDENTIFIER.test(mapId)) {
+    throw new Error('Invalid replay map ID.');
+  }
+  if (checkpointId !== null && (typeof checkpointId !== 'string' || !IDENTIFIER.test(checkpointId))) {
+    throw new Error('Invalid replay checkpoint ID.');
+  }
+}
+
+/**
+ * Version 1 stores sampled player poses indexed by tick, starting with tick zero.
+ * Positions are feet in world coordinates (metres, Y up). View angles are radians.
+ * Frames may store the absolute camera height and visual crouch blend (0 to 1).
+ * Events are sorted tick/type markers, with at most one of each type per tick.
+ * Match frames may also store player weapon index (0–31), health, reload state,
+ * one-tick shot, equip and inspect pulses, and bot tuples
+ * [x, y, z, yaw, pitch, health, shot] in ally-then-enemy order.
+ * A shot may also store its world tracer or mark a secondary knife attack.
+ * Weapon index changes always count as equip ticks.
+ * New takes may set quickEquip to use the shorter draw timing.
+ */
+export function createRecorder({ mapId, checkpointId = null, tickRate, quickEquip = false }) {
+  validateIdentifiers(mapId, checkpointId);
+  const limit = frameLimit(tickRate);
+  const frames = [];
+  const events = [];
+  let finished = false;
+  let replay = null;
+
+  return {
+    get full() {
+      return frames.length >= limit;
+    },
+
+    capture(player, markers = [], combat = {}) {
+      if (finished || frames.length >= limit) {
+        return false;
+      }
+      if (!Array.isArray(markers)) {
+        throw new Error('Replay events must be an array.');
+      }
+      for (const type of markers) {
+        if (!EVENT_TYPES.has(type)) {
+          throw new Error('Invalid replay event type.');
+        }
+      }
+
+      const tick = frames.length;
+      frames.push(checkedFrame(player, tick, combat));
+      if (markers.length > 0) {
+        for (const type of new Set(markers)) {
+          events.push({ tick, type });
+        }
+      }
+      return true;
+    },
+
+    finish() {
+      if (!finished) {
+        finished = true;
+        if (frames.length > 0) {
+          replay = { format: FORMAT, version: VERSION, mapId, checkpointId, tickRate, frames, events,
+            ...(quickEquip && { quickEquip: true }) };
+        }
+      }
+      return replay;
+    },
+  };
+}
+
+export function parseReplay(text, mapIds) {
+  if (typeof text !== 'string' || text.length > MAX_REPLAY_TEXT_LENGTH) {
+    throw new Error('Replay file exceeds the supported size.');
+  }
+
+  let data;
+  try {
+    data = JSON.parse(text.replace(/^\uFEFF/, ''));
+  } catch {
+    throw new Error('Replay file is missing valid JSON.');
+  }
+
+  if (data?.format !== FORMAT || data.version !== VERSION) {
+    throw new Error('Unsupported replay format or version.');
+  }
+
+  const { mapId, checkpointId, tickRate, quickEquip } = data;
+  validateIdentifiers(mapId, checkpointId);
+  if (quickEquip !== undefined && typeof quickEquip !== 'boolean') throw new Error('Invalid replay equip timing.');
+  if (!new Set(mapIds).has(mapId)) {
+    throw new Error(`Replay map "${mapId}" is unavailable.`);
+  }
+  const limit = frameLimit(tickRate);
+  if (!Array.isArray(data.frames) || data.frames.length < 1 || data.frames.length > limit) {
+    throw new Error('Invalid replay frame count.');
+  }
+  if (!Array.isArray(data.events) || data.events.length > data.frames.length * EVENT_TYPES.size) {
+    throw new Error('Invalid replay event count.');
+  }
+
+  const frames = data.frames.map((frame, tick) => checkedFrame(frame, tick));
+  let previousTick = -1;
+  const typesAtTick = new Set();
+  const events = data.events.map((event, index) => {
+    const { tick, type } = event ?? {};
+    if (!Number.isInteger(tick) || tick < 0 || tick >= frames.length || tick < previousTick ||
+        !EVENT_TYPES.has(type)) {
+      throw new Error(`Invalid replay event ${index}.`);
+    }
+    if (tick !== previousTick) {
+      previousTick = tick;
+      typesAtTick.clear();
+    }
+    if (typesAtTick.has(type)) {
+      throw new Error(`Duplicate replay event at tick ${tick}.`);
+    }
+    typesAtTick.add(type);
+    return { tick, type };
+  });
+
+  return { format: FORMAT, version: VERSION, mapId, checkpointId, tickRate, frames, events,
+    ...(quickEquip && { quickEquip: true }) };
+}
+
+export function replayDuration(replay) {
+  return (replay.frames.length - 1) / replay.tickRate;
+}
+
+function weaponTimingFor(replay) {
+  const cached = weaponTimings.get(replay);
+  if (cached) return cached;
+
+  const shotTicks = new Int32Array(replay.frames.length);
+  const reloadTicks = new Int32Array(replay.frames.length);
+  const equipTicks = new Int32Array(replay.frames.length);
+  const inspectTicks = new Int32Array(replay.frames.length);
+  let weapon = replay.frames[0].weapon;
+  let shotTick = -1;
+  let reloadTick = -1;
+  let equipTick = 0;
+  let inspectTick = -1;
+  let drawCut = false;
+  const drawCuts = new Uint8Array(replay.frames.length);
+  for (const [tick, frame] of replay.frames.entries()) {
+    const equipped = frame.weapon !== weapon || frame.equip;
+    if (equipped) {
+      weapon = frame.weapon;
+      equipTick = tick;
+      shotTick = reloadTick = -1;
+      drawCut = false;
+    }
+    if (frame.shot) shotTick = tick;
+    if (!frame.reloading) reloadTick = -1;
+    else if (reloadTick < 0) reloadTick = tick;
+    if (equipped || frame.shot || frame.reloading) inspectTick = -1;
+    else if (frame.inspect) inspectTick = tick;
+    drawCut ||= frame.shot || inspectTick === tick;
+    shotTicks[tick] = shotTick;
+    reloadTicks[tick] = reloadTick;
+    equipTicks[tick] = equipTick;
+    inspectTicks[tick] = inspectTick;
+    drawCuts[tick] = Number(Boolean(drawCut));
+  }
+
+  const timing = { shotTicks, reloadTicks, equipTicks, inspectTicks, drawCuts };
+  weaponTimings.set(replay, timing);
+  return timing;
+}
+
+export function sampleReplay(replay, seconds) {
+  const lastTick = replay.frames.length - 1;
+  const approximateTick = Math.min(lastTick, Math.max(0, seconds * replay.tickRate || 0));
+  const nearestTick = Math.round(approximateTick);
+  const tick = Math.abs(approximateTick - nearestTick) < 1e-9 ? nearestTick : approximateTick;
+  const index = Math.floor(tick);
+  const blend = tick - index;
+  const a = replay.frames[index];
+  const b = replay.frames[index + 1] ?? a;
+  const lerp = (start, end) => start + (end - start) * blend;
+  const lerpYaw = (start, end) => normalizeYaw(start + normalizeYaw(end - start) * blend);
+
+  const sample = { ...a };
+  if (blend > 0) {
+    sample.x = lerp(a.x, b.x);
+    sample.y = lerp(a.y, b.y);
+    sample.z = lerp(a.z, b.z);
+    sample.vx = lerp(a.vx, b.vx);
+    sample.vy = lerp(a.vy, b.vy);
+    sample.vz = lerp(a.vz, b.vz);
+    sample.yaw = lerpYaw(a.yaw, b.yaw);
+    sample.pitch = lerp(a.pitch, b.pitch);
+    if (a.eyeY !== undefined || b.eyeY !== undefined) {
+      sample.eyeY = lerp(a.eyeY ?? defaultEyeY(a), b.eyeY ?? defaultEyeY(b));
+    }
+    if (a.stanceBlend !== undefined || b.stanceBlend !== undefined) {
+      sample.stanceBlend = lerp(a.stanceBlend ?? Number(a.crouched), b.stanceBlend ?? Number(b.crouched));
+    }
+  }
+
+  const { shotTicks, reloadTicks, equipTicks, inspectTicks, drawCuts } = weaponTimingFor(replay);
+  const lastShotTick = shotTicks[index];
+  const reloadStart = reloadTicks[index];
+  const inspectStart = inspectTicks[index];
+  const fireAge = lastShotTick < 0 ? Infinity : (tick - lastShotTick) / replay.tickRate;
+  const maxActionAge = a.weapon === FIREFLY_SLOT ? 2.5 : 1;
+  sample.fireAge = fireAge <= maxActionAge ? fireAge : Infinity;
+  sample.reloadAge = reloadStart < 0 ? Infinity : (tick - reloadStart) / replay.tickRate;
+  sample.equipAge = (tick - equipTicks[index]) / replay.tickRate;
+  if (drawCuts[index]) sample.equipInterrupted = true;
+  if (replay.quickEquip) sample.quickEquip = true;
+  sample.inspectAge = inspectStart < 0 ? Infinity : (tick - inspectStart) / replay.tickRate;
+  if (a.shot !== undefined) sample.shot = fireAge <= SHOT_FLASH_SECONDS;
+  if (sample.fireAge !== Infinity && replay.frames[lastShotTick]?.secondaryShot) sample.secondaryShot = true;
+  else if (sample.secondaryShot !== undefined) delete sample.secondaryShot;
+
+  // A tracer belongs to the world, so weapon animation resets on equip do not affect it.
+  if (sample.tracer) delete sample.tracer;
+  const firstTracerTick = Math.max(0, Math.floor(tick - TRACER_SECONDS * replay.tickRate) + 1);
+  for (let shotTick = index; shotTick >= firstTracerTick; shotTick -= 1) {
+    const tracer = replay.frames[shotTick].tracer;
+    if (tracer) (sample.tracers ??= []).push({ ...tracer, age: (tick - shotTick) / replay.tickRate });
+  }
+
+  if (a.bots) {
+    // The project keeps raw one-tick pulses. Rendering needs a short flash window.
+    const start = Math.max(0, Math.ceil(tick - SHOT_FLASH_SECONDS * replay.tickRate));
+    const recent = replay.frames.slice(start, index + 1);
+    sample.bots = a.bots.map((row, botIndex) => {
+      const next = b.bots?.[botIndex];
+      const target = row[5] > 0 && next?.[5] > 0 ? next : row;
+      return [
+        lerp(row[0], target[0]), lerp(row[1], target[1]), lerp(row[2], target[2]),
+        lerpYaw(row[3], target[3]), lerp(row[4], target[4]), row[5],
+        recent.some(frame => frame.bots?.[botIndex]?.[6]),
+      ];
+    });
+  }
+  return sample;
+}

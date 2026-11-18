@@ -1,0 +1,88 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { loadMovementBindings, matchesMovementKey, mouseButtonInput, movementActionForInput, movementKeyLabel, movementKeyPressed, rebindMovementKey, wheelInput } from '../src/movement-bindings.mjs';
+
+test('loads legacy assists alongside the movement defaults', () => {
+  const bindings = loadMovementBindings({ jumpbug: 'KeyJ', edgebug: 'KeyK', autoHop: false });
+  assert.deepEqual(bindings, {
+    forward: 'KeyW', backward: 'KeyS', left: 'KeyA', right: 'KeyD', jump: 'Space', crouch: 'Control',
+    jumpbug: 'KeyJ', edgebug: 'KeyK', inspect: 'KeyF', noclip: 'KeyV', pixelSurf: 'KeyX',
+  });
+});
+
+test('adding inspect preserves a saved movement binding on F', () => {
+  const bindings = loadMovementBindings({ forward: 'KeyF' });
+  assert.equal(bindings.forward, 'KeyF');
+  assert.equal(bindings.inspect, 'KeyW');
+});
+
+test('swaps occupied movement keys and restores the resulting settings', () => {
+  const original = loadMovementBindings();
+  const { bindings, exchanged } = rebindMovementKey(original, 'jumpbug', 'KeyW');
+  assert.equal(exchanged, 'forward');
+  assert.equal(bindings.jumpbug, 'KeyW');
+  assert.equal(bindings.forward, 'KeyQ');
+  assert.equal(original.jumpbug, 'KeyQ');
+  assert.deepEqual(loadMovementBindings(JSON.parse(JSON.stringify(bindings))), bindings);
+});
+
+test('preserves both Ctrl keys by default and honors a specifically rebound side', () => {
+  const original = loadMovementBindings();
+  assert.ok(movementKeyPressed(new Set(['ControlRight']), original.crouch));
+  assert.ok(movementKeyPressed(new Set(['ControlLeft']), original.crouch));
+  assert.ok(movementKeyPressed(new Set(), original.crouch, new Set(['ControlRight'])));
+  const { bindings } = rebindMovementKey(original, 'crouch', 'ControlLeft');
+  assert.equal(bindings.crouch, 'ControlLeft');
+  assert.equal(movementKeyPressed(new Set(['ControlRight']), bindings.crouch), false);
+  assert.ok(matchesMovementKey(bindings.crouch, 'ControlLeft'));
+  const swapped = rebindMovementKey(original, 'jump', 'ControlRight');
+  assert.equal(swapped.exchanged, 'crouch');
+  assert.equal(swapped.bindings.crouch, 'Space');
+  assert.equal(swapped.bindings.jump, 'ControlRight');
+});
+
+test('protects game shortcuts and labels arrow and modifier assignments clearly', () => {
+  const original = loadMovementBindings({ jumpbug: 'F9', edgebug: 'No such key' });
+  assert.equal(original.jumpbug, 'KeyQ');
+  assert.equal(original.edgebug, 'Mouse5');
+  assert.equal(rebindMovementKey(original, 'forward', 'KeyR'), null);
+  assert.equal(rebindMovementKey(original, 'forward', 'Escape'), null);
+  assert.equal(rebindMovementKey(original, 'forward', ''), null);
+  assert.equal(movementKeyLabel('ArrowUp'), 'Up arrow');
+  assert.equal(movementKeyLabel('ControlRight'), 'Right Ctrl');
+  assert.equal(movementKeyLabel('Numpad5'), 'Num 5');
+});
+
+test('assigns and persists all five mouse buttons and both wheel directions', () => {
+  const mouse = ['MouseLeft', 'MouseMiddle', 'MouseRight', 'Mouse4', 'Mouse5'];
+  assert.deepEqual([0, 1, 2, 3, 4].map(mouseButtonInput), mouse);
+  assert.equal(mouseButtonInput(6), null);
+  assert.equal(wheelInput(-0.5), 'WheelUp');
+  assert.equal(wheelInput(120), 'WheelDown');
+  assert.equal(wheelInput(0), null);
+  assert.equal(wheelInput(NaN), null);
+  const inputs = [...mouse, 'WheelUp', 'WheelDown'];
+  const actions = ['forward', 'backward', 'left', 'right', 'jump', 'inspect', 'crouch'];
+  let bindings = loadMovementBindings();
+  inputs.forEach((code, index) => { bindings = rebindMovementKey(bindings, actions[index], code).bindings; });
+  assert.deepEqual(loadMovementBindings(JSON.parse(JSON.stringify(bindings))), bindings);
+  assert.equal(movementKeyLabel('Mouse4'), 'Mouse 4');
+  assert.equal(movementKeyLabel('WheelUp'), 'Wheel up');
+  assert.equal(rebindMovementKey(bindings, 'jump', 'WheelLeft'), null);
+});
+
+test('routes claimed clicks and wheel directions to one action, including after swaps', () => {
+  const defaults = loadMovementBindings();
+  assert.equal(movementActionForInput(defaults, 'MouseLeft'), undefined);
+  assert.equal(movementActionForInput(defaults, 'WheelDown'), undefined);
+  const mouse = rebindMovementKey(defaults, 'jump', 'MouseLeft').bindings;
+  const mouseAndWheel = rebindMovementKey(mouse, 'inspect', 'WheelUp').bindings;
+  const { bindings, exchanged } = rebindMovementKey(mouseAndWheel, 'inspect', 'MouseLeft');
+  assert.equal(exchanged, 'jump');
+  assert.equal(movementActionForInput(bindings, 'MouseLeft'), 'inspect');
+  assert.equal(movementActionForInput(bindings, 'WheelUp'), 'jump');
+  const pulses = new Set(['WheelUp']);
+  assert.ok(movementKeyPressed(new Set(), bindings.jump, pulses));
+  pulses.clear();
+  assert.equal(movementKeyPressed(new Set(), bindings.jump, pulses), false);
+});

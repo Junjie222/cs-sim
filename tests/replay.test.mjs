@@ -1,0 +1,372 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  createRecorder, MAX_REPLAY_TEXT_LENGTH, parseReplay, replayDuration, sampleReplay,
+} from '../src/replay.mjs';
+
+const pose = {
+  x: 10, y: 2, z: -4,
+  vx: 1, vy: 0, vz: -3,
+  yaw: 0, pitch: 0.2, grounded: true, crouched: false,
+};
+
+function recorder() {
+  return createRecorder({ mapId: 'harbor', checkpointId: 'roof-drop', tickRate: 128 });
+}
+
+function jsonReplay(change = {}) {
+  return JSON.stringify({
+    format: 'valorant-source-replay', version: 1,
+    mapId: 'harbor', checkpointId: 'roof-drop', tickRate: 128,
+    frames: [pose, { ...pose, x: 12 }],
+    events: [{ tick: 1, type: 'edgebug' }],
+    ...change,
+  });
+}
+
+test('retains a copy of each pose and places technique markers on the tick captured', () => {
+  const take = recorder();
+  const player = { ...pose };
+  take.capture(player);
+  player.x = 12;
+  take.capture(player, ['edgebug']);
+  player.x = 999;
+
+  const replay = take.finish();
+  assert.deepEqual(replay, JSON.parse(jsonReplay()));
+  assert.equal(replayDuration(replay), 1 / 128);
+  assert.equal(take.capture(pose), false);
+});
+
+test('retains the faster equip timing on saved new takes and keeps older takes at source timing', () => {
+  const take = createRecorder({ mapId: 'harbor', tickRate: 128, quickEquip: true });
+  take.capture(pose, [], { weapon: 0 });
+  take.capture(pose, [], { weapon: 1, equip: true });
+  const loaded = parseReplay(JSON.stringify(take.finish()), ['harbor']);
+  assert.equal(sampleReplay(loaded, 1 / 128).quickEquip, true);
+  assert.equal(sampleReplay(parseReplay(jsonReplay(), ['harbor']), 1 / 128).quickEquip, undefined);
+});
+
+test('allows the pose at exactly 180 seconds, then caps the recording', () => {
+  const take = createRecorder({ mapId: 'harbor', tickRate: 128 });
+  for (let i = 0; i <= 23040; i++) {
+    assert.equal(take.capture(pose), true);
+  }
+  assert.equal(take.full, true);
+  assert.equal(take.capture(pose), false);
+  assert.equal(replayDuration(take.finish()), 180);
+});
+
+test('returns null if no starting pose was captured', () => {
+  assert.equal(recorder().finish(), null);
+});
+
+test('keeps recording at the same tick if malformed markers are submitted', () => {
+  const take = recorder();
+  take.capture(pose);
+  assert.throws(() => take.capture(pose, Array(1)), /event type/);
+  take.capture({ ...pose, x: 12 }, ['jumpbug', 'jumpbug']);
+  const replay = take.finish();
+  assert.equal(replay.frames.length, 2);
+  assert.deepEqual(replay.events, [{ tick: 1, type: 'jumpbug' }]);
+});
+
+test('opens a valid replay and projects only the supported fields', () => {
+  const text = jsonReplay({ frames: [pose, { ...pose, playerHandle: 123 }] });
+  const replay = parseReplay(`\uFEFF${text}`, new Set(['harbor']));
+  assert.deepEqual(replay.frames[1], pose);
+  assert.deepEqual(replay.events, [{ tick: 1, type: 'edgebug' }]);
+});
+
+test('round-trips and interpolates visual crouch without changing the collision stance', () => {
+  const take = recorder();
+  take.capture({ ...pose, eyeY: 3.65, stanceBlend: 0 });
+  take.capture({ ...pose, y: 2.2, crouched: true, eyeY: 3.4, stanceBlend: 0.48 });
+  const replay = parseReplay(JSON.stringify(take.finish()), ['harbor']);
+  assert.equal(replay.frames[1].eyeY, 3.4);
+  assert.equal(replay.frames[1].stanceBlend, 0.48);
+
+  const sample = sampleReplay(replay, 0.5 / 128);
+  assert.equal(sample.y, 2.1);
+  assert.equal(sample.eyeY, 3.525);
+  assert.equal(sample.stanceBlend, 0.24);
+  assert.equal(sample.crouched, false);
+  assert.equal(sampleReplay(replay, 1 / 128).crouched, true);
+});
+
+test('keeps legacy frames compatible and validates optional visual crouch fields', () => {
+  const replay = parseReplay(jsonReplay(), ['harbor']);
+  assert.equal(sampleReplay(replay, 0.5 / 128).eyeY, undefined);
+  assert.equal(sampleReplay(replay, 0.5 / 128).stanceBlend, undefined);
+  for (const invalid of [{ eyeY: '3.1' }, { eyeY: 500 }, { stanceBlend: -0.1 }, { stanceBlend: 1.01 }]) {
+    assert.throws(() => parseReplay(jsonReplay({ frames: [pose, { ...pose, ...invalid }] }), ['harbor']), /Invalid replay frame 1/);
+  }
+});
+
+test('rejects malformed or incompatible clip payloads before playback', () => {
+  for (const [payload, error] of [
+    ['{', /valid JSON/],
+    [jsonReplay({ version: 2 }), /format or version/],
+    [jsonReplay({ mapId: 'foreign-map' }), /map/],
+    [jsonReplay({ tickRate: 0 }), /tick rate/],
+    [jsonReplay({ frames: [] }), /frame count/],
+    [jsonReplay({ frames: [pose, { ...pose, x: '12' }] }), /frame 1/],
+    [jsonReplay({ frames: [pose, { ...pose, x: null }] }), /frame 1/],
+    [jsonReplay({ frames: [pose, { ...pose, pitch: 2 }] }), /frame 1/],
+    [jsonReplay({ frames: [pose, { ...pose, grounded: 1 }] }), /frame 1/],
+    [jsonReplay({ events: [{ tick: 1, type: 'unknown' }] }), /event/],
+    [jsonReplay({ events: [{ tick: 2, type: 'jump' }] }), /event/],
+    [jsonReplay({ events: [{ tick: 1, type: 'jump' }, { tick: 0, type: 'bhop' }] }), /event/],
+    [jsonReplay({ events: [{ tick: 1, type: 'jump' }, { tick: 1, type: 'jump' }] }), /event/],
+  ]) {
+    assert.throws(() => parseReplay(payload, ['harbor']), error);
+  }
+});
+
+test('rejects oversized replay files before parsing', () => {
+  assert.throws(() => parseReplay(' '.repeat(MAX_REPLAY_TEXT_LENGTH + 1), ['harbor']), /size/);
+});
+
+test('samples positions and velocities between ticks and takes the shorter yaw path', () => {
+  const angle = Math.PI * 179 / 180;
+  const replay = parseReplay(jsonReplay({
+    frames: [
+      { ...pose, yaw: angle },
+      { ...pose, x: 16, y: 6, vx: 3, yaw: -angle, grounded: false, crouched: true },
+    ],
+  }), ['harbor']);
+
+  const middle = sampleReplay(replay, 0.5 / 128);
+  assert.equal(middle.x, 13);
+  assert.equal(middle.y, 4);
+  assert.equal(middle.vx, 2);
+  assert.equal(middle.grounded, true);
+  assert.equal(middle.crouched, false);
+  assert.ok(Math.abs(Math.abs(middle.yaw) - Math.PI) < 1e-12);
+
+  assert.deepEqual(sampleReplay(replay, -1), {
+    ...replay.frames[0], fireAge: Infinity, reloadAge: Infinity, equipAge: 0, inspectAge: Infinity,
+  });
+  assert.deepEqual(sampleReplay(replay, 1), {
+    ...replay.frames[1], fireAge: Infinity, reloadAge: Infinity, equipAge: 1 / 128, inspectAge: Infinity,
+  });
+});
+
+test('uses the pose at the requested tick when a fractional tick rate period rounds down', () => {
+  const take = createRecorder({ mapId: 'harbor', tickRate: 7 });
+  for (let tick = 0; tick < 63; tick++) {
+    take.capture({ ...pose, crouched: tick === 61 });
+  }
+  assert.equal(sampleReplay(take.finish(), 61 / 7).crouched, true);
+});
+
+test('round-trips the optional match snapshot and preserves raw shots on their ticks', () => {
+  const take = recorder();
+  const bots = [[1, 2, 3, 0, 0, 100, false]];
+  take.capture(pose, [], { bots, weapon: 0, health: 100, shot: true });
+  bots[0][0] = 5;
+  bots[0][6] = true;
+  take.capture(pose, ['jump'], { bots, weapon: 1, health: 80, shot: false });
+  const replay = parseReplay(JSON.stringify(take.finish()), ['harbor']);
+
+  assert.deepEqual(replay.frames[0].bots, [[1, 2, 3, 0, 0, 100, false]]);
+  assert.deepEqual(replay.frames[1].bots, bots);
+  assert.equal(replay.frames[0].shot, true);
+  assert.equal(replay.frames[1].shot, false);
+  assert.equal(replay.frames[1].weapon, 1);
+  assert.equal(replay.frames[1].health, 80);
+});
+
+test('round-trips expanded weapon indices without a replay version change', () => {
+  const take = recorder();
+  take.capture(pose, [], { weapon: 0 });
+  take.capture(pose, [], { weapon: 31 });
+  const replay = parseReplay(JSON.stringify(take.finish()), ['harbor']);
+
+  assert.equal(replay.version, 1);
+  assert.equal(sampleReplay(replay, 0).weapon, 0);
+  assert.equal(sampleReplay(replay, 1 / 128).weapon, 31);
+});
+
+test('interpolates bot motion and holds a shot long enough to show up during video export', () => {
+  const take = recorder();
+  take.capture(pose, [], { bots: [[0, 0, 0, 3.124, 0, 100, true]], shot: true });
+  for (let tick = 1; tick <= 15; tick++) {
+    take.capture(pose, [], { bots: [[tick * 2, 0, 0, -3.124, 0, 100, false]], shot: false });
+  }
+  const replay = take.finish();
+  const between = sampleReplay(replay, 0.5 / 128);
+  assert.equal(between.bots[0][0], 1);
+  assert.ok(Math.abs(Math.abs(between.bots[0][3]) - Math.PI) < 1e-12);
+
+  const firstVideoFrame = sampleReplay(replay, 1 / 60);
+  assert.equal(firstVideoFrame.shot, true);
+  assert.equal(firstVideoFrame.bots[0][6], true);
+  assert.equal(sampleReplay(replay, 0.1).shot, false);
+  assert.equal(sampleReplay(replay, 0.1).bots[0][6], false);
+});
+
+test('derives exact shot age even when sampling out of order and expires it after one second', () => {
+  const take = recorder();
+  for (let tick = 0; tick <= 131; tick++) {
+    take.capture(pose, [], { weapon: 1, shot: tick === 1 || tick === 2 });
+  }
+  const replay = take.finish();
+
+  assert.equal(sampleReplay(replay, 131 / 128).fireAge, Infinity);
+  assert.equal(sampleReplay(replay, 130 / 128).fireAge, 1);
+  assert.equal(sampleReplay(replay, 2.5 / 128).fireAge, 0.5 / 128);
+  assert.equal(sampleReplay(replay, 1 / 128).fireAge, 0);
+  assert.equal(sampleReplay(replay, 0).fireAge, Infinity);
+});
+
+test('retains the longer butterfly attack through its full prepared clip', () => {
+  const take = recorder();
+  for (let tick = 0; tick <= 321; tick++) take.capture(pose, [], { weapon: 12, shot: tick === 0 });
+  const replay = take.finish();
+  assert.equal(sampleReplay(replay, 2.25).fireAge, 2.25);
+  assert.equal(sampleReplay(replay, 2.25).shot, false);
+  assert.equal(sampleReplay(replay, 321 / 128).fireAge, Infinity);
+});
+
+test('retains a shot path across a switch and samples the exact secondary knife attack', () => {
+  const take = recorder();
+  const tracer = { start: [10, 3.2, -4.5], end: [10, 3.2, -24], impact: true };
+  for (let tick = 0; tick <= 32; tick++) {
+    take.capture(pose, [], {
+      weapon: tick >= 9 ? 1 : tick >= 1 ? 12 : 0,
+      shot: tick === 0 || tick === 2 || tick === 7,
+      ...(tick === 0 && { tracer }),
+      ...(tick === 2 && { secondaryShot: true }),
+    });
+  }
+  const replay = parseReplay(JSON.stringify(take.finish()), ['harbor']);
+  assert.equal(replay.frames[1].tracer, undefined);
+  const switched = sampleReplay(replay, 1.5 / 128);
+  assert.equal(switched.fireAge, Infinity);
+  assert.deepEqual(switched.tracers, [{ ...tracer, age: 1.5 / 128 }]);
+  assert.equal(sampleReplay(replay, 5 / 128).secondaryShot, true);
+  assert.equal(sampleReplay(replay, 7 / 128).secondaryShot, undefined);
+  assert.equal(sampleReplay(replay, 9 / 128).secondaryShot, undefined);
+  assert.equal(sampleReplay(replay, 25 / 128).tracers, undefined);
+});
+
+test('round-trips reload state and restarts weapon animation timing after each swap', () => {
+  const take = recorder();
+  const combat = [
+    { weapon: 0, shot: true },
+    { weapon: 0, shot: false, reloading: true },
+    { weapon: 0, shot: false, reloading: true },
+    { weapon: 7, shot: false, reloading: true },
+    { weapon: 7, shot: false, reloading: false },
+    { weapon: 0, shot: false },
+    { weapon: 0, shot: true },
+  ];
+  for (const frame of combat) take.capture(pose, [], frame);
+  const replay = parseReplay(JSON.stringify(take.finish()), ['harbor']);
+  const sample = tick => sampleReplay(replay, tick / 128);
+
+  assert.equal(replay.frames[0].reloading, undefined);
+  assert.equal(replay.frames[1].reloading, true);
+  assert.equal(replay.frames[4].reloading, false);
+  assert.equal(sample(2.5).reloadAge, 1.5 / 128);
+  assert.equal(sample(2.5).shot, true);
+  assert.equal(sample(3).reloadAge, 0);
+  assert.equal(sample(3).fireAge, Infinity);
+  assert.equal(sample(3).shot, false);
+  assert.equal(sample(4).reloadAge, Infinity);
+  assert.equal(sample(5).fireAge, Infinity);
+  assert.equal(sample(5).reloadAge, Infinity);
+  assert.equal(sample(6).fireAge, 0);
+});
+
+test('scrubs the equip animation from the first pose, a slot swap, or an explicit equip pulse', () => {
+  const take = recorder();
+  const combat = [
+    { weapon: 0 },
+    { weapon: 0, shot: true },
+    { weapon: 12 },
+    { weapon: 12, shot: true },
+    { weapon: 12, equip: true, shot: false },
+    { weapon: 12, equip: false, shot: true },
+    { weapon: 0 },
+  ];
+  for (const frame of combat) take.capture(pose, [], frame);
+  const replay = parseReplay(JSON.stringify(take.finish()), ['harbor']);
+  const sample = tick => sampleReplay(replay, tick / 128);
+
+  assert.equal(sample(5.5).equipAge, 1.5 / 128);
+  assert.equal(sample(5.5).fireAge, 0.5 / 128);
+  assert.equal(sample(5.5).equipInterrupted, true);
+  assert.equal(sample(0).equipAge, 0);
+  assert.equal(sample(1.5).equipAge, 1.5 / 128);
+  assert.equal(sample(2.25).equipAge, 0.25 / 128);
+  assert.equal(sample(3.75).equipAge, 1.75 / 128);
+  assert.equal(sample(4).equipAge, 0);
+  assert.equal(sample(4).fireAge, Infinity);
+  assert.equal(sample(6).equipAge, 0);
+  assert.equal(sample(6).equipInterrupted, undefined);
+  assert.equal(replay.frames[4].equip, true);
+  assert.equal(replay.frames[5].equip, false);
+  assert.equal(replay.frames[6].equip, undefined);
+});
+
+test('scrubs inspect pulses and cancels them on shots, reloads, or equips', () => {
+  const take = recorder();
+  const combat = [
+    { weapon: 0, inspect: true },
+    { weapon: 0, inspect: false },
+    { weapon: 0, shot: true, inspect: true },
+    { weapon: 0, inspect: true },
+    { weapon: 0, reloading: true },
+    { weapon: 0, reloading: true, inspect: true },
+    { weapon: 0, inspect: true },
+    { weapon: 0, equip: true, inspect: true },
+    { weapon: 0, inspect: true },
+    { weapon: 12, inspect: true },
+    { weapon: 12, inspect: true },
+  ];
+  for (const frame of combat) take.capture(pose, [], frame);
+  const replay = parseReplay(JSON.stringify(take.finish()), ['harbor']);
+  const sample = tick => sampleReplay(replay, tick / 128);
+
+  assert.equal(replay.frames[0].inspect, true);
+  assert.equal(replay.frames[1].inspect, false);
+  assert.equal(replay.frames[4].inspect, undefined);
+  assert.equal(sample(10).inspectAge, 0);
+  assert.equal(sample(9).inspectAge, Infinity);
+  assert.equal(sample(8.75).inspectAge, 0.75 / 128);
+  assert.equal(sample(7).inspectAge, Infinity);
+  assert.equal(sample(6).inspectAge, 0);
+  assert.equal(sample(5).inspectAge, Infinity);
+  assert.equal(sample(4).inspectAge, Infinity);
+  assert.equal(sample(3).inspectAge, 0);
+  assert.equal(sample(2).inspectAge, Infinity);
+  assert.equal(sample(1.25).inspectAge, 1.25 / 128);
+  assert.equal(sample(0).inspectAge, 0);
+});
+
+test('rejects malformed optional combat fields during import', () => {
+  for (const fields of [
+    { bots: Array(10).fill([0, 0, 0, 0, 0, 100, false]) },
+    { bots: [[0, 0, 0, 0, 0, 100]] },
+    { bots: [[0, 0, 0, 0, 0, 110, false]] },
+    { weapon: -1 },
+    { weapon: 0.5 },
+    { weapon: 32 },
+    { health: 150 },
+    { shot: 1 },
+    { reloading: 1 },
+    { equip: 1 },
+    { inspect: 1 },
+    { secondaryShot: 1 },
+    { tracer: { start: [0, 0], end: [1, 1, 1] } },
+    { tracer: { start: [0, 0, 0], end: [1, 1, null] } },
+    { tracer: { start: [0, 0, 0], end: [1, 1, 1], impact: 1 } },
+  ]) {
+    assert.throws(
+      () => parseReplay(jsonReplay({ frames: [pose, { ...pose, ...fields }] }), ['harbor']),
+      /combat data at replay frame 1/,
+    );
+  }
+});

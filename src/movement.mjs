@@ -1,0 +1,394 @@
+export const TICK_RATE = 128;
+export const TICK = 1 / TICK_RATE;
+export const PLAYER_RADIUS = 0.32;
+export const STAND_HEIGHT = 1.78;
+export const CROUCH_HEIGHT = 1.15;
+
+export const MOVEMENT = Object.freeze({
+  runSpeed: 6.25,
+  maxHorizontalSpeed: 7.5, // 300 Source units per second at 40 units per metre.
+  crouchSpeed: 2.6,
+  groundAcceleration: 12,
+  airAcceleration: 12,
+  airSpeedCap: 0.76,
+  friction: 5.4,
+  stopSpeed: 2.25,
+  gravity: 20,
+  jumpSpeed: 7,
+  stepHeight: 0.42,
+  edgebugFallSpeed: 4,
+});
+
+const EPSILON = 1e-7;
+const AXES = ['x', 'y', 'z'];
+const CROUCH_DELTA = STAND_HEIGHT - CROUCH_HEIGHT;
+const CROUCH_BRAKE = 36;
+const PIXEL_SURF_GAP = 0.025;
+const PIXEL_SURF_FALL_SPEED = 0.5;
+const NOCLIP_SPEED = 9;
+
+export function createPlayer({ x, y, z, yaw = 0, pitch = 0 }) {
+  return {
+    x, y, z, yaw, pitch,
+    vx: 0, vy: 0, vz: 0,
+    grounded: false,
+    crouched: false,
+    previousCrouch: false,
+    previousJump: false,
+    ticksSinceLanding: Infinity,
+    edgebugSkid: false,
+    pixelSurfing: false,
+    stepOffset: 0,
+    noclipOrigin: null,
+  };
+}
+
+function coversFeet(solid, { x, z }) {
+  return Math.abs(x - solid.x) < solid.w / 2 + PLAYER_RADIUS - EPSILON
+    && Math.abs(z - solid.z) < solid.d / 2 + PLAYER_RADIUS - EPSILON;
+}
+
+function floorBetween(position, minimum, solids) {
+  let floor = -Infinity;
+  for (const solid of solids) {
+    const top = solid.y + solid.h / 2;
+    if (top >= minimum - EPSILON && top <= position.y + EPSILON
+        && top > floor && coversFeet(solid, position)) {
+      floor = top;
+    }
+  }
+  return Number.isFinite(floor) ? floor : null;
+}
+
+function fits(position, height, solids) {
+  return !solids.some((solid) => coversFeet(solid, position)
+    && position.y < solid.y + solid.h / 2 - EPSILON
+    && position.y + height > solid.y - solid.h / 2 + EPSILON);
+}
+
+export function toggleNoclip(player, solids) {
+  const origin = player.noclipOrigin;
+  if (!origin) {
+    player.noclipOrigin = { x: player.x, y: player.y, z: player.z, crouched: player.crouched };
+    player.crouched = false;
+    player.grounded = false;
+  } else {
+    if (!fits(player, STAND_HEIGHT, solids)) Object.assign(player, origin);
+    player.noclipOrigin = null;
+    player.grounded = floorBetween(player, player.y, solids) !== null && fits(player, player.crouched ? CROUCH_HEIGHT : STAND_HEIGHT, solids);
+  }
+  player.vx = player.vy = player.vz = 0;
+  player.previousJump = player.previousCrouch = false;
+  player.ticksSinceLanding = Infinity;
+  player.edgebugSkid = false;
+  player.pixelSurfing = false;
+  player.stepOffset = 0;
+}
+
+function fly(player, input) {
+  const forward = input.forward ?? 0;
+  const strafe = input.strafe ?? 0;
+  const vertical = Number(Boolean(input.jump)) - Number(Boolean(input.crouch));
+  const sin = Math.sin(player.yaw);
+  const cos = Math.cos(player.yaw);
+  const ahead = forward * Math.cos(player.pitch);
+  const x = strafe * cos - ahead * sin;
+  const y = vertical + forward * Math.sin(player.pitch);
+  const z = -strafe * sin - ahead * cos;
+  const speed = NOCLIP_SPEED / Math.max(1, Math.hypot(x, y, z));
+  player.vx = x * speed;
+  player.vy = y * speed;
+  player.vz = z * speed;
+  player.x += player.vx * TICK;
+  player.y += player.vy * TICK;
+  player.z += player.vz * TICK;
+}
+
+// Expand each obstacle by the player hull and sweep the player's feet as a point.
+function sweep(position, delta, height, solids) {
+  let hit = null;
+  for (const solid of solids) {
+    const min = {
+      x: solid.x - solid.w / 2 - PLAYER_RADIUS,
+      y: solid.y - solid.h / 2 - height,
+      z: solid.z - solid.d / 2 - PLAYER_RADIUS,
+    };
+    const max = {
+      x: solid.x + solid.w / 2 + PLAYER_RADIUS,
+      y: solid.y + solid.h / 2,
+      z: solid.z + solid.d / 2 + PLAYER_RADIUS,
+    };
+    let entry = -Infinity;
+    let exit = Infinity;
+    let hitAxis;
+
+    for (const axis of AXES) {
+      const start = position[axis];
+      const move = delta[axis];
+      if (Math.abs(move) < EPSILON) {
+        // A hull touching a face can move freely parallel to it.
+        if (start <= min[axis] + EPSILON || start >= max[axis] - EPSILON) {
+          exit = -Infinity;
+          break;
+        }
+        continue;
+      }
+
+      const near = ((move > 0 ? min[axis] : max[axis]) - start) / move;
+      const far = ((move > 0 ? max[axis] : min[axis]) - start) / move;
+      if (near > entry) {
+        entry = near;
+        hitAxis = axis;
+      }
+      exit = Math.min(exit, far);
+    }
+
+    if (hitAxis && entry >= -EPSILON && entry <= 1 + EPSILON
+        && exit > Math.max(0, entry) + EPSILON && (!hit || entry < hit.time)) {
+      hit = {
+        time: Math.max(0, Math.min(entry, 1)),
+        axis: hitAxis,
+        normal: delta[hitAxis] > 0 ? -1 : 1,
+      };
+    }
+  }
+  return hit;
+}
+
+function slide(position, velocity, height, solids) {
+  let remaining = TICK;
+  let impactSpeed = 0;
+  let hitWall = false;
+  for (let contact = 0; contact < 3 && remaining > EPSILON; contact++) {
+    const delta = {
+      x: velocity.x * remaining,
+      y: velocity.y * remaining,
+      z: velocity.z * remaining,
+    };
+    if (Math.hypot(delta.x, delta.y, delta.z) < EPSILON) break;
+
+    const hit = sweep(position, delta, height, solids);
+    const time = hit?.time ?? 1;
+    for (const axis of AXES) position[axis] += delta[axis] * time;
+    if (!hit) break;
+
+    if (hit.axis === 'y' && hit.normal === 1) impactSpeed = -velocity.y;
+    if (hit.axis !== 'y') hitWall = true;
+    velocity[hit.axis] = 0;
+    remaining *= 1 - time;
+  }
+  return { position, velocity, impactSpeed, hitWall };
+}
+
+function movePlayer(player, height, solids, onGround) {
+  const origin = { x: player.x, y: player.y, z: player.z };
+  const velocity = { x: player.vx, y: player.vy, z: player.vz };
+  const direct = slide({ ...origin }, { ...velocity }, height, solids);
+  if (!onGround || !direct.hitWall) return direct;
+
+  const rise = { x: 0, y: MOVEMENT.stepHeight, z: 0 };
+  const ceiling = sweep(origin, rise, height, solids);
+  const lift = rise.y * (ceiling?.time ?? 1);
+  if (lift <= EPSILON) return direct;
+
+  const raised = { ...origin, y: origin.y + lift };
+  const step = slide(raised, velocity, height, solids);
+  const stepFloor = floorBetween(step.position, origin.y, solids);
+  if (stepFloor === null || stepFloor <= origin.y + EPSILON) return direct;
+
+  const directDistance = Math.hypot(direct.position.x - origin.x, direct.position.z - origin.z);
+  const stepDistance = Math.hypot(step.position.x - origin.x, step.position.z - origin.z);
+  if (stepDistance <= directDistance + EPSILON) return direct;
+
+  const settle = { x: 0, y: stepFloor - step.position.y, z: 0 };
+  const obstruction = sweep(step.position, settle, height, solids);
+  if (obstruction && obstruction.time < 1 - EPSILON) return direct;
+  step.position.y = stepFloor;
+  return step;
+}
+
+function adjustStance(player, crouch, onGround, solids) {
+  if (crouch && !player.crouched) {
+    if (!onGround) player.y += CROUCH_DELTA;
+    player.crouched = true;
+    return false;
+  }
+  if (crouch || !player.crouched) return false;
+
+  const standingFeet = onGround ? player.y : player.y - CROUCH_DELTA;
+  const reachableFloor = onGround ? player.y : floorBetween(player, standingFeet, solids);
+  const position = { ...player, y: reachableFloor ?? standingFeet };
+  if (!fits(position, STAND_HEIGHT, solids)) return false;
+
+  player.y = position.y;
+  player.crouched = false;
+  return !onGround && reachableFloor !== null;
+}
+
+/** Friction of one tick on the ground. */
+function slowOnGround(player) {
+  const speed = Math.hypot(player.vx, player.vz);
+  if (speed === 0) return;
+  let left = Math.max(0, speed - Math.max(speed, MOVEMENT.stopSpeed) * MOVEMENT.friction * TICK);
+  // Crouching while still running fast brakes harder, down to the crouching speed and no further.
+  if (player.crouched && left > MOVEMENT.crouchSpeed) left = Math.max(MOVEMENT.crouchSpeed, left - CROUCH_BRAKE * TICK);
+  const kept = left / speed;
+  player.vx *= kept;
+  player.vz *= kept;
+}
+
+function wishDirection(player, input) {
+  const forward = input.forward ?? 0;
+  const strafe = input.strafe ?? 0;
+  const magnitude = Math.hypot(forward, strafe);
+  if (magnitude === 0) return null;
+  const sin = Math.sin(player.yaw);
+  const cos = Math.cos(player.yaw);
+  return { x: (-forward * sin + strafe * cos) / magnitude, z: (-forward * cos - strafe * sin) / magnitude, magnitude };
+}
+
+function accelerate(player, input, onGround, crouched) {
+  const wish = wishDirection(player, input);
+  if (!wish) return;
+  const along = player.vx * wish.x + player.vz * wish.z;
+  const reach = Math.min(1, wish.magnitude);
+  const goal = reach * (crouched ? MOVEMENT.crouchSpeed : MOVEMENT.runSpeed);
+  const missing = (onGround ? goal : Math.min(MOVEMENT.airSpeedCap, goal)) - along;
+  if (missing <= 0) return;
+  const gain = (onGround ? MOVEMENT.groundAcceleration : MOVEMENT.airAcceleration) * goal * TICK;
+  const part = Math.min(missing, gain);
+  player.vx += part * wish.x;
+  player.vz += part * wish.z;
+}
+
+function jump(player, event, events) {
+  player.vy = MOVEMENT.jumpSpeed;
+  player.grounded = false;
+  player.edgebugSkid = false;
+  player.pixelSurfing = false;
+  player.ticksSinceLanding = Infinity;
+  events.push(event);
+}
+
+function hopEvent(player) {
+  const speed = Math.hypot(player.vx, player.vz);
+  return player.ticksSinceLanding <= 1 && speed >= MOVEMENT.runSpeed * 0.8 ? 'bhop' : 'jump';
+}
+
+function touchingSurfWall(position, velocity, height, solids) {
+  for (const solid of solids) {
+    if (position.y >= solid.y + solid.h / 2 - EPSILON || position.y + height <= solid.y - solid.h / 2 + EPSILON) continue;
+    const dx = Math.abs(position.x - solid.x) - solid.w / 2 - PLAYER_RADIUS;
+    const dz = Math.abs(position.z - solid.z) - solid.d / 2 - PLAYER_RADIUS;
+    if (Math.abs(dx) <= PIXEL_SURF_GAP && dz < -PIXEL_SURF_GAP && Math.abs(velocity.z) >= 0.8 && Math.abs(velocity.x) <= 0.2) {
+      return { axis: 'x', coordinate: solid.x + Math.sign(position.x - solid.x) * (solid.w / 2 + PLAYER_RADIUS) };
+    }
+    if (Math.abs(dz) <= PIXEL_SURF_GAP && dx < -PIXEL_SURF_GAP && Math.abs(velocity.x) >= 0.8 && Math.abs(velocity.z) <= 0.2) {
+      return { axis: 'z', coordinate: solid.z + Math.sign(position.z - solid.z) * (solid.d / 2 + PLAYER_RADIUS) };
+    }
+  }
+  return null;
+}
+
+/** Advance one 128 Hz tick. Position is the center of the hull's feet, in meters. */
+export function stepPlayer(player, input, solids, { autoHop = false } = {}) {
+  const events = [];
+  player.yaw = input.yaw ?? player.yaw;
+  player.pitch = input.pitch ?? player.pitch;
+  player.stepOffset = 0;
+  if (player.noclipOrigin) {
+    fly(player, input);
+    return events;
+  }
+  const jumpDown = Boolean(input.jump);
+  const manualJump = jumpDown && (autoHop || !player.previousJump);
+  player.previousJump = jumpDown;
+
+  // Like raising the standable normal above 1, keep solid contacts but refuse
+  // to settle onto a ground plane while the player holds the bind.
+  const noStand = Boolean(input.edgebugAssist);
+  const support = !noStand && player.vy <= 0 ? floorBetween(player, player.y, solids) : null;
+  let onGround = support !== null;
+  if (onGround) player.y = support;
+
+  const jumpbugAssist = !noStand && input.jumpbugAssist && !onGround && player.vy < 0;
+  const assistRange = player.crouched ? CROUCH_DELTA : Math.max(0.06, (-player.vy + MOVEMENT.gravity * TICK) * TICK * 2);
+  const timedAssist = jumpbugAssist
+    && floorBetween(player, player.y - assistRange, solids) !== null;
+  const assistRelease = timedAssist && player.crouched;
+  const assistCrouch = jumpbugAssist && player.crouched;
+  const crouchDown = !assistRelease && (Boolean(input.crouch) || timedAssist || assistCrouch);
+  const releasedCrouch = player.previousCrouch && !crouchDown;
+  player.previousCrouch = crouchDown;
+
+  const landedUncrouching = adjustStance(player, crouchDown, onGround, solids) && !noStand;
+  if (landedUncrouching && player.vy <= 0) {
+    player.ticksSinceLanding = 0;
+    onGround = true;
+  }
+  const jumpRequested = manualJump || (assistRelease && landedUncrouching);
+  const height = player.crouched ? CROUCH_HEIGHT : STAND_HEIGHT;
+  const jumped = onGround && jumpRequested;
+  if (jumped) {
+    const jumpbug = landedUncrouching && (releasedCrouch || assistRelease) && player.vy < 0;
+    jump(player, jumpbug ? 'jumpbug' : hopEvent(player), events);
+    onGround = false;
+  } else if (onGround) {
+    player.vy = 0;
+    slowOnGround(player);
+    if (!landedUncrouching) player.ticksSinceLanding++;
+  }
+
+  const halfGravity = MOVEMENT.gravity * TICK / 2;
+  const creativeSurf = input.pixelSurf && input.pixelSurfMode === 'creative';
+  const lockedWall = creativeSurf && player.pixelSurfing && !onGround && player.vy <= 0
+    ? touchingSurfWall(player, { x: player.vx, z: player.vz }, height, solids) : null;
+  if (lockedWall) player.vy = 0;
+  else if (!onGround) player.vy -= halfGravity;
+  accelerate(player, input, onGround, player.crouched && (input.crouch || !jumpbugAssist));
+  if (lockedWall) player[`v${lockedWall.axis}`] = 0;
+  const horizontalSpeed = Math.hypot(player.vx, player.vz);
+  if (horizontalSpeed > MOVEMENT.maxHorizontalSpeed) {
+    const scale = MOVEMENT.maxHorizontalSpeed / horizontalSpeed;
+    player.vx *= scale;
+    player.vz *= scale;
+  }
+  const { position, velocity, impactSpeed } = movePlayer(player, height, solids, onGround);
+
+  const probe = onGround ? MOVEMENT.stepHeight : 0;
+  const floor = velocity.y <= 0 ? floorBetween(position, position.y - probe, solids) : null;
+  const landing = noStand ? null : floor;
+  const skidImpact = noStand && impactSpeed > EPSILON;
+  const edged = floor === null && (skidImpact || impactSpeed >= MOVEMENT.edgebugFallSpeed);
+  const surfWall = input.pixelSurf && !onGround && !edged && floor === null && (velocity.y < 0 || lockedWall)
+    ? touchingSurfWall(position, velocity, height, solids) : null;
+  let holdHeight = false;
+  if (creativeSurf && surfWall) {
+    const flush = { ...position, [surfWall.axis]: surfWall.coordinate };
+    if (fits(flush, height, solids)) {
+      position[surfWall.axis] = surfWall.coordinate;
+      velocity[surfWall.axis] = 0;
+      holdHeight = true;
+    }
+  }
+  if (onGround && landing !== null && !landedUncrouching) player.stepOffset = landing - player.y;
+  player.x = position.x;
+  player.y = landing ?? position.y;
+  player.z = position.z;
+  player.vx = velocity.x;
+  player.vz = velocity.z;
+  player.vy = landing !== null || edged || holdHeight ? 0 : Math.max(surfWall ? -PIXEL_SURF_FALL_SPEED : -Infinity, velocity.y - halfGravity);
+  player.grounded = landing !== null;
+  player.pixelSurfing = Boolean(surfWall);
+  player.edgebugSkid = floor !== null && skidImpact && Math.hypot(player.vx, player.vz) > EPSILON;
+
+  if (edged) events.push('edgebug');
+  if (!onGround && player.grounded) {
+    player.ticksSinceLanding = 0;
+    if (jumpbugAssist && !jumped && fits(player, STAND_HEIGHT, solids)) {
+      player.crouched = false;
+      jump(player, 'jumpbug', events);
+    } else if (jumpRequested && !jumped) jump(player, hopEvent(player), events);
+  }
+  return events;
+}

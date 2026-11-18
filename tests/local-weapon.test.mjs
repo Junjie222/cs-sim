@@ -1,0 +1,76 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { AnimationMixer } from 'three'
+import { clone } from 'three/addons/utils/SkeletonUtils.js'
+import { loadLocalWeapon, MAX_LOCAL_WEAPON_GLB_BYTES } from '../src/local-weapon.mjs'
+
+function weaponGlb({ uri, positions = [-0.05, 0, 0, 0.05, 0, 0, 0, 0.03, -0.4] } = {}) {
+  const binary = Buffer.from(new Float32Array([...positions, 0, 1, 0, 0, 0, 0.08, 0, 0]).buffer)
+  const document = {
+    asset: { version: '2.0' },
+    scene: 0,
+    scenes: [{ nodes: [0] }],
+    nodes: [{ mesh: 0 }],
+    meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
+    buffers: [{ byteLength: binary.length, uri }],
+    bufferViews: [
+      { buffer: 0, byteLength: 36 },
+      { buffer: 0, byteOffset: 36, byteLength: 8 },
+      { buffer: 0, byteOffset: 44, byteLength: 24 },
+    ],
+    accessors: [
+      { bufferView: 0, componentType: 5126, count: 3, type: 'VEC3', min: [-0.05, 0, -0.4], max: [0.05, 0.03, 0] },
+      { bufferView: 1, componentType: 5126, count: 2, type: 'SCALAR', min: [0], max: [1] },
+      { bufferView: 2, componentType: 5126, count: 2, type: 'VEC3' },
+    ],
+    animations: [{
+      name: 'Reload',
+      channels: [{ sampler: 0, target: { node: 0, path: 'translation' } }],
+      samplers: [{ input: 1, output: 2, interpolation: 'LINEAR' }],
+    }],
+  }
+  const json = Buffer.from(JSON.stringify(document))
+  const size = Math.ceil(json.length / 4) * 4
+  const output = Buffer.alloc(28 + size + binary.length)
+  output.write('glTF', 0)
+  output.writeUInt32LE(2, 4)
+  output.writeUInt32LE(output.length, 8)
+  output.writeUInt32LE(size, 12)
+  output.write('JSON', 16)
+  output.fill(0x20, 20, size + 20)
+  json.copy(output, 20)
+  output.writeUInt32LE(binary.length, size + 20)
+  output.write('BIN\0', size + 24)
+  binary.copy(output, size + 28)
+  return output.buffer.slice(output.byteOffset, output.byteOffset + output.length)
+}
+
+test('loads an embedded meter-scale weapon and retains the authored clip and geometry', async () => {
+  const model = await loadLocalWeapon(weaponGlb())
+  const mesh = model.scene.children[0]
+  assert.equal(mesh.isMesh, true)
+  assert.ok(Math.abs(mesh.geometry.getAttribute('position').getZ(2) + 0.4) < 1e-7)
+  assert.deepEqual(mesh.position.toArray(), [0, 0, 0])
+  assert.deepEqual(model.animations.map(clip => clip.name), ['Reload'])
+})
+
+test('clones animate independently, including GLB nodes without authored names', async () => {
+  const model = await loadLocalWeapon(weaponGlb())
+  const a = clone(model.scene)
+  const b = clone(model.scene)
+  const mixer = new AnimationMixer(a)
+  mixer.clipAction(model.animations[0]).play()
+  mixer.update(0.5)
+  assert.ok(Math.abs(a.children[0].position.x - 0.04) < 1e-7)
+  assert.equal(b.children[0].position.x, 0)
+  assert.equal(model.scene.children[0].position.x, 0)
+  assert.equal(a.children[0].geometry, b.children[0].geometry)
+})
+
+test('rejects external resources and malformed, oversized, or empty weapon geometry', async () => {
+  await assert.rejects(loadLocalWeapon(weaponGlb({ uri: '../weapon.bin' })), /embedded/)
+  await assert.rejects(loadLocalWeapon(new ArrayBuffer(64)), /GLB/)
+  await assert.rejects(loadLocalWeapon(new ArrayBuffer(MAX_LOCAL_WEAPON_GLB_BYTES + 1)), /64 MiB/)
+  await assert.rejects(loadLocalWeapon(weaponGlb({ positions: Array(9).fill(0) })), /visible|empty/)
+  await assert.rejects(loadLocalWeapon(weaponGlb({ positions: [-0.05, 0, 0, Infinity, 0, 0, 0, 0.03, -0.4] })), /finite/)
+})

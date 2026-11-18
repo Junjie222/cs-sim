@@ -1,0 +1,102 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { AnimationMixer, Bone, Group } from 'three';
+import { directorAnimationClips, directorGripName, selectDirectorClipSlices } from '../src/director-clips.mjs';
+
+const axes = [0, 0, 0, 1, 0, 0, 0, 1, 1, 1];
+const header = new Uint8Array(16);
+header.set(new TextEncoder().encode('MVMPOV01'));
+
+function fixture() {
+  const bones = ['Camera', 'R_Clavicle', 'R_Shoulder', 'R_Elbow', 'R_Hand', 'R_WeaponPoint'];
+  const binary = [header];
+  const clips = [];
+  let offset = header.length;
+  function clip(state, target, names, values) {
+    const metadata = { state, target, weapon: 'AK', byte_offset: offset, frames: 2, rate: 2, length: 0.5, bones: names, keyed: '1'.repeat(names.length), reliable: '1'.repeat(names.length) };
+    const data = new Float32Array(values.flat(2));
+    offset += data.byteLength;
+    binary.push(data);
+    clips.push(metadata);
+  }
+  const held = Array.from(bones, () => axes);
+  const drawn = held.with(4, axes.with(6, -36));
+  clip('idle', 'arms', bones, [held, held]);
+  clip('equip', 'arms', bones, [drawn, held]);
+  clip('equip', 'gun', ['FixtureBolt'], [[axes.with(5, 8)], [axes]]);
+  clip('fire', 'gun', ['FixtureBolt'], [[axes.with(5, 4)], [axes]]);
+  clip('reload', 'gun', ['FixtureBolt'], [[axes.with(5, -8)], [axes]]);
+  return { animation: new Blob(binary), manifest: { clips } };
+}
+
+test('loads bounded source clips and plays source hand motion and gun bone animation together', async () => {
+  const { animation, manifest } = fixture();
+  const slices = await selectDirectorClipSlices(manifest, animation, 'AK');
+  assert.deepEqual(slices.map(({ state, target }) => `${state}:${target}`), ['idle:arms', 'equip:arms', 'equip:gun', 'fire:gun', 'reload:gun']);
+
+  const rig = new Group();
+  const grip = new Group();
+  grip.name = directorGripName;
+  const bolt = new Bone();
+  bolt.name = 'FixtureBolt';
+  rig.add(grip);
+  grip.add(bolt);
+  const clips = await directorAnimationClips(slices, rig);
+  assert.deepEqual(clips.map(clip => clip.name), ['equip', 'fire', 'reload']);
+
+  const mixer = new AnimationMixer(rig);
+  const draw = mixer.clipAction(clips[0]).play();
+  draw.paused = true;
+  draw.time = 0.25;
+  mixer.update(0);
+  assert.ok(Math.abs(grip.position.y + 0.18) < 0.0001);
+  assert.ok(Math.abs(bolt.position.z - 0.04) < 0.0001);
+});
+
+test('rejects an invalid header and per-clip out-of-bounds data', async () => {
+  const { animation, manifest } = fixture();
+  await assert.rejects(selectDirectorClipSlices(manifest, new Blob([new Uint8Array(24)]), 'AK'), /header/);
+  manifest.clips[0].byte_offset = animation.size;
+  await assert.rejects(selectDirectorClipSlices(manifest, animation, 'AK'), /bounds/);
+});
+
+test('selects stock inspect by its sequence path and ignores a broken optional inspect slice', async () => {
+  const { animation, manifest } = fixture();
+  const pose = manifest.clips[1];
+  const inspect = { ...pose, state: 'native_inspect_source', name: 'DifferentMontageAlias', source_path: 'Example/S0/1P/Anims/FP_Core_AK_S0_Inspect.uasset' };
+  manifest.clips.push(inspect);
+  let slices = await selectDirectorClipSlices(manifest, animation, 'AK');
+  assert.ok(slices.some(row => row.state === 'inspect' && row.target === 'arms'));
+  inspect.byte_offset = animation.size;
+  slices = await selectDirectorClipSlices(manifest, animation, 'AK');
+  assert.ok(slices.some(row => row.state === 'equip'));
+  assert.equal(slices.some(row => row.state === 'inspect'), false);
+});
+
+test('uses the cosmetic alternate attack route for both rigs without replacing the primary attack', async () => {
+  const { animation, manifest } = fixture();
+  manifest.clips[0].name = 'idlePose';
+  manifest.clips[1].name = 'alternateArms';
+  manifest.clips[2].name = 'alternateKnife';
+  manifest.clips[3].name = 'primaryKnife';
+  for (const clip of manifest.clips) clip.weapon = 'Melee';
+  const route = {
+    idle: { arms: 'idlePose' }, attack1: { gun: 'primaryKnife' },
+    attack_alt: { arms: 'alternateArms', gun: 'alternateKnife' },
+  };
+  const slices = await selectDirectorClipSlices(manifest, animation, 'Melee', route);
+  assert.deepEqual(slices.map(({ state, target }) => `${state}:${target}`),
+    ['idle:arms', 'fire:gun', 'secondary:arms', 'secondary:gun']);
+
+  const rig = new Group();
+  const grip = new Group();
+  grip.name = directorGripName;
+  const blade = new Bone();
+  blade.name = 'FixtureBolt';
+  rig.add(grip);
+  grip.add(blade);
+  const clips = await directorAnimationClips(slices, rig);
+  assert.deepEqual(clips.map(clip => clip.name), ['fire', 'secondary']);
+  assert.ok(clips[1].tracks.some(track => track.name.startsWith(directorGripName)));
+  assert.ok(clips[1].tracks.some(track => track.name.startsWith(blade.name)));
+});

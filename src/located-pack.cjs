@@ -1,0 +1,194 @@
+const { constants } = require('node:fs');
+const { open, readdir, realpath, stat } = require('node:fs/promises');
+const { createHash } = require('node:crypto');
+const path = require('node:path');
+
+const directorProject = ['Director'];
+const directorPreview = ['.local', 'preview', 'app'];
+const megabyte = 1024 ** 2;
+const weaponFiles = [
+  ['source-pov/pov-manifest.json', 16 * megabyte],
+  ['source-pov/weapons/AK.glb', 64 * megabyte],
+  ['source-pov/weapons/AK-AK_S0_MI.png', 16 * megabyte],
+  ['source-pov/attachments/GN_AK_Magazine_S0_Staticmesh.glb', 32 * megabyte],
+  ['source-pov/attachments/GN_AK_Magazine_S0_Staticmesh-AK_S0_MI.png', 16 * megabyte],
+  ['source-pov/weapons/Revolver.glb', 64 * megabyte],
+  ['source-pov/weapons/Revolver-Revolver_S0_MI.png', 16 * megabyte],
+];
+const extraWeaponFiles = [
+  ['Carbine', 'GN_Carbine_Magazine_S0_Staticmesh'],
+  ['BasePistol', 'GN_BasePistol_Magazine_S0_Staticmesh'],
+  ['MP5', 'GN_MP5_Magazine_S0_Skelmesh'],
+].map(([code, attachment]) => [
+  [`source-pov/weapons/${code}.glb`, 64 * megabyte],
+  [`source-pov/weapons/${code}-${code}_S0_MI.png`, 16 * megabyte],
+  [`source-pov/attachments/${attachment}.glb`, 32 * megabyte],
+  [`source-pov/attachments/${attachment}-${code}_S0_MI.png`, 16 * megabyte],
+]);
+const animationsFile = 'source-pov/pov-animations.bin';
+const fireflyFile = 'source-pov/weapons/RGX-11z-Pro-Firefly.glb';
+const havenStoneFile = [
+  '.local/haven-setup-20261023/map/export/map-triad-mat-029-18da52da/export',
+  'ShooterGame/Content/Environment/Triad/WorldMaterials/Stone/M1/Stone_M1_RoughStoneTiles_DF.png',
+].join('/');
+const havenStoneTransferName = 'source-materials/Haven-RoughStoneTiles.png';
+const colourBindingsFile = 'source-colour/source-colour-bindings.json';
+const skyMeshFile = 'sky/triad-sky-main.glb';
+const skyTextureFile = 'sky/Skybox_M3_DF.png';
+const pngSignature = Buffer.from('89504e470d0a1a0a', 'hex');
+// The installed cosmetic manifest identifies this pair as Anime2, Yoru's Stylish Butterfly Comb.
+const butterflyCombFiles = [
+  ['source-cosmetics/library/c1bb052de24be136139f1bbc84b1e7d6ba3ba7afaaaa2e30edba4db4a74afbd3.glb', 64 * megabyte],
+  ['source-cosmetics/library/15b8f99620ddaa4844d917c95fe06cfaadb828894f4a5ca08402fd3caad77723.png', 16 * megabyte],
+];
+const firstPersonHandFiles = [
+  ['source-pov/agents/AggroBot.glb', 64 * megabyte],
+  ['source-pov/agents/AggroBot-FP_AggroBot_S0_MI.png', 16 * megabyte],
+];
+
+async function exactPath(candidate) {
+  const resolved = await realpath(candidate);
+  if (path.relative(candidate, resolved) !== '') throw new Error('A prepared path points outside its expected location.');
+  return resolved;
+}
+
+async function inspectFile(root, relativePath, maxBytes) {
+  const filename = await exactPath(path.join(root, ...relativePath.split('/')));
+  const info = await stat(filename, { bigint: true });
+  if (!info.isFile() || info.size < 1 || info.size > maxBytes) {
+    throw new Error(`Invalid prepared file size: ${relativePath}.`);
+  }
+  return { relativePath, filename, info };
+}
+
+async function locatePack(documents) {
+  try {
+    const checkout = await exactPath(path.join(await realpath(documents), ...directorProject));
+    const root = await exactPath(path.join(checkout, ...directorPreview));
+    const packs = await exactPath(path.join(root, 'packs'));
+    const versions = (await readdir(packs, { withFileTypes: true }))
+      .filter(entry => entry.isDirectory() && /^haven-\d{8}$/.test(entry.name))
+      .map(entry => entry.name)
+      .sort()
+      .reverse();
+    for (const version of versions) {
+      const directory = `packs/${version}/maps/Triad`;
+      const scene = await inspectFile(root, `${directory}/scene.glb`, 256 * megabyte).catch(() => null);
+      if (!scene) continue;
+
+      const weaponAssets = await Promise.all(weaponFiles.map(([relativePath, limit]) => inspectFile(root, relativePath, limit)));
+      const optionalAssets = await Promise.all([
+        inspectFile(root, `${directory}/haven.scene.json`, megabyte).catch(() => null),
+        inspectFile(root, animationsFile, 192 * megabyte).catch(() => null),
+        inspectFile(root, fireflyFile, 64 * megabyte).catch(() => null),
+        inspectFile(checkout, havenStoneFile, 16 * megabyte)
+          .then(file => ({ ...file, relativePath: havenStoneTransferName }))
+          .catch(() => null),
+      ]);
+      const pairedAssets = await Promise.all([butterflyCombFiles, firstPersonHandFiles, ...extraWeaponFiles].map(group =>
+        Promise.all(group.map(([relativePath, limit]) => inspectFile(root, relativePath, limit))).catch(() => [])));
+      return { root, files: [scene, ...weaponAssets, ...optionalAssets.filter(Boolean), ...pairedAssets.flat()] };
+    }
+  } catch {
+    // The detected shortcut is optional. Users can select a different prepared folder.
+  }
+  return null;
+}
+
+async function findDirectorPack(documents) {
+  return (await locatePack(documents))?.root ?? null;
+}
+
+function sameFile(expected, current) {
+  return current.isFile() && expected.dev === current.dev && expected.ino === current.ino
+    && expected.size === current.size && expected.mtimeNs === current.mtimeNs;
+}
+
+async function readBoundedFile({ filename, relativePath, info }) {
+  const handle = await open(filename, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const changed = () => new Error(`The prepared file changed during loading: ${relativePath}. Try again.`);
+    if (!sameFile(info, await handle.stat({ bigint: true }))) throw changed();
+    const buffer = new Uint8Array(Number(info.size));
+    let offset = 0;
+    while (offset < buffer.length) {
+      const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, offset);
+      if (bytesRead === 0) throw changed();
+      offset += bytesRead;
+    }
+    if (!sameFile(info, await handle.stat({ bigint: true }))) throw changed();
+    return { relativePath, bytes: buffer.buffer };
+  } finally {
+    await handle.close();
+  }
+}
+
+function sha256(bytes) {
+  return createHash('sha256').update(Buffer.from(bytes)).digest('hex');
+}
+
+function parseLocalJson({ bytes }) {
+  return JSON.parse(Buffer.from(bytes).toString('utf8').replace(/^\uFEFF/, ''));
+}
+
+async function readPreparedMapLayers(root, scene) {
+  const mapDirectory = path.posix.dirname(scene.relativePath);
+  const read = async (file, limit) => readBoundedFile(await inspectFile(root, `${mapDirectory}/${file}`, limit));
+  const manifest = parseLocalJson(await read('map-manifest.json', 256 * 1024));
+  const sceneHash = sha256(scene.bytes);
+  if (manifest?.schema !== 'mvm-map-pack-1' || manifest.codename !== 'Triad' || manifest.name !== 'Haven'
+    || manifest.scene?.file !== 'scene.glb' || manifest.scene.sha256 !== sceneHash) return [];
+  const [colors, sky] = await Promise.all([
+    readColourLayer(read, manifest.layers?.colour, sceneHash).catch(() => []),
+    readSkyLayer(read, manifest.layers?.sky_dome).catch(() => []),
+  ]);
+  return [...colors, ...sky];
+}
+
+async function readColourLayer(read, colour, sceneHash) {
+  if (colour?.file !== colourBindingsFile
+    || !Number.isInteger(colour.count) || colour.count < 1 || colour.count > 64) return [];
+
+  const bindingsFile = await read(colourBindingsFile, 256 * 1024);
+  if (sha256(bindingsFile.bytes) !== colour.sha256) return [];
+  const bindings = parseLocalJson(bindingsFile);
+  if (bindings?.SceneSha256 !== sceneHash
+    || !Array.isArray(bindings.Bindings) || bindings.Bindings.length !== colour.count) return [];
+
+  const textures = [];
+  const seen = new Set();
+  let totalBytes = bindingsFile.bytes.byteLength;
+  for (const binding of bindings.Bindings) {
+    const { File, Sha256, EffectiveBlendMode } = binding ?? {};
+    if (EffectiveBlendMode !== 0 || typeof File !== 'string' || typeof Sha256 !== 'string'
+      || !/^[a-f0-9]{64}$/.test(Sha256) || !/^[a-f0-9]{12}-[A-Za-z0-9_-][A-Za-z0-9_.-]{0,150}\.png$/.test(File)
+      || !File.startsWith(`${Sha256.slice(0, 12)}-`) || seen.has(File)) continue;
+    const file = await read(`source-colour/${File}`, 2 * megabyte).catch(() => null);
+    if (!file || sha256(file.bytes) !== Sha256 || !Buffer.from(file.bytes).subarray(0, 8).equals(pngSignature)) continue;
+    if (totalBytes + file.bytes.byteLength > 20 * megabyte) break;
+    seen.add(File);
+    totalBytes += file.bytes.byteLength;
+    textures.push(file);
+  }
+  return textures.length ? [bindingsFile, ...textures] : [];
+}
+
+async function readSkyLayer(read, sky) {
+  if (sky?.mesh?.file !== skyMeshFile || sky?.texture?.file !== skyTextureFile) return [];
+  const [mesh, texture] = await Promise.all([read(skyMeshFile, 2 * megabyte), read(skyTextureFile, 2 * megabyte)]);
+  if (sha256(mesh.bytes) !== sky.mesh.sha256 || sha256(texture.bytes) !== sky.texture.sha256 ||
+      Buffer.from(mesh.bytes).subarray(0, 4).toString() !== 'glTF' ||
+      !Buffer.from(texture.bytes).subarray(0, 8).equals(pngSignature)) return [];
+  return [mesh, texture];
+}
+
+async function readDirectorPack(documents) {
+  const pack = await locatePack(documents);
+  if (!pack) throw new Error('Could not find a complete prepared Director pack.');
+  const files = [];
+  for (const item of pack.files) files.push(await readBoundedFile(item));
+  const mapLayers = await readPreparedMapLayers(pack.root, files[0]).catch(() => []);
+  return [...files, ...mapLayers];
+}
+
+module.exports = { findDirectorPack, readDirectorPack };

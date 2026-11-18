@@ -1,0 +1,512 @@
+import * as THREE from 'three'
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
+import { PLAYER_RADIUS, STAND_HEIGHT } from './movement.mjs'
+import { batchStaticMap } from './static-map.mjs'
+
+export const MAX_LOCAL_SCENE_TEXT_BYTES = 1024 ** 2
+export const MAX_LOCAL_SCENE_GLB_BYTES = 256 * 1024 ** 2
+
+const MAX_SOLIDS = 4096
+const MAX_LOCAL_COORDINATE = 100000
+const MAX_GLTF_DEFINITIONS = 50000
+const MAX_ACCESSOR_COUNT = 8000000
+const MAX_ACCESSOR_ELEMENTS = 128000000
+const ACCESSOR_SIZES = new Map([['SCALAR', 1], ['VEC2', 2], ['VEC3', 3], ['VEC4', 4], ['MAT2', 4], ['MAT3', 9], ['MAT4', 16]])
+const GLB_MAGIC = 0x46546c67
+const JSON_CHUNK = 0x4e4f534a
+const BIN_CHUNK = 0x004e4942
+const MAX_GLTF_JSON_BYTES = 32 * 1024 ** 2
+const SPAWN_TOLERANCE = 0.00001
+const IDENTIFIER = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
+const HEX_COLOR = /^#[a-f\d]{6}$/i
+const IMAGE_MIME = /^image\/(?:jpeg|png|webp)$/i
+const IMAGE_DATA = /^data:image\/(?:jpeg|png|webp);base64,[a-z\d+/]+={0,2}$/i
+const BUFFER_DATA = /^data:(?:application\/(?:octet-stream|gltf-buffer))?;base64,[a-z\d+/]+={0,2}$/i
+
+function plainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function identifier(value, label) {
+  if (typeof value !== 'string' || value.length > 60 || !IDENTIFIER.test(value)) {
+    throw new Error(`${label} must use lowercase letters, numbers, and single hyphens, with a maximum of 60 characters.`)
+  }
+  return value
+}
+
+function labelText(value, label, max, optional = false) {
+  if (value === undefined && optional) return ''
+  if (typeof value !== 'string' || (!optional && !value.trim()) || value.trim().length > max) {
+    throw new Error(`${label} must contain 1–${max} characters.`)
+  }
+  return value.trim()
+}
+
+function finite(value, bound = MAX_LOCAL_COORDINATE) {
+  return Number.isFinite(value) && Math.abs(value) <= bound
+}
+
+function solidBox(value, index) {
+  if (!plainObject(value)) throw new Error(`Solid ${index + 1} must be a collision box.`)
+  const { x, y, z, w, h, d } = value
+  if (![w, h, d].every(size => finite(size, 2 * MAX_LOCAL_COORDINATE) && size > 0)) {
+    throw new Error(`Solid ${index + 1} must have positive w, h, and d dimensions.`)
+  }
+  if (!finite(x) || !finite(y) || !finite(z) ||
+      Math.abs(x) + w / 2 > MAX_LOCAL_COORDINATE ||
+      Math.abs(y) + h / 2 > MAX_LOCAL_COORDINATE ||
+      Math.abs(z) + d / 2 > MAX_LOCAL_COORDINATE) {
+    throw new Error(`Solid ${index + 1} is outside the local scene coordinate range.`)
+  }
+  return { x, y, z, w, h, d }
+}
+
+function spawnPose(value, solids, label) {
+  if (!plainObject(value)) throw new Error(`${label} must be a pose.`)
+  const { x, y, z, yaw = 0, pitch = 0 } = value
+  if (!finite(x) || !finite(y) || !finite(z) || !finite(yaw, Math.PI) || !finite(pitch, Math.PI / 2)) {
+    throw new Error(`${label} requires finite x, y, z and angles in radians.`)
+  }
+
+  let floor = null
+  for (const box of solids) {
+    if (Math.abs(x - box.x) >= box.w / 2 + PLAYER_RADIUS - SPAWN_TOLERANCE ||
+        Math.abs(z - box.z) >= box.d / 2 + PLAYER_RADIUS - SPAWN_TOLERANCE) continue
+    const top = box.y + box.h / 2
+    if (y + STAND_HEIGHT > box.y - box.h / 2 + SPAWN_TOLERANCE && y < top - SPAWN_TOLERANCE) {
+      throw new Error(`${label} intersects a solid. Leave room for a standing player.`)
+    }
+    if (Math.abs(y - top) <= SPAWN_TOLERANCE) floor = Math.max(floor ?? -Infinity, top)
+  }
+  if (floor === null) throw new Error(`${label} must stand on top of a collision box.`)
+
+  return { x, y: floor, z, yaw, pitch }
+}
+
+function sceneMatchSpawns(value, spawn, solids) {
+  if (value === undefined) return undefined
+  if (!Array.isArray(value) || value.length !== 2 ||
+      !Array.isArray(value[0]) || value[0].length !== 4 ||
+      !Array.isArray(value[1]) || value[1].length !== 5) {
+    throw new Error('matchSpawns must contain four ally spawn poses and five opponent spawn poses.')
+  }
+
+  const occupied = [spawn]
+  return value.map((team, side) => team.map((position, index) => {
+    const label = `${side === 0 ? 'Ally' : 'Opponent'} spawn ${index + 1}`
+    const point = spawnPose(position, solids, label)
+    if (occupied.some(other => Math.abs(point.x - other.x) < 2 * PLAYER_RADIUS &&
+        Math.abs(point.z - other.z) < 2 * PLAYER_RADIUS &&
+        Math.abs(point.y - other.y) < STAND_HEIGHT)) {
+      throw new Error(`${label} overlaps another spawn.`)
+    }
+    occupied.push(point)
+    return point
+  }))
+}
+
+export function parseLocalScene(text) {
+  if (typeof text !== 'string' || text.length > MAX_LOCAL_SCENE_TEXT_BYTES ||
+      new TextEncoder().encode(text).length > MAX_LOCAL_SCENE_TEXT_BYTES) {
+    throw new Error('Local scene JSON must fit within 1 MiB.')
+  }
+
+  let value
+  try {
+    value = JSON.parse(text.replace(/^\uFEFF/, ''))
+  } catch {
+    throw new Error('The scene sidecar is not valid JSON.')
+  }
+  if (!plainObject(value) || value.version !== 1) throw new Error('The scene sidecar requires version 1.')
+  const id = identifier(value.id, 'Scene id')
+  const name = labelText(value.name, 'Scene name', 80)
+  const description = labelText(value.description, 'Scene description', 200, true) || 'Imported local scene.'
+  const sky = value.sky ?? '#8497ad'
+  if (typeof sky !== 'string' || !HEX_COLOR.test(sky)) throw new Error('Scene sky must be a six-digit hex color.')
+  if (!Array.isArray(value.solids) || value.solids.length < 1 || value.solids.length > MAX_SOLIDS) {
+    throw new Error(`The scene sidecar requires 1–${MAX_SOLIDS} collision boxes in solids.`)
+  }
+  const solids = value.solids.map(solidBox)
+  const spawn = spawnPose(value.spawn, solids, 'Scene spawn')
+  const seen = new Set(['spawn'])
+  const rawCheckpoints = value.checkpoints ?? []
+  if (!Array.isArray(rawCheckpoints) || rawCheckpoints.length > 64) {
+    throw new Error('The scene sidecar supports up to 64 checkpoints.')
+  }
+  const checkpoints = [{ ...spawn, id: 'spawn', name: 'Spawn', description: 'Return to the scene spawn.' }]
+  for (const [index, raw] of rawCheckpoints.entries()) {
+    if (!plainObject(raw)) throw new Error(`Checkpoint ${index + 1} must be an object.`)
+    const pointId = identifier(raw.id, `Checkpoint ${index + 1} id`)
+    if (seen.has(pointId)) throw new Error(`Checkpoint id "${pointId}" is duplicate or reserved.`)
+    seen.add(pointId)
+    const pointName = labelText(raw.name, `Checkpoint ${pointId} name`, 80)
+    const detail = labelText(raw.description, `Checkpoint ${pointId} description`, 200, true) || 'Start at this checkpoint.'
+    checkpoints.push({ ...spawnPose(raw, solids, `Checkpoint ${pointId}`), id: pointId, name: pointName, description: detail })
+  }
+
+  return {
+    id: `local-${id}`,
+    kind: 'local',
+    name,
+    description,
+    palette: { sky, fog: sky, accent: '#e4b777', secondary: '#76d9ca', ground: '#888f98', wall: '#a6adb4' },
+    spawn,
+    checkpoints,
+    solids,
+    matchSpawns: sceneMatchSpawns(value.matchSpawns, spawn, solids),
+  }
+}
+
+function parseGlbChunks(bytes) {
+  if (!(bytes instanceof ArrayBuffer) || bytes.byteLength < 20 || bytes.byteLength > MAX_LOCAL_SCENE_GLB_BYTES) {
+    throw new Error('Select a GLB file that fits within 256 MiB.')
+  }
+  const layout = new DataView(bytes)
+  if (layout.getUint32(0, true) !== GLB_MAGIC || layout.getUint32(4, true) !== 2 ||
+      layout.getUint32(8, true) !== bytes.byteLength) {
+    throw new Error('The file has an invalid GLB 2.0 header.')
+  }
+  if (layout.getUint32(16, true) !== JSON_CHUNK) {
+    throw new Error('A GLB file must begin with a JSON chunk.')
+  }
+
+  let jsonLength
+  let binaryLength = 0
+  for (let start = 12; start < bytes.byteLength;) {
+    if (start + 8 > bytes.byteLength) throw new Error('The GLB has a truncated chunk header.')
+    const length = layout.getUint32(start, true)
+    const type = layout.getUint32(start + 4, true)
+    const end = start + 8 + length
+    if (length % 4 !== 0 || end > bytes.byteLength) throw new Error('The GLB has invalid chunk bounds.')
+    if (type === JSON_CHUNK) {
+      if (start !== 12 || length === 0 || length > MAX_GLTF_JSON_BYTES) throw new Error('The GLB has an invalid JSON chunk.')
+      jsonLength = length
+    }
+    if (type === BIN_CHUNK) {
+      if (start !== 20 + jsonLength || length === 0) throw new Error('The GLB has an invalid BIN chunk.')
+      binaryLength = length
+    }
+    start = end
+  }
+
+  let json
+  try {
+    json = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(bytes, 20, jsonLength)))
+  } catch {
+    throw new Error('The GLB JSON chunk could not be decoded.')
+  }
+  if (!plainObject(json) || json.asset?.version !== '2.0' ||
+      (json.asset.minVersion !== undefined && json.asset.minVersion !== '2.0')) {
+    throw new Error('The model requires an unsupported glTF version.')
+  }
+  return { json, binaryLength }
+}
+
+function definitions(json, name) {
+  const values = json[name] ?? []
+  if (!Array.isArray(values) || values.length > MAX_GLTF_DEFINITIONS || !values.every(plainObject)) {
+    throw new Error(`The GLB contains invalid ${name} definitions.`)
+  }
+  return values
+}
+
+function embeddedResources(json, binaryLength, maxAccessorElements) {
+  const sizes = definitions(json, 'buffers').map(({ byteLength, uri }, index) => {
+    if (uri !== undefined && (typeof uri !== 'string' || !BUFFER_DATA.test(uri))) {
+      throw new Error('GLB buffers must be embedded in the file.')
+    }
+    if (!Number.isInteger(byteLength) || byteLength < 1 || byteLength > MAX_LOCAL_SCENE_GLB_BYTES) {
+      throw new Error('The GLB contains an invalid buffer size.')
+    }
+    if (uri === undefined) {
+      if (index !== 0 || byteLength > binaryLength || binaryLength - byteLength > 3) {
+        throw new Error('The GLB BIN chunk does not match the buffer declaration.')
+      }
+    } else {
+      const base64 = uri.slice(uri.indexOf(',') + 1)
+      const octets = Math.floor(base64.replace(/=+$/, '').length * 3 / 4)
+      if (octets !== byteLength) throw new Error('The GLB contains an incorrect embedded buffer size.')
+    }
+    return byteLength
+  })
+
+  const views = definitions(json, 'bufferViews')
+  for (const { buffer, byteOffset = 0, byteLength } of views) {
+    if (!Number.isInteger(buffer) || sizes[buffer] === undefined ||
+        !Number.isInteger(byteOffset) || byteOffset < 0 ||
+        !Number.isInteger(byteLength) || byteLength <= 0 || byteOffset + byteLength > sizes[buffer]) {
+      throw new Error('The GLB contains a buffer view outside its embedded buffer.')
+    }
+  }
+
+  for (const { uri, mimeType, bufferView } of definitions(json, 'images')) {
+    if (uri !== undefined) {
+      if (typeof uri !== 'string' || !IMAGE_DATA.test(uri)) {
+        throw new Error('GLB images must use embedded PNG, JPEG, or WebP data.')
+      }
+    } else if (!Number.isInteger(bufferView) || !views[bufferView] || !IMAGE_MIME.test(mimeType)) {
+      throw new Error('The GLB contains an invalid embedded image.')
+    }
+  }
+  let elements = 0
+  for (const { count, type } of definitions(json, 'accessors')) {
+    const size = ACCESSOR_SIZES.get(type)
+    if (!size || !Number.isInteger(count) || count < 1 || count > MAX_ACCESSOR_COUNT) {
+      throw new Error('The GLB contains an invalid accessor type or count.')
+    }
+    elements += count * size
+    if (elements > maxAccessorElements) throw new Error('The GLB scene has too many geometry or animation elements.')
+  }
+}
+
+function validateGraph(json) {
+  const nodes = definitions(json, 'nodes')
+  const scenes = definitions(json, 'scenes')
+  const meshes = definitions(json, 'meshes')
+  const sceneIndex = json.scene ?? 0
+  if (!Number.isInteger(sceneIndex) || !scenes[sceneIndex] || meshes.length === 0) {
+    throw new Error('The GLB must contain a scene with visible mesh geometry.')
+  }
+
+  // Bound tree depth as the renderer traverses descendants recursively.
+  const state = new Uint8Array(nodes.length)
+  function check(nodeIndex, depth) {
+    if (!Number.isInteger(nodeIndex) || nodes[nodeIndex] === undefined) throw new Error('The GLB refers to a missing node.')
+    if (state[nodeIndex] === 1) throw new Error('The GLB contains a node hierarchy cycle.')
+    if (state[nodeIndex] === 2) return
+    if (depth > 128) throw new Error('The GLB scene hierarchy is too deep.')
+    state[nodeIndex] = 1
+    const children = nodes[nodeIndex].children ?? []
+    if (!Array.isArray(children) || children.length > nodes.length) throw new Error('The GLB contains an invalid node child list.')
+    for (const index of children) check(index, depth + 1)
+    state[nodeIndex] = 2
+  }
+  for (const scene of scenes) {
+    const roots = scene.nodes ?? []
+    if (!Array.isArray(roots) || roots.length > nodes.length) throw new Error('The GLB contains an invalid scene root list.')
+    for (const index of roots) check(index, 0)
+  }
+  for (let index = 0; index < nodes.length; index += 1) check(index, 0)
+}
+
+export function validateLocalGlb(bytes, { maxAccessorElements = MAX_ACCESSOR_ELEMENTS } = {}) {
+  const { json, binaryLength } = parseGlbChunks(bytes)
+  embeddedResources(json, binaryLength, maxAccessorElements)
+  validateGraph(json)
+}
+
+export async function loadEmbeddedGlb(bytes, options) {
+  validateLocalGlb(bytes, options)
+  const manager = new THREE.LoadingManager().setURLModifier(url => {
+    if (url.startsWith('blob:') || IMAGE_DATA.test(url) || BUFFER_DATA.test(url)) return url
+    throw new Error('The GLB attempted to load a resource outside its embedded data.')
+  })
+  try {
+    return await new GLTFLoader(manager).parseAsync(bytes, '')
+  } catch (error) {
+    throw new Error('The GLB could not be loaded. Re-export it with embedded images and without mesh or texture compression.', { cause: error })
+  }
+}
+
+async function loadPreparedHavenPng(blob, name, dimensionLimit) {
+  if (!(blob instanceof Blob) || blob.size < 24 || blob.size > 2 * 1024 ** 2) {
+    throw new Error('Invalid prepared Haven texture.')
+  }
+  const header = new DataView(await blob.slice(0, 24).arrayBuffer())
+  const width = header.getUint32(16)
+  const height = header.getUint32(20)
+  if (header.getUint32(0) !== 0x89504e47 || header.getUint32(4) !== 0x0d0a1a0a ||
+      header.getUint32(12) !== 0x49484452 || width < 1 || height < 1 || width > dimensionLimit || height > dimensionLimit) {
+    throw new Error('The prepared Haven texture has invalid PNG dimensions.')
+  }
+  const bitmap = await createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' })
+  const texture = new THREE.Texture(bitmap)
+  texture.name = name
+  texture.colorSpace = THREE.SRGBColorSpace
+  texture.flipY = false
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping
+  texture.needsUpdate = true
+  return texture
+}
+
+export function loadHavenTerrainTexture(blob) {
+  return loadPreparedHavenPng(blob, 'Stone_M1_RoughStoneTiles_DF', 4096)
+}
+
+export async function loadHavenSky(model, image) {
+  if (!(model instanceof Blob) || model.size > 2 * 1024 ** 2 || !(image instanceof Blob)) return undefined
+  const { scene } = await loadEmbeddedGlb(await model.arrayBuffer())
+  const map = await loadPreparedHavenPng(image, 'Skybox_M3_DF', 2048)
+  scene.name = 'Haven prepared sky'
+  const material = new THREE.MeshBasicMaterial({ map, side: THREE.DoubleSide, depthTest: false,
+    depthWrite: false, fog: false, toneMapped: false })
+  material.onBeforeCompile = shader => {
+    // Keep the native dome placement and UVs even beyond the play camera's far plane.
+    shader.vertexShader = shader.vertexShader.replace('#include <project_vertex>',
+      '#include <project_vertex>\ngl_Position.z = gl_Position.w;')
+  }
+  scene.traverse(node => {
+    if (!node.isMesh) return
+    node.material = material
+    node.renderOrder = -1000
+    node.frustumCulled = false
+  })
+  return scene
+}
+
+export async function loadHavenSourceColors(files) {
+  const manifest = files.find(file => /^packs\/haven-\d{8}\/maps\/Triad\/source-colour\/source-colour-bindings\.json$/.test(file.webkitRelativePath))
+  if (!manifest || manifest.size > 512 * 1024) return new Map()
+  const payload = JSON.parse(await manifest.text())
+  if (!/^[0-9a-f]{64}$/.test(payload?.SceneSha256) || !Array.isArray(payload.Bindings) || payload.Bindings.length > 64) {
+    return new Map()
+  }
+  const prefix = manifest.webkitRelativePath.slice(0, manifest.webkitRelativePath.lastIndexOf('/') + 1)
+  const byPath = new Map(files.map(file => [file.webkitRelativePath, file]))
+  const images = new Map()
+  const colors = new Map()
+  for (const entry of payload.Bindings) {
+    const imageName = entry?.DiffuseReference?.match?.(/\.([A-Za-z0-9_-]+)$/)?.[1]
+    if (typeof entry?.Material !== 'string' || entry.EffectiveBlendMode !== 0 || entry.IsTranslucent !== false ||
+        !Array.isArray(entry.Provenance) || !entry.Provenance.some(record => record?.GlbAlphaMode === 'OPAQUE') ||
+        !imageName || !/^[0-9a-f]{12}-[A-Za-z0-9_-]+\.png$/.test(entry.File)) continue
+    const blob = byPath.get(prefix + entry.File)
+    if (!blob) continue
+
+    // These are straight RGB source textures; alpha does not encode opacity
+    // for the authored opaque material, and must not premultiply away RGB.
+    if (!images.has(blob)) images.set(blob, loadPreparedHavenPng(blob, imageName, 1024).catch(() => null))
+    const texture = await images.get(blob)
+    if (texture) colors.set(entry.Material, { imageName, texture })
+  }
+  return colors
+}
+
+function restoreOpaqueColors(materials, sourceColors) {
+  if (!sourceColors?.size) return
+  const recoveredMaps = new Map()
+  for (const material of materials) {
+    const recovered = sourceColors.get(material.name)
+    if (recovered && material.userData.mvmBlendMode === 'BLEND_Opaque' &&
+        !material.transparent && material.alphaTest === 0 && recovered.imageName === material.map.name) {
+      const key = `${material.map.id}:${recovered.texture.id}`
+      if (!recoveredMaps.has(key)) {
+        const texture = material.map.clone()
+        texture.source = recovered.texture.source
+        texture.needsUpdate = true
+        recoveredMaps.set(key, texture)
+      }
+      material.map = recoveredMaps.get(key)
+    }
+  }
+}
+
+function applyHavenMaterials(materials, terrainBase, sourceColors) {
+  const authored = Array.from(materials).filter(material => {
+    const source = material.userData.mvmSourceMaterial
+    return material.map && typeof source === 'string' && source.endsWith(`/${material.name}.uasset`)
+  })
+  restoreOpaqueColors(authored, sourceColors)
+  const maps = new Map(Array.from(materials, ({ map }) => [map?.name, map]))
+  for (const material of authored) {
+    if (!material.isMeshStandardMaterial) continue
+
+    // The prepared GLB exports only the grass layer of these opaque two-layer
+    // surfaces. Use a stone layer behind the grass texture's missing coverage.
+    const roughStone = /^Stone_M1_RoughStoneTilesGrassBlend(?:ST)?_MI$/.test(material.name)
+    const fallback = maps.get(material.name.includes('DirtGrass') ? 'Dirt_M2_PackedDirt_DF' : 'Stone_M8_StoneTileWalkway_DF')
+    const base = roughStone ? terrainBase ?? fallback : fallback
+    if (base && material.map.name === 'Grass_M0_Triad_DF' && !material.transparent && material.alphaTest === 0) {
+      material.onBeforeCompile = shader => {
+        shader.uniforms.havenTerrainBase = { value: base }
+        shader.fragmentShader = 'uniform sampler2D havenTerrainBase;\n' + shader.fragmentShader.replace(
+          '#include <map_fragment>',
+          `#ifdef USE_MAP
+            vec4 sampledDiffuseColor = texture2D(map, vMapUv);
+            vec3 stone = texture2D(havenTerrainBase, vMapUv).rgb;
+            float coverage = smoothstep(0.025, 0.34, sampledDiffuseColor.a);
+            diffuseColor.rgb *= mix(stone, sampledDiffuseColor.rgb, coverage);
+          #endif`,
+        )
+      }
+      material.needsUpdate = true
+    }
+
+    // Restore some of the fill missing from the prepared foliage lighting.
+    // Keep the source cutoff so sky remains visible between the leaves.
+    if (/^(Tree|Foliage|Plant|Grass)_/.test(material.name) && material.alphaTest > 0 &&
+        !material.emissiveMap && material.emissive.getHex() === 0) {
+      material.emissive.setHex(0xffffff)
+      material.emissiveMap = material.map
+      material.emissiveIntensity = 0.62
+      material.needsUpdate = true
+    }
+  }
+}
+
+function addLocalLights(scene, point, hasAuthoredLights, staticShadows) {
+  scene.add(new THREE.HemisphereLight('#eff5ff', '#606474', hasAuthoredLights ? 0.55 : 1.75))
+  if (hasAuthoredLights) return
+
+  const key = new THREE.DirectionalLight('#fff2db', 2.1)
+  key.position.set(point.x - 25, point.y + 36, point.z + 12)
+  key.target.position.set(point.x, point.y, point.z)
+  key.castShadow = true
+  key.shadow.mapSize.set(2048, 2048)
+  Object.assign(key.shadow.camera, { left: -45, right: 45, top: 45, bottom: -45, near: 1, far: 115 })
+  key.shadow.normalBias = 0.04
+  key.shadow.bias = -0.00025
+  if (staticShadows) {
+    key.shadow.autoUpdate = false
+    key.shadow.needsUpdate = true
+    key.shadow.intensity = 0.82
+  }
+  scene.add(key, key.target)
+}
+
+export async function createLocalWorld(map, glbArrayBuffer, options) {
+  const { scene: model } = await loadEmbeddedGlb(glbArrayBuffer)
+  return createLocalWorldFromModel(map, model, options)
+}
+
+export function createLocalWorldFromModel(map, model, { castShadows = true, terrainBase, sourceColors, multiDraw, sky } = {}) {
+  const scene = new THREE.Scene()
+  scene.background = new THREE.Color(map.palette.sky)
+  if (sky && map.id === 'local-haven') scene.add(sky)
+  const havenMaterials = map.id === 'local-haven' ? new Set() : null
+  const havenMeshes = havenMaterials ? [] : null
+  let hasGeometry = false
+  let hasAuthoredLights = false
+  model.traverse(node => {
+    if (node.isLight) hasAuthoredLights = true
+    if (node.isMesh && node.geometry.getAttribute('position')?.count >= 3) {
+      hasGeometry = true
+      node.castShadow = castShadows
+      node.receiveShadow = true
+      if (havenMaterials) {
+        havenMeshes.push(node)
+        const materials = Array.isArray(node.material) ? node.material : [node.material]
+        for (const material of materials) havenMaterials.add(material)
+      }
+    }
+  })
+  if (!hasGeometry) throw new Error('The GLB default scene does not contain any triangle meshes.')
+  if (havenMaterials) applyHavenMaterials(havenMaterials, terrainBase, sourceColors)
+  const preparedHaven = havenMaterials && !hasAuthoredLights &&
+    Array.from(havenMaterials).some(material => typeof material.userData.mvmSourceMaterial === 'string')
+  if (preparedHaven) {
+    for (const material of havenMaterials) {
+      if (material.transparent && material.side === THREE.DoubleSide && !material.transmission) material.forceSinglePass = true
+      if (material.map) material.map.anisotropy = 4
+    }
+    for (const mesh of havenMeshes) {
+      const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
+      mesh.castShadow = materials.every(material => !material.transparent && !(material.transmission > 0))
+    }
+    batchStaticMap(model, { multiDraw })
+    scene.userData.staticScenery = true
+  }
+  addLocalLights(scene, map.spawn, hasAuthoredLights, preparedHaven)
+  scene.add(model)
+  return scene
+}
