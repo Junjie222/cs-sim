@@ -2,6 +2,7 @@ const { constants } = require('node:fs');
 const { open, readdir, realpath, stat } = require('node:fs/promises');
 const { createHash } = require('node:crypto');
 const path = require('node:path');
+const { maps, addedFirearms } = require('./prepared-catalog.cjs');
 
 const directorProject = ['Director'];
 const directorPreview = ['.local', 'preview', 'app'];
@@ -70,6 +71,38 @@ async function inspectFile(root, relativePath, maxBytes) {
   return { relativePath, filename, info };
 }
 
+async function optionalWeaponAssets(root, supplemental) {
+  const directory = supplemental ? 'source-pov/local' : 'source-pov';
+  const source = await inspectFile(root, `${directory}/pov-manifest.json`, 16 * megabyte);
+  const manifest = parseLocalJson(await readBoundedFile(source));
+  if (manifest?.schema !== 'mvm-pov-rigs-1' || !Array.isArray(manifest.weapons)) return [];
+  const files = new Map();
+  for (const { code, material, optics, suppressed } of addedFirearms.filter(gun => Boolean(gun.supplemental) === supplemental)) {
+    const gun = manifest.weapons.find(gun => gun?.code === code);
+    const texture = gun?.materials?.find(row => row.name === material)?.base_color?.file;
+    if (gun?.rig?.file !== `weapons/${code}.glb` || texture !== `weapons/${code}-${material}.png`) continue;
+    const expected = [[gun.rig.file, 64 * megabyte], [texture, 16 * megabyte]];
+    for (const attachment of gun.attachments ?? []) {
+      const allowed = attachment?.socket === 'Magazine_Main' || (optics && attachment?.socket === 'Reflex') ||
+        (suppressed && attachment?.socket === 'MuzzlePoint');
+      if (!allowed || !/^attachments\/[A-Za-z0-9_-]+\.glb$/.test(attachment?.rig?.file ?? '')) continue;
+      const textures = (attachment.materials ?? []).filter(row => [material, ...(optics ?? []), 'Silencer_S0_3P_MI'].includes(row.name));
+      expected.push([attachment.rig.file, 32 * megabyte]);
+      for (const row of textures) {
+        const file = row.base_color?.file;
+        if (/^attachments\/[A-Za-z0-9_.-]+\.png$/.test(file ?? '')) expected.push([file, 16 * megabyte]);
+      }
+    }
+    const group = await Promise.all(expected.map(([file, limit]) => inspectFile(root, `${directory}/${file}`, limit))).catch(() => []);
+    for (const file of group) files.set(file.relativePath, file);
+  }
+  if (supplemental && files.size) {
+    const bank = await inspectFile(root, `${directory}/pov-animations.bin`, 192 * megabyte);
+    return [source, bank, ...files.values()];
+  }
+  return [...files.values()];
+}
+
 async function locatePack(documents) {
   try {
     const checkout = await exactPath(path.join(await realpath(documents), ...directorProject));
@@ -96,12 +129,43 @@ async function locatePack(documents) {
       ]);
       const pairedAssets = await Promise.all([butterflyCombFiles, firstPersonHandFiles, ...extraWeaponFiles].map(group =>
         Promise.all(group.map(([relativePath, limit]) => inspectFile(root, relativePath, limit))).catch(() => [])));
-      return { root, files: [scene, ...weaponAssets, ...optionalAssets.filter(Boolean), ...pairedAssets.flat()] };
+      const expansion = await Promise.all([false, true].map(supplemental => optionalWeaponAssets(root, supplemental).catch(() => [])));
+      return { root, files: [scene, ...weaponAssets, ...optionalAssets.filter(Boolean), ...pairedAssets.flat(), ...expansion.flat()] };
     }
   } catch {
     // The detected shortcut is optional. Users can select a different prepared folder.
   }
   return null;
+}
+
+async function findAdditionalMap(root, map) {
+  const scene = await inspectFile(root, `${map.directory}/scene.glb`, 256 * megabyte);
+  const { manifest } = await readMapManifest(root, scene.relativePath, map);
+  return { scene, manifest };
+}
+
+async function directorAssetRoot(documents) {
+  return exactPath(path.join(await realpath(documents), ...directorProject, ...directorPreview));
+}
+
+async function listDirectorMaps(documents) {
+  const root = await directorAssetRoot(documents).catch(() => null);
+  if (!root) return [];
+  const choices = await Promise.all(maps.filter(map => map.directory).map(async map => {
+    const found = await findAdditionalMap(root, map).catch(() => null);
+    return found ? map.id : null;
+  }));
+  return choices.filter(Boolean);
+}
+
+async function readDirectorMap(documents, id) {
+  const map = maps.find(row => row.directory && row.id === id);
+  if (!map) throw new Error('Choose a supported prepared map.');
+  const root = await directorAssetRoot(documents);
+  const located = await findAdditionalMap(root, map);
+  const scene = await readBoundedFile(located.scene);
+  const layers = await readPreparedMapLayers(root, scene, map, located.manifest);
+  return [scene, ...layers];
 }
 
 async function findDirectorPack(documents) {
@@ -146,26 +210,36 @@ function parseLocalJson({ bytes }) {
   return JSON.parse(Buffer.from(bytes).toString('utf8').replace(/^\uFEFF/, ''));
 }
 
-async function readPreparedMapLayers(root, scene) {
-  const mapDirectory = path.posix.dirname(scene.relativePath);
+async function readMapManifest(root, scenePath, map, suppliedManifest) {
+  const mapDirectory = path.posix.dirname(scenePath);
   const read = async (file, limit) => readBoundedFile(await inspectFile(root, `${mapDirectory}/${file}`, limit));
-  const manifest = parseLocalJson(await read('map-manifest.json', 256 * 1024));
+  const manifest = suppliedManifest ?? parseLocalJson(await read('map-manifest.json', 256 * 1024));
+  if (manifest?.schema !== 'mvm-map-pack-1' || manifest.codename !== map.code || manifest.name !== map.name ||
+      manifest.scene?.file !== 'scene.glb' || !/^[0-9a-f]{64}$/.test(manifest.scene.sha256)) throw new Error(`Invalid ${map.name} map pack.`);
+  return { manifest, read };
+}
+
+async function readPreparedMapLayers(root, scene, map = maps[0], suppliedManifest) {
+  const { manifest, read } = await readMapManifest(root, scene.relativePath, map, suppliedManifest);
   const sceneHash = sha256(scene.bytes);
-  if (manifest?.schema !== 'mvm-map-pack-1' || manifest.codename !== 'Triad' || manifest.name !== 'Haven'
-    || manifest.scene?.file !== 'scene.glb' || manifest.scene.sha256 !== sceneHash) return [];
-  const [colors, sky, fog, emissive, sun] = await Promise.all([
+  if (manifest.scene.sha256 !== sceneHash) throw new Error(`The prepared ${map.name} scene does not match its manifest.`);
+  const isHaven = map === maps[0];
+  const fog = manifest.layers?.fog;
+  const sun = manifest.layers?.sun?.sun;
+  const sky = manifest.layers?.sky_dome;
+  const [colors, skyAssets, fogAsset, emissive, sunAsset] = await Promise.all([
     readColourLayer(read, manifest.layers?.colour, sceneHash).catch(() => []),
-    readSkyLayer(read, manifest.layers?.sky_dome).catch(() => []),
-    readPinnedLayer(read, manifest.layers?.fog, fogFile).catch(() => []),
+    readSkyLayer(read, sky, isHaven).catch(() => []),
+    readPinnedLayer(read, fog, isHaven ? fogFile : /^source-fog\/[A-Za-z0-9_.-]+\.json$/).catch(() => []),
     readEmissiveLayer(read, manifest.layers?.emissive).catch(() => []),
-    readPinnedLayer(read, manifest.layers?.sun?.sun, sunFile).catch(() => []),
+    readPinnedLayer(read, sun, isHaven ? sunFile : /^source-lighting\/[A-Za-z0-9_.-]+\.json$/).catch(() => []),
   ]);
-  return [...colors, ...sky, ...fog, ...emissive, ...sun];
+  return [...colors, ...skyAssets, ...fogAsset, ...emissive, ...sunAsset];
 }
 
 async function readPinnedLayer(read, layer, fileName) {
-  if (layer?.file !== fileName) return [];
-  const file = await read(fileName, 32 * 1024);
+  if (typeof layer?.file !== 'string' || (typeof fileName === 'string' ? layer.file !== fileName : !fileName.test(layer.file))) return [];
+  const file = await read(layer.file, 32 * 1024);
   return sha256(file.bytes) === layer.sha256 ? [file] : [];
 }
 
@@ -217,9 +291,13 @@ async function readColourLayer(read, colour, sceneHash) {
   return textures.length ? [bindingsFile, ...textures] : [];
 }
 
-async function readSkyLayer(read, sky) {
-  if (sky?.mesh?.file !== skyMeshFile || sky?.texture?.file !== skyTextureFile) return [];
-  const [mesh, texture] = await Promise.all([read(skyMeshFile, 2 * megabyte), read(skyTextureFile, 2 * megabyte)]);
+async function readSkyLayer(read, sky, isHaven) {
+  const meshPath = sky?.mesh?.file;
+  const texturePath = sky?.texture?.file;
+  if (isHaven ? meshPath !== skyMeshFile || texturePath !== skyTextureFile :
+    !/^sky\/(?:part-[0-9]{3}\/)?[A-Za-z0-9_-]+\.glb$/.test(meshPath ?? '') ||
+    !/^sky\/(?:part-[0-9]{3}\/)?[A-Za-z0-9_-]+\.png$/.test(texturePath ?? '')) return [];
+  const [mesh, texture] = await Promise.all([read(meshPath, 2 * megabyte), read(texturePath, 2 * megabyte)]);
   if (sha256(mesh.bytes) !== sky.mesh.sha256 || sha256(texture.bytes) !== sky.texture.sha256 ||
       Buffer.from(mesh.bytes).subarray(0, 4).toString() !== 'glTF' ||
       !Buffer.from(texture.bytes).subarray(0, 8).equals(pngSignature)) return [];
@@ -235,4 +313,4 @@ async function readDirectorPack(documents) {
   return [...files, ...mapLayers];
 }
 
-module.exports = { findDirectorExecutable, findDirectorPack, readDirectorPack };
+module.exports = { findDirectorExecutable, findDirectorPack, listDirectorMaps, readDirectorMap, readDirectorPack };

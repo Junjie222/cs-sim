@@ -1,5 +1,5 @@
 import { defaultEyeY } from './crouch-view.mjs';
-import { FIREFLY_SLOT, usesScope } from './match.mjs';
+import { FIREFLY_SLOT, WEAPONS } from './match.mjs';
 
 const FORMAT = 'valorant-source-replay';
 const VERSION = 1;
@@ -71,7 +71,8 @@ function checkedCombat(combat, tick) {
     fields[flag] = value;
   }
   if (combat.scopeLevel !== undefined) {
-    if (!usesScope(weapon) || combat.scoped !== true || ![1, 2].includes(combat.scopeLevel)) throw invalid();
+    const allowed = WEAPONS[weapon]?.zoom?.length ?? 0;
+    if (combat.scoped !== true || !Number.isInteger(combat.scopeLevel) || combat.scopeLevel < 1 || combat.scopeLevel > allowed) throw invalid();
     fields.scopeLevel = combat.scopeLevel;
   }
   if (combat.sway !== undefined) {
@@ -357,7 +358,9 @@ export function sampleReplay(replay, seconds) {
   const reloadStart = reloadTicks[index];
   const inspectStart = inspectTicks[index];
   const fireAge = lastShotTick < 0 ? Infinity : (tick - lastShotTick) / replay.tickRate;
-  const maxActionAge = a.weapon === FIREFLY_SLOT ? 2.5 : 1;
+  const weapon = WEAPONS[a.weapon];
+  const longAttack = a.weapon === FIREFLY_SLOT || (weapon?.category === 'Sniper' && weapon.zoom);
+  const maxActionAge = longAttack ? 2.5 : 1;
   sample.fireAge = fireAge <= maxActionAge ? fireAge : Infinity;
   sample.reloadAge = reloadStart < 0 ? Infinity : (tick - reloadStart) / replay.tickRate;
   sample.equipAge = (tick - equipTicks[index]) / replay.tickRate;

@@ -1,4 +1,5 @@
 import { TICK, TICK_RATE } from './movement.mjs';
+import prepared from './prepared-catalog.cjs';
 
 export const FIREFLY_SLOT = 12;
 export const OPERATOR_SLOT = 16;
@@ -40,12 +41,15 @@ export const WEAPONS = Object.freeze([
   { name: 'Spectre', category: 'SMG', magazine: 30, reserve: 90,
     damage: 20, range: 37, interval: 0.075, reload: 2.2, automatic: true },
   { name: 'Operator', category: 'Sniper', magazine: 5, reserve: 10,
-    damage: 150, range: 140, interval: 1 / 0.6, reload: 4.5, ready: 1.5, automatic: false },
+    damage: 150, range: 140, interval: 1 / 0.6, reload: 4.5, ready: 1.5, automatic: false, zoom: [2.5, 5], unzoomOnShot: true },
   { name: 'Kestrel Bolt', category: 'Sniper', magazine: 5, reserve: 20,
-    damage: 115, range: 140, interval: 1.46, reload: 3.55, ready: 1.25, automatic: false },
+    damage: 115, range: 140, interval: 1.46, reload: 3.55, ready: 1.25, automatic: false, zoom: [2.5, 5], unzoomOnShot: true },
+  ...prepared.addedFirearms.map(({ name, category, magazine, reserve, damage, rate, reload, ready, automatic = false,
+    pellets, spread, zoom, unzoomOnShot }) => ({ name, category, magazine, reserve, damage, interval: 1 / rate, reload, ready,
+    automatic, pellets, spread, zoom, unzoomOnShot, range: pellets ? 18 : category === 'Pistol' ? 45 : 140 })),
 ].map(Object.freeze));
 
-export const usesScope = slot => slot === OPERATOR_SLOT || slot === KESTREL_SLOT;
+export const usesScope = slot => Boolean(WEAPONS[slot]?.zoom?.length);
 
 export function weaponEquipSeconds(slot, clipDuration) {
   return Math.min(clipDuration ?? 0, WEAPONS[slot]?.equip ?? 0.65);
@@ -169,9 +173,9 @@ export function shotAim(pose, loadout) {
   const { shotCount, burst } = loadout.inventory[loadout.weapon];
   const scoped = Boolean(pose.scopeLevel || pose.scoped);
   const motion = Math.min(1, Math.hypot(pose.vx ?? 0, pose.vz ?? 0) / 6.25);
-  const spread = usesScope(loadout.weapon)
+  const spread = usesScope(loadout.weapon) && WEAPONS[loadout.weapon].category === 'Sniper'
     ? scoped && operatorSteady(pose) ? 0 : (scoped ? 0.014 : 0.065) + motion * 0.033 + (pose.grounded === false ? 0.065 : 0)
-    : 0.002 + Math.min(0.022, Math.max(0, burst - 1) * 0.0025) + motion * 0.009;
+    : (scoped ? 0.001 : 0.002) + Math.min(0.022, Math.max(0, burst - 1) * 0.0025) + motion * 0.009;
   if (spread === 0) return pose;
   const phase = shotCount * 2.399963229728653;
   return { ...pose, yaw: pose.yaw + Math.cos(phase) * spread,

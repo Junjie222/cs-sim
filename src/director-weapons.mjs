@@ -3,16 +3,18 @@ import { clone as cloneRig } from 'three/addons/utils/SkeletonUtils.js';
 import { directorAnimationClips, directorArmBone, directorGripName, directorHandsAnchor, directorIdleGripRotation, selectDirectorClipSlices } from './director-clips.mjs';
 import { loadLocalWeapon, MAX_LOCAL_WEAPON_GLB_BYTES } from './local-weapon.mjs';
 import { OPERATOR_SLOT } from './match.mjs';
+import prepared from './prepared-catalog.cjs';
 
+const operatorScopeMaterials = ['Boltsniper_S0_Scope_MI', 'Boltsniper_S0_Glass_MI'];
 const slots = {
   0: { name: 'Vandal', code: 'AK', material: 'AK_S0_MI' },
   1: { name: 'Sheriff', code: 'Revolver', material: 'Revolver_S0_MI' },
   13: { name: 'Phantom', code: 'Carbine', material: 'Carbine_S0_MI' },
   14: { name: 'Classic', code: 'BasePistol', material: 'BasePistol_S0_MI' },
   15: { name: 'Spectre', code: 'MP5', material: 'MP5_S0_MI' },
-  [OPERATOR_SLOT]: { name: 'Operator', code: 'Boltsniper', material: 'Boltsniper_S0_MI' },
+  [OPERATOR_SLOT]: { name: 'Operator', code: 'Boltsniper', material: 'Boltsniper_S0_MI', optics: operatorScopeMaterials },
+  ...Object.fromEntries(prepared.addedFirearms.map(weapon => [weapon.slot, weapon])),
 };
-const operatorScopeMaterials = ['Boltsniper_S0_Scope_MI', 'Boltsniper_S0_Glass_MI'];
 export const directorButterflyName = "Yoru's Stylish Butterfly Comb";
 const butterfly = {
   slot: 12, name: directorButterflyName, code: 'Melee', material: 'Melee_Anime2_MI',
@@ -40,6 +42,12 @@ function packagePath(value, folder, extension) {
 
 /** Pick the needed files from a directory selection by its Director manifest. */
 export async function resolveDirectorWeaponFiles(files) {
+  const records = await readDirectorWeapons(files, false);
+  const supplemental = await readDirectorWeapons(files, true).catch(() => []);
+  return [...records, ...supplemental];
+}
+
+async function readDirectorWeapons(files, supplemental) {
   const paths = new Map();
   const manifests = [];
   for (const file of files) {
@@ -48,7 +56,9 @@ export async function resolveDirectorWeaponFiles(files) {
     paths.set(path, file);
     if (path.split('/').at(-1) === 'pov-manifest.json') manifests.push(path);
   }
-  const roots = manifests.filter(path => !manifests.some(other => other !== path && path.startsWith(other.slice(0, -'pov-manifest.json'.length))));
+  const roots = supplemental ? manifests.filter(path => /(?:^|\/)source-pov\/local\/pov-manifest\.json$/.test(path))
+    : manifests.filter(path => !manifests.some(other => other !== path && path.startsWith(other.slice(0, -'pov-manifest.json'.length))));
+  if (supplemental && roots.length === 0) return [];
   if (roots.length !== 1) throw new Error('Choose a Director source-pov folder containing one root pov-manifest.json.');
 
   const path = roots[0];
@@ -74,34 +84,46 @@ export async function resolveDirectorWeaponFiles(files) {
   }
 
   const records = [];
-  for (const [key, { code, material }] of Object.entries(slots)) {
+  for (const [key, { code, material, supplemental: usesSupplement, optics, suppressed }] of Object.entries(slots)) {
+    if (Boolean(usesSupplement) !== supplemental) continue;
     const slot = Number(key);
     const weapon = manifest.weapons.find(entry => entry?.code === code);
     if (!weapon) continue;
     if (slot >= 13 && !paths.has(`${directory}${weapon.rig?.file}`)) continue;
-    const model = selected(weapon.rig, 'weapons', '.glb');
-    const texture = selected(Array.isArray(weapon.materials) && weapon.materials.find(item => item?.name === material)?.base_color, 'weapons', '.png');
-    const record = { slot, filename: model.name, model, kind: 'director', texture };
-    const directorClips = await selectDirectorClipSlices(manifest, animation, code);
-    if (directorClips) record.directorClips = directorClips;
-    const magazine = Array.isArray(weapon.attachments) && weapon.attachments.find(item => item?.socket === 'Magazine_Main');
-    if (magazine?.rig) {
-      record.magazine = selected(magazine.rig, 'attachments', '.glb');
-      const color = Array.isArray(magazine.materials) && magazine.materials.find(item => item?.name === material)?.base_color;
-      if (color) record.magazineTexture = selected(color, 'attachments', '.png');
-      if (weapon.attachments.some(item => item.socket === 'Magazine_Extra' && item.rig?.file === magazine.rig.file)) {
-        record.reloadMagazine = true;
+    try {
+      const model = selected(weapon.rig, 'weapons', '.glb');
+      const texture = selected(Array.isArray(weapon.materials) && weapon.materials.find(item => item?.name === material)?.base_color, 'weapons', '.png');
+      const record = { slot, filename: model.name, model, kind: 'director', texture };
+      const directorClips = await selectDirectorClipSlices(manifest, animation, code);
+      if (directorClips) record.directorClips = directorClips;
+      const magazine = Array.isArray(weapon.attachments) && weapon.attachments.find(item => item?.socket === 'Magazine_Main');
+      if (magazine?.rig) {
+        record.magazine = selected(magazine.rig, 'attachments', '.glb');
+        const color = Array.isArray(magazine.materials) && magazine.materials.find(item => item?.name === material)?.base_color;
+        if (color) record.magazineTexture = selected(color, 'attachments', '.png');
+        if (weapon.attachments.some(item => item.socket === 'Magazine_Extra' && item.rig?.file === magazine.rig.file)) {
+          record.reloadMagazine = true;
+        }
       }
-    }
-    if (slot === OPERATOR_SLOT) {
-      const scope = weapon.attachments?.find(item => item.socket === 'Reflex' && item.root_bone === 'ScopeRoot');
-      if (scope?.rig) {
-        record.scopeModel = selected(scope.rig, 'attachments', '.glb');
-        [record.scopeMetal, record.scopeGlass] = operatorScopeMaterials.map(name =>
-          selected(scope.materials?.find(item => item.name === name)?.base_color, 'attachments', '.png'));
+      if (optics) {
+        const scope = weapon.attachments?.find(item => item.socket === 'Reflex' && item.root_bone === 'ScopeRoot');
+        if (scope?.rig) {
+          record.scopeModel = selected(scope.rig, 'attachments', '.glb');
+          [record.scopeMetal, record.scopeGlass] = optics.map(name =>
+            selected(scope.materials?.find(item => item.name === name)?.base_color, 'attachments', '.png'));
+        }
       }
+      if (suppressed) {
+        const silencer = weapon.attachments?.find(item => item.socket === 'MuzzlePoint');
+        if (silencer?.rig) {
+          record.silencerModel = selected(silencer.rig, 'attachments', '.glb');
+          record.silencerTexture = selected(silencer.materials?.find(item => item.name === 'Silencer_S0_3P_MI')?.base_color, 'attachments', '.png');
+        }
+      }
+      records.push(record);
+    } catch (error) {
+      if (slot <= 1) throw error;
     }
-    records.push(record);
   }
   if (directory === 'source-pov/' || directory.endsWith('/source-pov/')) {
     const parent = directory.slice(0, -'source-pov/'.length);
@@ -116,8 +138,9 @@ export async function resolveDirectorWeaponFiles(files) {
     }
   }
   if (!records.length) throw new Error('The selected Director folder has no prepared Vandal or Sheriff.');
-  const handsModel = paths.get(`${directory}${preparedHands.model}`);
-  const handsTexture = paths.get(`${directory}${preparedHands.texture}`);
+  const handsRoot = supplemental ? directory.slice(0, -'local/'.length) : directory;
+  const handsModel = paths.get(`${handsRoot}${preparedHands.model}`);
+  const handsTexture = paths.get(`${handsRoot}${preparedHands.texture}`);
   if (handsModel && handsTexture) {
     for (const record of records) Object.assign(record, { handsModel, handsTexture });
   }
@@ -222,7 +245,7 @@ async function prepareFirstPerson(weapon, clips, handsModel, handsTexture) {
 }
 
 export async function loadDirectorWeapon({ slot, model, texture, magazine, magazineTexture, reloadMagazine,
-  scopeModel, scopeMetal, scopeGlass, directorClips, handsModel, handsTexture }) {
+  scopeModel, scopeMetal, scopeGlass, silencerModel, silencerTexture, directorClips, handsModel, handsTexture }) {
   const definition = slot === butterfly.slot ? butterfly : Number.isInteger(slot) && slots[slot];
   if (!definition) throw new Error('Choose a supported Director weapon slot.');
   const { material, name } = definition;
@@ -272,16 +295,16 @@ export async function loadDirectorWeapon({ slot, model, texture, magazine, magaz
         extraSocket.add(extra);
       }
     }
-    if (slot === OPERATOR_SLOT && scopeModel) {
+    if (definition.optics && scopeModel) {
       const socket = weapon.scene.getObjectByName('Reflex');
       const { scene: optic } = await loadModel(scopeModel);
       optic.updateMatrixWorld(true);
       const opticRoot = optic.getObjectByName('ScopeRoot');
-      if (!socket || !opticRoot) throw new Error('The Operator scope is missing its prepared mount.');
+      if (!socket || !opticRoot) throw new Error('The scope is missing its prepared mount.');
       for (const [index, color] of [scopeMetal, scopeGlass].entries()) {
         await checkPng(color);
         textures.push(await diffuseTexture(color));
-        assignDiffuse(optic, operatorScopeMaterials[index], textures.at(-1));
+        assignDiffuse(optic, definition.optics[index], textures.at(-1));
       }
       const mount = new Group();
       mount.name = 'DirectorOperatorOptic';
@@ -289,6 +312,16 @@ export async function loadDirectorWeapon({ slot, model, texture, magazine, magaz
       mount.matrix.copy(opticRoot.matrixWorld).invert();
       mount.add(optic);
       socket.add(mount);
+    }
+    if (silencerModel) {
+      const muzzle = weapon.scene.getObjectByName('Muzzle');
+      if (!muzzle) throw new Error('The Ghost is missing its prepared muzzle socket.');
+      const { scene: silencer } = await loadModel(silencerModel);
+      await checkPng(silencerTexture);
+      textures.push(await diffuseTexture(silencerTexture));
+      assignDiffuse(silencer, 'Silencer_S0_3P_MI', textures.at(-1));
+      silencer.name = 'DirectorSuppressor';
+      muzzle.add(silencer);
     }
   } catch (error) {
     for (const materialTexture of textures) {

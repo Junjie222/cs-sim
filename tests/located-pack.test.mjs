@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, symlink, truncate, writeFile } from 'node:fs/promis
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { findDirectorExecutable, findDirectorPack, readDirectorPack } from '../src/located-pack.cjs';
+import { findDirectorExecutable, findDirectorPack, listDirectorMaps, readDirectorMap, readDirectorPack } from '../src/located-pack.cjs';
 
 const parts = ['Director', '.local', 'preview', 'app'];
 const weaponPaths = [
@@ -54,6 +54,27 @@ test('Director launcher resolves only the known local preview executable', async
   await assert.rejects(findDirectorExecutable(documents));
   await put(root, 'Director.exe');
   assert.equal(await findDirectorExecutable(documents), path.join(root, 'Director.exe'));
+});
+
+test('lists only recognized additional map packs and pins the scene on demand', async t => {
+  const { documents, root } = await fixture(t);
+  const bind = 'packs/bind-20261026/maps/Duality';
+  const corrode = 'packs/map-rook-pass/packs/maps/Rook';
+  const bytes = Buffer.from('prepared-map-fixture');
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  await put(root, `${bind}/scene.glb`, bytes);
+  await put(root, `${bind}/map-manifest.json`, JSON.stringify({
+    schema: 'mvm-map-pack-1', codename: 'Duality', name: 'Bind', scene: { file: 'scene.glb', sha256 },
+  }));
+  await put(root, `${corrode}/scene.glb`, bytes);
+  await put(root, `${corrode}/map-manifest.json`, JSON.stringify({
+    schema: 'mvm-map-pack-1', codename: 'Rook', name: 'Wrong map', scene: { file: 'scene.glb', sha256 },
+  }));
+  assert.deepEqual(await listDirectorMaps(documents), ['local-bind']);
+  assert.deepEqual((await readDirectorMap(documents, 'local-bind')).map(row => row.relativePath), [`${bind}/scene.glb`]);
+  await assert.rejects(readDirectorMap(documents, '../anything'), /supported prepared map/);
+  await put(root, `${bind}/scene.glb`, 'replaced');
+  await assert.rejects(readDirectorMap(documents, 'local-bind'), /does not match/);
 });
 
 test('does not discover an incomplete pack or an outside directory link', async t => {

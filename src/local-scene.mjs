@@ -2,6 +2,7 @@ import * as THREE from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { PLAYER_RADIUS, STAND_HEIGHT } from './movement.mjs'
 import { batchStaticMap } from './static-map.mjs'
+import prepared from './prepared-catalog.cjs'
 
 export const MAX_LOCAL_SCENE_TEXT_BYTES = 1024 ** 2
 export const MAX_LOCAL_SCENE_GLB_BYTES = 256 * 1024 ** 2
@@ -354,12 +355,12 @@ export async function loadHavenSky(model, image) {
   return scene
 }
 
-export async function loadHavenFog(file) {
+export async function loadHavenFog(file, code = 'Triad') {
   if (!(file instanceof Blob) || file.size > 32 * 1024) return undefined
   const document = JSON.parse((await file.text()).replace(/^\uFEFF/, ''))
   const properties = document?.Properties
   if (document?.Type !== 'ExponentialHeightFogComponent' || !properties ||
-      document.Outer?.ObjectName !== "ExponentialHeightFog'Triad_Lighting:PersistentLevel.ExponentialHeightFog_1'") return undefined
+      !document.Outer?.ObjectName?.startsWith?.(`ExponentialHeightFog'${code}_Lighting:PersistentLevel.`)) return undefined
   const { FogDensity, FogMaxOpacity, StartDistance, FogInscatteringLuminance } = properties
   const color = FogInscatteringLuminance?.Hex
   if (!/^[a-f0-9]{6}$/i.test(color) || ![FogDensity, FogMaxOpacity, StartDistance].every(Number.isFinite) ||
@@ -390,7 +391,7 @@ function installHavenFog(scene, materials, { color, density, opacity, start }) {
 }
 
 export async function loadHavenSourceColors(files) {
-  const manifest = files.find(file => /^packs\/haven-\d{8}\/maps\/Triad\/source-colour\/source-colour-bindings\.json$/.test(file.webkitRelativePath))
+  const manifest = files.find(file => file.webkitRelativePath?.endsWith('/source-colour/source-colour-bindings.json'))
   if (!manifest || manifest.size > 512 * 1024) return new Map()
   const payload = JSON.parse(await manifest.text())
   if (!/^[0-9a-f]{64}$/.test(payload?.SceneSha256) || !Array.isArray(payload.Bindings) || payload.Bindings.length > 64) {
@@ -525,11 +526,11 @@ function applyHavenMaterials(materials, terrainBase, sourceColors, emissive) {
   }
 }
 
-export async function loadHavenSun(file) {
+export async function loadHavenSun(file, code = 'Triad') {
   if (!(file instanceof Blob) || file.size > 32 * 1024) return undefined
   const data = JSON.parse(await file.text())
   if (data?.Type !== 'DirectionalLightComponent' ||
-      data.Outer?.ObjectName !== "DirectionalLight'Triad_Lighting:PersistentLevel.LightSource'") return undefined
+      !data.Outer?.ObjectName?.startsWith?.(`DirectionalLight'${code}_Lighting:PersistentLevel.`)) return undefined
   const { RelativeRotation: rotation, LightColor: color } = data.Properties ?? {}
   const { Pitch: pitch, Yaw: yaw } = rotation ?? {}
   const { R: r, G: g, B: b } = color ?? {}
@@ -575,8 +576,9 @@ export async function createLocalWorld(map, glbArrayBuffer, options) {
 export function createLocalWorldFromModel(map, model, { castShadows = true, terrainBase, sourceColors, multiDraw, sky, fog, emissive, sun } = {}) {
   const scene = new THREE.Scene()
   scene.background = new THREE.Color(map.palette.sky)
-  if (sky && map.id === 'local-haven') scene.add(sky)
-  const havenMaterials = map.id === 'local-haven' ? new Set() : null
+  const preparedMap = prepared.maps.some(row => row.id === map.id)
+  if (sky && preparedMap) scene.add(sky)
+  const havenMaterials = preparedMap ? new Set() : null
   const havenMeshes = havenMaterials ? [] : null
   let hasGeometry = false
   let hasAuthoredLights = false

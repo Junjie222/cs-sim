@@ -11,9 +11,10 @@
 <body class="screen-menu">
   <main id="main-menu" class="main-menu">
     <div class="identity"><span class="brand-mark" aria-hidden="true">CS</span><h1>cs-sim</h1></div>
-    <h2>Haven</h2>
+    <h2>Practice maps</h2>
+    <label for="map-choice" class="fine-print">Map</label>
     <p id="haven-status" class="fine-print" role="status"></p>
-    <div class="menu-actions"><button id="play-haven" type="button" class="primary" disabled>Play</button></div>
+    <div class="menu-actions"><select id="map-choice" disabled><option value="local-haven">Haven</option></select><button id="play-haven" type="button" class="primary" disabled>Play</button></div>
     <p class="fine-print">Unofficial fan project.</p>
   </main>
   <main id="take-ready" class="take-ready" hidden aria-labelledby="take-ready-heading">
@@ -163,7 +164,7 @@
   <dialog id="director-dialog">
     <form id="director-form">
       <h2>Open in Director</h2>
-      <p class="fine-print director-note">Choose a Haven project to place your clip.</p>
+      <p id="director-map-help" class="fine-print director-note">Choose a project for the recorded map.</p>
       <label for="director-project">Project</label>
       <div class="director-project-row"><select id="director-project"></select><button id="director-browse" type="button">Browse…</button></div>
       <p id="director-status" role="status" class="fine-print"></p>

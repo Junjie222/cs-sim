@@ -6,7 +6,7 @@ const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { findDirectorExecutable, readDirectorPack } = require('./located-pack.cjs');
+const { findDirectorExecutable, listDirectorMaps, readDirectorMap, readDirectorPack } = require('./located-pack.cjs');
 
 const origin = 'sandbox://studio';
 const entry = `${origin}/index.html`;
@@ -106,6 +106,16 @@ app.whenReady().then(() => {
     if (!fromStudio(event) || readingDirectorPack) throw new Error('Prepared Director files are unavailable.');
     readingDirectorPack = true;
     try { return await readDirectorPack(app.getPath('documents')); }
+    finally { readingDirectorPack = false; }
+  });
+  ipcMain.handle('list-director-maps', event => {
+    if (!fromStudio(event)) throw new Error('Prepared Director maps are unavailable.');
+    return listDirectorMaps(app.getPath('documents'));
+  });
+  ipcMain.handle('read-director-map', async (event, id) => {
+    if (!fromStudio(event) || readingDirectorPack) throw new Error('Prepared Director maps are unavailable.');
+    readingDirectorPack = true;
+    try { return await readDirectorMap(app.getPath('documents'), id); }
     finally { readingDirectorPack = false; }
   });
   let saving = false;

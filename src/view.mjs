@@ -19,8 +19,8 @@ const viewmodelNear = 0.027;
 const viewmodelOffsetLimit = 0.3;
 const defaultViewmodelOffset = [0, 0, 0];
 const povFov = 62;
-const operatorFov = [povFov, ...[2.5, 5].map(zoom =>
-  THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(povFov / 2)) / zoom)))];
+const scopedFov = Object.fromEntries(WEAPONS.flatMap(weapon => weapon.zoom ?? []).map(zoom => [zoom,
+  THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(povFov / 2)) / zoom))]));
 const equipSettleSeconds = 0.085;
 const maxVisibleTracers = 8;
 const fallbackInspectSeconds = 1.15;
@@ -515,7 +515,8 @@ export function createView(scene, map, { localWeapons = new Map() } = {}) {
     const dead = pose.health === 0;
     const fall = dead ? THREE.MathUtils.smoothstep(pose.deathAge ?? Infinity, 0, 0.48) : 0;
     camera.aspect = width / height;
-    camera.fov = mode === 'wide' ? 53 : operatorFov[scopeLevel];
+    const magnification = WEAPONS[pose.weapon]?.zoom?.[scopeLevel - 1];
+    camera.fov = mode === 'wide' ? 53 : scopedFov[magnification] ?? povFov;
     camera.far = pose.reducedDistance ? 95 : 450;
     camera.updateProjectionMatrix();
     origin.set(x, pose.eyeY ?? y + (crouched ? CROUCH_HEIGHT : STAND_HEIGHT) - 0.13, z);

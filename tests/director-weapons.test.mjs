@@ -47,6 +47,25 @@ test('uses a reload copy only when the prepared weapon identifies the same model
   assert.equal(ready.reloadMagazine, true);
 });
 
+test('loads supplemental weapon records from their own manifest while sharing the base hands', async () => {
+  const base = 'source-pov/';
+  const manifest = (directory, weapons) => file(`${directory}pov-manifest.json`, JSON.stringify({ schema: 'mvm-pov-rigs-1', weapons }));
+  const textures = ['weapons/AK.glb', 'weapons/AK.png', 'attachments/AKMag.glb', 'attachments/AKMag.png',
+    'agents/AggroBot.glb', 'agents/AggroBot-FP_AggroBot_S0_MI.png'].map(path => file(base + path));
+  const bandit = {
+    code: 'AutoPistol', rig: { file: 'weapons/AutoPistol.glb' },
+    materials: [material('AutoPistol_S0_MI', 'weapons/AutoPistol-AutoPistol_S0_MI.png')],
+  };
+  const model = file(`${base}local/weapons/AutoPistol.glb`);
+  const image = file(`${base}local/weapons/AutoPistol-AutoPistol_S0_MI.png`);
+  const files = [manifest(base, [rifle]), manifest(`${base}local/`, [bandit]), ...textures, model, image];
+  const records = await resolveDirectorWeaponFiles(files);
+  assert.deepEqual(records.map(row => row.slot), [0, 26]);
+  assert.equal(records[1].model, model);
+  assert.equal(records[1].handsModel, textures[4]);
+  assert.deepEqual((await resolveDirectorWeaponFiles(files.filter(item => item !== image))).map(row => row.slot), [0]);
+});
+
 test('recognizes the exact prepared Yoru butterfly as an optional melee slot', async () => {
   const manifest = file('Director/source-pov/pov-manifest.json', JSON.stringify({ schema: 'mvm-pov-rigs-1', weapons: [] }));
   const model = file('Director/source-cosmetics/library/c1bb052de24be136139f1bbc84b1e7d6ba3ba7afaaaa2e30edba4db4a74afbd3.glb');

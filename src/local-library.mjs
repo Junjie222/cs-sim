@@ -52,7 +52,9 @@ function transaction(database, stores, mode, operation) {
 }
 
 function validateWeaponSlot(slot) {
-  if (![0, 1, FIREFLY_SLOT, 13, 14, 15, 16].includes(slot)) throw new TypeError('Choose a supported local weapon slot.');
+  if (!Number.isInteger(slot) || !([0, 1, FIREFLY_SLOT, 13, 14, 15, 16].includes(slot) || (slot >= 18 && slot <= 31))) {
+    throw new TypeError('Choose a supported local weapon slot.');
+  }
 }
 
 function sceneRecord({ id, name, manifest, model, terrainBase, skyModel, skyTexture, fogFile, emissiveManifest, emissiveMasks, sunFile }) {
@@ -91,14 +93,15 @@ function directorClipRecord({ state, target, frames, rate, length, bones, keyed,
 }
 
 function weaponRecord({ slot, filename, model, kind, texture, magazine, magazineTexture, reloadMagazine,
-  scopeModel, scopeMetal, scopeGlass, directorClips, handsModel, handsTexture }) {
+  scopeModel, scopeMetal, scopeGlass, silencerModel, silencerTexture, directorClips, handsModel, handsTexture }) {
   validateWeaponSlot(slot);
   if (typeof filename !== 'string' || !filename || !(model instanceof Blob)) throw new TypeError('A local weapon model is required.');
   if (kind != null && kind !== 'director') throw new TypeError('The local weapon format is not supported.');
   const record = { slot, filename, model };
   if (kind) record.kind = kind;
   if (reloadMagazine === true) record.reloadMagazine = true;
-  for (const [name, file] of Object.entries({ texture, magazine, magazineTexture, scopeModel, scopeMetal, scopeGlass, handsModel, handsTexture })) {
+  for (const [name, file] of Object.entries({ texture, magazine, magazineTexture, scopeModel, scopeMetal, scopeGlass,
+    silencerModel, silencerTexture, handsModel, handsTexture })) {
     if (file == null) continue;
     if (!(file instanceof Blob)) throw new TypeError('Optional weapon resources must be selected local files.');
     record[name] = file;
@@ -147,7 +150,7 @@ export async function openLocalLibrary() {
     },
     async putHavenPack({ scene, weapons }) {
       const record = sceneRecord(scene);
-      if (!Array.isArray(weapons) || weapons.length < 2 || weapons.length > 7) throw new TypeError('The pack needs a Vandal and a Sheriff model.');
+      if (!Array.isArray(weapons) || weapons.length < 2 || weapons.length > 21) throw new TypeError('The pack needs a Vandal and a Sheriff model.');
       const records = weapons.map(weaponRecord);
       const slots = new Set(records.map(({ slot }) => slot));
       if (slots.size !== records.length || !slots.has(0) || !slots.has(1)) throw new TypeError('The pack needs distinct Vandal and Sheriff slots.');

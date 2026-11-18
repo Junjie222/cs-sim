@@ -16,6 +16,7 @@ import { createRenderer, createView, findWeaponClip } from './view.mjs';
 import { renderVideo } from './video.mjs';
 import { buildDirectorProject, describeDirectorProject } from './director.mjs';
 import { DEFAULT_VIEWMODEL_MOTION, stepViewmodelSway } from './viewmodel-motion.mjs';
+import prepared from './prepared-catalog.cjs';
 
 const $ = id => document.getElementById(id);
 const elements = Object.fromEntries([...document.querySelectorAll('[id]')].map(element => [element.id, element]));
@@ -24,13 +25,15 @@ const inputKeys = new Set();
 const inputPulses = new Set();
 const capturedMouseButtons = new Set();
 const scenes = new Map();
-const HAVEN_ID = 'local-haven';
+const [haven] = prepared.maps;
+const HAVEN_ID = haven.id;
+const availableMapIds = new Set([HAVEN_ID]);
+let localLibrary;
 const maps = new Map();
 const localWeapons = new Map();
 const requiredSlots = [0, 1];
 const frameLog = createFrameLog();
 const mouseLook = createMouseLook();
-const scopeSensitivity = [1, 0.4, 0.2];
 const eventNames = { jump: 'Jump', bhop: 'Bunny hop', jumpbug: 'Jumpbug', edgebug: 'Edgebug' };
 
 let stored = {};
@@ -127,7 +130,7 @@ function spawnPlayer(point) {
 function gameplayPose() {
   return { ...aimWithRecoil(player, recoil), eyeY: crouchView.eyeY, stanceBlend: crouchView.stanceBlend, scopeLevel };
 }
-const zoomSensitivity = () => scopeSensitivity[scopeLevel];
+const zoomSensitivity = () => 1 / (WEAPONS[(match ?? practiceLoadout).weapon].zoom?.[scopeLevel - 1] ?? 1);
 function clock(seconds) {
   const cs = Math.floor(Math.max(seconds, 0) * 100 + 1e-6);
   return `${String(Math.floor(cs / 6000)).padStart(2, '0')}:${String(Math.floor(cs / 100) % 60).padStart(2, '0')}.${String(cs % 100).padStart(2, '0')}`;
@@ -173,7 +176,7 @@ async function restoreLocalLibrary(library) {
   try {
     const entry = await library.getScene(HAVEN_ID);
     if (entry) {
-      const { course, scene } = await prepareHaven(entry.manifest, entry.model, entry);
+      const { course, scene } = await prepareMap(haven, entry.manifest, entry.model, entry);
       installLocalScene(course, scene);
     }
   } catch { /* A stale cached map cannot prevent loading the weapons. */ }
@@ -189,22 +192,22 @@ function installLocalScene(course, scene) {
   maps.set(course.id, course);
 }
 
-async function prepareHaven(manifest, model, { terrainBase: terrainImage, sourceColors, skyModel, skyTexture, fogFile, emissiveManifest, emissiveMasks, sunFile }) {
-  if (model.size > MAX_LOCAL_SCENE_GLB_BYTES) throw new Error('The Haven GLB must fit within 256 MiB.');
+async function prepareMap(definition, manifest, model, { terrainBase: terrainImage, sourceColors, skyModel, skyTexture, fogFile, emissiveManifest, emissiveMasks, sunFile }) {
+  if (model.size > MAX_LOCAL_SCENE_GLB_BYTES) throw new Error('The map GLB must fit within 256 MiB.');
   const terrainBase = terrainImage ? await loadHavenTerrainTexture(terrainImage).catch(() => undefined) : undefined;
   const multiDraw = renderer.extensions.has('WEBGL_multi_draw');
   const sky = await loadHavenSky(skyModel, skyTexture).catch(() => undefined);
-  const fog = await loadHavenFog(fogFile).catch(() => undefined);
+  const fog = await loadHavenFog(fogFile, definition.code).catch(() => undefined);
   const emissive = await loadHavenEmissive(emissiveManifest, emissiveMasks).catch(() => undefined);
-  const sun = await loadHavenSun(sunFile).catch(() => undefined);
+  const sun = await loadHavenSun(sunFile, definition.code).catch(() => undefined);
   const options = { terrainBase, sourceColors, multiDraw, sky, fog, emissive, sun };
   if (manifest) {
     const course = parseLocalScene(manifest);
-    if (course.id !== HAVEN_ID) throw new Error('Set the Haven manifest ID to “haven”.');
+    if (course.id !== definition.id) throw new Error('The scene metadata belongs to a different map.');
     return { course, scene: await createLocalWorld(course, await model.arrayBuffer(), options) };
   }
   const { scene: geometry } = await loadEmbeddedGlb(await model.arrayBuffer());
-  const course = { id: HAVEN_ID, name: 'Haven', palette: { sky: '#96afc5' }, ...deriveMeshCollision(geometry) };
+  const course = { id: definition.id, name: definition.name, palette: { sky: '#96afc5' }, ...deriveMeshCollision(geometry) };
   return { course, scene: createLocalWorldFromModel(course, geometry, { ...options, castShadows: false }) };
 }
 
@@ -356,7 +359,8 @@ function refresh() {
   $('review-menu').disabled = $('return-menu').disabled = busy;
   const missing = missingHavenAssets();
   $('play-haven').disabled = busy || restoringLibrary || missing.length > 0;
-  $('haven-status').textContent = restoringLibrary ? 'Loading Haven…' : startupError;
+  $('map-choice').disabled = busy || restoringLibrary;
+  $('haven-status').textContent = restoringLibrary ? 'Loading practice maps…' : startupError;
   $('haven-status').hidden = !restoringLibrary && !startupError;
   $('save-fps-log').disabled = busy || !frameLog.latest();
   elements.practice.disabled = busy || reviewing || Boolean(recorder);
@@ -534,7 +538,7 @@ function advance() {
   const ready = target === priorWeapon;
   const drawn = ready && simulated >= weaponReadyAt;
   if (drawn && canMove && usesScope(target) && scopeRequested && !loadout.reloading) {
-    scopeLevel = (scopeLevel + 1) % 3;
+    scopeLevel = (scopeLevel + 1) % (WEAPONS[target].zoom.length + 1);
   }
   const input = { fire: drawn && (fire || firePulse), firePressed: drawn && firePulse, secondaryAttack: drawn && secondaryAttack,
     reload: drawn && reload, weapon: requestedWeapon, canAttack: drawn, reloadSeconds: reloadDuration };
@@ -568,7 +572,7 @@ function advance() {
       recentTracers.push({ tracer, seconds: shotAt });
     }
   }
-  if (loadout.shot || loadout.reloading || !canMove || loadout.health <= 0) scopeLevel = 0;
+  if ((loadout.shot && WEAPONS[loadout.weapon].unzoomOnShot) || loadout.reloading || !canMove || loadout.health <= 0) scopeLevel = 0;
   if (scopeLevel) {
     inspectAt = -Infinity;
     equipAt = -Infinity;
@@ -940,6 +944,7 @@ elements.director.onclick = elements['review-director'].onclick = async () => {
   directorProject.replaceChildren(new Option('Choose a project', ''));
   directorProject.disabled = true;
   directorStatus.textContent = 'Looking for local projects…';
+  $('director-map-help').textContent = `Choose a ${map.name} project to place your clip.`;
   directorDialog.showModal();
   try {
     const projects = await window.studio.listDirectorProjects();
@@ -1001,39 +1006,87 @@ $('director-form').onsubmit = async event => {
   finally { busy = false; refresh(); }
 };
 
-$('play-haven').onclick = () => {
+async function ensureMenuMap(definition) {
+  startupError = '';
+  if (maps.has(definition.id)) { refresh(); return true; }
+  busy = true;
+  startupError = `Loading ${definition.name}…`;
+  refresh();
+  try {
+    await loadAdditionalMap(definition);
+    await prepareMapGraphics(maps.get(definition.id));
+    startupError = '';
+    return true;
+  } catch (error) {
+    startupError = error.message;
+    return false;
+  } finally {
+    busy = false;
+    refresh();
+  }
+}
+const chosenMap = () => prepared.maps.find(row => row.id === $('map-choice').value) ?? haven;
+$('map-choice').onchange = () => { void ensureMenuMap(chosenMap()); };
+$('play-haven').onclick = async () => {
   if (missingHavenAssets().length || busy || restoringLibrary) return;
-  startSession(maps.get(HAVEN_ID));
+  const definition = chosenMap();
+  if (!maps.has(definition.id) && !await ensureMenuMap(definition)) return;
+  startSession(maps.get(definition.id));
   lock();
 };
 
-async function prepareDirectorAssets(library) {
-  const selected = await window.studio.readDirectorPack();
-  const files = selected.map(({ relativePath, bytes }) => {
+function localFiles(selected) {
+  return selected.map(({ relativePath, bytes }) => {
     const file = new File([bytes], relativePath.split('/').at(-1));
     return Object.defineProperty(file, 'webkitRelativePath', { value: relativePath });
   });
+}
+
+async function preparedLayers(files, model) {
+  const terrainBase = files.find(file => file.webkitRelativePath === 'source-materials/Haven-RoughStoneTiles.png');
+  const sourceColors = await loadHavenSourceColors(files).catch(() => undefined);
+  const prefix = model.webkitRelativePath.replace(/scene\.glb$/, '');
+  const layer = (directory, extension) => files.find(file =>
+    file.webkitRelativePath.startsWith(`${prefix}${directory}/`) && file.name.endsWith(extension));
+  const skyModel = layer('sky', '.glb');
+  const skyTexture = layer('sky', '.png');
+  const fogFile = layer('source-fog', '.json');
+  const emissivePrefix = `${prefix}source-emissive/`;
+  const emissiveManifest = files.find(file => file.webkitRelativePath === `${emissivePrefix}emissive.json`);
+  const emissiveMasks = files.filter(file => file.webkitRelativePath.startsWith(emissivePrefix) && file.name.endsWith('-emissive-mask.png'));
+  const sunFile = layer('source-lighting', '.json');
+  return { terrainBase, sourceColors, skyModel, skyTexture, fogFile, emissiveManifest, emissiveMasks, sunFile };
+}
+
+async function loadAdditionalMap(definition) {
+  const cached = await localLibrary?.getScene(definition.id).catch(() => null);
+  if (cached) {
+    const prepared = await prepareMap(definition, cached.manifest, cached.model, cached).catch(() => null);
+    if (prepared) {
+      installLocalScene(prepared.course, prepared.scene);
+      return;
+    }
+  }
+  const files = localFiles(await window.studio.readDirectorMap(definition.id));
+  const model = files.find(file => file.webkitRelativePath === `${definition.directory}/scene.glb`);
+  if (!model) throw new Error(`The prepared ${definition.name} scene could not be found.`);
+  const entry = { id: definition.id, name: definition.name, model, manifest: '', ...await preparedLayers(files, model) };
+  const { course, scene } = await prepareMap(definition, entry.manifest, entry.model, entry);
+  installLocalScene(course, scene);
+  await localLibrary?.putScene(entry).catch(() => {});
+}
+
+async function prepareDirectorAssets(library) {
+  const files = localFiles(await window.studio.readDirectorPack());
   const found = resolveHavenPack(files);
   if (!found.scene || found.ambiguous.length) throw new Error('The prepared Haven scene could not be identified.');
   if (found.manifest?.size > MAX_LOCAL_SCENE_TEXT_BYTES) throw new Error('The Haven manifest exceeds 1 MiB.');
   const manifest = found.manifest ? await found.manifest.text() : '';
-  const terrainBase = files.find(file => file.webkitRelativePath === 'source-materials/Haven-RoughStoneTiles.png');
-  const sourceColors = await loadHavenSourceColors(files).catch(() => undefined);
-  const skyPrefix = found.scene.webkitRelativePath.replace(/scene\.glb$/, 'sky/');
-  const skyModel = files.find(file => file.webkitRelativePath === `${skyPrefix}triad-sky-main.glb`);
-  const skyTexture = files.find(file => file.webkitRelativePath === `${skyPrefix}Skybox_M3_DF.png`);
-  const fogPath = found.scene.webkitRelativePath.replace(/scene\.glb$/, 'source-fog/Triad_Lighting--ExponentialHeightFog_1--HeightFogComponent0.json');
-  const fogFile = files.find(file => file.webkitRelativePath === fogPath);
-  const emissivePrefix = found.scene.webkitRelativePath.replace(/scene\.glb$/, 'source-emissive/');
-  const emissiveManifest = files.find(file => file.webkitRelativePath === `${emissivePrefix}emissive.json`);
-  const emissiveMasks = files.filter(file => file.webkitRelativePath.startsWith(emissivePrefix) && file.name.endsWith('-emissive-mask.png'));
-  const sunPath = found.scene.webkitRelativePath.replace(/scene\.glb$/, 'source-lighting/Triad_Lighting--LightSource--LightComponent0.json');
-  const sunFile = files.find(file => file.webkitRelativePath === sunPath);
-  const mapLayers = { terrainBase, sourceColors, skyModel, skyTexture, fogFile, emissiveManifest, emissiveMasks, sunFile };
+  const mapLayers = await preparedLayers(files, found.scene);
   const records = await resolveDirectorWeaponFiles(files);
   const weaponRecords = records.filter(entry => requiredSlots.includes(entry.slot));
   const [{ course, scene }, ...models] = await Promise.all([
-    prepareHaven(manifest, found.scene, mapLayers), ...weaponRecords.map(loadWeaponRecord),
+    prepareMap(haven, manifest, found.scene, mapLayers), ...weaponRecords.map(loadWeaponRecord),
   ]);
   installLocalScene(course, scene);
   for (const [index, entry] of weaponRecords.entries()) localWeapons.set(entry.slot, models[index]);
@@ -1060,46 +1113,57 @@ async function prepareDirectorAssets(library) {
   if (library) {
     await library.putHavenPack({
       scene: { id: HAVEN_ID, name: course.name, manifest, model: found.scene,
-        terrainBase, skyModel, skyTexture, fogFile, emissiveManifest, emissiveMasks, sunFile }, weapons: weaponRecords,
+        ...mapLayers }, weapons: weaponRecords,
     }).catch(() => {});
+  }
+}
+
+async function prepareMapGraphics(course, lanes = [], warmArmory = false) {
+  try {
+    const spawn = spawnPlayer(course.checkpoints[0]);
+    const scale = Math.min(1, 640 / window.innerWidth);
+    renderer.setSize(Math.max(1, Math.round(window.innerWidth * scale)), Math.max(1, Math.round(window.innerHeight * scale)), false);
+    const view = viewFor(course);
+    for (const [x, y, z] of [[spawn.x, spawn.y, spawn.z], ...lanes]) {
+      for (let angle = 0; angle < 8; angle++) {
+        view.draw(renderer, { ...spawn, x, y, z, yaw: angle * Math.PI / 4, health: 0 }, 'pov', 0);
+      }
+      await new Promise(resolve => requestAnimationFrame(resolve));
+    }
+    if (warmArmory) {
+      const warmTracer = { start: [spawn.x, spawn.y + 1.5, spawn.z], end: [spawn.x + 5, spawn.y + 1.5, spawn.z], age: 0, impact: true };
+      for (const weapon of [...localWeapons.keys(), KESTREL_SLOT]) {
+        const firearm = !WEAPONS[weapon].melee;
+        view.draw(renderer, { ...spawn, weapon, health: 100, ...(firearm && { fireAge: 0, tracers: [warmTracer] }) }, 'pov', 0);
+      }
+      if (localWeapons.has(OPERATOR_SLOT)) view.draw(renderer, { ...spawn, weapon: OPERATOR_SLOT, health: 100, scoped: true }, 'pov', 0);
+    }
+  } catch (error) {
+    console.warn(`${course.name} graphics warm-up failed.`, error);
+  } finally {
+    resized = true;
   }
 }
 
 async function bootstrapAssets() {
   const library = await openLocalLibrary().catch(() => null);
+  localLibrary = library;
+  const additionalMaps = window.studio.listDirectorMaps().catch(() => []);
   try {
     await prepareDirectorAssets(library);
   } catch (error) {
     await restoreLocalLibrary(library);
     if (missingHavenAssets().length) startupError = error.message;
   } finally {
+    for (const id of await additionalMaps) availableMapIds.add(id);
+    const cachedMaps = await library?.listScenes().catch(() => []) ?? [];
+    for (const entry of cachedMaps) availableMapIds.add(entry.id);
+    $('map-choice').replaceChildren(...prepared.maps.filter(row => availableMapIds.has(row.id)).map(row => new Option(row.name, row.id)));
     if (!missingHavenAssets().length) {
       const course = maps.get(HAVEN_ID);
-      const spawn = spawnPlayer(course.checkpoints[0]);
-      // Upload scenery from the main lanes before the player can enter.
-      try {
-        $('haven-status').textContent = 'Preparing Haven graphics…';
-        const scale = Math.min(1, 640 / window.innerWidth);
-        renderer.setSize(Math.max(1, Math.round(window.innerWidth * scale)), Math.max(1, Math.round(window.innerHeight * scale)), false);
-        const view = viewFor(course);
-        const lanes = course.nearbySolids ? [[10, 3, -93], [3.9, 1, -77.5], [-9, 1.5, -82.8], [-22, 7, -32]] : [];
-        for (const [x, y, z] of [[spawn.x, spawn.y, spawn.z], ...lanes]) {
-          for (let angle = 0; angle < 8; angle++) {
-            view.draw(renderer, { ...spawn, x, y, z, yaw: angle * Math.PI / 4, health: 0 }, 'pov', 0);
-          }
-          await new Promise(resolve => requestAnimationFrame(resolve));
-        }
-        const warmTracer = { start: [spawn.x, spawn.y + 1.5, spawn.z], end: [spawn.x + 5, spawn.y + 1.5, spawn.z], age: 0, impact: true };
-        for (const weapon of [...localWeapons.keys(), KESTREL_SLOT]) {
-          const firearm = !WEAPONS[weapon].melee;
-          view.draw(renderer, { ...spawn, weapon, health: 100, ...(firearm && { fireAge: 0, tracers: [warmTracer] }) }, 'pov', 0);
-        }
-        if (localWeapons.has(OPERATOR_SLOT)) {
-          view.draw(renderer, { ...spawn, weapon: OPERATOR_SLOT, health: 100, scoped: true }, 'pov', 0);
-        }
-      } catch (error) {
-        console.warn('Haven graphics warm-up failed.', error);
-      }
+      $('haven-status').textContent = 'Preparing Haven graphics…';
+      const lanes = course.nearbySolids ? [[10, 3, -93], [3.9, 1, -77.5], [-9, 1.5, -82.8], [-22, 7, -32]] : [];
+      await prepareMapGraphics(course, lanes, true);
     }
     restoringLibrary = false;
     refresh();

@@ -65,7 +65,11 @@ test('the sidearm uses a fresh click and weapons preserve their own magazine sta
 test('the buy menu can equip every category without discarding magazine state', () => {
   const match = createMatch(arena());
   assert.equal(FIREFLY_SLOT, 12);
-  assert.deepEqual(WEAPONS.slice(FIREFLY_SLOT + 1).map(weapon => weapon.name), ['Phantom', 'Classic', 'Spectre', 'Operator', 'Kestrel Bolt']);
+  assert.deepEqual(WEAPONS.slice(FIREFLY_SLOT + 1, 18).map(weapon => weapon.name), ['Phantom', 'Classic', 'Spectre', 'Operator', 'Kestrel Bolt']);
+  assert.deepEqual(WEAPONS.slice(18).map(weapon => weapon.name), [
+    'Frenzy', 'Ghost', 'Shorty', 'Bulldog', 'Guardian', 'Marshal', 'Ares', 'Warden',
+    'Bandit', 'Stinger', 'Bucky', 'Judge', 'Outlaw', 'Odin',
+  ]);
   assert.deepEqual(WEAPONS.slice(0, 2).map(({ name, magazine }) => [name, magazine]), [['Vandal', 25], ['Sheriff', 6]]);
   assert.deepEqual(new Set(WEAPONS.map(weapon => weapon.category)), new Set(['Pistol', 'SMG', 'Rifle', 'Shotgun', 'Sniper', 'Heavy', 'Melee']));
   for (const [index, weapon] of WEAPONS.entries()) {
