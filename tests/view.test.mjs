@@ -225,6 +225,18 @@ test('firearm flash is mounted on the native muzzle and clears before the shot a
   assert.equal(flash.visible, false);
 });
 
+test('firearm shots blend smoothly into and out of idle and apply physical kickback', () => {
+  const asset = localWeapon('fixture-fire-blend');
+  const view = createView(new THREE.Scene(), map, { localWeapons: new Map([[0, asset]]) });
+  view.draw(renderer, { ...pose, fireAge: 0.008 }, 'pov', 0.2);
+  const bolt = renderer.viewmodels.getObjectByName('fixture-bolt');
+  const holder = renderer.viewmodels.getObjectByName('fixture-fire-blend').parent;
+  assert.ok(bolt.position.x > 0.2 && bolt.position.x < 3.008);
+  assert.ok(holder.position.z > -0.41 && holder.rotation.x > 0);
+  view.draw(renderer, { ...pose, fireAge: 0.99 }, 'pov', 0.2);
+  assert.ok(bolt.position.x > 0.2 && bolt.position.x < 2);
+});
+
 test('reuses the displayed static world across weapon swaps and invalidates it for moving shots or cameras', () => {
   const world = new THREE.Scene();
   world.userData.staticScenery = true;

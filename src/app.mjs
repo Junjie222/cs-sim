@@ -15,7 +15,7 @@ import { createCrouchView, stepCrouchView } from './crouch-view.mjs';
 import { createRenderer, createView, findWeaponClip } from './view.mjs';
 import { renderVideo } from './video.mjs';
 import { buildDirectorProject, describeDirectorProject } from './director.mjs';
-import { DEFAULT_VIEWMODEL_MOTION, stepViewmodelSway } from './viewmodel-motion.mjs';
+import { createViewmodelState, DEFAULT_VIEWMODEL_MOTION, resetViewmodelState, stepViewmodelState } from './viewmodel-motion.mjs';
 import prepared from './prepared-catalog.cjs';
 
 const $ = id => document.getElementById(id);
@@ -60,7 +60,9 @@ const viewmodelMotion = motionControls.map((control, index) => {
   control.value = Number.isFinite(value) ? value : DEFAULT_VIEWMODEL_MOTION[index];
   return control.valueAsNumber;
 });
-const sway = [0, 0];
+const viewmodelState = createViewmodelState();
+const sway = viewmodelState.sway;
+let previousPose = null;
 const weaponAvailable = slot => slot === KESTREL_SLOT || localWeapons.has(slot);
 $('live-bot-fire').checked = stored.liveBotFire === true;
 
@@ -225,7 +227,8 @@ function resetInputs() {
   inputKeys.clear();
   inputPulses.clear();
   mouseLook.reset();
-  sway[0] = sway[1] = 0;
+  resetViewmodelState(viewmodelState, player?.grounded ?? true);
+  previousPose = null;
   scopeLevel = 0;
   scopeRequested = noclipPulse = jumpPulse = fire = firePulse = secondaryAttack = attackBeforeSwitch = reload = inspectRequested = false;
   weapon = undefined;
@@ -300,6 +303,8 @@ function selectMap(course, waypoint = course.checkpoints[0], placed) {
   if (!map.matchSpawns && mode === 'match') mode = 'practice';
   player = spawnPlayer(mode === 'match' ? map.spawn : checkpoint);
   crouchView = createCrouchView(player);
+  resetViewmodelState(viewmodelState, player.grounded);
+  previousPose = null;
   practiceLoadout = mode === 'practice' ? restorePracticeLoadout(placed) : null;
   match = mode === 'match' ? createMatch(map) : null;
   shotAt = reloadAt = -Infinity;
@@ -503,6 +508,8 @@ function resetPosition() {
   inspectQueuedUntil = -Infinity;
   recoil = createRecoil();
   crouchView = createCrouchView(player);
+  resetViewmodelState(viewmodelState, player.grounded);
+  previousPose = null;
   needsDraw = true;
 }
 
@@ -1204,10 +1211,14 @@ function frame(now) {
     accumulator += elapsed;
     while (accumulator >= TICK && active()) {
       accumulator -= TICK;
+      previousPose = { x: player.x, y: player.y, z: player.z, vx: player.vx, vz: player.vz,
+        eyeY: crouchView.eyeY, stanceBlend: crouchView.stanceBlend,
+        bobBlend: viewmodelState.bobBlend, bobPhase: viewmodelState.bobPhase, airY: viewmodelState.airY,
+        swayX: sway[0], swayY: sway[1], recoilPitch: recoil.pitch, recoilYaw: recoil.yaw };
       const { yaw, pitch } = player;
       mouseLook.apply(player, sensitivity * zoomSensitivity(), TICK, smoothMouse && !firePulse,
         now - accumulator * 1000);
-      stepViewmodelSway(sway, player.yaw - yaw, player.pitch - pitch, TICK);
+      stepViewmodelState(viewmodelState, player, player.yaw - yaw, player.pitch - pitch, TICK, viewmodelMotion[2]);
       advance();
       ticks += 1;
     }
@@ -1219,16 +1230,35 @@ function frame(now) {
     if (!playing || now - lastHudUpdate >= 50) updateTimeline();
   }
   const camera = reviewing ? elements.camera.value : 'pov';
-  const viewTime = reviewing ? time : simulated;
+  const renderTime = running ? simulated + accumulator : simulated;
+  const viewTime = reviewing ? time : renderTime;
   const redraw = needsDraw || running || viewTime !== lastViewTime || camera !== lastCamera;
   const updateHud = needsDraw || now - lastHudUpdate >= 50;
   if (!redraw && !updateHud) return;
-  const fireAge = simulated - shotAt;
+  const alpha = running && previousPose ? Math.max(0, Math.min(1, accumulator / TICK)) : 1;
+  const lerp = (from, to) => from + (to - from) * alpha;
+  const fireAge = renderTime - shotAt;
+  const livePose = gameplayPose();
+  if (alpha < 1 && previousPose) {
+    livePose.x = lerp(previousPose.x, livePose.x);
+    livePose.y = lerp(previousPose.y, livePose.y);
+    livePose.z = lerp(previousPose.z, livePose.z);
+    livePose.vx = lerp(previousPose.vx, livePose.vx);
+    livePose.vz = lerp(previousPose.vz, livePose.vz);
+    livePose.eyeY = lerp(previousPose.eyeY, livePose.eyeY);
+    livePose.stanceBlend = lerp(previousPose.stanceBlend, livePose.stanceBlend);
+  }
   const sampled = reviewing ? sampleReplay(replay, time) : {
-    ...gameplayPose(), ...combatSnapshot(), shot: fireAge <= 0.065, fireAge,
-    deathAge: simulated - deathAt,
-    secondaryShot, tracers: recentTracers.map(({ tracer, seconds }) => ({ ...tracer, age: simulated - seconds })),
-    reloadAge: simulated - reloadAt, equipAge: simulated - equipAt, inspectAge: simulated - inspectAt,
+    ...livePose, ...combatSnapshot(), shot: fireAge <= 0.065, fireAge,
+    deathAge: renderTime - deathAt,
+    secondaryShot, tracers: recentTracers.map(({ tracer, seconds }) => ({ ...tracer, age: renderTime - seconds })),
+    reloadAge: renderTime - reloadAt, equipAge: renderTime - equipAt, inspectAge: renderTime - inspectAt,
+    sway: previousPose && alpha < 1 ? [lerp(previousPose.swayX, sway[0]), lerp(previousPose.swayY, sway[1])] : sway,
+    bobBlend: previousPose && alpha < 1 ? lerp(previousPose.bobBlend, viewmodelState.bobBlend) : viewmodelState.bobBlend,
+    bobPhase: previousPose && alpha < 1 ? previousPose.bobPhase + ((viewmodelState.bobPhase - previousPose.bobPhase + Math.PI * 3) % (Math.PI * 2) - Math.PI) * alpha : viewmodelState.bobPhase,
+    airY: previousPose && alpha < 1 ? lerp(previousPose.airY, viewmodelState.airY) : viewmodelState.airY,
+    recoilPitch: previousPose && alpha < 1 ? lerp(previousPose.recoilPitch, recoil.pitch) : recoil.pitch,
+    recoilYaw: previousPose && alpha < 1 ? lerp(previousPose.recoilYaw, recoil.yaw) : recoil.yaw,
   };
   if (running) mouseLook.preview(sampled, elements.sensitivity.valueAsNumber * zoomSensitivity(), $('mouse-smoothing').checked);
   const pose = { ...sampled, viewmodelFov: Number($('viewmodel-fov').value), viewmodelOffset, viewmodelMotion,

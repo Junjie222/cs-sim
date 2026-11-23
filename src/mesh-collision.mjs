@@ -30,12 +30,15 @@ function inspectMeshes(scene) {
       box.getSize(size);
       if (box.isEmpty() || !Number.isFinite(size.lengthSq()) || size.x > 280 || size.y > 160 || size.z > 280) return;
       meshes.push({ geometry: node.geometry, transform: transform.clone(), bounds: box.clone() });
-      if (size.x < 1.6 || size.z < 1.6 || size.y > Math.min(size.x, size.z) * 0.7) return;
+      if (size.x < 1.6 || size.z < 1.6 || size.y > Math.min(size.x, size.z) * 0.7 || /vista/i.test(node.userData.mvmSourceLevel ?? '')) return;
       box.getCenter(center);
       const area = Math.min(size.x, 40) * Math.min(size.z, 40);
       const floor = FLOOR_NAME.test(node.name);
+      const nearOrigin = Math.hypot(center.x, center.z) < 180 && Math.abs(box.max.y) < 80;
+      const flat = size.y <= 4;
       markers.push({
-        x: center.x, y: box.max.y, z: center.z, rank: area + (floor ? 2000 : 0) + (floor && SPAWN_NAME.test(node.name) ? 10000 : 0),
+        x: center.x, y: box.max.y, z: center.z,
+        rank: area + (floor ? 2000 : 0) + (floor && SPAWN_NAME.test(node.name) ? 10000 : 0) + (nearOrigin ? 1200 : 0) + (flat ? 400 : 0),
       });
     };
     if (node.isInstancedMesh) {

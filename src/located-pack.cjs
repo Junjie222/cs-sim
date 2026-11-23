@@ -144,15 +144,24 @@ async function findAdditionalMap(root, map) {
   return { scene, manifest };
 }
 
+async function directorCheckoutRoot(documents) {
+  return exactPath(path.join(await realpath(documents), ...directorProject));
+}
+
 async function directorAssetRoot(documents) {
-  return exactPath(path.join(await realpath(documents), ...directorProject, ...directorPreview));
+  return exactPath(path.join(await directorCheckoutRoot(documents), ...directorPreview));
 }
 
 async function listDirectorMaps(documents) {
-  const root = await directorAssetRoot(documents).catch(() => null);
-  if (!root) return [];
+  const [checkout, root] = await Promise.all([
+    directorCheckoutRoot(documents).catch(() => null),
+    directorAssetRoot(documents).catch(() => null),
+  ]);
+  if (!checkout && !root) return [];
   const choices = await Promise.all(maps.filter(map => map.directory).map(async map => {
-    const found = await findAdditionalMap(root, map).catch(() => null);
+    const base = map.fromCheckout ? checkout : root;
+    if (!base) return null;
+    const found = await findAdditionalMap(base, map).catch(() => null);
     return found ? map.id : null;
   }));
   return choices.filter(Boolean);
@@ -161,10 +170,10 @@ async function listDirectorMaps(documents) {
 async function readDirectorMap(documents, id) {
   const map = maps.find(row => row.directory && row.id === id);
   if (!map) throw new Error('Choose a supported prepared map.');
-  const root = await directorAssetRoot(documents);
-  const located = await findAdditionalMap(root, map);
+  const base = map.fromCheckout ? await directorCheckoutRoot(documents) : await directorAssetRoot(documents);
+  const located = await findAdditionalMap(base, map);
   const scene = await readBoundedFile(located.scene);
-  const layers = await readPreparedMapLayers(root, scene, map, located.manifest);
+  const layers = await readPreparedMapLayers(base, scene, map, located.manifest);
   return [scene, ...layers];
 }
 
@@ -214,7 +223,7 @@ async function readMapManifest(root, scenePath, map, suppliedManifest) {
   const mapDirectory = path.posix.dirname(scenePath);
   const read = async (file, limit) => readBoundedFile(await inspectFile(root, `${mapDirectory}/${file}`, limit));
   const manifest = suppliedManifest ?? parseLocalJson(await read('map-manifest.json', 256 * 1024));
-  if (manifest?.schema !== 'mvm-map-pack-1' || manifest.codename !== map.code || manifest.name !== map.name ||
+  if (manifest?.schema !== 'mvm-map-pack-1' || manifest.codename !== map.code || manifest.name !== (map.manifestName ?? map.name) ||
       manifest.scene?.file !== 'scene.glb' || !/^[0-9a-f]{64}$/.test(manifest.scene.sha256)) throw new Error(`Invalid ${map.name} map pack.`);
   return { manifest, read };
 }
@@ -265,9 +274,9 @@ async function readEmissiveLayer(read, emissive) {
 
 async function readColourLayer(read, colour, sceneHash) {
   if (colour?.file !== colourBindingsFile
-    || !Number.isInteger(colour.count) || colour.count < 1 || colour.count > 64) return [];
+    || !Number.isInteger(colour.count) || colour.count < 1 || colour.count > 256) return [];
 
-  const bindingsFile = await read(colourBindingsFile, 256 * 1024);
+  const bindingsFile = await read(colourBindingsFile, 512 * 1024);
   if (sha256(bindingsFile.bytes) !== colour.sha256) return [];
   const bindings = parseLocalJson(bindingsFile);
   if (bindings?.SceneSha256 !== sceneHash
@@ -283,7 +292,7 @@ async function readColourLayer(read, colour, sceneHash) {
       || !File.startsWith(`${Sha256.slice(0, 12)}-`) || seen.has(File)) continue;
     const file = await read(`source-colour/${File}`, 2 * megabyte).catch(() => null);
     if (!file || sha256(file.bytes) !== Sha256 || !Buffer.from(file.bytes).subarray(0, 8).equals(pngSignature)) continue;
-    if (totalBytes + file.bytes.byteLength > 20 * megabyte) break;
+    if (totalBytes + file.bytes.byteLength > 40 * megabyte) break;
     seen.add(File);
     totalBytes += file.bytes.byteLength;
     textures.push(file);

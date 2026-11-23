@@ -92,10 +92,19 @@ function trackComponents(name, times, positions, rotations, scales) {
   return result;
 }
 
+function hasAdditiveScaleBias(clip) {
+  if (clip.state !== 'fire') return false;
+  const skeletonIndex = clip.bones.indexOf('Skeleton');
+  if (skeletonIndex < 0 || clip.keyed[skeletonIndex] !== '1' || clip.reliable[skeletonIndex] !== '1') return false;
+  const [, , scale] = sourceSample(clip, 0, skeletonIndex);
+  return Math.abs(scale.x - 2) < 0.05 && Math.abs(scale.y - 2) < 0.05 && Math.abs(scale.z - 2) < 0.05;
+}
+
 function boneTracks(clip, rig, idle) {
   const times = timesFor(clip);
   const tracks = [];
   const names = idle?.bones ?? clip.bones;
+  const additiveScaleBias = hasAdditiveScaleBias(clip);
   for (const [neutralIndex, name] of names.entries()) {
     const index = idle ? clip.bones.indexOf(name) : neutralIndex;
     const target = idle ? directorArmBone(name) : name;
@@ -105,6 +114,11 @@ function boneTracks(clip, rig, idle) {
     const positions = [], rotations = [], scales = [];
     for (let frame = 0; frame < clip.frames; frame += 1) {
       const [position, rotation, scale] = animated ? sourceSample(clip, frame, index) : sourceSample(idle, 0, neutralIndex);
+      if (animated && additiveScaleBias) {
+        if (scale.x > 1.5) scale.x = Math.max(0.01, scale.x - 1);
+        if (scale.y > 1.5) scale.y = Math.max(0.01, scale.y - 1);
+        if (scale.z > 1.5) scale.z = Math.max(0.01, scale.z - 1);
+      }
       positions.push(...position.toArray());
       rotations.push(...rotation.toArray());
       scales.push(...scale.toArray());

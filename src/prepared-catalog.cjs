@@ -2,6 +2,10 @@ const maps = [
   { id: 'local-haven', name: 'Haven', code: 'Triad' },
   { id: 'local-bind', name: 'Bind', code: 'Duality', directory: 'packs/bind-20261026/maps/Duality' },
   { id: 'local-corrode', name: 'Corrode', code: 'Rook', directory: 'packs/map-rook-pass/packs/maps/Rook' },
+  { id: 'local-lotus', name: 'Lotus', code: 'Jam',
+    directory: '.local/recorded-vfx-local-selection-20261109/candidate-r3/app/packs/maps/Jam', fromCheckout: true },
+  { id: 'local-abyss', name: 'Abyss', manifestName: 'Plummet', code: 'Plummet',
+    directory: '.local/plummet-environment-complete-20261109/app/packs/maps/Plummet', fromCheckout: true },
 ];
 
 // Slots 0–17 are also used by older takes. Keep those IDs stable.

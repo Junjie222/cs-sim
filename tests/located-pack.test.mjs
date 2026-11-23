@@ -77,6 +77,26 @@ test('lists only recognized additional map packs and pins the scene on demand', 
   await assert.rejects(readDirectorMap(documents, 'local-bind'), /does not match/);
 });
 
+test('lists and pins checkout-level Lotus and Abyss map packs with manifest alias', async t => {
+  const { documents, root } = await fixture(t);
+  const checkout = path.resolve(root, '..', '..', '..');
+  const lotus = '.local/recorded-vfx-local-selection-20261109/candidate-r3/app/packs/maps/Jam';
+  const abyss = '.local/plummet-environment-complete-20261109/app/packs/maps/Plummet';
+  const bytes = Buffer.from('prepared-checkout-map');
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  await put(checkout, `${lotus}/scene.glb`, bytes);
+  await put(checkout, `${lotus}/map-manifest.json`, JSON.stringify({
+    schema: 'mvm-map-pack-1', codename: 'Jam', name: 'Lotus', scene: { file: 'scene.glb', sha256 },
+  }));
+  await put(checkout, `${abyss}/scene.glb`, bytes);
+  await put(checkout, `${abyss}/map-manifest.json`, JSON.stringify({
+    schema: 'mvm-map-pack-1', codename: 'Plummet', name: 'Plummet', scene: { file: 'scene.glb', sha256 },
+  }));
+  assert.deepEqual(await listDirectorMaps(documents), ['local-lotus', 'local-abyss']);
+  assert.deepEqual((await readDirectorMap(documents, 'local-lotus')).map(row => row.relativePath), [`${lotus}/scene.glb`]);
+  assert.deepEqual((await readDirectorMap(documents, 'local-abyss')).map(row => row.relativePath), [`${abyss}/scene.glb`]);
+});
+
 test('does not discover an incomplete pack or an outside directory link', async t => {
   const { documents, root } = await fixture(t);
   const haven = 'packs/haven-20261023/maps/Triad/scene.glb';

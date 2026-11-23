@@ -1,6 +1,31 @@
 const clamp = (number, min, max) => Math.max(min, Math.min(max, number));
+const smoothstep = (x, edge0, edge1) => {
+  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+};
 
 export const DEFAULT_VIEWMODEL_MOTION = Object.freeze([0.4, 0.25, 0.78, 0.65]);
+
+export function createViewmodelState() {
+  return {
+    sway: [0, 0],
+    swayTarget: [0, 0],
+    bobBlend: 0,
+    bobPhase: 0,
+    airY: 0,
+    airVelocity: 0,
+    wasGrounded: true,
+  };
+}
+
+export function resetViewmodelState(state, grounded = true) {
+  state.sway[0] = state.sway[1] = 0;
+  state.swayTarget[0] = state.swayTarget[1] = 0;
+  state.bobBlend = 0;
+  state.airY = 0;
+  state.airVelocity = 0;
+  state.wasGrounded = Boolean(grounded);
+}
 
 export function stepViewmodelSway(sway, yaw, pitch, seconds) {
   const retention = Math.exp(-seconds / 0.072);
@@ -10,16 +35,97 @@ export function stepViewmodelSway(sway, yaw, pitch, seconds) {
   if (Math.abs(sway[1]) < 1e-4) sway[1] = 0;
 }
 
+export function stepViewmodelState(state, player, yawDelta, pitchDelta, seconds, cycle = DEFAULT_VIEWMODEL_MOTION[2]) {
+  // Two-stage damping turns discrete tick mouse deltas into fluid sway without step-velocity snaps.
+  const retention = Math.exp(-seconds / 0.068);
+  const wrappedYaw = Math.atan2(Math.sin(yawDelta), Math.cos(yawDelta));
+  state.swayTarget[0] = clamp(state.swayTarget[0] * retention + wrappedYaw * 0.48, -0.18, 0.18);
+  state.swayTarget[1] = clamp(state.swayTarget[1] * retention + pitchDelta * 0.48, -0.18, 0.18);
+  if (Math.abs(state.swayTarget[0]) < 1e-4) state.swayTarget[0] = 0;
+  if (Math.abs(state.swayTarget[1]) < 1e-4) state.swayTarget[1] = 0;
+
+  const swayFollow = 1 - Math.exp(-seconds / 0.028);
+  state.sway[0] = clamp(state.sway[0] + (state.swayTarget[0] - state.sway[0]) * swayFollow, -0.18, 0.18);
+  state.sway[1] = clamp(state.sway[1] + (state.swayTarget[1] - state.sway[1]) * swayFollow, -0.18, 0.18);
+  if (state.swayTarget[0] === 0 && Math.abs(state.sway[0]) < 1e-4) state.sway[0] = 0;
+  if (state.swayTarget[1] === 0 && Math.abs(state.sway[1]) < 1e-4) state.sway[1] = 0;
+
+  const grounded = Boolean(player?.grounded);
+  const targetBob = grounded ? clamp(Math.hypot(player?.vx ?? 0, player?.vz ?? 0) / 6.25, 0, 1.15) : 0;
+  const bobFollow = 1 - Math.exp(-seconds / 0.085);
+  state.bobBlend += (targetBob - state.bobBlend) * bobFollow;
+  if (state.bobBlend < 1e-4) state.bobBlend = 0;
+
+  const period = clamp(cycle, 0.2, 1.5);
+  state.bobPhase = (state.bobPhase + seconds * 2 * Math.PI / period) % (2 * Math.PI);
+
+  if (!state.wasGrounded && grounded) {
+    state.airVelocity -= clamp(Math.abs(player?.vy ?? 0) * 0.022, 0.045, 0.19);
+  }
+  const airTarget = grounded ? 0 : clamp(-(player?.vy ?? 0) * 0.0022, -0.016, 0.016);
+  const stiffness = 190;
+  const damping = 27.6;
+  state.airVelocity += (stiffness * (airTarget - state.airY) - damping * state.airVelocity) * seconds;
+  state.airY = clamp(state.airY + state.airVelocity * seconds, -0.032, 0.022);
+  if (grounded && Math.abs(state.airY) < 1e-4 && Math.abs(state.airVelocity) < 1e-3) {
+    state.airY = state.airVelocity = 0;
+  }
+  state.wasGrounded = grounded;
+}
+
 export function viewmodelMotion(pose, time) {
   const [lateral, vertical, cycle, scale] = pose.viewmodelMotion ?? DEFAULT_VIEWMODEL_MOTION;
-  const speed = pose.grounded ? clamp(Math.hypot(pose.vx ?? 0, pose.vz ?? 0) / 6.25, 0, 1.15) : 0;
-  const phase = time * 2 * Math.PI / clamp(cycle, 0.2, 1.5);
+  const speed = Number.isFinite(pose.bobBlend)
+    ? clamp(pose.bobBlend, 0, 1.15)
+    : pose.grounded ? clamp(Math.hypot(pose.vx ?? 0, pose.vz ?? 0) / 6.25, 0, 1.15) : 0;
+  const phase = Number.isFinite(pose.bobPhase)
+    ? pose.bobPhase
+    : time * 2 * Math.PI / clamp(cycle, 0.2, 1.5);
   const [yaw, pitch] = pose.sway ?? [0, 0];
+  const airScale = Math.max(vertical, scale) > 0 ? clamp(Math.max(vertical, scale), 0, 1.5) : 0;
+  const airY = Number.isFinite(pose.airY) ? pose.airY * airScale : 0;
   return {
     x: Math.sin(phase) * speed * lateral * 0.038 - yaw * scale * 0.15,
-    y: (0.5 - 0.5 * Math.cos(2 * phase)) * speed * vertical * 0.055 - pitch * scale * 0.14,
+    y: (0.5 - 0.5 * Math.cos(2 * phase)) * speed * vertical * 0.055 - pitch * scale * 0.14 + airY,
     yaw: -yaw * scale * 0.7,
-    pitch: -pitch * scale * 0.7,
+    pitch: -pitch * scale * 0.7 + airY * 1.1,
     roll: Math.sin(phase) * speed * lateral * 0.024 - yaw * scale * 0.37,
+  };
+}
+
+const fireKickProfiles = {
+  Rifle: { z: 0.034, y: 0.004, pitch: 0.046, roll: -0.016, attack: 0.016, decay: 0.072, sustainZ: 0.14, sustainPitch: 0.24 },
+  SMG: { z: 0.024, y: 0.003, pitch: 0.032, roll: -0.012, attack: 0.014, decay: 0.055, sustainZ: 0.11, sustainPitch: 0.2 },
+  Heavy: { z: 0.028, y: 0.004, pitch: 0.036, roll: -0.014, attack: 0.016, decay: 0.068, sustainZ: 0.15, sustainPitch: 0.22 },
+  Pistol: { z: 0.024, y: 0.003, pitch: 0.038, roll: -0.012, attack: 0.015, decay: 0.075, sustainZ: 0.08, sustainPitch: 0.16 },
+  Shotgun: { z: 0.044, y: 0.006, pitch: 0.062, roll: -0.022, attack: 0.018, decay: 0.105, sustainZ: 0.06, sustainPitch: 0.12 },
+  Sniper: { z: 0.032, y: 0.005, pitch: 0.042, roll: -0.015, attack: 0.018, decay: 0.11, sustainZ: 0.04, sustainPitch: 0.1 },
+};
+
+const heavyAuthoredKick = new Set(['Sheriff', 'Shorty', 'Bucky', 'Operator', 'Marshal', 'Outlaw']);
+
+export function weaponFireKick(pose, definition) {
+  if (!definition || definition.melee || definition.category === 'Melee') {
+    return { x: 0, y: 0, z: 0, pitch: 0, yaw: 0, roll: 0 };
+  }
+  const profile = fireKickProfiles[definition.category] ?? fireKickProfiles.Rifle;
+  const authoredScale = heavyAuthoredKick.has(definition.name) ? 0.5 : 1;
+  const age = pose.fireAge;
+  let impulse = 0;
+  if (Number.isFinite(age) && age >= 0 && age < 0.7) {
+    const rise = smoothstep(age, 0, profile.attack);
+    const decay = Math.exp(-Math.max(0, age - profile.attack) / profile.decay);
+    impulse = rise * decay * authoredScale;
+    if (impulse < 1e-4) impulse = 0;
+  }
+  const recoilPitch = Number.isFinite(pose.recoilPitch) ? clamp(pose.recoilPitch, 0, 0.35) : 0;
+  const recoilYaw = Number.isFinite(pose.recoilYaw) ? clamp(pose.recoilYaw, -0.15, 0.15) : 0;
+  return {
+    x: -recoilYaw * 0.06,
+    y: impulse * profile.y + recoilPitch * 0.018,
+    z: impulse * profile.z + recoilPitch * profile.sustainZ,
+    pitch: impulse * profile.pitch + recoilPitch * profile.sustainPitch,
+    yaw: recoilYaw * 0.28,
+    roll: impulse * profile.roll - recoilYaw * 0.35,
   };
 }

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { stepViewmodelSway, viewmodelMotion } from '../src/viewmodel-motion.mjs';
+import { createViewmodelState, stepViewmodelState, stepViewmodelSway, viewmodelMotion, weaponFireKick } from '../src/viewmodel-motion.mjs';
+import { FIREFLY_SLOT, WEAPONS } from '../src/match.mjs';
 
 test('bob and sway controls can zero the viewmodel motion without editing aim', () => {
   const sway = [0, 0];
@@ -14,4 +15,37 @@ test('bob and sway controls can zero the viewmodel motion without editing aim', 
   assert.equal(pose.yaw, 1.2);
   for (let i = 0; i < 128; i++) stepViewmodelSway(sway, 0, 0, 1 / 128);
   assert.deepEqual(sway, [0, 0]);
+});
+
+test('viewmodel state smooths airborne bob transitions, turn sway, and landing dip', () => {
+  const state = createViewmodelState();
+  for (let i = 0; i < 32; i++) stepViewmodelState(state, { grounded: true, vx: 6.25, vy: 0, vz: 0 }, 0, 0, 1 / 128);
+  const runningBob = state.bobBlend;
+  assert.ok(runningBob > 0.8);
+  // Leaving the ground eases bob out instead of snapping to zero on the first tick.
+  stepViewmodelState(state, { grounded: false, vx: 6.25, vy: 4.5, vz: 0 }, 0.05, 0, 1 / 128);
+  assert.ok(state.bobBlend > 0.5 && state.bobBlend < runningBob);
+  assert.ok(state.sway[0] > 0 && state.sway[0] < state.swayTarget[0]);
+  // Landing triggers a smooth downward dip that settles back to rest.
+  stepViewmodelState(state, { grounded: true, vx: 0, vy: -5, vz: 0 }, 0, 0, 1 / 128);
+  for (let i = 0; i < 6; i++) stepViewmodelState(state, { grounded: true, vx: 0, vy: 0, vz: 0 }, 0, 0, 1 / 128);
+  assert.ok(state.airY < -0.002);
+  for (let i = 0; i < 128; i++) stepViewmodelState(state, { grounded: true, vx: 0, vy: 0, vz: 0 }, 0, 0, 1 / 128);
+  assert.equal(state.airY, 0);
+  assert.equal(state.bobBlend, 0);
+});
+
+test('weaponFireKick punches rearward and pitches up smoothly on shots and stays zero for melee', () => {
+  const start = weaponFireKick({ fireAge: 0 }, WEAPONS[0]);
+  const peak = weaponFireKick({ fireAge: 0.016 }, WEAPONS[0]);
+  const mid = weaponFireKick({ fireAge: 0.09 }, WEAPONS[0]);
+  const settled = weaponFireKick({ fireAge: 0.8 }, WEAPONS[0]);
+  assert.equal(start.z, 0);
+  assert.ok(peak.z > 0.025 && peak.pitch > 0.03);
+  assert.ok(mid.z > 0 && mid.z < peak.z);
+  assert.equal(settled.z, 0);
+  const sustained = weaponFireKick({ fireAge: 0.8, recoilPitch: 0.1, recoilYaw: 0.02 }, WEAPONS[0]);
+  assert.ok(sustained.z > 0.01 && sustained.pitch > 0.01 && sustained.yaw > 0);
+  const melee = weaponFireKick({ fireAge: 0.02, recoilPitch: 0.1 }, WEAPONS[FIREFLY_SLOT]);
+  assert.ok(Object.values(melee).every(value => value === 0));
 });

@@ -100,3 +100,32 @@ test('uses the cosmetic alternate attack route for both rigs without replacing t
   assert.ok(clips[1].tracks.some(track => track.name.startsWith(directorGripName)));
   assert.ok(clips[1].tracks.some(track => track.name.startsWith(blade.name)));
 });
+
+test('normalizes baked additive [2,2,2] scale bias on fire clips so weapons keep unit scale', async () => {
+  const bones = ['Skeleton', 'Root'];
+  const doubled = [0, 0, 0, 1, 0, 0, 0, 2, 2, 2];
+  const data = new Float32Array([doubled, doubled, doubled, doubled].flat());
+  const binary = new Blob([header, data]);
+  const manifest = {
+    clips: [{
+      state: 'fire', target: 'gun', weapon: 'Burst', byte_offset: header.length, frames: 2, rate: 2, length: 0.5,
+      bones, keyed: '11', reliable: '11',
+    }],
+  };
+  const slices = await selectDirectorClipSlices(manifest, binary, 'Burst');
+  const rig = new Group();
+  const skeleton = new Bone();
+  skeleton.name = 'Skeleton';
+  const root = new Bone();
+  root.name = 'Root';
+  skeleton.add(root);
+  rig.add(skeleton);
+  const [fireClip] = await directorAnimationClips(slices, rig);
+  const mixer = new AnimationMixer(rig);
+  const action = mixer.clipAction(fireClip).play();
+  action.paused = true;
+  action.time = 0.25;
+  mixer.update(0);
+  assert.ok(Math.abs(skeleton.scale.x - 1) < 1e-6);
+  assert.ok(Math.abs(root.scale.y - 1) < 1e-6);
+});

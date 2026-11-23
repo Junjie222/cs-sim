@@ -394,7 +394,7 @@ export async function loadHavenSourceColors(files) {
   const manifest = files.find(file => file.webkitRelativePath?.endsWith('/source-colour/source-colour-bindings.json'))
   if (!manifest || manifest.size > 512 * 1024) return new Map()
   const payload = JSON.parse(await manifest.text())
-  if (!/^[0-9a-f]{64}$/.test(payload?.SceneSha256) || !Array.isArray(payload.Bindings) || payload.Bindings.length > 64) {
+  if (!/^[0-9a-f]{64}$/.test(payload?.SceneSha256) || !Array.isArray(payload.Bindings) || payload.Bindings.length > 256) {
     return new Map()
   }
   const prefix = manifest.webkitRelativePath.slice(0, manifest.webkitRelativePath.lastIndexOf('/') + 1)
