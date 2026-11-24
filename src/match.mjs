@@ -101,11 +101,16 @@ const PRACTICE_TRACE_STEP = 3;
 const TRACE_MARGIN = 0.00001;
 const BOT_VIEW = 42;
 const BOT_RADIUS = 0.3;
+const BOT_CLEARANCE_RADIUS = BOT_RADIUS - 0.02;
+const BOT_CORE_RADIUS = 0.1;
+const BOT_FOOT_RADIUS = 0.16;
 const BOT_HEIGHT = 1.75;
-const NAV_STEP = 1.6;
-const NAV_MAX_NODES = 2600;
-const NAV_MAX_STEP_UP = 0.55;
-const NAV_MAX_DROP = 1.65;
+const BOT_STEP_HEIGHT = 0.44;
+const BOT_MAX_DROP = 1.65;
+const WALK_SUBSTEP = 0.36;
+const FLAT_NAV_STEP = 1.6;
+const MULTI_NAV_STEP = 1.25;
+const NAV_MAX_NODES = 5200;
 const SPATIAL_CELL = 4;
 const LOS_SCAN_STRIDE = 8; // 16 Hz bot LOS checks instead of 128 Hz — 8× faster with smooth per-tick movement
 const NEIGHBORS = [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [-1, 1], [1, -1], [1, 1]];
@@ -140,7 +145,7 @@ function intersect(origin, vector, bounds, maxDistance) {
  * Spatial hash grid over AABB bounds for O(1) raycasting and horizontal clearance queries.
  * Eliminates the O(N_solids) 128Hz bottleneck on large maps (Haven, Bind, Corrode, Lotus, Abyss).
  */
-function createSpatialIndex(boundsList) {
+function createSpatialIndex(boundsList, solidsList = null) {
   const cells = new Map();
   const keyOf = (cx, cz) => `${cx},${cz}`;
   for (let i = 0; i < boundsList.length; i += 1) {
@@ -159,6 +164,7 @@ function createSpatialIndex(boundsList) {
     }
   }
   const stamp = new Uint32Array(boundsList.length);
+  const scratchSolids = [];
   let queryId = 0;
 
   function trace(origin, vector, maxDistance) {
@@ -222,7 +228,34 @@ function createSpatialIndex(boundsList) {
     return true;
   }
 
-  return { trace, queryAabb };
+  function collectSolids(x, z, radius, lowY, highY) {
+    scratchSolids.length = 0;
+    if (!solidsList) return scratchSolids;
+    const q = (++queryId) >>> 0;
+    if (q === 0) stamp.fill(0);
+    const x0 = Math.floor((x - radius) / SPATIAL_CELL);
+    const x1 = Math.floor((x + radius) / SPATIAL_CELL);
+    const z0 = Math.floor((z - radius) / SPATIAL_CELL);
+    const z1 = Math.floor((z + radius) / SPATIAL_CELL);
+    for (let cx = x0; cx <= x1; cx += 1) {
+      for (let cz = z0; cz <= z1; cz += 1) {
+        const bucket = cells.get(keyOf(cx, cz));
+        if (!bucket) continue;
+        for (let k = 0; k < bucket.length; k += 1) {
+          const idx = bucket[k];
+          if (stamp[idx] === q) continue;
+          stamp[idx] = q;
+          const solid = solidsList[idx];
+          if (solid.y + solid.h * 0.5 < lowY || solid.y - solid.h * 0.5 > highY) continue;
+          if (Math.abs(x - solid.x) > solid.w * 0.5 + radius || Math.abs(z - solid.z) > solid.d * 0.5 + radius) continue;
+          scratchSolids.push(solid);
+        }
+      }
+    }
+    return scratchSolids;
+  }
+
+  return { trace, queryAabb, collectSolids };
 }
 
 function createNearbyIndex(map) {
@@ -397,12 +430,63 @@ function buildNodeBuckets(nodes, cellSize = 4) {
   return { buckets, cellSize, keyOf };
 }
 
-function nearestWalkableNode(nav, from) {
+function labelComponents(nodes) {
+  const components = new Map();
+  if (!nodes.length) return components;
+  // Build undirected adjacency so drop-offs and stairs belong to the same traversable region map.
+  const undirected = Array.from({ length: nodes.length }, () => []);
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i];
+    node.component = -1;
+    for (let e = 0; e < node.edges.length; e += 1) {
+      const target = node.edges[e];
+      undirected[i].push(target.index);
+      undirected[target.index].push(i);
+    }
+  }
+  const queue = [];
+  let compId = 0;
+  for (let i = 0; i < nodes.length; i += 1) {
+    if (nodes[i].component !== -1) continue;
+    const list = [];
+    nodes[i].component = compId;
+    queue.length = 0;
+    queue.push(i);
+    for (let cursor = 0; cursor < queue.length; cursor += 1) {
+      const u = queue[cursor];
+      list.push(nodes[u]);
+      const adj = undirected[u];
+      for (let k = 0; k < adj.length; k += 1) {
+        const v = adj[k];
+        if (nodes[v].component !== -1) continue;
+        nodes[v].component = compId;
+        queue.push(v);
+      }
+    }
+    components.set(compId, list);
+    compId += 1;
+  }
+  return components;
+}
+
+function createRouteScratch(nodeCount) {
+  return {
+    stamp: new Uint32Array(nodeCount),
+    closed: new Uint32Array(nodeCount),
+    gScore: new Float32Array(nodeCount),
+    parents: new Int32Array(nodeCount),
+    heapNodes: [],
+    heapF: [],
+    runId: 0,
+  };
+}
+
+function nearestWalkableNode(nav, from, { requireTravel = true, component = -1 } = {}) {
   const { buckets, cellSize, keyOf } = nav.nodeBuckets;
   const cx = Math.floor(from.x / cellSize);
   const cz = Math.floor(from.z / cellSize);
   let best = null;
-  let bestDist = Infinity;
+  let bestScore = Infinity;
   // Search expanding local rings first (O(1) on big maps) before falling back to full scan.
   for (let ring = 0; ring <= 4; ring += 1) {
     for (let dx = -ring; dx <= ring; dx += 1) {
@@ -410,26 +494,70 @@ function nearestWalkableNode(nav, from) {
         if (ring > 0 && Math.abs(dx) < ring && Math.abs(dz) < ring) continue;
         const list = buckets.get(keyOf(cx + dx, cz + dz));
         if (!list) continue;
-        for (const node of list) {
-          if (Math.abs((node.y ?? 0) - (from.y ?? 0)) > 2.2) continue;
-          const dist = horizontalDistance(from, node);
-          if (dist < bestDist && nav.travel(from, node)) {
+        for (let i = 0; i < list.length; i += 1) {
+          const node = list[i];
+          if (component !== -1 && node.component !== component) continue;
+          const dy = Math.abs((node.y ?? 0) - (from.y ?? 0));
+          if (dy > 2.6) continue;
+          const score = horizontalDistance(from, node) + dy * 1.4;
+          if (score < bestScore && (!requireTravel || nav.travel(from, node))) {
             best = node;
-            bestDist = dist;
+            bestScore = score;
           }
         }
       }
     }
     if (best) return best;
   }
-  for (const node of nav.nodes) {
-    const dist = horizontalDistance(from, node) + Math.abs((node.y ?? 0) - (from.y ?? 0)) * 2;
-    if (dist < bestDist && nav.travel(from, node)) {
+  for (let i = 0; i < nav.nodes.length; i += 1) {
+    const node = nav.nodes[i];
+    if (component !== -1 && node.component !== component) continue;
+    const score = horizontalDistance(from, node) + Math.abs((node.y ?? 0) - (from.y ?? 0)) * 2;
+    if (score < bestScore && (!requireTravel || nav.travel(from, node))) {
       best = node;
-      bestDist = dist;
+      bestScore = score;
     }
   }
   return best;
+}
+
+const SLIDE_DEFLECTIONS = [
+  [Math.cos(0.62), Math.sin(0.62)],
+  [Math.cos(-0.62), Math.sin(-0.62)],
+];
+
+function buildWallSlide(stepDirect) {
+  return function tryStep(from, dx, dz, allowSlide = true) {
+    const len = Math.hypot(dx, dz);
+    if (len < 1e-6) return { x: from.x, y: from.y, z: from.z };
+    const direct = stepDirect(from, from.x + dx, from.z + dz);
+    if (direct) return direct;
+    if (!allowSlide) return null;
+
+    // Wall-slide along X, Z, or angled deflections so bots glide past doorframes, corners, and stair rails.
+    const ux = dx / len;
+    const uz = dz / len;
+    let best = null;
+    let bestProgress = 1e-5;
+    const candidates = [
+      [dx, 0],
+      [0, dz],
+      [(dx * SLIDE_DEFLECTIONS[0][0] - dz * SLIDE_DEFLECTIONS[0][1]) * 0.78, (dx * SLIDE_DEFLECTIONS[0][1] + dz * SLIDE_DEFLECTIONS[0][0]) * 0.78],
+      [(dx * SLIDE_DEFLECTIONS[1][0] - dz * SLIDE_DEFLECTIONS[1][1]) * 0.78, (dx * SLIDE_DEFLECTIONS[1][1] + dz * SLIDE_DEFLECTIONS[1][0]) * 0.78],
+    ];
+    for (let i = 0; i < candidates.length; i += 1) {
+      const [cx, cz] = candidates[i];
+      if (Math.hypot(cx, cz) < 1e-5) continue;
+      const stepped = stepDirect(from, from.x + cx, from.z + cz);
+      if (!stepped) continue;
+      const progress = (stepped.x - from.x) * ux + (stepped.z - from.z) * uz;
+      if (progress > bestProgress) {
+        bestProgress = progress;
+        best = stepped;
+      }
+    }
+    return best;
+  };
 }
 
 /**
@@ -448,26 +576,64 @@ function createNavigation(map, world, worldIndex) {
       .sort((a, b) => floorArea(b) - floorArea(a))[0];
     if (!floor) throw new Error(`Bot arena ${map.id ?? 'layout'} needs a walkable spawn floor.`);
 
+    const minFloorX = floor[0][0] + 0.16;
+    const maxFloorX = floor[1][0] - 0.16;
+    const minFloorZ = floor[0][2] + 0.16;
+    const maxFloorZ = floor[1][2] - 0.16;
     const blockers = world.filter(([min, max]) => max[1] > y + 0.08 && min[1] < y + BOT_HEIGHT)
       .map(([min, max]) => [[min[0] - BOT_RADIUS, y - 1, min[2] - BOT_RADIUS], [max[0] + BOT_RADIUS, y + 1, max[2] + BOT_RADIUS]]);
     const nodes = [];
     const grid = new Map();
     const gridKey = (col, row) => `${col},${row}`;
 
+    function inFloor(x, z) {
+      return x >= minFloorX && x <= maxFloorX && z >= minFloorZ && z <= maxFloorZ;
+    }
+
+    function canStand(x, z) {
+      if (!inFloor(x, z)) return null;
+      for (let i = 0; i < blockers.length; i += 1) {
+        const [bMin, bMax] = blockers[i];
+        if (x >= bMin[0] && x <= bMax[0] && z >= bMin[2] && z <= bMax[2]) return null;
+      }
+      return y;
+    }
+
     function travel(from, to) {
+      if (!inFloor(to.x, to.z)) return false;
       const origin = [from.x, y, from.z];
       const vector = [to.x - from.x, 0, to.z - from.z];
       return blockers.every(blocker => intersect(origin, vector, blocker, 1) === Infinity);
     }
 
-    const width = Math.floor((floor[1][0] - floor[0][0] - 2 * BOT_RADIUS) / NAV_STEP);
-    const depth = Math.floor((floor[1][2] - floor[0][2] - 2 * BOT_RADIUS) / NAV_STEP);
-    const offsetX = (floor[0][0] + floor[1][0] - width * NAV_STEP) / 2;
-    const offsetZ = (floor[0][2] + floor[1][2] - depth * NAV_STEP) / 2;
+    const tryStep = buildWallSlide((from, tx, tz) => {
+      const target = { x: tx, y, z: tz };
+      return travel(from, target) ? target : null;
+    });
+
+    function findNearestClear(x, z) {
+      const clampedX = Math.max(minFloorX, Math.min(maxFloorX, x));
+      const clampedZ = Math.max(minFloorZ, Math.min(maxFloorZ, z));
+      if (canStand(clampedX, clampedZ) !== null) return { x: clampedX, y, z: clampedZ };
+      for (const radius of [0.18, 0.36, 0.58, 0.85, 1.25]) {
+        for (let k = 0; k < 12; k += 1) {
+          const angle = (k * Math.PI * 2) / 12;
+          const cx = clampedX + Math.cos(angle) * radius;
+          const cz = clampedZ + Math.sin(angle) * radius;
+          if (canStand(cx, cz) !== null) return { x: cx, y, z: cz };
+        }
+      }
+      return null;
+    }
+
+    const width = Math.floor((floor[1][0] - floor[0][0] - 2 * BOT_RADIUS) / FLAT_NAV_STEP);
+    const depth = Math.floor((floor[1][2] - floor[0][2] - 2 * BOT_RADIUS) / FLAT_NAV_STEP);
+    const offsetX = (floor[0][0] + floor[1][0] - width * FLAT_NAV_STEP) / 2;
+    const offsetZ = (floor[0][2] + floor[1][2] - depth * FLAT_NAV_STEP) / 2;
     for (let col = 0; col <= width; col += 1) {
       for (let row = 0; row <= depth; row += 1) {
-        const node = { x: offsetX + col * NAV_STEP, y, z: offsetZ + row * NAV_STEP, col, row, index: nodes.length, edges: [] };
-        if (!travel(node, node)) continue;
+        const node = { x: offsetX + col * FLAT_NAV_STEP, y, z: offsetZ + row * FLAT_NAV_STEP, col, row, index: nodes.length, edges: [], component: 0 };
+        if (canStand(node.x, node.z) === null) continue;
         nodes.push(node);
         grid.set(gridKey(col, row), node);
       }
@@ -476,160 +642,429 @@ function createNavigation(map, world, worldIndex) {
       node.edges = NEIGHBORS.map(([dx, dz]) => grid.get(gridKey(node.col + dx, node.row + dz)))
         .filter(neighbor => neighbor && travel(node, neighbor));
     }
+    const components = labelComponents(nodes);
     return {
+      step: FLAT_NAV_STEP,
       nodes,
+      components,
       travel,
+      canStand,
+      tryStep,
+      findNearestClear,
       floorHeight: () => y,
       nodeBuckets: buildNodeBuckets(nodes),
+      scratch: createRouteScratch(nodes.length),
     };
   }
 
-  // Multi-elevation walkable navigation for real prepared maps
-  function sampleFloor(x, z, refY) {
-    const solids = map.nearbySolids?.(x, z, BOT_RADIUS + 0.15, refY - NAV_MAX_DROP - 0.5, refY + STAND_HEIGHT + NAV_MAX_STEP_UP + 0.5)
-      ?? map.solids;
-    const minFloor = refY - NAV_MAX_DROP;
-    const maxFloor = refY + NAV_MAX_STEP_UP;
-    let bestTop = -Infinity;
+  // Multi-elevation walkable navigation for real prepared maps (Haven, Bind, Corrode, Lotus, Abyss).
+  const candidateTops = [];
+  function querySolidsNear(x, z, radius, lowY, highY) {
+    if (map.nearbySolids) return map.nearbySolids(x, z, radius, lowY, highY);
+    return worldIndex.collectSolids(x, z, radius, lowY, highY);
+  }
+
+  /**
+   * Finds the highest valid walkable floor height at (x, z) near refY.
+   * Treats low stair treads/ramps within BOT_STEP_HEIGHT (0.44m) of the floor as walkable steps
+   * while strictly rejecting walls, crates, railings, and low ceilings overlapping the bot's body.
+   */
+  function sampleFloor(x, z, refY, maxStepUp = BOT_STEP_HEIGHT, maxDrop = BOT_MAX_DROP) {
+    const solids = querySolidsNear(x, z, BOT_RADIUS + 0.08, refY - maxDrop - 0.25, refY + maxStepUp + BOT_HEIGHT + 0.25);
+    if (!solids.length) return null;
+    const minFloor = refY - maxDrop - 0.01;
+    const maxFloor = refY + maxStepUp + 0.01;
+    candidateTops.length = 0;
+
     for (let i = 0; i < solids.length; i += 1) {
       const s = solids[i];
-      if (Math.abs(x - s.x) >= s.w / 2 + BOT_RADIUS || Math.abs(z - s.z) >= s.d / 2 + BOT_RADIUS) continue;
-      const top = s.y + s.h / 2;
-      if (top >= minFloor && top <= maxFloor && top > bestTop) bestTop = top;
+      if (Math.abs(x - s.x) >= s.w * 0.5 + BOT_FOOT_RADIUS || Math.abs(z - s.z) >= s.d * 0.5 + BOT_FOOT_RADIUS) continue;
+      const top = s.y + s.h * 0.5;
+      if (top < minFloor || top > maxFloor) continue;
+      let duplicate = false;
+      for (let k = 0; k < candidateTops.length; k += 1) {
+        if (Math.abs(candidateTops[k] - top) < 0.005) { duplicate = true; break; }
+      }
+      if (!duplicate) candidateTops.push(top);
     }
-    if (!Number.isFinite(bestTop)) return null;
-    // Check vertical standing clearance from bestTop + 0.05 to bestTop + BOT_HEIGHT - 0.05
-    for (let i = 0; i < solids.length; i += 1) {
-      const s = solids[i];
-      if (Math.abs(x - s.x) >= s.w / 2 + BOT_RADIUS - 0.02 || Math.abs(z - s.z) >= s.d / 2 + BOT_RADIUS - 0.02) continue;
-      const bottom = s.y - s.h / 2;
-      const top = s.y + s.h / 2;
-      if (top > bestTop + 0.05 && bottom < bestTop + BOT_HEIGHT - 0.05) return null;
+    if (!candidateTops.length) return null;
+    if (candidateTops.length > 1) candidateTops.sort((a, b) => b - a);
+
+    for (let c = 0; c < candidateTops.length; c += 1) {
+      const y = candidateTops[c];
+      const coreTopY = y + 0.06;
+      const stepTopY = y + BOT_STEP_HEIGHT;
+      const headY = y + BOT_HEIGHT - 0.05;
+      let blocked = false;
+      for (let i = 0; i < solids.length; i += 1) {
+        const s = solids[i];
+        const sBottom = s.y - s.h * 0.5;
+        const sTop = s.y + s.h * 0.5;
+        if (sTop <= coreTopY || sBottom >= headY) continue;
+        const dx = Math.abs(x - s.x) - s.w * 0.5;
+        const dz = Math.abs(z - s.z) - s.d * 0.5;
+        if (dx >= BOT_CLEARANCE_RADIUS || dz >= BOT_CLEARANCE_RADIUS) continue;
+        // Torso/head blocker taller than climbable stair step height, OR center-core obstruction.
+        if (sTop > stepTopY || (dx < BOT_CORE_RADIUS && dz < BOT_CORE_RADIUS)) {
+          blocked = true;
+          break;
+        }
+      }
+      if (!blocked) return y;
     }
-    return bestTop;
+    return null;
+  }
+
+  /**
+   * Sweeps from (fromX, fromY, fromZ) to (toX, toZ) in <= 0.36m substeps (< 2 * BOT_CLEARANCE_RADIUS).
+   * Climbs multi-tread stairs/ramps smoothly while blocking vertical walls, crates, railings, and voids.
+   */
+  function traceWalk(fromX, fromY, fromZ, toX, toZ, targetY) {
+    const dist = Math.hypot(toX - fromX, toZ - fromZ);
+    if (dist < 1e-6) {
+      const y = sampleFloor(toX, toZ, fromY);
+      if (y === null) return null;
+      if (targetY !== undefined && Math.abs(y - targetY) > BOT_STEP_HEIGHT + 0.15) return null;
+      return { y, bidirectional: Math.abs(y - fromY) <= BOT_STEP_HEIGHT + 0.01 };
+    }
+    const steps = Math.max(1, Math.ceil(dist / WALK_SUBSTEP));
+    let curY = fromY;
+    let maxRise = 0;
+    let maxDrop = 0;
+    for (let s = 1; s <= steps; s += 1) {
+      const t = s / steps;
+      const px = fromX + (toX - fromX) * t;
+      const pz = fromZ + (toZ - fromZ) * t;
+      const nextY = sampleFloor(px, pz, curY);
+      if (nextY === null) return null;
+      const dy = nextY - curY;
+      if (dy > maxRise) maxRise = dy;
+      if (-dy > maxDrop) maxDrop = -dy;
+      curY = nextY;
+    }
+    if (targetY !== undefined && Math.abs(curY - targetY) > BOT_STEP_HEIGHT + 0.15) return null;
+    return {
+      y: curY,
+      bidirectional: maxDrop <= BOT_STEP_HEIGHT + 0.01 && maxRise <= BOT_MAX_DROP + 0.01,
+    };
   }
 
   function travel(from, to) {
     const fromY = from.y ?? map.spawn.y;
-    const toY = to.y ?? fromY;
-    if (Math.abs(toY - fromY) > NAV_MAX_DROP + 0.25) return false;
-    const baseY = Math.max(fromY, toY);
-    const minY = baseY + 0.48;
-    const maxY = baseY + BOT_HEIGHT - 0.08;
-    const minX = Math.min(from.x, to.x) - BOT_RADIUS;
-    const maxX = Math.max(from.x, to.x) + BOT_RADIUS;
-    const minZ = Math.min(from.z, to.z) - BOT_RADIUS;
-    const maxZ = Math.max(from.z, to.z) + BOT_RADIUS;
-    const origin = [from.x, (minY + maxY) * 0.5, from.z];
-    const vector = [to.x - from.x, 0, to.z - from.z];
-    const expandedHalfY = (maxY - minY) * 0.5;
-    return worldIndex.queryAabb(minX, maxX, minZ, maxZ, ([bMin, bMax]) => {
-      if (bMax[1] <= minY || bMin[1] >= maxY) return true;
-      const inflated = [
-        [bMin[0] - BOT_RADIUS, origin[1] - expandedHalfY - 0.2, bMin[2] - BOT_RADIUS],
-        [bMax[0] + BOT_RADIUS, origin[1] + expandedHalfY + 0.2, bMax[2] + BOT_RADIUS],
-      ];
-      return intersect(origin, vector, inflated, 1) === Infinity;
-    }, minY, maxY);
+    const toY = to.y;
+    const dist = horizontalDistance(from, to);
+    if (toY !== undefined && Math.abs(toY - fromY) > dist * 1.15 + BOT_MAX_DROP + 0.35) return false;
+    return traceWalk(from.x, fromY, from.z, to.x, to.z, toY) !== null;
   }
 
-  const step = 1.9;
+  const tryStep = buildWallSlide((from, tx, tz) => {
+    const fromY = from.y ?? map.spawn.y;
+    const walked = traceWalk(from.x, fromY, from.z, tx, tz);
+    return walked ? { x: tx, y: walked.y, z: tz } : null;
+  });
+
+  function findNearestClear(x, z, refY) {
+    const directY = sampleFloor(x, z, refY);
+    if (directY !== null) return { x, y: directY, z };
+    for (const radius of [0.18, 0.36, 0.58, 0.85, 1.25]) {
+      let best = null;
+      let bestDy = Infinity;
+      for (let k = 0; k < 12; k += 1) {
+        const angle = (k * Math.PI * 2) / 12;
+        const cx = x + Math.cos(angle) * radius;
+        const cz = z + Math.sin(angle) * radius;
+        const cy = sampleFloor(cx, cz, refY, BOT_STEP_HEIGHT + 0.3, BOT_MAX_DROP);
+        if (cy === null) continue;
+        const dy = Math.abs(cy - refY);
+        if (dy < bestDy) {
+          bestDy = dy;
+          best = { x: cx, y: cy, z: cz };
+        }
+      }
+      if (best) return best;
+    }
+    return null;
+  }
+
+  const step = MULTI_NAV_STEP;
   const nodes = [];
-  const grid = new Map();
+  const grid = new Map(); // key(col,row) -> array of nodes at distinct elevations (supports Heaven/Hell multi-story!)
   const keyOf = (col, row) => `${col},${row}`;
   const queue = [];
 
-  function tryAddNode(col, row, refY) {
-    const key = keyOf(col, row);
-    if (grid.has(key) || nodes.length >= NAV_MAX_NODES) return grid.get(key) ?? null;
-    const x = col * step;
-    const z = row * step;
-    const y = sampleFloor(x, z, refY);
-    if (y === null) return null;
-    const node = { x, y, z, col, row, index: nodes.length, edges: [] };
+  function findCellNode(col, row, y) {
+    const list = grid.get(keyOf(col, row));
+    if (!list) return null;
+    for (let i = 0; i < list.length; i += 1) {
+      if (Math.abs(list[i].y - y) < 0.95) return list[i];
+    }
+    return null;
+  }
+
+  function addNode(col, row, x, y, z) {
+    const existing = findCellNode(col, row, y);
+    if (existing) return existing;
+    if (nodes.length >= NAV_MAX_NODES) return null;
+    const node = { x, y, z, col, row, index: nodes.length, edges: [], component: -1 };
     nodes.push(node);
-    grid.set(key, node);
+    const key = keyOf(col, row);
+    let list = grid.get(key);
+    if (!list) { list = []; grid.set(key, list); }
+    list.push(node);
     queue.push(node);
     return node;
   }
 
+  // Seed flood-fill from every spawn & checkpoint, checking nearby grid corners so narrow corridors never fail to seed.
   for (const seed of allSpawns) {
-    const col = Math.round(seed.x / step);
-    const row = Math.round(seed.z / step);
-    tryAddNode(col, row, seed.y);
+    const baseCol = Math.round(seed.x / step);
+    const baseRow = Math.round(seed.z / step);
+    const seedY = sampleFloor(seed.x, seed.z, seed.y, BOT_STEP_HEIGHT + 0.25, BOT_MAX_DROP) ?? seed.y;
+    let seeded = false;
+    for (const [dc, dr] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const c = baseCol + dc;
+      const r = baseRow + dr;
+      const gx = c * step;
+      const gz = r * step;
+      const walked = traceWalk(seed.x, seedY, seed.z, gx, gz);
+      if (walked) {
+        addNode(c, r, gx, walked.y, gz);
+        seeded = true;
+        break;
+      }
+    }
+    if (!seeded) {
+      const clear = findNearestClear(seed.x, seed.z, seedY);
+      if (clear) addNode(baseCol, baseRow, clear.x, clear.y, clear.z);
+    }
   }
 
-  // Breadth-first flood-fill across the playable floor from all spawns & checkpoints.
+  // Breadth-first flood-fill across stairs, ramps, doorways, and multi-story walkways.
   for (let cursor = 0; cursor < queue.length && nodes.length < NAV_MAX_NODES; cursor += 1) {
     const current = queue[cursor];
-    for (const [dx, dz] of NEIGHBORS) {
+    for (let n = 0; n < NEIGHBORS.length; n += 1) {
+      const [dx, dz] = NEIGHBORS[n];
       const nc = current.col + dx;
       const nr = current.row + dz;
-      let neighbor = grid.get(keyOf(nc, nr));
-      if (!neighbor) {
-        neighbor = tryAddNode(nc, nr, current.y);
+      const existingList = grid.get(keyOf(nc, nr));
+      let connectedExisting = false;
+
+      if (existingList) {
+        for (let i = 0; i < existingList.length; i += 1) {
+          const neighbor = existingList[i];
+          if (Math.abs(neighbor.y - current.y) > BOT_MAX_DROP + 0.5) continue;
+          if (current.edges.includes(neighbor)) {
+            connectedExisting = true;
+            continue;
+          }
+          const walked = traceWalk(current.x, current.y, current.z, neighbor.x, neighbor.z, neighbor.y);
+          if (!walked) continue;
+          current.edges.push(neighbor);
+          if (walked.bidirectional && !neighbor.edges.includes(current)) {
+            neighbor.edges.push(current);
+          }
+          connectedExisting = true;
+        }
       }
+      if (connectedExisting || nodes.length >= NAV_MAX_NODES) continue;
+
+      let nx = nc * step;
+      let nz = nr * step;
+      let walked = traceWalk(current.x, current.y, current.z, nx, nz);
+      // For orthogonal neighbors through tight doorways, probe slight lateral offsets if the grid line grazed trim.
+      if (!walked && (dx === 0 || dz === 0)) {
+        const perpX = dz !== 0 ? 0.34 : 0;
+        const perpZ = dx !== 0 ? 0.34 : 0;
+        for (const sign of [1, -1]) {
+          const tx = nx + perpX * sign;
+          const tz = nz + perpZ * sign;
+          if (sampleFloor(tx, tz, current.y, BOT_STEP_HEIGHT * 2.5, BOT_MAX_DROP) === null) continue;
+          const alt = traceWalk(current.x, current.y, current.z, tx, tz);
+          if (alt) {
+            nx = tx;
+            nz = tz;
+            walked = alt;
+            break;
+          }
+        }
+      }
+      if (!walked) continue;
+      const neighbor = addNode(nc, nr, nx, walked.y, nz);
       if (!neighbor) continue;
-      const dy = neighbor.y - current.y;
-      if (dy > NAV_MAX_STEP_UP + 0.08 || dy < -NAV_MAX_DROP) continue;
-      if (!travel(current, neighbor)) continue;
       if (!current.edges.includes(neighbor)) current.edges.push(neighbor);
-      if (Math.abs(dy) <= NAV_MAX_STEP_UP + 0.08 && !neighbor.edges.includes(current)) {
+      if (walked.bidirectional && !neighbor.edges.includes(current)) {
         neighbor.edges.push(current);
       }
     }
   }
 
+  const components = labelComponents(nodes);
   return {
+    step,
     nodes,
+    components,
     travel,
+    canStand: (x, z, refY) => sampleFloor(x, z, refY),
+    tryStep,
+    findNearestClear,
     floorHeight(x, z, refY) {
       const h = sampleFloor(x, z, refY);
       return h !== null ? h : refY;
     },
     nodeBuckets: buildNodeBuckets(nodes, 4),
+    scratch: createRouteScratch(nodes.length),
   };
 }
 
+/**
+ * Fast A* pathfinding over the connected navgraph with zero per-call typed-array allocation
+ * and short-range corner smoothing (string-pulling) so bots take natural lines around cover & stairs.
+ */
 function route(nav, from, target) {
-  if (Math.abs((target.y ?? from.y) - from.y) <= NAV_MAX_STEP_UP && horizontalDistance(from, target) <= 18 && nav.travel(from, target)) {
+  const fromY = from.y ?? 0;
+  const targetY = target.y ?? fromY;
+  const directDist = horizontalDistance(from, target);
+  if (directDist <= 14 && Math.abs(targetY - fromY) <= directDist * 0.9 + BOT_STEP_HEIGHT && nav.travel(from, target)) {
     return [target];
   }
-  const start = nearestWalkableNode(nav, from);
+  const start = nearestWalkableNode(nav, from, { requireTravel: true })
+    ?? nearestWalkableNode(nav, from, { requireTravel: false });
   if (!start) return [];
 
-  const queue = [start];
-  const parents = new Int32Array(nav.nodes.length).fill(-1);
-  parents[start.index] = start.index;
-  let best = start;
-  let bestDistance = horizontalDistance(start, target) + Math.abs((start.y ?? 0) - (target.y ?? 0)) * 1.5;
-  for (let cursor = 0; cursor < queue.length; cursor += 1) {
-    const node = queue[cursor];
-    const hDist = horizontalDistance(node, target);
-    const score = hDist + Math.abs((node.y ?? 0) - (target.y ?? 0)) * 1.5;
-    if (score < bestDistance) {
-      best = node;
-      bestDistance = score;
+  const goalNode = nearestWalkableNode(nav, target, { requireTravel: true, component: start.component })
+    ?? nearestWalkableNode(nav, target, { requireTravel: false, component: start.component });
+  const goalX = goalNode ? goalNode.x : target.x;
+  const goalY = goalNode ? (goalNode.y ?? targetY) : targetY;
+  const goalZ = goalNode ? goalNode.z : target.z;
+
+  const { stamp, closed, gScore, parents, heapNodes, heapF } = nav.scratch;
+  let run = (nav.scratch.runId + 1) >>> 0;
+  if (run === 0) {
+    stamp.fill(0);
+    closed.fill(0);
+    run = 1;
+  }
+  nav.scratch.runId = run;
+
+  let heapSize = 0;
+  function heapPush(nodeIdx, f) {
+    let pos = heapSize++;
+    while (pos > 0) {
+      const parent = (pos - 1) >> 1;
+      if (heapF[parent] <= f) break;
+      heapNodes[pos] = heapNodes[parent];
+      heapF[pos] = heapF[parent];
+      pos = parent;
     }
-    if (hDist <= NAV_STEP * 1.5 && Math.abs((node.y ?? 0) - (target.y ?? 0)) <= NAV_MAX_STEP_UP && nav.travel(node, target)) {
+    heapNodes[pos] = nodeIdx;
+    heapF[pos] = f;
+  }
+  function heapPop() {
+    const topNode = heapNodes[0];
+    heapSize -= 1;
+    if (heapSize > 0) {
+      const lastNode = heapNodes[heapSize];
+      const lastF = heapF[heapSize];
+      let pos = 0;
+      const half = heapSize >> 1;
+      while (pos < half) {
+        let child = (pos << 1) + 1;
+        const right = child + 1;
+        if (right < heapSize && heapF[right] < heapF[child]) child = right;
+        if (lastF <= heapF[child]) break;
+        heapNodes[pos] = heapNodes[child];
+        heapF[pos] = heapF[child];
+        pos = child;
+      }
+      heapNodes[pos] = lastNode;
+      heapF[pos] = lastF;
+    }
+    return topNode;
+  }
+
+  stamp[start.index] = run;
+  parents[start.index] = start.index;
+  gScore[start.index] = 0;
+  const startH = Math.hypot(start.x - goalX, start.z - goalZ) + Math.abs((start.y ?? 0) - goalY) * 1.2;
+  heapPush(start.index, startH);
+
+  let best = start;
+  let bestTargetScore = Math.hypot(start.x - target.x, start.z - target.z) + Math.abs((start.y ?? 0) - targetY) * 1.4;
+
+  while (heapSize > 0) {
+    const u = heapPop();
+    if (closed[u] === run) continue;
+    closed[u] = run;
+    const node = nav.nodes[u];
+
+    const tScore = Math.hypot(node.x - target.x, node.z - target.z) + Math.abs((node.y ?? 0) - targetY) * 1.4;
+    if (tScore < bestTargetScore) {
+      best = node;
+      bestTargetScore = tScore;
+    }
+    if (goalNode && u === goalNode.index) {
       best = node;
       break;
     }
-    for (const edge of node.edges) {
-      if (parents[edge.index] !== -1) continue;
-      parents[edge.index] = node.index;
-      queue.push(edge);
+
+    const gU = gScore[u];
+    const edges = node.edges;
+    for (let e = 0; e < edges.length; e += 1) {
+      const edge = edges[e];
+      const v = edge.index;
+      if (closed[v] === run) continue;
+      const edgeCost = Math.hypot(edge.x - node.x, edge.z - node.z) + Math.abs((edge.y ?? 0) - (node.y ?? 0)) * 0.85;
+      const tentativeG = gU + edgeCost;
+      if (stamp[v] !== run || tentativeG < gScore[v]) {
+        stamp[v] = run;
+        parents[v] = u;
+        gScore[v] = tentativeG;
+        const h = Math.hypot(edge.x - goalX, edge.z - goalZ) + Math.abs((edge.y ?? 0) - goalY) * 1.2;
+        heapPush(v, tentativeG + h);
+      }
     }
   }
 
-  const canReachTarget = Math.abs((best.y ?? 0) - (target.y ?? 0)) <= NAV_MAX_STEP_UP && nav.travel(best, target);
-  const path = canReachTarget ? [target] : [];
-  while (best.index !== start.index) {
-    path.push(best);
-    best = nav.nodes[parents[best.index]];
+  const raw = [];
+  let cur = best;
+  while (cur.index !== start.index) {
+    raw.push(cur);
+    cur = nav.nodes[parents[cur.index]];
   }
-  path.push(start);
-  return path.reverse();
+  raw.push(start);
+  raw.reverse();
+  if (horizontalDistance(best, target) > 0.25 && nav.travel(best, target)) {
+    raw.push(target);
+  }
+  if (raw.length <= 2) return raw;
+
+  // Short-range line-of-sight smoothing to eliminate grid zigzagging around doorways and stairs.
+  const smoothed = [];
+  let i = 0;
+  // Skip start node immediately if the bot can already travel cleanly to raw[1] or raw[2].
+  let anchor = from;
+  for (let skip = Math.min(raw.length - 1, 2); skip >= 1; skip -= 1) {
+    if (horizontalDistance(from, raw[skip]) <= 6.5 && nav.travel(from, raw[skip])) {
+      i = skip;
+      break;
+    }
+  }
+  smoothed.push(raw[i]);
+  anchor = raw[i];
+  while (i < raw.length - 1) {
+    let nextIdx = i + 1;
+    const maxLook = Math.min(raw.length - 1, i + 4);
+    for (let j = maxLook; j > i + 1; j -= 1) {
+      if (horizontalDistance(anchor, raw[j]) <= 7.5 && nav.travel(anchor, raw[j])) {
+        nextIdx = j;
+        break;
+      }
+    }
+    smoothed.push(raw[nextIdx]);
+    anchor = raw[nextIdx];
+    i = nextIdx;
+  }
+  return smoothed;
 }
 
 function newBot(spawn, id) {
@@ -643,6 +1078,9 @@ function newBot(spawn, id) {
     strafeUntil: 0,
     burstShots: 0,
     stuckTicks: 0,
+    progressX: spawn.x,
+    progressZ: spawn.z,
+    progressTick: 0,
     patrolGoal: null,
   };
 }
@@ -699,7 +1137,7 @@ export function createMatch(map) {
   }
   // Reuse the map's pre-built spatial grid when present instead of duplicating 500k+ solids!
   const world = map.nearbySolids ? null : map.solids.map(boundsOf);
-  const worldIndex = map.nearbySolids ? createNearbyIndex(map) : createSpatialIndex(world);
+  const worldIndex = map.nearbySolids ? createNearbyIndex(map) : createSpatialIndex(world, map.solids);
   const match = { map, world, worldIndex, nav: createNavigation(map, world ?? [], worldIndex), round: 0, score: [0, 0] };
   resetRound(match);
   return match;
@@ -712,7 +1150,20 @@ export function resetRound(match) {
   match.health = 100;
   match.playerKills = 0;
   match.player = { ...match.map.spawn, health: match.health, team: 0 };
-  match.bots = match.map.matchSpawns.flat().map(newBot);
+  match.bots = match.map.matchSpawns.flat().map((spawn, id) => {
+    const bot = newBot(spawn, id);
+    if (match.nav.canStand(bot.x, bot.z, bot.y) === null) {
+      const clear = match.nav.findNearestClear(bot.x, bot.z, bot.y);
+      if (clear) {
+        bot.x = clear.x;
+        bot.y = clear.y;
+        bot.z = clear.z;
+        bot.progressX = clear.x;
+        bot.progressZ = clear.z;
+      }
+    }
+    return bot;
+  });
   Object.assign(match, createPracticeLoadout());
   match.shot = null;
   match.botTracers = [];
@@ -792,11 +1243,24 @@ function face(bot, x, y, z, turnRate = 0.052) {
 }
 
 function pickPatrolTarget(match, bot, fallbackEnemy) {
-  if (match.nav.nodes.length > 0 && (bot.stuckTicks > 40 || !fallbackEnemy)) {
-    const idx = (bot.id * 137 + match.round * 53 + Math.floor(match.tick / 128) * 29) % match.nav.nodes.length;
-    bot.patrolGoal = match.nav.nodes[idx];
-    bot.stuckTicks = 0;
-    return bot.patrolGoal;
+  if (match.nav.nodes.length > 0 && (bot.stuckTicks > 26 || !fallbackEnemy)) {
+    const anchor = nearestWalkableNode(match.nav, bot, { requireTravel: false });
+    const pool = (anchor && match.nav.components?.get(anchor.component)) || match.nav.nodes;
+    if (pool.length > 0) {
+      const seed = bot.id * 137 + match.round * 53 + Math.floor(match.tick / 96) * 29 + bot.stuckTicks * 7;
+      let chosen = pool[seed % pool.length];
+      // Prefer a reachable patrol point at least 4m away so unstuck recovery actually leaves the tight spot.
+      for (let attempt = 0; attempt < Math.min(8, pool.length); attempt += 1) {
+        const candidate = pool[(seed + attempt * 31) % pool.length];
+        if (horizontalDistance(bot, candidate) >= 4.0) {
+          chosen = candidate;
+          break;
+        }
+      }
+      bot.patrolGoal = chosen;
+      bot.stuckTicks = 0;
+      return bot.patrolGoal;
+    }
   }
   return fallbackEnemy;
 }
@@ -812,12 +1276,63 @@ function crowdedAt(match, bot, point, minDistance = BOT_MIN_SEPARATION) {
   return false;
 }
 
+function updateBotElevation(bot, targetY) {
+  const dy = targetY - bot.y;
+  if (dy > 0) {
+    // Climb steps immediately enough that feet never sink into risers on stairs.
+    bot.y += Math.min(0.24, dy);
+  } else if (dy < 0) {
+    bot.y += Math.max(-0.14, dy);
+  }
+}
+
+/**
+ * Guarantees a bot can never remain trapped inside a wall, pillar, or invalid floor void:
+ * if its current position fails standing clearance, smoothly ejects it onto the closest clear floor or nav node.
+ */
+function depenetrateBot(match, bot) {
+  const floorY = match.nav.canStand(bot.x, bot.z, bot.y);
+  if (floorY !== null) {
+    if (Math.abs(floorY - bot.y) > 0.02 && Math.abs(floorY - bot.y) <= BOT_STEP_HEIGHT) {
+      updateBotElevation(bot, floorY);
+    }
+    return false;
+  }
+  const clear = match.nav.findNearestClear(bot.x, bot.z, bot.y);
+  if (clear) {
+    bot.x = clear.x;
+    bot.y = clear.y;
+    bot.z = clear.z;
+    bot.path = [];
+    bot.planAt = match.tick;
+    bot.stuckTicks = 0;
+    bot.progressX = clear.x;
+    bot.progressZ = clear.z;
+    bot.progressTick = match.tick;
+    return true;
+  }
+  const fallbackNode = nearestWalkableNode(match.nav, bot, { requireTravel: false });
+  if (fallbackNode) {
+    bot.x = fallbackNode.x;
+    bot.y = fallbackNode.y;
+    bot.z = fallbackNode.z;
+    bot.path = [];
+    bot.planAt = match.tick;
+    bot.stuckTicks = 0;
+    bot.progressX = fallbackNode.x;
+    bot.progressZ = fallbackNode.z;
+    bot.progressTick = match.tick;
+    return true;
+  }
+  return false;
+}
+
 function resolveBotOverlaps(match) {
   const living = match.bots.filter(bot => bot.alive);
   for (let pass = 0; pass < 2; pass += 1) {
     for (let i = 0; i < living.length; i += 1) {
       const a = living[i];
-      // Keep bots out of the player's body without moving the player.
+      // Keep bots out of the player's body without moving the player or pushing the bot into a wall.
       if (match.health > 0 && Math.abs(a.y - match.player.y) <= BOT_HEIGHT) {
         let dx = a.x - match.player.x;
         let dz = a.z - match.player.z;
@@ -830,10 +1345,11 @@ function resolveBotOverlaps(match) {
             dist = 1;
           }
           const push = (BOT_MIN_SEPARATION - dist) + 0.01;
-          const nextA = { x: a.x + (dx / dist) * push, y: a.y, z: a.z + (dz / dist) * push };
-          if (match.nav.travel(a, nextA)) {
-            a.x = nextA.x;
-            a.z = nextA.z;
+          const steppedA = match.nav.tryStep(a, (dx / dist) * push, (dz / dist) * push, true);
+          if (steppedA) {
+            a.x = steppedA.x;
+            a.z = steppedA.z;
+            updateBotElevation(a, steppedA.y);
           }
         }
       }
@@ -853,19 +1369,17 @@ function resolveBotOverlaps(match) {
         const overlap = (BOT_MIN_SEPARATION - dist) * 0.5 + 0.005;
         const nx = dx / dist;
         const nz = dz / dist;
-        const nextA = { x: a.x - nx * overlap, y: a.y, z: a.z - nz * overlap };
-        const nextB = { x: b.x + nx * overlap, y: b.y, z: b.z + nz * overlap };
-        const moveA = match.nav.travel(a, nextA);
-        const moveB = match.nav.travel(b, nextB);
-        if (moveA) { a.x = nextA.x; a.z = nextA.z; }
-        if (moveB) { b.x = nextB.x; b.z = nextB.z; }
-        // If one bot is pinned against a wall, push the other bot the full remaining overlap.
-        if (moveA && !moveB) {
-          const extraA = { x: a.x - nx * overlap, y: a.y, z: a.z - nz * overlap };
-          if (match.nav.travel(a, extraA)) { a.x = extraA.x; a.z = extraA.z; }
-        } else if (moveB && !moveA) {
-          const extraB = { x: b.x + nx * overlap, y: b.y, z: b.z + nz * overlap };
-          if (match.nav.travel(b, extraB)) { b.x = extraB.x; b.z = extraB.z; }
+        const steppedA = match.nav.tryStep(a, -nx * overlap, -nz * overlap, false);
+        const steppedB = match.nav.tryStep(b, nx * overlap, nz * overlap, false);
+        if (steppedA) { a.x = steppedA.x; a.z = steppedA.z; updateBotElevation(a, steppedA.y); }
+        if (steppedB) { b.x = steppedB.x; b.z = steppedB.z; updateBotElevation(b, steppedB.y); }
+        // If one bot is pinned against a wall, push the other bot the full remaining overlap (never into a wall).
+        if (steppedA && !steppedB) {
+          const extraA = match.nav.tryStep(a, -nx * overlap, -nz * overlap, true);
+          if (extraA) { a.x = extraA.x; a.z = extraA.z; updateBotElevation(a, extraA.y); }
+        } else if (steppedB && !steppedA) {
+          const extraB = match.nav.tryStep(b, nx * overlap, nz * overlap, true);
+          if (extraB) { b.x = extraB.x; b.z = extraB.z; updateBotElevation(b, extraB.y); }
         }
       }
     }
@@ -876,43 +1390,71 @@ function botMove(match, bot, target) {
   const prevX = bot.x;
   const prevZ = bot.z;
 
+  // Periodic anti-oscillation check: catch bots jittering back and forth in tight doorways/stairs.
+  const progressAge = match.tick - bot.progressTick;
+  if (progressAge > 160) {
+    bot.progressX = bot.x;
+    bot.progressZ = bot.z;
+    bot.progressTick = match.tick;
+  } else if (progressAge >= 128) {
+    if (Math.hypot(bot.x - bot.progressX, bot.z - bot.progressZ) < 0.45) {
+      bot.stuckTicks = Math.max(bot.stuckTicks, 32);
+    }
+    bot.progressX = bot.x;
+    bot.progressZ = bot.z;
+    bot.progressTick = match.tick;
+  }
+
+  if (bot.stuckTicks >= 30) {
+    pickPatrolTarget(match, bot, null);
+    bot.patrolUntil = match.tick + 320;
+    bot.path = [];
+    bot.planAt = match.tick;
+  }
+
+  if (bot.patrolGoal && (horizontalDistance(bot, bot.patrolGoal) <= 1.2 || match.tick >= (bot.patrolUntil ?? Infinity))) {
+    bot.patrolGoal = null;
+  }
+
   if (match.tick >= bot.planAt || !bot.path.length) {
-    const goal = bot.patrolGoal && horizontalDistance(bot, bot.patrolGoal) > 1.2
-      ? bot.patrolGoal
-      : target;
+    const goal = bot.patrolGoal ?? target;
     bot.path = goal ? route(match.nav, bot, goal) : [];
     if (!bot.path.length && match.nav.nodes.length) {
       const patrol = pickPatrolTarget(match, bot, null);
+      bot.patrolUntil = match.tick + 320;
       if (patrol) bot.path = route(match.nav, bot, patrol);
     }
     bot.planAt = match.tick + 85 + bot.id * 5;
   }
 
-  while (bot.path.length > 0 && horizontalDistance(bot, bot.path[0]) < 0.22) bot.path.shift();
+  while (bot.path.length > 0) {
+    const wp = bot.path[0];
+    const threshold = bot.path.length > 1 ? 0.34 : 0.22;
+    if (horizontalDistance(bot, wp) < threshold && Math.abs((wp.y ?? bot.y) - bot.y) < 0.9) {
+      bot.path.shift();
+    } else {
+      break;
+    }
+  }
   const point = bot.path[0];
   if (!point) {
     bot.patrolGoal = null;
     bot.stuckTicks += 1;
     return;
   }
+
   const distance = horizontalDistance(bot, point);
   const moveSpeed = 4.9 + (bot.id % 3) * 0.25;
-  const scale = Math.min(distance, moveSpeed * TICK) / Math.max(1e-6, distance);
-  const nextY = point.y !== undefined ? bot.y + Math.max(-0.08, Math.min(0.08, point.y - bot.y)) : bot.y;
-  const next = { x: bot.x + (point.x - bot.x) * scale, y: nextY, z: bot.z + (point.z - bot.z) * scale };
-  if (!match.nav.travel(bot, next)) {
-    bot.planAt = match.tick + 14;
-    bot.path = [];
-    bot.stuckTicks += 8;
-    return;
-  }
-  face(bot, point.x, (point.y ?? bot.y) + 1.62, point.z, 0.048);
+  const stepLen = Math.min(distance, moveSpeed * TICK);
+  const baseDx = ((point.x - bot.x) / Math.max(1e-6, distance)) * stepLen;
+  const baseDz = ((point.z - bot.z) / Math.max(1e-6, distance)) * stepLen;
 
-  const adjusted = { ...next };
+  let adjDx = baseDx;
+  let adjDz = baseDz;
   for (const other of [match.player, ...match.bots]) {
     if (other === bot || other.health <= 0 || Math.abs(other.y - bot.y) > BOT_HEIGHT) continue;
-    let dx = adjusted.x - other.x;
-    let dz = adjusted.z - other.z;
+    let dx = (bot.x + adjDx) - other.x;
+    let dz = (bot.z + adjDz) - other.z;
     let separation = Math.hypot(dx, dz);
     if (separation >= BOT_AVOID_RADIUS) continue;
     if (separation < 1e-4) {
@@ -925,28 +1467,41 @@ function botMove(match, bot, target) {
     const nz = dz / separation;
     if (separation < BOT_MIN_SEPARATION) {
       const overlap = BOT_MIN_SEPARATION - separation;
-      adjusted.x += nx * overlap;
-      adjusted.z += nz * overlap;
+      adjDx += nx * overlap;
+      adjDz += nz * overlap;
     } else {
       // Smooth steering cushion before contact so squadmates fan out naturally around each other.
       const factor = (BOT_AVOID_RADIUS - separation) / (BOT_AVOID_RADIUS - BOT_MIN_SEPARATION);
       const side = bot.id % 2 === 0 ? 1 : -1;
       const steer = factor * moveSpeed * TICK * 0.65;
-      adjusted.x += (nx * 0.55 - nz * side * 0.85) * steer;
-      adjusted.z += (nz * 0.55 + nx * side * 0.85) * steer;
+      adjDx += (nx * 0.55 - nz * side * 0.85) * steer;
+      adjDz += (nz * 0.55 + nx * side * 0.85) * steer;
     }
   }
+
   let destination = null;
-  if (match.nav.travel(bot, adjusted) && !crowdedAt(match, bot, adjusted, BOT_MIN_SEPARATION * 0.96)) {
-    destination = adjusted;
-  } else if (!crowdedAt(match, bot, next, BOT_MIN_SEPARATION)) {
-    destination = next;
+  const steppedAdj = match.nav.tryStep(bot, adjDx, adjDz, true);
+  if (steppedAdj && !crowdedAt(match, bot, steppedAdj, BOT_MIN_SEPARATION * 0.94)) {
+    destination = steppedAdj;
+  } else {
+    const steppedBase = match.nav.tryStep(bot, baseDx, baseDz, true);
+    if (steppedBase && !crowdedAt(match, bot, steppedBase, BOT_MIN_SEPARATION * 0.96)) {
+      destination = steppedBase;
+    } else if (!steppedAdj && !steppedBase) {
+      // Direct + wall-slide both failed: trigger quick replan so bot routes cleanly around the obstacle.
+      bot.planAt = Math.min(bot.planAt, match.tick + 12);
+      bot.path = [];
+      bot.stuckTicks += 6;
+      return;
+    }
   }
+
+  face(bot, point.x, (point.y ?? bot.y) + 1.62, point.z, 0.048);
+
   if (destination) {
     bot.x = destination.x;
     bot.z = destination.z;
-    const snappedY = match.nav.floorHeight ? match.nav.floorHeight(bot.x, bot.z, bot.y) : bot.y;
-    bot.y += Math.max(-0.14, Math.min(0.14, snappedY - bot.y));
+    updateBotElevation(bot, destination.y);
   }
 
   if (Math.hypot(bot.x - prevX, bot.z - prevZ) < 0.002) bot.stuckTicks += 1;
@@ -964,15 +1519,12 @@ function botCombatStrafe(match, bot, enemy) {
   const perpX = Math.cos(bot.yaw) * bot.strafeDir;
   const perpZ = -Math.sin(bot.yaw) * bot.strafeDir;
   const strafeStep = 2.15 * TICK;
-  const candidate = { x: bot.x + perpX * strafeStep, y: bot.y, z: bot.z + perpZ * strafeStep };
-  // Keep comfortable engagement distance, stay out of walls, and never strafe into another actor.
-  if (horizontalDistance(candidate, enemy) > 2.6 && !crowdedAt(match, bot, candidate, BOT_MIN_SEPARATION) && match.nav.travel(bot, candidate)) {
-    bot.x = candidate.x;
-    bot.z = candidate.z;
-    if (match.nav.floorHeight) {
-      const snappedY = match.nav.floorHeight(bot.x, bot.z, bot.y);
-      bot.y += Math.max(-0.12, Math.min(0.12, snappedY - bot.y));
-    }
+  const stepped = match.nav.tryStep(bot, perpX * strafeStep, perpZ * strafeStep, false);
+  // Keep comfortable engagement distance, stay strictly on walkable floor / out of walls, and avoid crowding.
+  if (stepped && horizontalDistance(stepped, enemy) > 2.6 && !crowdedAt(match, bot, stepped, BOT_MIN_SEPARATION)) {
+    bot.x = stepped.x;
+    bot.z = stepped.z;
+    updateBotElevation(bot, stepped.y);
   } else {
     bot.strafeDir = -bot.strafeDir;
   }
@@ -980,6 +1532,7 @@ function botCombatStrafe(match, bot, enemy) {
 
 function botStep(match, bot, enemies) {
   if (!bot.alive) return;
+  depenetrateBot(match, bot);
 
   // Throttle expensive LOS sight scans to 16 Hz (staggered per bot), while verifying cached target is alive.
   const shouldScan = ((match.tick + bot.id) % LOS_SCAN_STRIDE) === 0 || !bot.visibleEnemy || bot.visibleEnemy.health <= 0;
@@ -1018,6 +1571,10 @@ function botStep(match, bot, enemies) {
   }
 
   const enemy = bot.visibleEnemy;
+  bot.stuckTicks = 0;
+  bot.progressX = bot.x;
+  bot.progressZ = bot.z;
+  bot.progressTick = match.tick;
   if (bot.target !== enemy) {
     bot.target = enemy;
     bot.targetSince = match.tick;

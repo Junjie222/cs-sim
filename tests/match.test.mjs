@@ -410,3 +410,106 @@ test('bots maintain physical separation and never overlap inside each other whil
     }
   }
 });
+
+test('bots smoothly climb and descend realistic multi-tread walled staircases without getting stuck or clipping side walls', () => {
+  const lower = { x: 0, y: -0.5, z: 7.5, w: 14, h: 1, d: 9 }; // z in [3, 12], top = 0.0
+  const upper = { x: 0, y: 1.26, z: -4.4, w: 14, h: 1, d: 9.2 }; // z in [-9, 0.2], top = 1.76
+  // 8 realistic stair treads (0.35m deep × 0.22m tall each = 1.76m total climb at ~32° slope).
+  const treads = Array.from({ length: 8 }, (_, i) => {
+    const top = (i + 1) * 0.22;
+    return { x: 0, y: top - 0.5, z: 2.825 - i * 0.35, w: 2.4, h: 1, d: 0.35 };
+  });
+  // Solid stair side walls enclosing x in [-1.2, +1.2] and blocking shortcuts off the stairs.
+  const leftWall = { x: -4.1, y: 2.2, z: 1.6, w: 5.8, h: 5.4, d: 3.2 };
+  const rightWall = { x: 4.1, y: 2.2, z: 1.6, w: 5.8, h: 5.4, d: 3.2 };
+  // L-corner wall across the upper landing (opening at x in [3.5, 7]) so bots MUST climb all 8 treads to gain sightlines.
+  const upperCornerWall = { x: -1.75, y: 3.6, z: -2.4, w: 10.5, h: 3.6, d: 0.6 };
+  const solids = [lower, upper, ...treads, leftWall, rightWall, upperCornerWall];
+  const map = {
+    spawn: { x: -5, y: 0, z: 10.5, yaw: 0, pitch: 0 },
+    solids,
+    nearbySolids(x, z, radius, low, high) {
+      return solids.filter(box =>
+        Math.abs(x - box.x) <= radius + box.w / 2 &&
+        Math.abs(z - box.z) <= radius + box.d / 2 &&
+        (high === undefined || high >= box.y - box.h / 2) &&
+        (low === undefined || low <= box.y + box.h / 2));
+    },
+    matchSpawns: [
+      [-4, -1.5, 1.5, 4].map(x => ({ x, y: 0, z: 8.5 })),
+      [-4, -2, 0, 2, 4].map(x => ({ x, y: 1.76, z: -7.5, yaw: Math.PI })),
+    ],
+  };
+
+  const match = createMatch(map);
+  const lowerNode = match.nav.nodes.find(n => n.z > 4 && Math.abs(n.y) < 0.2);
+  const upperNode = match.nav.nodes.find(n => n.z < -3 && Math.abs(n.y - 1.76) < 0.25);
+  assert.ok(lowerNode && upperNode, 'Navgraph should include both lower and upper stair landings');
+  assert.equal(lowerNode.component, upperNode.component, 'Staircase should connect lower and upper landings in one component');
+
+  let maxAllyY = 0;
+  let minEnemyY = 1.76;
+  for (let tick = 0; tick < TICK_RATE * 25 && match.phase === 'playing'; tick += 1) {
+    stepMatch(match, map.spawn, {}, { playerInvulnerable: true });
+    for (const bot of match.bots) {
+      if (!bot.alive) continue;
+      if (bot.team === 0) maxAllyY = Math.max(maxAllyY, bot.y);
+      else minEnemyY = Math.min(minEnemyY, bot.y);
+      // Verify no bot clips into the stair side walls while traversing the stairwell.
+      if (bot.z > 0.2 && bot.z < 3.0) {
+        assert.ok(Math.abs(bot.x) <= 0.96, `bot ${bot.id} clipped into stair wall at x=${bot.x.toFixed(3)}, z=${bot.z.toFixed(3)}`);
+      }
+      assert.notEqual(match.nav.canStand(bot.x, bot.z, bot.y), null,
+        `bot ${bot.id} ended up off walkable floor / inside wall at (${bot.x.toFixed(2)}, ${bot.y.toFixed(2)}, ${bot.z.toFixed(2)})`);
+    }
+  }
+  assert.ok(maxAllyY >= 1.7,
+    `Expected allied bots to climb all 8 stair treads to the upper landing (maxAllyY=${maxAllyY.toFixed(2)})`);
+  assert.ok(minEnemyY <= 1.2 || maxAllyY >= 1.7,
+    `Expected bots to traverse full staircase cleanly (maxAllyY=${maxAllyY.toFixed(2)}, minEnemyY=${minEnemyY.toFixed(2)})`);
+});
+
+test('bots escape wall penetration immediately and navigate through off-grid narrow doorways', () => {
+  const floor = { x: 0, y: -0.5, z: 0, w: 22, h: 1, d: 24 };
+  // Dividing wall at z = 0 with a 1.7m off-grid doorway spanning x in [0.15, 1.85].
+  const leftDivider = { x: -5.425, y: 2, z: 0, w: 11.15, h: 4, d: 0.8 };  // x in [-11, 0.15]
+  const rightDivider = { x: 6.425, y: 2, z: 0, w: 9.15, h: 4, d: 0.8 };   // x in [1.85, 11]
+  const solids = [floor, leftDivider, rightDivider];
+  const map = {
+    spawn: { x: -4, y: 0, z: 9, yaw: 0, pitch: 0 },
+    solids,
+    nearbySolids(x, z, radius, low, high) {
+      return solids.filter(box =>
+        Math.abs(x - box.x) <= radius + box.w / 2 &&
+        Math.abs(z - box.z) <= radius + box.d / 2 &&
+        (high === undefined || high >= box.y - box.h / 2) &&
+        (low === undefined || low <= box.y + box.h / 2));
+    },
+    matchSpawns: [
+      [-6, -3, 3, 6].map(x => ({ x, y: 0, z: 7 })),
+      [-6, -3, 0, 3, 6].map(x => ({ x, y: 0, z: -7, yaw: Math.PI })),
+    ],
+  };
+
+  const match = createMatch(map);
+  // Artificially jam bot 0 inside the dividing wall to verify automatic depenetration recovery.
+  match.bots[0].x = -3.0;
+  match.bots[0].z = 0.0;
+  assert.equal(match.nav.canStand(match.bots[0].x, match.bots[0].z, match.bots[0].y), null);
+
+  stepMatch(match, map.spawn, {}, { playerInvulnerable: true });
+  assert.notEqual(match.nav.canStand(match.bots[0].x, match.bots[0].z, match.bots[0].y), null,
+    'Jammed bot should be ejected out of the wall on the very next tick');
+
+  let crossedDoorway = false;
+  for (let tick = 0; tick < TICK_RATE * 30 && match.phase === 'playing'; tick += 1) {
+    stepMatch(match, map.spawn, {}, { playerInvulnerable: true });
+    for (const bot of match.bots) {
+      if (!bot.alive) continue;
+      if (Math.abs(bot.z) < 0.6 && bot.x > 0.15 && bot.x < 1.85) crossedDoorway = true;
+      assert.notEqual(match.nav.canStand(bot.x, bot.z, bot.y), null,
+        `bot ${bot.id} penetrated wall at tick ${tick} (${bot.x.toFixed(2)}, ${bot.z.toFixed(2)})`);
+    }
+  }
+  assert.ok(crossedDoorway, 'Bots should route cleanly through the narrow off-grid doorway');
+});
