@@ -2,9 +2,9 @@ import { TICK } from './movement.mjs';
 import { KESTREL_SLOT, OPERATOR_SLOT, WEAPONS } from './match.mjs';
 
 const profiles = {
-  // Vandal (slot 0): authentic controllable VALORANT rifle recoil (~5.2° climb, crisp per-shot kick, late mild S-sway).
+  // Vandal (slot 0): authentic controllable VALORANT rifle recoil (~5.6° vertical climb, bullets rise well above crosshair).
   0: {
-    climb: [0.011, 0.014, 0.015, 0.014, 0.012, 0.009, 0.007, 0.005, 0.003, 0.001],
+    climb: [0.012, 0.015, 0.016, 0.015, 0.013, 0.010, 0.007, 0.005, 0.003, 0.002],
     kick: 0.014, kickDecay: 16, hold: 0.12, side: 0.024,
   },
   // Sheriff (slot 1): crisp, unmistakable revolver punch (~2.2° camera kick) across all 6 cylinder rounds.
@@ -14,7 +14,7 @@ const profiles = {
   },
   // Phantom (slot 13): tighter, smoother rifle spray than Vandal.
   13: {
-    climb: [0.009, 0.012, 0.013, 0.012, 0.010, 0.007, 0.005, 0.003],
+    climb: [0.010, 0.013, 0.014, 0.013, 0.010, 0.007, 0.005, 0.003],
     kick: 0.011, kickDecay: 17, hold: 0.105, side: 0.018,
   },
   // Classic (slot 14): light sidearm snap that recovers quickly between taps.
@@ -24,7 +24,7 @@ const profiles = {
   },
   // Spectre (slot 15): controllable SMG spray.
   15: {
-    climb: [0.007, 0.010, 0.011, 0.009, 0.007, 0.005],
+    climb: [0.008, 0.011, 0.012, 0.010, 0.007, 0.005],
     kick: 0.010, kickDecay: 17, hold: 0.09, side: 0.016,
   },
 };
@@ -162,8 +162,8 @@ export function stepRecoil(state, weapon, fired, seconds = TICK) {
   state.yaw += (state.yawTarget - state.yaw) * (1 - Math.exp(-seconds * 16));
 }
 
-const CAMERA_RECOIL_PITCH_SCALE = 0.50;
-const CAMERA_RECOIL_YAW_SCALE = 0.35;
+const CAMERA_RECOIL_PITCH_SCALE = 0.42;
+const CAMERA_RECOIL_YAW_SCALE = 0.30;
 const SEMI_CAMERA_RECOIL_PITCH_SCALE = 0.72;
 const SEMI_CAMERA_RECOIL_YAW_SCALE = 0.45;
 

@@ -412,30 +412,117 @@ function sanitizeDirectorName(raw, fallback = 'cs-sim Take') {
   return cleaned || fallback;
 }
 
-function captureAirborne(samples, startMs) {
+function captureAirborne(samples, startMs, replay = null, inSeconds = 0) {
   const spans = [];
-  let start;
-  let apex;
-  let peak;
-  for (const { ms, pose } of samples) {
-    if (pose.grounded) {
-      if (start !== undefined) spans.push({ StartMs: start, ApexMs: apex, EndMs: startMs + ms });
-      start = undefined;
-    } else {
-      if (start === undefined) {
-        start = startMs + ms;
-        apex = start;
-        peak = pose.y;
-      } else if (pose.y > peak) {
-        apex = startMs + ms;
-        peak = pose.y;
+  const bounceEvents = new Set();
+  if (Array.isArray(replay?.events) && Number.isInteger(replay.tickRate)) {
+    for (const ev of replay.events) {
+      if (ev?.type === 'bhop' || ev?.type === 'jumpbug' || ev?.type === 'edgebug' || ev?.type === 'jump') {
+        bounceEvents.add(Math.round((ev.tick / replay.tickRate - inSeconds) * 1000));
       }
     }
   }
+  const pushSpan = (s, a, e) => {
+    if (s === undefined || !Number.isFinite(e)) return;
+    const end = Math.round(e);
+    const start = Math.round(s);
+    if (end - start < 40) return;
+    const prev = spans.at(-1);
+    const clampedStart = prev ? Math.max(start, prev.EndMs) : start;
+    if (end - clampedStart < 40) return;
+    const clampedApex = Math.max(clampedStart, Math.min(Math.round(a), end - 1));
+    spans.push({ StartMs: clampedStart, ApexMs: clampedApex, EndMs: end });
+  };
+
+  let start;
+  let apex;
+  let peak;
+  let prevPose = null;
+  let reopenAfterMs = -Infinity;
+  for (const { ms, pose } of samples) {
+    const absMs = startMs + ms;
+    if (pose.grounded) {
+      if (start !== undefined) pushSpan(start, apex, absMs);
+      start = undefined;
+      reopenAfterMs = -Infinity;
+    } else {
+      const bounced = start !== undefined && absMs - start >= 120 && (
+        (prevPose && prevPose.vy <= -0.4 && pose.vy >= 0.8) ||
+        (bounceEvents.has(ms) && prevPose && prevPose.vy < 0)
+      );
+      if (bounced) {
+        // Close this jump right at touchdown and leave a crisp ~75 ms landing beat so the 3P model visibly lands before re-jumping.
+        pushSpan(start, apex, Math.max(start + 40, absMs - 20));
+        start = undefined;
+        reopenAfterMs = absMs + 55;
+      } else if (start === undefined) {
+        if (absMs >= reopenAfterMs) {
+          start = absMs;
+          apex = absMs;
+          peak = pose.y;
+        }
+      } else if (pose.y > peak) {
+        apex = absMs;
+        peak = pose.y;
+      }
+    }
+    prevPose = pose;
+  }
   if (start !== undefined) {
-    spans.push({ StartMs: start, ApexMs: apex, EndMs: startMs + samples.at(-1).ms + 1 });
+    pushSpan(start, apex, startMs + samples.at(-1).ms + 1);
   }
   return spans;
+}
+
+const DIRECTOR_WEAPON_CLASSES = ['Sidearm', 'Smg', 'Shotgun', 'Rifle', 'Sniper', 'Heavy', 'Melee'];
+
+function buildDirectorPovFeel({ viewmodelMotion, viewmodelFov, viewmodelOffset, leftHand } = {}) {
+  const feel = {};
+  const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
+  const round = (v, digits = 3) => {
+    const f = 10 ** digits;
+    return Math.round(v * f) / f;
+  };
+  if (Array.isArray(viewmodelMotion) && viewmodelMotion.length >= 4) {
+    const lateral = clamp(Number(viewmodelMotion[0]) || 0, 0, 1.5);
+    const vertical = clamp(Number(viewmodelMotion[1]) || 0, 0, 1.5);
+    const cycle = clamp(Number(viewmodelMotion[2]) || 0.78, 0.2, 1.5);
+    const sway = clamp(Number(viewmodelMotion[3]) || 0, 0, 1.5);
+    if (sway > 0.01) {
+      feel['Bob.Look.Amount'] = round(clamp(sway * 1.15, 0, 2));
+      feel['Bob.Look.Sway'] = 1.25;
+      feel['Bob.Look.Tilt'] = 1.15;
+      feel['Bob.Look.Response'] = 5.5;
+      feel['Bob.Look.Inertia'] = 0.35;
+    }
+    const walkMag = Math.max(lateral, vertical);
+    if (walkMag > 0.01) {
+      feel['Bob.Walk.Amount'] = round(clamp(walkMag * 1.15, 0, 2));
+      feel['Bob.Walk.Sway'] = round(clamp(lateral / walkMag, 0, 2));
+      feel['Bob.Walk.Tilt'] = round(clamp(vertical / walkMag, 0, 2));
+      const cadence = round(clamp(0.78 / cycle, 0.5, 2));
+      if (Math.abs(cadence - 1) > 0.01) feel['Bob.Walk.Cadence'] = cadence;
+    }
+  }
+  if (Number.isFinite(viewmodelFov) && Math.abs(viewmodelFov - 54) > 0.25) {
+    feel['Viewmodel.Fov'] = round(clamp(70 + (viewmodelFov - 54), 40, 120), 1);
+  }
+  if (leftHand === true) {
+    feel['Viewmodel.Hand'] = 1;
+  }
+  if (Array.isArray(viewmodelOffset) && viewmodelOffset.length >= 3) {
+    const rightCm = round(clamp((Number(viewmodelOffset[0]) || 0) * 100, -30, 30), 1);
+    const upCm = round(clamp((Number(viewmodelOffset[1]) || 0) * 100, -30, 30), 1);
+    const fwdCm = round(clamp((Number(viewmodelOffset[2]) || 0) * 100, -30, 30), 1);
+    if (Math.abs(rightCm) > 0.05 || Math.abs(upCm) > 0.05 || Math.abs(fwdCm) > 0.05) {
+      for (const cls of DIRECTOR_WEAPON_CLASSES) {
+        if (Math.abs(fwdCm) > 0.05) feel[`Viewmodel.${cls}.Forward`] = fwdCm;
+        if (Math.abs(rightCm) > 0.05) feel[`Viewmodel.${cls}.Right`] = rightCm;
+        if (Math.abs(upCm) > 0.05) feel[`Viewmodel.${cls}.Up`] = upCm;
+      }
+    }
+  }
+  return Object.keys(feel).length > 0 ? feel : null;
 }
 
 function resolveWeaponCode(slot, weaponCodes, fallback) {
@@ -766,6 +853,10 @@ export function createStandaloneDirectorProject({
   startMs = 5000,
   inSeconds = 0,
   outSeconds,
+  viewmodelMotion,
+  viewmodelFov,
+  viewmodelOffset,
+  leftHand,
   now = new Date(),
 }) {
   if (typeof demoSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(demoSha256)) {
@@ -802,8 +893,9 @@ export function createStandaloneDirectorProject({
   const firstSample = samples[0].pose;
   const firstWorld = worldPoseToDirector(firstSample);
   const actorId = makeGuid();
-  const airborne = captureAirborne(samples, startMs);
+  const airborne = captureAirborne(samples, startMs, replay, inSeconds);
   const combat = collectRunnerCombat(replay, inSeconds, outSeconds, startMs, weaponCodes, safeWeapon);
+  const povFeel = buildDirectorPovFeel({ viewmodelMotion, viewmodelFov, viewmodelOffset, leftHand });
   const trackSamples = downsampleForTrack(samples, RUNNER_TRACK_STEP_MS).map(({ ms, pose }) => {
     const w = worldPoseToDirector(pose);
     return {
@@ -886,6 +978,7 @@ export function createStandaloneDirectorProject({
       Video: true,
     },
     Crosshair: { Enabled: true },
+    ...(povFeel && { PovFeel: povFeel }),
     Composition: null,
     Weather: null,
     HiddenPlayers: [...DEFAULT_HIDDEN_PLAYERS],
@@ -921,7 +1014,7 @@ function occupiedTracks(project, propertyNames, startMs, endMs) {
 export function buildDirectorProject({
   text, replay, actorId, startMs, inSeconds = 0, outSeconds,
   createActor = false, actorName = 'cs-sim Runner', agentCode = 'Wushu', weaponCode = 'AK', weaponCodes,
-  exportCamera = false,
+  exportCamera = false, viewmodelMotion, viewmodelFov, viewmodelOffset, leftHand,
 }) {
   const project = projectFrom(text);
   let targetActorId = actorId;
@@ -973,7 +1066,7 @@ export function buildDirectorProject({
 
   const samples = samplesInRange(replay, inSeconds, outSeconds);
   const origin = samples[0].pose;
-  const airborne = captureAirborne(samples, startMs);
+  const airborne = captureAirborne(samples, startMs, replay, inSeconds);
   const previousAir = actor.Actor.Airborne ?? [];
   if (previousAir.some(span => span.StartMs <= endMs && span.EndMs > startMs)) {
     throw new Error('The selected actor already has captured jumps within this take.');
@@ -1029,6 +1122,8 @@ export function buildDirectorProject({
 
   if (exportCamera) {
     project.SelectedActorId = targetActorId;
+    const povFeel = buildDirectorPovFeel({ viewmodelMotion, viewmodelFov, viewmodelOffset, leftHand });
+    if (povFeel && !project.PovFeel) project.PovFeel = povFeel;
   }
   project.PlayheadMs = startMs;
   project.ActiveTab = exportCamera ? 'player' : 'shot';

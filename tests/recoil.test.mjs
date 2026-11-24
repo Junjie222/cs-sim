@@ -246,7 +246,7 @@ test('camera gets partial visual recoil while bullets climb higher above the cro
   assert.equal(cameraWithRecoil(pose, op).pitch, aimWithRecoil(pose, op).pitch);
 
   const source = fs.readFileSync(new URL('../src/app.mjs', import.meta.url), 'utf8');
-  assert.match(source, /\bcompensateRecoil\(recoil, player, pitchDelta, yawDelta\)/);
+  assert.doesNotMatch(source, /\bcompensateRecoil\b/);
   const poseMatch = source.match(/function gameplayPose\(\)\s*\{[\s\S]*?\n\}/);
   assert.ok(poseMatch, 'expected gameplayPose() in src/app.mjs');
   assert.match(poseMatch[0], /\bcameraWithRecoil\(basePose\(\), recoil\)/);

@@ -354,3 +354,63 @@ test('assigns unique agents on each 5v5 team with zero duplicates and preserves 
   assert.equal(new Set(enemyTeam).size, 5, `Duplicate agent on enemy team: ${enemyTeam.join(', ')}`);
   assert.ok(runner.PovEvents?.some(e => e.Kind === 'inspect' && e.TimeMs < 5000), 'expected pre-trim active inspect preserved');
 });
+
+test('splits chained bhops into distinct airborne spans with touchdown gaps and exports weapon sway to PovFeel', () => {
+  const tickRate = 128;
+  const frames = [];
+  const events = [];
+  // Grounded for 20 ticks, then two chained bhops (60 ticks each) where grounded stays false on the bounce tick, then land.
+  for (let t = 0; t < 170; t += 1) {
+    let grounded = true;
+    let y = 0;
+    let vy = 0;
+    if (t >= 20 && t < 80) {
+      grounded = false;
+      const u = (t - 20) / 60;
+      y = 4 * 1.1 * u * (1 - u);
+      vy = 7.5 * (1 - 2 * u);
+    } else if (t >= 80 && t < 140) {
+      grounded = false;
+      const u = (t - 80) / 60;
+      y = 4 * 1.1 * u * (1 - u);
+      vy = 7.5 * (1 - 2 * u);
+    }
+    if (t === 20) events.push({ tick: t, type: 'jump' });
+    if (t === 80) events.push({ tick: t, type: 'bhop' });
+    frames.push({ x: t * 0.05, y, z: 0, vx: 6.4, vy, vz: 0, yaw: t * 0.01, pitch: 0, grounded, crouched: false, weapon: 0 });
+  }
+  const replay = {
+    format: 'cs-sim-replay',
+    version: 1,
+    mapId: 'local-haven',
+    checkpointId: 'haven-mid',
+    tickRate,
+    agentCode: 'Wushu',
+    frames,
+    events,
+  };
+  const text = createStandaloneDirectorProject({
+    name: 'Bhop & Sway',
+    demoSha256: 'c'.repeat(64),
+    demoPath: 'C:/demos/haven.vrf',
+    replay,
+    agentCode: 'Wushu',
+    weaponCodes: { 0: 'AK' },
+    startMs: 5000,
+    viewmodelMotion: [0.4, 0.25, 0.78, 0.85],
+    viewmodelFov: 62,
+    viewmodelOffset: [0.06, -0.04, 0.08],
+    leftHand: true,
+  });
+  const project = JSON.parse(text);
+  const airborne = project.SceneObjects[0].Actor.Airborne;
+  assert.ok(Array.isArray(airborne) && airborne.length === 2, `expected 2 separate bhop airborne spans, got ${JSON.stringify(airborne)}`);
+  assert.ok(airborne[1].StartMs > airborne[0].EndMs + 40, `expected touchdown landing gap between bhops: ${JSON.stringify(airborne)}`);
+  assert.ok(airborne.every(s => s.StartMs <= s.ApexMs && s.ApexMs < s.EndMs));
+  assert.ok(project.PovFeel && project.PovFeel['Bob.Look.Amount'] > 0.8, 'expected configured weapon sway exported to PovFeel');
+  assert.ok(project.PovFeel['Bob.Walk.Amount'] > 0.3, 'expected walk bob exported to PovFeel');
+  assert.equal(project.PovFeel['Viewmodel.Hand'], 1);
+  assert.equal(project.PovFeel['Viewmodel.Fov'], 78);
+  assert.equal(project.PovFeel['Viewmodel.Rifle.Right'], 6);
+  assert.equal(project.PovFeel['Viewmodel.Rifle.Forward'], 8);
+});
