@@ -7,6 +7,30 @@ export const KESTREL_SLOT = 17;
 export const MAX_PRACTICE_BOTS = 9;
 export const BOT_FALL_SECONDS = 1.2;
 
+export const ALLY_AGENT_POOL = Object.freeze([
+  'Wushu', 'Thorne', 'Smonk', 'Hunter', 'Iris', 'Vampire', 'Sequoia', 'AggroBot',
+]);
+export const ENEMY_AGENT_POOL = Object.freeze([
+  'Vampire', 'Smonk', 'Thorne', 'Wushu', 'Sequoia', 'Hunter', 'Iris', 'AggroBot',
+]);
+
+/**
+ * Guarantees unique Valorant agent assignments per team with zero duplicate agents:
+ * - 5v5 Allies (indices 0..3): 4 unique agents excluding the player's own agentCode.
+ * - 5v5 Enemies (indices 4..8): 5 unique agents (Reyna, Omen, Sage, Jett, Iso).
+ * - Practice bots (indices 0..8): cycles all 8 distinct agents before repeating on slot 9.
+ */
+export function botAgentCodeForSlot(index, { practiceBots = false, playerAgent = 'Wushu' } = {}) {
+  if (practiceBots) {
+    return ENEMY_AGENT_POOL[index % ENEMY_AGENT_POOL.length];
+  }
+  if (index < 4) {
+    const allies = ALLY_AGENT_POOL.filter(code => code !== playerAgent);
+    return allies[index % allies.length];
+  }
+  return ENEMY_AGENT_POOL[(index - 4) % ENEMY_AGENT_POOL.length];
+}
+
 const categoryRecovery = { Shotgun: 0.40, Pistol: 0.26, SMG: 0.28, Heavy: 0.38 };
 
 export const WEAPONS = Object.freeze([

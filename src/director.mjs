@@ -1,4 +1,4 @@
-import { BOT_FALL_SECONDS, FIREFLY_SLOT, WEAPONS } from './match.mjs';
+import { BOT_FALL_SECONDS, botAgentCodeForSlot, FIREFLY_SLOT, WEAPONS } from './match.mjs';
 import { replayDuration, sampleReplay } from './replay.mjs';
 
 const FORMAT = 'mvm-cine-project-1';
@@ -16,8 +16,6 @@ const GUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const MOTION_FIELDS = ['x', 'y', 'z', 'yaw', 'actor-pitch', 'actor-crouch'];
 const DEFAULT_HIDDEN_PLAYERS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
 const DEFAULT_DEATH_CLIP = 'TP_Core_Death_Head_Front_SM';
-const ALLY_AGENT_CODES = ['Wushu', 'Thorne', 'Smonk', 'Hunter'];
-const ENEMY_AGENT_CODES = ['Vampire', 'Smonk', 'Thorne', 'Wushu', 'Vampire'];
 const AGENT_LABELS = {
   Wushu: 'Jett',
   Vampire: 'Reyna',
@@ -291,12 +289,22 @@ function samplesInRange(replay, start, end) {
   const durationMs = Math.round((end - start) * 1000);
   const selected = new Map([[0, { seconds: start, priority: true }]]);
   const eventTicks = new Set((replay.events ?? []).map(({ tick }) => tick));
+  const shotPriorityTicks = new Set();
+  for (let tick = Math.ceil(start * replay.tickRate); tick < end * replay.tickRate; tick++) {
+    if (replay.frames[tick]?.shot) {
+      shotPriorityTicks.add(tick - 1);
+      shotPriorityTicks.add(tick);
+      shotPriorityTicks.add(tick + 2);
+      shotPriorityTicks.add(tick + 5);
+      shotPriorityTicks.add(tick + 9);
+    }
+  }
   for (let tick = Math.ceil(start * replay.tickRate); tick < end * replay.tickRate; tick++) {
     const seconds = tick / replay.tickRate;
     const ms = Math.round((seconds - start) * 1000);
     if (ms > 0 && ms < durationMs) {
       const frame = replay.frames[tick];
-      const priority = eventTicks.has(tick) || Boolean(frame?.shot || frame?.equip || frame?.inspect);
+      const priority = eventTicks.has(tick) || shotPriorityTicks.has(tick) || Boolean(frame?.shot || frame?.equip || frame?.inspect);
       selected.set(ms, { seconds, priority });
     }
   }
@@ -500,6 +508,24 @@ function collectRunnerCombat(replay, inSeconds, outSeconds, startMs, weaponCodes
   let lastShotMs = -1;
   let knifeCombo = 0;
 
+  // Preserve an active inspect that started before a trimmed Mark In (up to 6s lookback on the same weapon).
+  if (startTick > 0) {
+    const startFrame = replay.frames[startTick];
+    const startSlot = Number.isInteger(startFrame?.weapon) ? startFrame.weapon : undefined;
+    const lookbackStart = Math.max(0, startTick - Math.ceil(6 * replay.tickRate));
+    for (let t = startTick - 1; t >= lookbackStart; t -= 1) {
+      const prior = replay.frames[t];
+      if (!prior) break;
+      const priorSlot = Number.isInteger(prior.weapon) ? prior.weapon : undefined;
+      if (priorSlot !== startSlot || prior.equip || prior.shot || prior.reloading) break;
+      if (prior.inspect === true) {
+        const priorMs = Math.max(0, startMs + Math.round((t / replay.tickRate - inSeconds) * 1000));
+        pushPovEvent({ TimeMs: priorMs, Kind: 'inspect' });
+        break;
+      }
+    }
+  }
+
   for (let tick = startTick; tick <= endTick; tick += 1) {
     const frame = replay.frames[tick];
     if (!frame) continue;
@@ -617,7 +643,7 @@ function findInitialBotDeathMs(replay, startTick, inSeconds, startMs, botIndex) 
  * Export all recorded sandbox bots (Practice range bots and 5v5 bots) as Director actors
  * with deduplicated smooth motion tracks, shots, and persistent deaths.
  */
-function collectBotActors(replay, inSeconds, outSeconds, startMs, transformPose = null) {
+function collectBotActors(replay, inSeconds, outSeconds, startMs, transformPose = null, playerAgent = 'Wushu') {
   const startTick = Math.max(0, Math.floor(inSeconds * replay.tickRate));
   const endTick = Math.min(replay.frames.length - 1, Math.ceil(outSeconds * replay.tickRate));
   const durationMs = Math.max(1, Math.round((outSeconds - inSeconds) * 1000));
@@ -687,9 +713,7 @@ function collectBotActors(replay, inSeconds, outSeconds, startMs, transformPose 
     const compactSamples = deduplicateBotTrackSamples(rawSamples);
     const first = compactSamples[0];
     const isEnemy = isPractice || b >= 4;
-    const agentCode = isEnemy
-      ? ENEMY_AGENT_CODES[(isPractice ? b : b - 4) % ENEMY_AGENT_CODES.length]
-      : ALLY_AGENT_CODES[b % ALLY_AGENT_CODES.length];
+    const agentCode = botAgentCodeForSlot(b, { practiceBots: isPractice, playerAgent });
     const label = AGENT_LABELS[agentCode] ?? agentCode;
     const botName = isPractice
       ? `Practice Bot ${b + 1} (${label})`
@@ -820,7 +844,7 @@ export function createStandaloneDirectorProject({
     },
   };
 
-  const botActors = collectBotActors(replay, inSeconds, outSeconds, startMs);
+  const botActors = collectBotActors(replay, inSeconds, outSeconds, startMs, null, safeAgent);
   const campathId = makeGuid();
   const shots = [{
     Id: campathId,
@@ -998,7 +1022,7 @@ export function buildDirectorProject({
   const botActors = collectBotActors(replay, inSeconds, outSeconds, startMs, botPose => {
     const [x, y, z, actorYaw, pitch] = valuesAt(botPose, origin, actor);
     return { x, y, z, actorYaw, pitch };
-  });
+  }, actor.Actor.Agent);
   if (botActors.length) {
     project.SceneObjects = [...(project.SceneObjects ?? []), ...botActors];
   }

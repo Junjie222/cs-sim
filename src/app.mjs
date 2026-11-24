@@ -1224,6 +1224,10 @@ function startTakeRecorder() {
     agentCode: selectedAgentCode, weaponSkins: Object.fromEntries(selectedSkinBySlot) });
 }
 
+function hasActiveInspect() {
+  return Number.isFinite(inspectAt) && simulated >= inspectAt && (simulated - inspectAt) < 6.0;
+}
+
 function record() {
   if (atMenu || reviewing || busy) return;
   if (recorder) {
@@ -1238,7 +1242,7 @@ function record() {
   recorder = startTakeRecorder();
   recordedTicks = 0;
   elements['rec-time'].textContent = clock(0);
-  recorder.capture(gameplayPose(), [], combatSnapshot());
+  recorder.capture(gameplayPose(), [], combatSnapshot(false, hasActiveInspect()));
   tell();
   refresh();
   if (!active()) lock();
@@ -1253,7 +1257,7 @@ function toggleMoveRecorder() {
   stopRoutePlayback(routePlayback);
   moveRecorder = startTakeRecorder();
   moveRecordedTicks = 0;
-  moveRecorder.capture(gameplayPose(), [], combatSnapshot());
+  moveRecorder.capture(gameplayPose(), [], combatSnapshot(false, hasActiveInspect()));
   toast('Recording movement route… (F6 to save)');
   refresh();
 }
@@ -1292,7 +1296,7 @@ function toggleRoutePlayback({ recordToTake = false } = {}) {
     recorder = startTakeRecorder();
     recordedTicks = 0;
     elements['rec-time'].textContent = clock(0);
-    recorder.capture(gameplayPose(), [], combatSnapshot());
+    recorder.capture(gameplayPose(), [], combatSnapshot(false, hasActiveInspect()));
   }
   toast(recordToTake ? `Recording "${route.name}" to Replay…` : `Playing "${route.name}" (F7 stops)`, 1.6);
   refresh();
@@ -2702,9 +2706,8 @@ function ensureDirectorPlayerModels() {
         clips: sharedRaw.clips ?? [],
         weapons: sharedRaw.weapons ?? {},
       } : null;
-      const preferredOrder = [...new Set([selectedAgentCode, 'Wushu', 'Vampire', 'Thorne', 'Smonk', ...info.agents])]
-        .filter(code => info.agents.includes(code))
-        .slice(0, 4);
+      const preferredOrder = [...new Set([selectedAgentCode, 'Vampire', 'Thorne', 'Smonk', 'Hunter', 'Iris', 'Sequoia', 'Wushu', 'AggroBot', ...info.agents])]
+        .filter(code => info.agents.includes(code));
       for (const code of preferredOrder) {
         if (localPlayers.has(code)) continue;
         try {

@@ -313,3 +313,44 @@ test('exports world-space recoiled ShotTracers and supplemental melee skins clea
   assert.equal(stock.SceneObjects[0].Actor.ShotTracers, undefined);
   assert.equal(stock.SceneObjects[0].Actor.Skin, undefined);
 });
+
+test('assigns unique agents on each 5v5 team with zero duplicates and preserves pre-trim knife inspect', () => {
+  const mkBots = () => Array.from({ length: 9 }, (_, i) => [i, 0, i < 4 ? 5 : -5, 0, 0, 100, false]);
+  const replay = {
+    format: 'cs-sim-replay',
+    version: 1,
+    mapId: 'local-haven',
+    checkpointId: 'haven-mid',
+    tickRate: 8,
+    agentCode: 'Wushu',
+    weaponSkins: { 12: 'melee:781a4e183cc70cf4f24b' },
+    frames: [
+      { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, yaw: 0, pitch: 0, grounded: true, crouched: false, weapon: 12, inspect: true, bots: mkBots() },
+      { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, yaw: 0, pitch: 0, grounded: true, crouched: false, weapon: 12, bots: mkBots() },
+      { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, yaw: 0, pitch: 0, grounded: true, crouched: false, weapon: 12, bots: mkBots() },
+      { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, yaw: 0, pitch: 0, grounded: true, crouched: false, weapon: 12, bots: mkBots() },
+      { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, yaw: 0, pitch: 0, grounded: true, crouched: false, weapon: 12, bots: mkBots() },
+    ],
+    events: [],
+  };
+  // Trim in AFTER the inspect pulse at t=0 — the active knife inspect must still be preserved!
+  const text = createStandaloneDirectorProject({
+    name: 'Unique Teams & Trimmed Inspect',
+    demoSha256: 'b'.repeat(64),
+    demoPath: 'C:/demos/haven.vrf',
+    replay,
+    agentCode: 'Wushu',
+    weaponCodes: { 0: 'AK', 12: 'Melee' },
+    startMs: 5000,
+    inSeconds: 0.25,
+    outSeconds: 0.5,
+  });
+  const project = JSON.parse(text);
+  const runner = project.SceneObjects[0].Actor;
+  const bots = project.SceneObjects.slice(1).map(o => o.Actor.Agent);
+  const allyTeam = [runner.Agent, ...bots.slice(0, 4)];
+  const enemyTeam = bots.slice(4, 9);
+  assert.equal(new Set(allyTeam).size, 5, `Duplicate agent on ally team: ${allyTeam.join(', ')}`);
+  assert.equal(new Set(enemyTeam).size, 5, `Duplicate agent on enemy team: ${enemyTeam.join(', ')}`);
+  assert.ok(runner.PovEvents?.some(e => e.Kind === 'inspect' && e.TimeMs < 5000), 'expected pre-trim active inspect preserved');
+});

@@ -2,30 +2,30 @@ import { TICK } from './movement.mjs';
 import { KESTREL_SLOT, OPERATOR_SLOT, WEAPONS } from './match.mjs';
 
 const profiles = {
-  // Vandal (slot 0): crisp tap, real vertical climb and lateral S-curve away from steady crosshair.
+  // Vandal (slot 0): punchy tap, strong vertical climb and lateral S-curve away from crosshair.
   0: {
-    climb: [0.014, 0.020, 0.022, 0.021, 0.018, 0.015, 0.011, 0.007, 0.004, 0.002],
-    kick: 0.009, kickDecay: 26, hold: 0.125, side: 0.036,
+    climb: [0.018, 0.023, 0.024, 0.022, 0.018, 0.014, 0.010, 0.006, 0.004, 0.002],
+    kick: 0.024, kickDecay: 14, hold: 0.125, side: 0.044,
   },
-  // Sheriff (slot 1): crisp deagle kick that settles smoothly between taps.
+  // Sheriff (slot 1): heavy, unmistakable Valorant revolver kick that settles cleanly between taps.
   1: {
-    climb: [0.008, 0.008, 0.008, 0.008, 0.008, 0.008],
-    kick: 0.022, kickDecay: 22, hold: 0.045, side: 0,
+    climb: [0.015, 0.015, 0.015, 0.015, 0.015, 0.015],
+    kick: 0.068, kickDecay: 11, hold: 0.065, side: 0,
   },
-  // Phantom (slot 13): tighter, smoother rifle spray than Vandal.
+  // Phantom (slot 13): tighter, smoother rifle spray than Vandal with crisp per-shot punch.
   13: {
-    climb: [0.010, 0.015, 0.017, 0.016, 0.013, 0.010, 0.007, 0.004, 0.002],
-    kick: 0.007, kickDecay: 28, hold: 0.11, side: 0.026,
+    climb: [0.013, 0.018, 0.020, 0.018, 0.014, 0.010, 0.007, 0.004, 0.002],
+    kick: 0.018, kickDecay: 15, hold: 0.11, side: 0.032,
   },
-  // Classic (slot 14): light, quick-recovering sidearm.
+  // Classic (slot 14): crisp sidearm snap that recovers quickly between taps.
   14: {
-    climb: [0.005, 0.005, 0.005, 0.004],
-    kick: 0.010, kickDecay: 28, hold: 0.04, side: 0,
+    climb: [0.008, 0.008, 0.007, 0.006],
+    kick: 0.026, kickDecay: 16, hold: 0.05, side: 0,
   },
-  // Spectre (slot 15): controllable SMG spray that climbs and sways off-center.
+  // Spectre (slot 15): controllable SMG spray that visibly punches and climbs off-center.
   15: {
-    climb: [0.008, 0.011, 0.013, 0.011, 0.009, 0.006, 0.004],
-    kick: 0.007, kickDecay: 30, hold: 0.09, side: 0.020,
+    climb: [0.010, 0.014, 0.015, 0.013, 0.010, 0.007, 0.004],
+    kick: 0.016, kickDecay: 16, hold: 0.09, side: 0.026,
   },
 };
 const yawStartShot = 3;
@@ -40,30 +40,30 @@ const arsenalProfiles = Object.fromEntries(WEAPONS.flatMap((definition, slot) =>
   const smg = definition.category === 'SMG';
   const pistol = definition.category === 'Pistol';
   if (scatter) {
-    return [[slot, { climb: [0.012], kick: 0.048, kickDecay: 16, hold: 0.06, side: 0 }]];
+    return [[slot, { climb: [0.018], kick: 0.075, kickDecay: 10, hold: 0.075, side: 0 }]];
   }
   if (pistol) {
     return [[slot, {
-      climb: definition.automatic ? [0.005, 0.007, 0.008, 0.006] : [0.006, 0.005],
-      kick: definition.automatic ? 0.007 : 0.012,
-      kickDecay: 26, hold: 0.045, side: definition.automatic ? 0.010 : 0,
+      climb: definition.automatic ? [0.009, 0.012, 0.013, 0.010] : [0.010, 0.009],
+      kick: definition.automatic ? 0.015 : 0.032,
+      kickDecay: 15, hold: 0.055, side: definition.automatic ? 0.018 : 0,
     }]];
   }
   if (smg) {
     return [[slot, {
-      climb: automaticSmgClimb, kick: 0.006, kickDecay: 28, hold: 0.09, side: 0.014,
+      climb: automaticSmgClimb, kick: 0.015, kickDecay: 16, hold: 0.09, side: 0.024,
     }]];
   }
   if (heavy) {
     return [[slot, {
-      climb: [0.007, 0.010, 0.011, 0.008, 0.005], kick: 0.010, kickDecay: 24, hold: 0.11, side: 0.016,
+      climb: [0.011, 0.015, 0.016, 0.012, 0.008], kick: 0.022, kickDecay: 14, hold: 0.11, side: 0.026,
     }]];
   }
   return [[slot, {
-    climb: definition.automatic ? automaticRifleClimb : [0.008, 0.008, 0.006],
-    kick: definition.automatic ? 0.008 : 0.016,
-    kickDecay: 25, hold: definition.automatic ? 0.11 : 0.05,
-    side: definition.automatic ? 0.018 : 0,
+    climb: definition.automatic ? automaticRifleClimb : [0.014, 0.014, 0.010],
+    kick: definition.automatic ? 0.020 : 0.038,
+    kickDecay: 14, hold: definition.automatic ? 0.11 : 0.06,
+    side: definition.automatic ? 0.030 : 0,
   }]];
 }));
 
@@ -162,13 +162,18 @@ export function stepRecoil(state, weapon, fired, seconds = TICK) {
   state.yaw += (state.yawTarget - state.yaw) * (1 - Math.exp(-seconds * 16));
 }
 
-const CAMERA_RECOIL_PITCH_SCALE = 0.50;
-const CAMERA_RECOIL_YAW_SCALE = 0.35;
+const CAMERA_RECOIL_PITCH_SCALE = 0.62;
+const CAMERA_RECOIL_YAW_SCALE = 0.42;
+const SEMI_CAMERA_RECOIL_PITCH_SCALE = 0.80;
+const SEMI_CAMERA_RECOIL_YAW_SCALE = 0.50;
 
 export function cameraRecoilScale(weapon = 0) {
   const definition = WEAPONS[weapon];
   if (definition?.category === 'Sniper' && definition.zoom) {
     return { pitch: 1, yaw: 1 };
+  }
+  if (definition && !definition.automatic && !definition.melee) {
+    return { pitch: SEMI_CAMERA_RECOIL_PITCH_SCALE, yaw: SEMI_CAMERA_RECOIL_YAW_SCALE };
   }
   return { pitch: CAMERA_RECOIL_PITCH_SCALE, yaw: CAMERA_RECOIL_YAW_SCALE };
 }

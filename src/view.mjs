@@ -3,7 +3,7 @@ import { clone as cloneRig } from 'three/addons/utils/SkeletonUtils.js';
 import { directorArmBone, directorHandsAnchor } from './director-clips.mjs';
 import { applyTeamRimTint, setBotGlowActive } from './director-players.mjs';
 import { CROUCH_HEIGHT, STAND_HEIGHT } from './movement.mjs';
-import { BOT_FALL_SECONDS, KESTREL_SLOT, operatorSteady, usesScope, weaponEquipSeconds, WEAPONS } from './match.mjs';
+import { BOT_FALL_SECONDS, botAgentCodeForSlot, KESTREL_SLOT, operatorSteady, usesScope, weaponEquipSeconds, WEAPONS } from './match.mjs';
 import { TRACER_SECONDS } from './replay.mjs';
 import { viewmodelMotion, weaponFireKick } from './viewmodel-motion.mjs';
 
@@ -283,9 +283,6 @@ function poseWeapon(weapon, { shot, fireAge, reloadAge, equipAge, equipInterrupt
     local.model.matrixWorldNeedsUpdate = true;
   }
 }
-
-const ALLY_AGENT_CODES = ['Wushu', 'Thorne', 'Smonk', 'Hunter'];
-const ENEMY_AGENT_CODES = ['Vampire', 'Smonk', 'Thorne', 'Wushu', 'Vampire'];
 
 function resolveLocalPlayer(localPlayers, preferredCode) {
   if (!localPlayers?.size) return undefined;
@@ -871,9 +868,10 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
         const defeated = row[5] === 0;
         const deathAge = defeated ? pose.botDeathAges?.[index] ?? BOT_FALL_SECONDS : null;
         const isEnemy = Boolean(pose.practiceBots || index >= 4);
-        const preferred = isEnemy
-          ? ENEMY_AGENT_CODES[(pose.practiceBots ? index : index - 4) % ENEMY_AGENT_CODES.length]
-          : ALLY_AGENT_CODES[index % ALLY_AGENT_CODES.length];
+        const preferred = botAgentCodeForSlot(index, {
+          practiceBots: Boolean(pose.practiceBots),
+          playerAgent: pose.agentCode ?? 'Wushu',
+        });
         const localBot = resolveLocalPlayer(localPlayers, preferred);
         useLocalActor(model, localBot, isEnemy ? 'enemy' : 'ally', { outline: true });
         if (model.userData.localActor?.model) setBotGlowActive(model.userData.localActor.model, !defeated);

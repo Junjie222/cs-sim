@@ -233,6 +233,12 @@ test('camera gets partial visual recoil while bullets climb higher above the cro
   assert.ok(Math.abs(cam.yaw - pose.yaw) > 0 && Math.abs(bullet.yaw - pose.yaw) > Math.abs(cam.yaw - pose.yaw) * 1.5);
   assert.ok(Math.abs((cam.pitch - pose.pitch) - cameraRecoilPitch(rifle)) < 1e-9);
 
+  // Sheriff (Revolver) delivers a crisp, clearly visible upward camera punch (~3.5+ deg).
+  const sheriff = createRecoil(1);
+  stepRecoil(sheriff, 1, true);
+  const sheriffCam = cameraWithRecoil(pose, sheriff);
+  assert.ok((sheriffCam.pitch - pose.pitch) * 180 / Math.PI > 3.0, 'expected noticeable Sheriff camera punch');
+
   // Scoped bolt sniper keeps 1:1 visual pop on camera.
   const op = createRecoil(OPERATOR_SLOT);
   stepRecoil(op, OPERATOR_SLOT, true, 0.025);
