@@ -180,9 +180,13 @@ export function forStockDirector(text) {
     const rawTrack = object.Actor.Track;
     delete object.Actor.Track;
     delete object.Actor.PovEvents;
+    delete object.Actor.ShotTracers;
     delete object.Actor.IsBot;
     delete object.Actor.Airborne;
     delete object.Actor.EquipmentChanges;
+    if (typeof object.Actor.Skin === 'string' && object.Actor.Skin.startsWith('melee:')) {
+      delete object.Actor.Skin;
+    }
     if (rawTrack && !existingProps.has(`object.${object.Id}.x`)) {
       try {
         const decoded = decodeActorTrack(rawTrack);
@@ -438,16 +442,44 @@ function isMeleeWeapon(slot, code) {
   return code === 'Melee' || Boolean(WEAPONS[slot]?.melee);
 }
 
+function pointToDirector(point, origin = null, actor = null) {
+  if (!Array.isArray(point) || point.length !== 3 || !point.every(Number.isFinite)) return null;
+  let x;
+  let y;
+  let z;
+  if (origin && actor) {
+    const { X = 0, Y = 0, Z = 0, Yaw = 0 } = actor;
+    const sourceSin = Math.sin(origin.yaw);
+    const sourceCos = Math.cos(origin.yaw);
+    const targetSin = Math.sin(Yaw / DEG);
+    const targetCos = Math.cos(Yaw / DEG);
+    const dx = point[0] - origin.x;
+    const dz = point[2] - origin.z;
+    const forward = (-dx * sourceSin - dz * sourceCos) * 100;
+    const right = (dx * sourceCos - dz * sourceSin) * 100;
+    x = X + forward * targetCos + right * targetSin;
+    y = Y + forward * targetSin - right * targetCos;
+    z = Z + (point[1] - origin.y) * 100;
+  } else {
+    x = point[0] * 100;
+    y = -point[2] * 100;
+    z = point[1] * 100;
+  }
+  if (![x, y, z].every(v => Number.isFinite(v) && Math.abs(v) <= POSITION_LIMIT)) return null;
+  return [Math.round(x * 10) / 10, Math.round(y * 10) / 10, Math.round(z * 10) / 10];
+}
+
 /**
- * Extract equipment changes, firearm shots, 1P animation events (equip/reload/inspect/melee attacks),
- * and matching 3P ActorActions from the exact tick range of the replay.
+ * Extract equipment changes, firearm shots + exact world-space recoiled bullet tracers,
+ * 1P animation events (equip/reload/inspect/melee attacks), and matching 3P ActorActions.
  */
-function collectRunnerCombat(replay, inSeconds, outSeconds, startMs, weaponCodes, fallbackWeapon) {
+function collectRunnerCombat(replay, inSeconds, outSeconds, startMs, weaponCodes, fallbackWeapon, origin = null, actorAnchor = null) {
   const startTick = Math.max(0, Math.floor(inSeconds * replay.tickRate));
   const endTick = Math.min(replay.frames.length - 1, Math.ceil(outSeconds * replay.tickRate));
   const endMs = startMs + Math.round((outSeconds - inSeconds) * 1000);
   const equipment = [];
   const shots = [];
+  const shotTracers = [];
   const povEvents = [];
   const actionsByTime = new Map();
 
@@ -526,12 +558,28 @@ function collectRunnerCombat(replay, inSeconds, outSeconds, startMs, weaponCodes
       } else if (ms > lastShotMs && ms <= MAX_TIME_MS && shots.length < 4000) {
         shots.push(ms);
         lastShotMs = ms;
+        if (frame.tracer) {
+          const startPt = pointToDirector(frame.tracer.start, origin, actorAnchor);
+          const endPt = pointToDirector(frame.tracer.end, origin, actorAnchor);
+          if (startPt && endPt) {
+            shotTracers.push({
+              TimeMs: ms,
+              StartX: startPt[0],
+              StartY: startPt[1],
+              StartZ: startPt[2],
+              EndX: endPt[0],
+              EndY: endPt[1],
+              EndZ: endPt[2],
+              Impact: Boolean(frame.tracer.impact),
+            });
+          }
+        }
       }
     }
   }
 
   const actions = [...actionsByTime.values()].sort((a, b) => a.TimeMs - b.TimeMs);
-  return { equipment, shots, povEvents, actions };
+  return { equipment, shots, shotTracers, povEvents, actions };
 }
 
 function botPoseChanged(a, b) {
@@ -765,6 +813,7 @@ export function createStandaloneDirectorProject({
       ...(airborne.length > 0 && { Airborne: airborne }),
       ShotEffects: true,
       ...(combat.shots.length > 0 && { Shots: combat.shots }),
+      ...(combat.shotTracers.length > 0 && { ShotTracers: combat.shotTracers }),
       ...(combat.actions.length > 0 && { Actions: combat.actions }),
       ...(combat.povEvents.length > 0 && { PovEvents: combat.povEvents }),
       Track: encodeActorTrack(startMs, trackSamples, true),
@@ -907,7 +956,7 @@ export function buildDirectorProject({
   }
   if (airborne.length) actor.Actor.Airborne = [...previousAir, ...airborne].sort((a, b) => a.StartMs - b.StartMs);
 
-  const combat = collectRunnerCombat(replay, inSeconds, outSeconds, startMs, weaponCodes, actor.Actor.Weapon);
+  const combat = collectRunnerCombat(replay, inSeconds, outSeconds, startMs, weaponCodes, actor.Actor.Weapon, origin, actor);
   if (combat.equipment.length) {
     const original = actor.Actor.EquipmentChanges ?? [];
     if (original.some(key => key.TimeMs >= startMs && key.TimeMs <= endMs)) {
@@ -922,6 +971,10 @@ export function buildDirectorProject({
     const mergedShots = [...new Set([...(actor.Actor.Shots ?? []), ...combat.shots])].sort((a, b) => a - b);
     if (mergedShots.length > 4000) throw new Error('This actor has too many shots. Trim the take or choose a fresh actor.');
     actor.Actor.Shots = mergedShots;
+  }
+  if (combat.shotTracers.length) {
+    const mergedTracers = [...(actor.Actor.ShotTracers ?? []), ...combat.shotTracers].sort((a, b) => a.TimeMs - b.TimeMs);
+    if (mergedTracers.length <= 4000) actor.Actor.ShotTracers = mergedTracers;
   }
   if (combat.actions.length) actor.Actor.Actions = combat.actions;
   if (combat.povEvents.length) actor.Actor.PovEvents = combat.povEvents;

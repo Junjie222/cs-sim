@@ -260,6 +260,56 @@ test('exports grounded transitions, actual equipment and converts cleanly for st
   assert.ok(stock.SceneKeys.length >= 5);
   assert.equal(stock.SceneObjects[0].Actor.Track, undefined);
   assert.equal(stock.SceneObjects[0].Actor.PovEvents, undefined);
+  assert.equal(stock.SceneObjects[0].Actor.ShotTracers, undefined);
   assert.equal(stock.SceneObjects[0].Actor.Airborne, undefined);
   assert.equal(stock.SceneObjects[0].Actor.EquipmentChanges, undefined);
+});
+
+test('exports world-space recoiled ShotTracers and supplemental melee skins cleanly, stripping extensions for stock Director', () => {
+  const replay = {
+    format: 'cs-sim-replay',
+    version: 1,
+    mapId: 'local-haven',
+    checkpointId: 'haven-mid',
+    tickRate: 8,
+    agentCode: 'Wushu',
+    weaponSkins: { 12: 'melee:781a4e183cc70cf4f24b' },
+    frames: [
+      { x: 1, y: 0, z: -2, vx: 0, vy: 0, vz: 0, yaw: 0, pitch: 0, grounded: true, crouched: false, weapon: 12, equip: true },
+      { x: 1, y: 0, z: -2, vx: 0, vy: 0, vz: 0, yaw: 0, pitch: 0, grounded: true, crouched: false, weapon: 0, equip: true },
+      {
+        x: 1, y: 0, z: -2, vx: 0, vy: 0, vz: 0, yaw: 0, pitch: 0.04, grounded: true, crouched: false, weapon: 0, shot: true,
+        tracer: { start: [1.18, 1.48, -2.55], end: [1.65, 2.95, -14.2], impact: true },
+      },
+      { x: 1, y: 0, z: -2, vx: 0, vy: 0, vz: 0, yaw: 0, pitch: 0.02, grounded: true, crouched: false, weapon: 0 },
+    ],
+    events: [],
+  };
+  const text = createStandaloneDirectorProject({
+    name: 'Butterfly Recoil Take',
+    demoSha256: 'a'.repeat(64),
+    demoPath: 'C:/demos/haven.vrf',
+    replay,
+    weaponCodes: { 0: 'AK', 12: 'Melee' },
+    startMs: 5000,
+  });
+  const project = JSON.parse(text);
+  const runner = project.SceneObjects[0].Actor;
+  assert.equal(runner.Weapon, 'Melee');
+  assert.equal(runner.Skin, 'melee:781a4e183cc70cf4f24b');
+  assert.equal(runner.ShotTracers?.length, 1);
+  assert.deepEqual(runner.ShotTracers[0], {
+    TimeMs: 5250,
+    StartX: 118,
+    StartY: 255,
+    StartZ: 148,
+    EndX: 165,
+    EndY: 1420,
+    EndZ: 295,
+    Impact: true,
+  });
+
+  const stock = JSON.parse(forStockDirector(text));
+  assert.equal(stock.SceneObjects[0].Actor.ShotTracers, undefined);
+  assert.equal(stock.SceneObjects[0].Actor.Skin, undefined);
 });
