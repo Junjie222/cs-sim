@@ -134,11 +134,27 @@ export function createSoundEngine() {
         tone(784, 523, 0.075, 'triangle', 0.1);
       }
     },
-    kill(streak = 1) {
-      // Crisp Valorant-inspired ascending kill confirm chord!
+    hit(headshot = false) {
+      if (headshot) {
+        // Crisp Valorant-style metallic headshot dink + sharp transient snap.
+        noise(0.032, 4200, 'highpass', 0.24, 1.2);
+        tone(2450, 3100, 0.055, 'triangle', 0.18);
+        tone(3750, 2900, 0.075, 'sine', 0.14, 0.006);
+      } else {
+        // Tight tactical body-hit thump.
+        noise(0.025, 1100, 'bandpass', 0.14, 1.4);
+        tone(280, 140, 0.04, 'sine', 0.12);
+      }
+    },
+    kill(streak = 1, headshot = false) {
+      // Crisp Valorant-inspired ascending kill confirm chord (extra shimmer + punch on headshots).
       const base = 440 * Math.pow(1.06, Math.min(streak - 1, 5));
-      tone(base, base * 1.5, 0.14, 'triangle', 0.16);
-      tone(base * 1.5, base * 2, 0.18, 'sine', 0.13, 0.055);
+      tone(base * 0.5, base * 0.35, 0.16, 'sine', headshot ? 0.2 : 0.14);
+      tone(base, base * 1.5, 0.15, 'triangle', headshot ? 0.19 : 0.15);
+      tone(base * 1.5, base * 2, 0.2, 'sine', headshot ? 0.16 : 0.12, 0.05);
+      if (headshot) {
+        tone(base * 3, base * 4, 0.14, 'sine', 0.11, 0.02);
+      }
     },
   };
 }

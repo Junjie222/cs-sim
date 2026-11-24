@@ -63,3 +63,26 @@ test('steep roof shapes do not fill their full height into every collision colum
   assert.ok(nearbySolids(-2.5, 0, 0.15, 1, 3).length > 0);
   assert.ok(nearbySolids(2.7, 0.3, 0.15, 8.5, 10).length > 0);
 });
+
+test('deriveMeshCollision never places ally or enemy match spawns inside hollow wall cavities', () => {
+  const scene = new Scene();
+  // Continuous main arena floor spanning x in [-10, 10], z in [-28, 28].
+  box(scene, 'Floor_AttackerSpawn', [0, -0.5, 0], [20, 1, 56]);
+  // Solid wall sealing off a hollow interior cavity at x in [4.5, 9.5], z in [-26, -14]
+  // (mirrors Haven enemy spawn where a hollow architectural wall sits 1.6m beside enemy anchor).
+  box(scene, 'Wall_Front', [4.5, 2.5, -20], [0.5, 5, 12]);
+  box(scene, 'Wall_Back', [9.5, 2.5, -20], [0.5, 5, 12]);
+  box(scene, 'Wall_North', [7.0, 2.5, -26], [5.5, 5, 0.5]);
+  box(scene, 'Wall_South', [7.0, 2.5, -14], [5.5, 5, 0.5]);
+
+  const derived = deriveMeshCollision(scene);
+  assert.ok(derived.matchSpawns, 'Expected derived matchSpawns');
+  const [allies, enemies] = derived.matchSpawns;
+  assert.equal(allies.length, 4);
+  assert.equal(enemies.length, 5);
+  for (const botSpawn of [...allies, ...enemies]) {
+    const insideCavity = botSpawn.x > 4.2 && botSpawn.x < 9.8 && botSpawn.z > -26.3 && botSpawn.z < -13.7;
+    assert.equal(insideCavity, false,
+      `Bot spawn (${botSpawn.x.toFixed(2)}, ${botSpawn.y.toFixed(2)}, ${botSpawn.z.toFixed(2)}) landed inside sealed hollow wall cavity`);
+  }
+});

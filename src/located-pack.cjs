@@ -589,6 +589,9 @@ async function readDirectorPlayerShared(documents) {
         ['run', 'TP_Core_RunN_LB'],
         ['crouch', 'TP_Core_CrouchPose'],
         ['death', 'TP_Core_Death_Body_Front_SM'],
+        ['deathHead', 'TP_Core_Death_Head_Front_SM'],
+        ['deathHeadAlt', 'TP_Core_Death_Headshot01'],
+        ['deathLeg', 'TP_Core_Death_Leg_Front_LG'],
       ];
       const handle = await open(binInfo.filename, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
       try {
@@ -602,7 +605,7 @@ async function readDirectorPlayerShared(documents) {
                 clip.byteOffset < 32 || clip.byteLength <= 0 || clip.byteLength > 1024 ** 2 ||
                 clip.byteOffset + clip.byteLength > Number(binInfo.info.size)) continue;
             totalBytes += clip.byteLength;
-            if (totalBytes > 2 * megabyte) break;
+            if (totalBytes > 3 * megabyte) break;
             const buf = new Uint8Array(clip.byteLength);
             let readOff = 0;
             while (readOff < buf.length) {

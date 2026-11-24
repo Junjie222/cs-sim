@@ -8,7 +8,7 @@ import { selectDirectorClipSlices } from './director-clips.mjs';
 import { loadDirectorPlayerModel } from './director-players.mjs';
 import { MOVEMENT_PRESETS, SOURCE_UNITS_PER_METER, STAND_HEIGHT, TICK, TICK_RATE, createPlayer, standingPosition, stepPlayer, toggleNoclip } from './movement.mjs';
 import { loadMovementBindings, mouseButtonInput, movementActionForInput, movementKeyLabel, movementKeyPressed, rebindMovementKey, wheelInput } from './movement-bindings.mjs';
-import { createMatch, createPracticeRange, equipWeapon, FIREFLY_SLOT, KESTREL_SLOT, MAX_PRACTICE_BOTS, matchSnapshot, OPERATOR_SLOT, placePracticeBot, resetRound, shotAim, stepMatch, stepPracticeRange, tracePracticeShot, usesScope, WEAPONS, weaponReadySeconds } from './match.mjs';
+import { botAgentCodeForSlot, createMatch, createPracticeRange, equipWeapon, FIREFLY_SLOT, KESTREL_SLOT, MAX_PRACTICE_BOTS, matchSnapshot, OPERATOR_SLOT, placePracticeBot, resetRound, shotAim, stepMatch, stepPracticeRange, tracePracticeShot, usesScope, WEAPONS, weaponReadySeconds } from './match.mjs';
 import { createRecorder, parseReplay, replayDuration, sampleReplay, TRACER_SECONDS } from './replay.mjs';
 import { aimWithRecoil, cameraRecoilPitch, cameraWithRecoil, createRecoil, stepRecoil } from './recoil.mjs';
 import { createFrameLog } from './frame-log.mjs';
@@ -294,6 +294,12 @@ let wasGroundedSfx = true;
 let preLandVy = 0;
 let fakeRoundClock = 96;
 let fakeKillStreak = 0;
+let hitmarkerUntil = -Infinity;
+let hitmarkerHeadshot = false;
+let killBannerUntil = -Infinity;
+let killBannerPopUntil = -Infinity;
+let killBannerHeadshot = false;
+let killBannerStreak = 0;
 let lastEbHitAt = -Infinity;
 let lastJbHitAt = -Infinity;
 let lastPxHitAt = -Infinity;
@@ -462,11 +468,34 @@ function syncCrosshairControls() {
   applyCrosshairStyle($('ch-preview'), crosshairConfig, 0);
 }
 
-function pushKillfeed({ killer, victim, weaponLabel, headshot = true }) {
+const AGENT_NAME_BY_CODE = Object.freeze(
+  Object.fromEntries(prepared.agentCatalog.map(agent => [agent.code, agent.name])),
+);
+
+function victimDisplayName(victimId, isPractice) {
+  const custom = $('fake-enemy-name').value.trim();
+  if (Number.isInteger(victimId) && victimId >= 0) {
+    const code = botAgentCodeForSlot(victimId, { practiceBots: isPractice, playerAgent: activeAgentCode });
+    const name = AGENT_NAME_BY_CODE[code];
+    if (name) return name;
+  }
+  return custom || 'Opponent';
+}
+
+function triggerHitmarker(headshot = false) {
+  hitmarkerUntil = simulated + (headshot ? 0.19 : 0.13);
+  hitmarkerHeadshot = Boolean(headshot);
+}
+
+function pushKillfeed({ killer, victim, weaponLabel, headshot = false }) {
   killfeedEntries.unshift({ killer, victim, weaponLabel, headshot, until: simulated + 5.5 });
   if (killfeedEntries.length > 5) killfeedEntries.pop();
   fakeKillStreak = Math.min(5, fakeKillStreak + 1);
-  sfx.kill(fakeKillStreak);
+  killBannerUntil = simulated + 1.7;
+  killBannerPopUntil = simulated + 0.16;
+  killBannerHeadshot = Boolean(headshot);
+  killBannerStreak = fakeKillStreak;
+  sfx.kill(fakeKillStreak, headshot);
   killfeedDirty = true;
   renderKillfeed();
 }
@@ -1212,9 +1241,11 @@ function returnToSandbox() {
 
 function combatSnapshot(equip = false, inspect = false, tracer) {
   const loadout = match ?? practiceLoadout;
+  const anyDead = loadout.bots.some(bot => !bot.alive);
   return {
     ...(loadout.bots.length > 0 && { bots: matchSnapshot(loadout) }),
-    ...(loadout.bots.some(bot => !bot.alive) && { botDeathAges: loadout.bots.map(bot => bot.deathAge ?? null) }),
+    ...(anyDead && { botDeathAges: loadout.bots.map(bot => bot.deathAge ?? null) }),
+    ...(anyDead && { botDeathZones: loadout.bots.map(bot => bot.alive ? null : (bot.deathZone ?? 'body')) }),
     ...(practiceLoadout?.bots.length > 0 && { practiceBots: true }),
     ...(sway.some(Boolean) && { sway }), health: loadout.health,
     ...(recoil.pitch && { recoilPitch: recoil.pitch }), ...(recoil.yaw && { recoilYaw: recoil.yaw }),
@@ -1488,11 +1519,12 @@ function advance(yawDelta = 0) {
   }
 
   if ((loadout.playerKills ?? 0) > priorKills) {
+    const kill = loadout.lastKill;
     pushKillfeed({
       killer: $('fake-player-name').value.trim() || 'Player',
-      victim: $('fake-enemy-name').value.trim() || 'Opponent',
+      victim: victimDisplayName(kill?.victimId, !match),
       weaponLabel: weaponBaseName(loadout.weapon),
-      headshot: true,
+      headshot: Boolean(kill?.headshot),
     });
   }
 
@@ -1518,9 +1550,15 @@ function advance(yawDelta = 0) {
     secondaryShot = Boolean(loadout.shotSecondary);
     const usedWeapon = WEAPONS[loadout.weapon];
     sfx.shot(usedWeapon, secondaryShot);
+    const shotResult = match?.shot ?? practiceLoadout?.shotTrace ?? null;
+    if (shotResult?.hit) {
+      sfx.hit(Boolean(shotResult.headshot));
+      triggerHitmarker(Boolean(shotResult.headshot || shotResult.killed));
+    }
     if (!usedWeapon.melee) {
-      const shot = match?.shot ?? practiceLoadout?.shotTrace ?? tracePracticeShot(map, shotAim(shotPose, loadout), usedWeapon.range);
+      const shot = shotResult ?? tracePracticeShot(map, shotAim(shotPose, loadout), usedWeapon.range);
       tracer = shotTracer(shot, aim.yaw);
+      if (shot.headshot) tracer.headshot = true;
       recentTracers.push({ tracer, seconds: shotAt });
     }
   }
@@ -3234,6 +3272,23 @@ function frame(now) {
   if (!chHidden && crosshairConfig.dynamic) {
     const moveSpread = Math.min(10, Math.hypot(pose.vx ?? 0, pose.vz ?? 0) * 0.9 + (pose.grounded ? 0 : 4));
     applyCrosshairStyle(elements.crosshair, crosshairConfig, moveSpread);
+  }
+  const hmEl = $('hitmarker');
+  if (hmEl) {
+    const showHm = !reviewing && running && pose.health > 0 && simulated < hitmarkerUntil;
+    hmEl.hidden = !showHm;
+    if (showHm) hmEl.classList.toggle('hs', hitmarkerHeadshot);
+  }
+  const kbEl = $('val-kill-banner');
+  if (kbEl) {
+    const showKb = !reviewing && running && simulated < killBannerUntil;
+    kbEl.hidden = !showKb;
+    if (showKb) {
+      kbEl.classList.toggle('hs', killBannerHeadshot);
+      kbEl.classList.toggle('pop', simulated < killBannerPopUntil);
+      const countLabel = killBannerStreak >= 5 ? 'ACE' : `${killBannerStreak}K`;
+      $('val-kb-count').textContent = killBannerHeadshot ? `${countLabel} · HEADSHOT` : countLabel;
+    }
   }
 
   const loadout = match ?? practiceLoadout;

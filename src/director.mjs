@@ -751,18 +751,26 @@ function collectBotActors(replay, inSeconds, outSeconds, startMs, transformPose 
     let lastSampledMs = -Infinity;
     let prevAlive = null;
     let deathMs = null;
+    let deathZone = null;
 
     for (let tick = startTick; tick <= endTick; tick += 1) {
-      const row = replay.frames[tick]?.bots?.[b];
+      const frame = replay.frames[tick];
+      const row = frame?.bots?.[b];
       if (!row) continue;
       const dtMs = Math.max(0, Math.min(durationMs, Math.round((tick / replay.tickRate - inSeconds) * 1000)));
       const alive = row[5] > 0;
       const fired = alive && Boolean(row[6]);
 
       if (prevAlive === null) {
-        if (!alive) deathMs = findInitialBotDeathMs(replay, tick, inSeconds, startMs, b);
+        if (!alive) {
+          deathMs = findInitialBotDeathMs(replay, tick, inSeconds, startMs, b);
+          deathZone = frame?.botDeathZones?.[b] ?? null;
+        }
       } else if (prevAlive && !alive && deathMs === null) {
         deathMs = startMs + dtMs;
+        deathZone = frame?.botDeathZones?.[b] ?? null;
+      } else if (!alive && !deathZone && frame?.botDeathZones?.[b]) {
+        deathZone = frame.botDeathZones[b];
       }
       prevAlive = alive;
 
@@ -806,6 +814,14 @@ function collectBotActors(replay, inSeconds, outSeconds, startMs, transformPose 
       ? `Practice Bot ${b + 1} (${label})`
       : (isEnemy ? `Enemy Bot ${b - 3} (${label})` : `Ally Bot ${b + 1} (${label})`);
 
+    const deathClip = deathZone === 'body'
+      ? 'TP_Core_Death_Body_Front_SM'
+      : deathZone === 'leg'
+        ? 'TP_Core_Death_Leg_Front_LG'
+        : deathZone === 'head'
+          ? (b % 2 === 0 ? 'TP_Core_Death_Head_Front_SM' : 'TP_Core_Death_Headshot01')
+          : DEFAULT_DEATH_CLIP;
+
     bots.push({
       Id: makeGuid(),
       Name: botName,
@@ -823,7 +839,7 @@ function collectBotActors(replay, inSeconds, outSeconds, startMs, transformPose 
         IsBot: true,
         ShotEffects: true,
         ...(shots.length > 0 && { Shots: shots }),
-        ...(deathMs !== null && { Actions: [{ TimeMs: deathMs, Kind: 'death', Clip: DEFAULT_DEATH_CLIP }] }),
+        ...(deathMs !== null && { Actions: [{ TimeMs: deathMs, Kind: 'death', Clip: deathClip }] }),
         Track: encodeActorTrack(startMs, compactSamples, false),
       },
     });

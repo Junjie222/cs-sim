@@ -304,37 +304,217 @@ function pickCheckpoints(markers, nearbySolids, spawn) {
   return checkpoints;
 }
 
+function findWalkableFloor(x, z, expectedY, below, above, nearbySolids) {
+  const stepMax = MOVEMENT.stepHeight + 0.02;
+  const solids = nearbySolids(x, z, PLAYER_RADIUS + 0.06, expectedY - below - 0.2, expectedY + above + STAND_HEIGHT + 0.2);
+  if (!solids.length) return undefined;
+  const minY = expectedY - below - EPSILON;
+  const maxY = expectedY + above + EPSILON;
+  const candidates = [];
+  for (let i = 0; i < solids.length; i++) {
+    const box = solids[i];
+    if (Math.abs(x - box.x) >= box.w / 2 + 0.16 || Math.abs(z - box.z) >= box.d / 2 + 0.16) continue;
+    const top = box.y + box.h / 2;
+    if (top >= minY && top <= maxY) candidates.push(top);
+  }
+  if (!candidates.length) return undefined;
+  candidates.sort((a, b) => b - a);
+  const bodyRadius = PLAYER_RADIUS - 0.02;
+  for (let c = 0; c < candidates.length; c++) {
+    const y = candidates[c];
+    if (c > 0 && Math.abs(candidates[c - 1] - y) < 0.005) continue;
+    let blocked = false;
+    for (let i = 0; i < solids.length; i++) {
+      const box = solids[i];
+      const bTop = box.y + box.h / 2;
+      const bBot = box.y - box.h / 2;
+      if (bTop <= y + 0.06 || bBot >= y + STAND_HEIGHT - 0.05) continue;
+      const dx = Math.abs(x - box.x) - box.w / 2;
+      const dz = Math.abs(z - box.z) - box.d / 2;
+      if (dx >= bodyRadius || dz >= bodyRadius) continue;
+      if (bTop > y + stepMax || (dx < 0.10 && dz < 0.10)) {
+        blocked = true;
+        break;
+      }
+    }
+    if (!blocked) return y;
+  }
+  return undefined;
+}
+
+/**
+ * Verifies a continuous walkable path from `from` to `(toX, toZ)` without jumping through
+ * solid walls, onto tall crates, across hollow wall cavities, or over voids.
+ */
+function walkablePath(from, toX, toZ, nearbySolids, { substep = 0.36, maxDrop = 0.9, maxRise = MOVEMENT.stepHeight + 0.02 } = {}) {
+  const dist = Math.hypot(toX - from.x, toZ - from.z);
+  const steps = Math.max(1, Math.ceil(dist / substep));
+  let curY = from.y;
+  let maxStepDown = 0;
+  for (let s = 1; s <= steps; s++) {
+    const t = s / steps;
+    const px = from.x + (toX - from.x) * t;
+    const pz = from.z + (toZ - from.z) * t;
+    const nextY = findWalkableFloor(px, pz, curY, maxDrop, maxRise, nearbySolids);
+    if (nextY === undefined) return null;
+    if (curY - nextY > maxStepDown) maxStepDown = curY - nextY;
+    curY = nextY;
+  }
+  return { x: toX, y: curY, z: toZ, bidirectional: maxStepDown <= maxRise + 0.02 };
+}
+
 function collectClusterSpawns(anchor, count, occupied, nearbySolids, faceTarget) {
+  // Flood-fill strictly along verified walkable floor from the anchor so bots NEVER spawn
+  // across walls inside hollow architectural cavities or on top of elevated crates.
+  const step = 1.25;
+  const maxRadius = 15;
+  const visited = new Map();
+  const keyOf = (c, r) => `${c},${r}`;
+  const startY = findStandingHeight(anchor.x, anchor.z, anchor.y, 0.6, 0.5, nearbySolids) ?? anchor.y;
+  const root = { c: 0, r: 0, x: anchor.x, y: startY, z: anchor.z, openNeighbors: 0, dist: 0 };
+  visited.set(keyOf(0, 0), root);
+  const queue = [root];
+  const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+
+  for (let cursor = 0; cursor < queue.length && visited.size < 220; cursor++) {
+    const cur = queue[cursor];
+    for (const [dc, dr] of dirs) {
+      const nc = cur.c + dc;
+      const nr = cur.r + dr;
+      const nx = anchor.x + nc * step;
+      const nz = anchor.z + nr * step;
+      const dist = Math.hypot(nx - anchor.x, nz - anchor.z);
+      if (dist > maxRadius) continue;
+      const key = keyOf(nc, nr);
+      const existing = visited.get(key);
+      if (existing) {
+        if (Math.abs(existing.y - cur.y) <= MOVEMENT.stepHeight + 0.15) cur.openNeighbors++;
+        continue;
+      }
+      const walked = walkablePath(cur, nx, nz, nearbySolids, { substep: 0.34, maxDrop: 0.65 });
+      if (!walked || !walked.bidirectional) continue;
+      if (Math.abs(walked.y - startY) > 1.05) continue;
+      cur.openNeighbors++;
+      const node = { c: nc, r: nr, x: nx, y: walked.y, z: nz, openNeighbors: 1, dist };
+      visited.set(key, node);
+      queue.push(node);
+    }
+  }
+
+  // Prefer spacious walkable spots (not wedged into corners) closest to the anchor.
+  const candidates = [...visited.values()].sort((a, b) => {
+    const aOpen = a.openNeighbors >= 4 ? 0 : 1;
+    const bOpen = b.openNeighbors >= 4 ? 0 : 1;
+    if (aOpen !== bOpen) return aOpen - bOpen;
+    return a.dist - b.dist;
+  });
+
   const results = [];
-  const tryPoint = (x, z, expectedY) => {
-    const y = findStandingHeight(x, z, expectedY, 1.5, 0.8, nearbySolids);
-    if (y === undefined) return false;
-    if (occupied.some(other => Math.hypot(x - other.x, z - other.z) < 1.15 && Math.abs(y - other.y) < STAND_HEIGHT)) return false;
-    const yaw = faceTarget ? Math.atan2(x - faceTarget.x, z - faceTarget.z) : anchor.yaw ?? 0;
-    const pose = { x, y, z, yaw, pitch: 0 };
+  for (const node of candidates) {
+    if (results.length >= count) break;
+    // Double-check strict full standing clearance so no spawn clips trim or low ceilings.
+    const y = findStandingHeight(node.x, node.z, node.y, 0.35, 0.35, nearbySolids);
+    if (y === undefined) continue;
+    if (occupied.some(other => Math.hypot(node.x - other.x, node.z - other.z) < 1.25 && Math.abs(y - other.y) < STAND_HEIGHT)) continue;
+    const yaw = faceTarget ? Math.atan2(node.x - faceTarget.x, node.z - faceTarget.z) : anchor.yaw ?? 0;
+    const pose = { x: node.x, y, z: node.z, yaw, pitch: 0 };
     occupied.push(pose);
     results.push(pose);
-    return true;
-  };
-  for (const radius of [0, 1.6, 2.8, 4.2, 5.8, 7.5, 9.5]) {
-    if (results.length >= count) break;
-    const steps = radius === 0 ? 1 : 12;
-    for (let index = 0; index < steps && results.length < count; index++) {
-      const angle = 2 * Math.PI * index / steps;
-      tryPoint(anchor.x + Math.cos(angle) * radius, anchor.z + Math.sin(angle) * radius, anchor.y);
-    }
   }
   return results;
 }
 
+function floodPlayableFromSpawn(spawn, nearbySolids) {
+  const step = 2.4;
+  const maxNodes = 2400;
+  const grid = new Map();
+  const keyOf = (c, r) => `${c},${r}`;
+  const startY = findWalkableFloor(spawn.x, spawn.z, spawn.y, 0.8, 0.5, nearbySolids) ?? spawn.y;
+  const root = { c: 0, r: 0, x: spawn.x, y: startY, z: spawn.z, dist: 0, neighbors: 0 };
+  grid.set(keyOf(0, 0), [root]);
+  const nodes = [root];
+  const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+
+  for (let cursor = 0; cursor < nodes.length && nodes.length < maxNodes; cursor++) {
+    const cur = nodes[cursor];
+    for (const [dc, dr] of dirs) {
+      const nc = cur.c + dc;
+      const nr = cur.r + dr;
+      const nx = spawn.x + nc * step;
+      const nz = spawn.z + nr * step;
+      const key = keyOf(nc, nr);
+      const list = grid.get(key);
+      if (list && list.some(n => Math.abs(n.y - cur.y) < 1.1)) {
+        cur.neighbors++;
+        continue;
+      }
+      const walked = walkablePath(cur, nx, nz, nearbySolids, { substep: 0.42, maxDrop: 1.5 });
+      if (!walked || !walked.bidirectional) continue;
+      cur.neighbors++;
+      const node = {
+        c: nc, r: nr, x: nx, y: walked.y, z: nz,
+        dist: Math.hypot(nx - spawn.x, nz - spawn.z),
+        neighbors: 1,
+      };
+      if (list) list.push(node);
+      else grid.set(key, [node]);
+      nodes.push(node);
+      if (nodes.length >= maxNodes) break;
+    }
+  }
+  return nodes;
+}
+
 function deriveMatchSpawns(spawn, checkpoints, markers, nearbySolids) {
   const occupied = [spawn];
-  const farTarget = checkpoints.slice(1)
-    .sort((a, b) => Math.hypot(b.x - spawn.x, b.z - spawn.z) - Math.hypot(a.x - spawn.x, a.z - spawn.z))[0]
-    ?? markers.filter(mark => Math.hypot(mark.x - spawn.x, mark.z - spawn.z) >= 18)
-      .sort((a, b) => Math.hypot(b.x - spawn.x, b.z - spawn.z) - Math.hypot(a.x - spawn.x, a.z - spawn.z))[0];
-  if (!farTarget) return undefined;
-  const enemyAnchor = farTarget.yaw !== undefined ? farTarget : pickSpawn([farTarget], nearbySolids);
+  const reachable = floodPlayableFromSpawn(spawn, nearbySolids);
+
+  // Pick an enemy anchor strictly inside the playable region proven reachable on foot from spawn!
+  let enemyAnchor = null;
+  const reachableCheckpoints = checkpoints.slice(1)
+    .map(cp => {
+      let nearest = null;
+      let nearestDist = Infinity;
+      for (const n of reachable) {
+        const d = Math.hypot(n.x - cp.x, n.z - cp.z) + Math.abs(n.y - cp.y) * 2;
+        if (d < nearestDist) { nearestDist = d; nearest = n; }
+      }
+      const dist = Math.hypot(cp.x - spawn.x, cp.z - spawn.z);
+      const ok = nearest && nearestDist <= 3.2 && nearest.neighbors >= 4 &&
+        walkablePath(nearest, cp.x, cp.z, nearbySolids, { substep: 0.36, maxDrop: 0.9 }) !== null;
+      return ok ? { cp, dist, open: nearest.neighbors } : null;
+    })
+    .filter(Boolean)
+    .sort((a, b) => b.dist - a.dist);
+
+  const idealCheckpoint = reachableCheckpoints.find(c => c.dist >= 22 && c.dist <= 115) ?? reachableCheckpoints[0];
+  if (idealCheckpoint) {
+    enemyAnchor = idealCheckpoint.cp;
+  } else {
+    // No checkpoint was reachable from spawn — pick the best spacious reachable spot in spawn's own connected map!
+    const spacious = reachable.filter(n => n.neighbors >= 5 && n.dist >= 16);
+    const pool = spacious.length ? spacious : reachable.filter(n => n.dist >= 10);
+    pool.sort((a, b) => {
+      // Ideal tactical engagement distance across the map: ~45–85m from spawn.
+      const scoreA = Math.min(a.dist, 85) + a.neighbors * 1.5;
+      const scoreB = Math.min(b.dist, 85) + b.neighbors * 1.5;
+      return scoreB - scoreA;
+    });
+    const best = pool[0];
+    if (best) {
+      const y = findStandingHeight(best.x, best.z, best.y, 0.5, 0.5, nearbySolids) ?? best.y;
+      enemyAnchor = { x: best.x, y, z: best.z, yaw: Math.atan2(best.x - spawn.x, best.z - spawn.z), pitch: 0 };
+    }
+  }
+
+  if (!enemyAnchor) {
+    const farTarget = checkpoints.slice(1)
+      .sort((a, b) => Math.hypot(b.x - spawn.x, b.z - spawn.z) - Math.hypot(a.x - spawn.x, a.z - spawn.z))[0]
+      ?? markers.filter(mark => Math.hypot(mark.x - spawn.x, mark.z - spawn.z) >= 18)
+        .sort((a, b) => Math.hypot(b.x - spawn.x, b.z - spawn.z) - Math.hypot(a.x - spawn.x, a.z - spawn.z))[0];
+    if (!farTarget) return undefined;
+    enemyAnchor = farTarget.yaw !== undefined ? farTarget : pickSpawn([farTarget], nearbySolids);
+  }
   if (!enemyAnchor) return undefined;
   const allies = collectClusterSpawns(spawn, 4, occupied, nearbySolids, enemyAnchor);
   const enemies = collectClusterSpawns(enemyAnchor, 5, occupied, nearbySolids, spawn);

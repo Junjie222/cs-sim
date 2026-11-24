@@ -513,3 +513,76 @@ test('bots escape wall penetration immediately and navigate through off-grid nar
   }
   assert.ok(crossedDoorway, 'Bots should route cleanly through the narrow off-grid doorway');
 });
+
+test('Valorant weapons distinguish head, body, and leg hitboxes with authentic 1-tap headshots and deathZone tracking', () => {
+  // Standing player at (0, 0, 9), eyeY = 1.62; enemy bot 4 at (0, 0, -9) -> horizontal distance = 18m.
+  // 1. Headshot with Vandal (pitch = 0 hits y = 1.62 inside head zone [1.44..1.78]) => instant 1-tap!
+  const hsMatch = createMatch(arena());
+  stepMatch(hsMatch, player, { weapon: 0, fire: true });
+  assert.equal(hsMatch.shot.hit, true);
+  assert.equal(hsMatch.shot.headshot, true);
+  assert.equal(hsMatch.shot.hitZone, 'head');
+  assert.equal(hsMatch.shot.killed, true);
+  assert.equal(hsMatch.bots[4].health, 0);
+  assert.equal(hsMatch.bots[4].deathZone, 'head');
+  assert.equal(hsMatch.lastKill?.headshot, true);
+
+  // 2. Sheriff headshot => instant 1-tap!
+  const sheriffMatch = createMatch(arena());
+  stepMatch(sheriffMatch, player, { weapon: 1, fire: true });
+  assert.equal(sheriffMatch.shot.headshot, true);
+  assert.equal(sheriffMatch.bots[4].health, 0);
+  assert.equal(sheriffMatch.bots[4].deathZone, 'head');
+
+  // 3. Body shot with Vandal (aimed at chest y = 1.15) => body damage (28), not a headshot!
+  const bodyMatch = createMatch(arena());
+  const bodyPitch = Math.atan2(1.15 - 1.62, 18);
+  stepMatch(bodyMatch, { ...player, pitch: bodyPitch }, { weapon: 0, fire: true });
+  assert.equal(bodyMatch.shot.hit, true);
+  assert.equal(bodyMatch.shot.headshot, false);
+  assert.equal(bodyMatch.shot.hitZone, 'body');
+  assert.equal(bodyMatch.bots[4].health, 100 - WEAPONS[0].damage);
+
+  // 4. Leg shot with Vandal (aimed at shin y = 0.35) => reduced leg damage (23), hitZone = 'leg'!
+  const legMatch = createMatch(arena());
+  const legPitch = Math.atan2(0.35 - 1.62, 18);
+  stepMatch(legMatch, { ...player, pitch: legPitch }, { weapon: 0, fire: true });
+  assert.equal(legMatch.shot.hit, true);
+  assert.equal(legMatch.shot.headshot, false);
+  assert.equal(legMatch.shot.hitZone, 'leg');
+  assert.equal(legMatch.bots[4].health, 100 - WEAPONS[0].legDamage);
+  assert.ok(WEAPONS[0].legDamage < WEAPONS[0].damage);
+});
+
+test('resetRound relocates any bot spawn trapped inside a sealed hollow wall pocket onto the main playable component', () => {
+  const floor = { x: 0, y: -0.5, z: 0, w: 28, h: 1, d: 28 };
+  // Sealed 4-wall hollow pocket centered at (10, 0, -10) spanning x in [8, 12], z in [-12, -8].
+  const cavityWalls = [
+    { x: 8, y: 2, z: -10, w: 0.6, h: 4, d: 4.6 },
+    { x: 12, y: 2, z: -10, w: 0.6, h: 4, d: 4.6 },
+    { x: 10, y: 2, z: -8, w: 4.6, h: 4, d: 0.6 },
+    { x: 10, y: 2, z: -12, w: 4.6, h: 4, d: 0.6 },
+  ];
+  const solids = [floor, ...cavityWalls];
+  const map = {
+    spawn: { x: 0, y: 0, z: 8, yaw: 0, pitch: 0 },
+    solids,
+    nearbySolids(x, z, radius, low, high) {
+      return solids.filter(box =>
+        Math.abs(x - box.x) <= radius + box.w / 2 &&
+        Math.abs(z - box.z) <= radius + box.d / 2 &&
+        (high === undefined || high >= box.y - box.h / 2) &&
+        (low === undefined || low <= box.y + box.h / 2));
+    },
+    matchSpawns: [
+      [-6, -3, 3, 6].map(x => ({ x, y: 0, z: 6 })),
+      // Enemy bot 4 intentionally placed inside the sealed hollow wall cavity!
+      [{ x: 10, y: 0, z: -10, yaw: Math.PI }, ...[-6, -3, 0, 3].map(x => ({ x, y: 0, z: -6, yaw: Math.PI }))],
+    ],
+  };
+  const match = createMatch(map);
+  const trapped = match.bots[4];
+  const stillInsideCavity = trapped.x > 7.7 && trapped.x < 12.3 && trapped.z > -12.3 && trapped.z < -7.7;
+  assert.equal(stillInsideCavity, false,
+    `Enemy bot should have been relocated out of sealed wall cavity, got (${trapped.x.toFixed(2)}, ${trapped.z.toFixed(2)})`);
+});

@@ -33,11 +33,35 @@ export function botAgentCodeForSlot(index, { practiceBots = false, playerAgent =
 
 const categoryRecovery = { Shotgun: 0.40, Pistol: 0.26, SMG: 0.28, Heavy: 0.38 };
 
+// hitzone damage profiles (scaled to 100 HP bots for true Valorant TTK & crisp 1-tap headshots).
+const VALORANT_HITZONE_DAMAGE = Object.freeze({
+  Vandal:   { head: 160, leg: 23 },
+  Sheriff:  { head: 159, leg: 29 },
+  Phantom:  { head: 156, leg: 24 },
+  Classic:  { head: 68,  leg: 19 },
+  Spectre:  { head: 62,  leg: 17 },
+  Operator: { head: 255, leg: 120 },
+  Frenzy:   { head: 65,  leg: 21 },
+  Ghost:    { head: 105, leg: 20 },
+  Shorty:   { head: 22,  leg: 9 },
+  Bulldog:  { head: 105, leg: 26 },
+  Guardian: { head: 195, leg: 49 },
+  Marshal:  { head: 202, leg: 85 },
+  Ares:     { head: 72,  leg: 25 },
+  Warden:   { head: 120, leg: 42 },
+  Bandit:   { head: 115, leg: 30 },
+  Stinger:  { head: 64,  leg: 22 },
+  Bucky:    { head: 40,  leg: 17 },
+  Judge:    { head: 34,  leg: 14 },
+  Outlaw:   { head: 238, leg: 119 },
+  Odin:     { head: 95,  leg: 32 },
+});
+
 export const WEAPONS = Object.freeze([
   { name: 'Vandal', category: 'Rifle', magazine: 25, reserve: 75,
     damage: 28, range: 80, interval: 0.125, reload: 1.65, equip: 0.65, ready: 1, automatic: true, recoilRecovery: 0.375 },
   { name: 'Sheriff', category: 'Pistol', magazine: 6, reserve: 24,
-    damage: 34, range: 45, interval: 0.23, reload: 1.2, equip: 0.5, automatic: false, recoilRecovery: 0.30 },
+    damage: 37, range: 45, interval: 0.23, reload: 1.2, equip: 0.5, automatic: false, recoilRecovery: 0.30 },
   { name: 'Marrow', category: 'Pistol', magazine: 6, reserve: 24,
     damage: 55, range: 57, interval: 0.43, reload: 1.55, automatic: false },
   { name: 'Matchlight', category: 'Pistol', magazine: 16, reserve: 48,
@@ -78,7 +102,10 @@ export const WEAPONS = Object.freeze([
   const category = weapon.pellets ? 'Shotgun' : weapon.category;
   const recoilRecovery = weapon.recoilRecovery ?? categoryRecovery[category] ??
     (category === 'Sniper' && weapon.zoom ? 0.45 : weapon.automatic ? 0.34 : 0.28);
-  return Object.freeze({ ...weapon, recoilRecovery });
+  const hitzone = VALORANT_HITZONE_DAMAGE[weapon.name];
+  const headDamage = hitzone?.head ?? weapon.damage;
+  const legDamage = hitzone?.leg ?? weapon.damage;
+  return Object.freeze({ ...weapon, headDamage, legDamage, recoilRecovery });
 }));
 
 export const usesScope = slot => Boolean(WEAPONS[slot]?.zoom?.length);
@@ -110,7 +137,7 @@ const BOT_MAX_DROP = 1.65;
 const WALK_SUBSTEP = 0.36;
 const FLAT_NAV_STEP = 1.6;
 const MULTI_NAV_STEP = 1.25;
-const NAV_MAX_NODES = 5200;
+const NAV_MAX_NODES = 9000;
 const SPATIAL_CELL = 4;
 const LOS_SCAN_STRIDE = 8; // 16 Hz bot LOS checks instead of 128 Hz — 8× faster with smooth per-tick movement
 const NEIGHBORS = [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [-1, 1], [1, -1], [1, 1]];
@@ -341,7 +368,36 @@ function actorBounds(actor) {
   return [[actor.x - 0.32, actor.y, actor.z - 0.32], [actor.x + 0.32, actor.y + height, actor.z + 0.32]];
 }
 
-function shoot(match, actor, team, yaw, pitch, damage, range = MAX_RANGE) {
+/**
+ * Three-zone Valorant character hitbox (Head / Body / Legs) aligned to the 3P agent rig.
+ * Returns the closest intersected zone along the shot ray, or null on miss.
+ */
+function intersectActorZones(from, vector, actor, maxDistance) {
+  const crouched = Boolean(actor.crouched);
+  const zones = crouched
+    ? [
+        ['head', [[actor.x - 0.17, actor.y + 0.88, actor.z - 0.17], [actor.x + 0.17, actor.y + 1.18, actor.z + 0.17]]],
+        ['body', [[actor.x - 0.30, actor.y + 0.42, actor.z - 0.30], [actor.x + 0.30, actor.y + 0.88, actor.z + 0.30]]],
+        ['leg',  [[actor.x - 0.28, actor.y,        actor.z - 0.28], [actor.x + 0.28, actor.y + 0.42, actor.z + 0.28]]],
+      ]
+    : [
+        ['head', [[actor.x - 0.17, actor.y + 1.44, actor.z - 0.17], [actor.x + 0.17, actor.y + 1.78, actor.z + 0.17]]],
+        ['body', [[actor.x - 0.30, actor.y + 0.72, actor.z - 0.30], [actor.x + 0.30, actor.y + 1.44, actor.z + 0.30]]],
+        ['leg',  [[actor.x - 0.28, actor.y,        actor.z - 0.28], [actor.x + 0.28, actor.y + 0.72, actor.z + 0.28]]],
+      ];
+  let bestDist = maxDistance;
+  let bestZone = null;
+  for (let i = 0; i < zones.length; i += 1) {
+    const d = intersect(from, vector, zones[i][1], bestDist);
+    if (d < bestDist) {
+      bestDist = d;
+      bestZone = zones[i][0];
+    }
+  }
+  return bestZone ? { distance: bestDist, zone: bestZone } : null;
+}
+
+function shoot(match, actor, team, yaw, pitch, damage, range = MAX_RANGE, { headDamage = damage, legDamage = damage, melee = false } = {}) {
   const from = eyes(actor);
   const vector = direction(yaw, pitch);
   let distance;
@@ -352,30 +408,53 @@ function shoot(match, actor, team, yaw, pitch, damage, range = MAX_RANGE) {
     distance = traceWorld(match.worldIndex ?? match.world, from, vector, range);
   }
   let target = null;
+  let hitZone = null;
   for (const candidate of [match.player, ...match.bots]) {
     if (candidate === actor || candidate.health <= 0) continue;
-    const hitDistance = intersect(from, vector, actorBounds(candidate), distance);
-    if (hitDistance >= distance) continue;
-    distance = hitDistance;
-    target = candidate;
+    if (melee) {
+      const hitDistance = intersect(from, vector, actorBounds(candidate), distance);
+      if (hitDistance >= distance) continue;
+      distance = hitDistance;
+      target = candidate;
+      hitZone = 'body';
+    } else {
+      const hitResult = intersectActorZones(from, vector, candidate, distance);
+      if (!hitResult) continue;
+      distance = hitResult.distance;
+      target = candidate;
+      hitZone = hitResult.zone;
+    }
   }
 
   const hit = target !== null && target.team !== team;
+  const headshot = hit && !melee && hitZone === 'head';
+  let appliedDamage = 0;
+  let killed = false;
   if (hit) {
+    appliedDamage = melee ? damage : (hitZone === 'head' ? headDamage : hitZone === 'leg' ? legDamage : damage);
     if (target === match.player && match.playerInvulnerable) {
       target.health = 100;
       match.health = 100;
     } else {
-      target.health = Math.max(0, target.health - damage);
+      target.health = Math.max(0, target.health - appliedDamage);
       if (target === match.player) match.health = target.health;
       else if (target.health === 0) {
         target.alive = false;
         target.deathAge = 0;
+        target.deathZone = hitZone ?? 'body';
+        killed = true;
       }
-      if (actor === match.player && target.health === 0) match.playerKills += 1;
+      if (actor === match.player && target.health === 0) {
+        match.playerKills += 1;
+        match.lastKill = { victimId: target.id, hitZone: hitZone ?? 'body', headshot, weapon: match.weapon };
+      }
     }
   }
-  return { from, to: pointAt(from, vector, distance), hit, impact: distance < range };
+  return {
+    from, to: pointAt(from, vector, distance), hit, impact: distance < range,
+    hitZone: hit ? hitZone : null, headshot, killed, damage: appliedDamage,
+    victimId: hit ? (target.id ?? null) : null,
+  };
 }
 
 export function shotAim(pose, loadout) {
@@ -404,12 +483,23 @@ export function shotAim(pose, loadout) {
 function shootWeapon(match, weapon, secondary) {
   const { yaw, pitch } = shotAim(match.player, match);
   const attack = secondary ? weapon.secondary : weapon;
-  const shot = shoot(match, match.player, 0, yaw, pitch, attack.damage, attack.range);
+  const dmgOpts = {
+    headDamage: secondary ? attack.damage : (weapon.headDamage ?? attack.damage),
+    legDamage: secondary ? attack.damage : (weapon.legDamage ?? attack.damage),
+    melee: Boolean(weapon.melee),
+  };
+  const shot = shoot(match, match.player, 0, yaw, pitch, attack.damage, attack.range, dmgOpts);
   for (let pellet = 1; pellet < (weapon.pellets ?? 1); pellet += 1) {
     const angle = (pellet - 1) / (weapon.pellets - 1) * Math.PI * 2;
     const scatter = shoot(match, match.player, 0, yaw + Math.cos(angle) * weapon.spread,
-      pitch + Math.sin(angle) * weapon.spread, weapon.damage, weapon.range);
+      pitch + Math.sin(angle) * weapon.spread, weapon.damage, weapon.range, dmgOpts);
     shot.hit ||= scatter.hit;
+    shot.headshot ||= scatter.headshot;
+    shot.killed ||= scatter.killed;
+    shot.damage += scatter.damage;
+    if (scatter.headshot) shot.hitZone = 'head';
+    else if (!shot.hitZone && scatter.hitZone) shot.hitZone = scatter.hitZone;
+    if (shot.victimId === null && scatter.victimId !== null) shot.victimId = scatter.victimId;
   }
   return { ...shot, melee: Boolean(weapon.melee), secondary };
 }
@@ -815,12 +905,10 @@ function createNavigation(map, world, worldIndex) {
     return node;
   }
 
-  // Seed flood-fill from every spawn & checkpoint, checking nearby grid corners so narrow corridors never fail to seed.
-  for (const seed of allSpawns) {
+  function seedPoint(seed) {
     const baseCol = Math.round(seed.x / step);
     const baseRow = Math.round(seed.z / step);
     const seedY = sampleFloor(seed.x, seed.z, seed.y, BOT_STEP_HEIGHT + 0.25, BOT_MAX_DROP) ?? seed.y;
-    let seeded = false;
     for (const [dc, dr] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) {
       const c = baseCol + dc;
       const r = baseRow + dr;
@@ -829,74 +917,83 @@ function createNavigation(map, world, worldIndex) {
       const walked = traceWalk(seed.x, seedY, seed.z, gx, gz);
       if (walked) {
         addNode(c, r, gx, walked.y, gz);
-        seeded = true;
-        break;
+        return;
       }
     }
-    if (!seeded) {
-      const clear = findNearestClear(seed.x, seed.z, seedY);
-      if (clear) addNode(baseCol, baseRow, clear.x, clear.y, clear.z);
-    }
+    const clear = findNearestClear(seed.x, seed.z, seedY);
+    if (clear) addNode(baseCol, baseRow, clear.x, clear.y, clear.z);
   }
 
-  // Breadth-first flood-fill across stairs, ramps, doorways, and multi-story walkways.
-  for (let cursor = 0; cursor < queue.length && nodes.length < NAV_MAX_NODES; cursor += 1) {
-    const current = queue[cursor];
-    for (let n = 0; n < NEIGHBORS.length; n += 1) {
-      const [dx, dz] = NEIGHBORS[n];
-      const nc = current.col + dx;
-      const nr = current.row + dz;
-      const existingList = grid.get(keyOf(nc, nr));
-      let connectedExisting = false;
+  let cursor = 0;
+  function expandQueue() {
+    for (; cursor < queue.length && nodes.length < NAV_MAX_NODES; cursor += 1) {
+      const current = queue[cursor];
+      for (let n = 0; n < NEIGHBORS.length; n += 1) {
+        const [dx, dz] = NEIGHBORS[n];
+        const nc = current.col + dx;
+        const nr = current.row + dz;
+        const existingList = grid.get(keyOf(nc, nr));
+        let connectedExisting = false;
 
-      if (existingList) {
-        for (let i = 0; i < existingList.length; i += 1) {
-          const neighbor = existingList[i];
-          if (Math.abs(neighbor.y - current.y) > BOT_MAX_DROP + 0.5) continue;
-          if (current.edges.includes(neighbor)) {
+        if (existingList) {
+          for (let i = 0; i < existingList.length; i += 1) {
+            const neighbor = existingList[i];
+            if (Math.abs(neighbor.y - current.y) > BOT_MAX_DROP + 0.5) continue;
+            if (current.edges.includes(neighbor)) {
+              connectedExisting = true;
+              continue;
+            }
+            const walked = traceWalk(current.x, current.y, current.z, neighbor.x, neighbor.z, neighbor.y);
+            if (!walked) continue;
+            current.edges.push(neighbor);
+            if (walked.bidirectional && !neighbor.edges.includes(current)) {
+              neighbor.edges.push(current);
+            }
             connectedExisting = true;
-            continue;
           }
-          const walked = traceWalk(current.x, current.y, current.z, neighbor.x, neighbor.z, neighbor.y);
-          if (!walked) continue;
-          current.edges.push(neighbor);
-          if (walked.bidirectional && !neighbor.edges.includes(current)) {
-            neighbor.edges.push(current);
-          }
-          connectedExisting = true;
         }
-      }
-      if (connectedExisting || nodes.length >= NAV_MAX_NODES) continue;
+        if (connectedExisting || nodes.length >= NAV_MAX_NODES) continue;
 
-      let nx = nc * step;
-      let nz = nr * step;
-      let walked = traceWalk(current.x, current.y, current.z, nx, nz);
-      // For orthogonal neighbors through tight doorways, probe slight lateral offsets if the grid line grazed trim.
-      if (!walked && (dx === 0 || dz === 0)) {
-        const perpX = dz !== 0 ? 0.34 : 0;
-        const perpZ = dx !== 0 ? 0.34 : 0;
-        for (const sign of [1, -1]) {
-          const tx = nx + perpX * sign;
-          const tz = nz + perpZ * sign;
-          if (sampleFloor(tx, tz, current.y, BOT_STEP_HEIGHT * 2.5, BOT_MAX_DROP) === null) continue;
-          const alt = traceWalk(current.x, current.y, current.z, tx, tz);
-          if (alt) {
-            nx = tx;
-            nz = tz;
-            walked = alt;
-            break;
+        let nx = nc * step;
+        let nz = nr * step;
+        let walked = traceWalk(current.x, current.y, current.z, nx, nz);
+        // For orthogonal neighbors through tight doorways, probe slight lateral offsets if the grid line grazed trim.
+        if (!walked && (dx === 0 || dz === 0)) {
+          const perpX = dz !== 0 ? 0.34 : 0;
+          const perpZ = dx !== 0 ? 0.34 : 0;
+          for (const sign of [1, -1]) {
+            const tx = nx + perpX * sign;
+            const tz = nz + perpZ * sign;
+            if (sampleFloor(tx, tz, current.y, BOT_STEP_HEIGHT * 2.5, BOT_MAX_DROP) === null) continue;
+            const alt = traceWalk(current.x, current.y, current.z, tx, tz);
+            if (alt) {
+              nx = tx;
+              nz = tz;
+              walked = alt;
+              break;
+            }
           }
         }
-      }
-      if (!walked) continue;
-      const neighbor = addNode(nc, nr, nx, walked.y, nz);
-      if (!neighbor) continue;
-      if (!current.edges.includes(neighbor)) current.edges.push(neighbor);
-      if (walked.bidirectional && !neighbor.edges.includes(current)) {
-        neighbor.edges.push(current);
+        if (!walked) continue;
+        const neighbor = addNode(nc, nr, nx, walked.y, nz);
+        if (!neighbor) continue;
+        if (!current.edges.includes(neighbor)) current.edges.push(neighbor);
+        if (walked.bidirectional && !neighbor.edges.includes(current)) {
+          neighbor.edges.push(current);
+        }
       }
     }
   }
+
+  // Flood-fill the player's playable spawn component FIRST so disconnected cavities never starve the main map!
+  if (allSpawns.length > 0) {
+    seedPoint(allSpawns[0]);
+    expandQueue();
+  }
+  for (let i = 1; i < allSpawns.length && nodes.length < NAV_MAX_NODES; i += 1) {
+    seedPoint(allSpawns[i]);
+  }
+  expandQueue();
 
   const components = labelComponents(nodes);
   return {
@@ -1149,7 +1246,13 @@ export function resetRound(match) {
   match.winner = null;
   match.health = 100;
   match.playerKills = 0;
+  match.lastKill = null;
   match.player = { ...match.map.spawn, health: match.health, team: 0 };
+  const playerNode = nearestWalkableNode(match.nav, match.player, { requireTravel: false });
+  const mainComp = playerNode ? playerNode.component : -1;
+  const mainPool = mainComp !== -1 ? (match.nav.components?.get(mainComp) ?? []) : [];
+  const placed = [match.player];
+
   match.bots = match.map.matchSpawns.flat().map((spawn, id) => {
     const bot = newBot(spawn, id);
     if (match.nav.canStand(bot.x, bot.z, bot.y) === null) {
@@ -1158,10 +1261,33 @@ export function resetRound(match) {
         bot.x = clear.x;
         bot.y = clear.y;
         bot.z = clear.z;
-        bot.progressX = clear.x;
-        bot.progressZ = clear.z;
       }
     }
+    // Safety net: if a bot spawned inside a hollow wall cavity or disconnected pocket,
+    // relocate it to the nearest open node in the main playable component!
+    if (mainPool.length > 0) {
+      const botNode = nearestWalkableNode(match.nav, bot, { requireTravel: true })
+        ?? nearestWalkableNode(match.nav, bot, { requireTravel: false });
+      if (!botNode || botNode.component !== mainComp) {
+        let best = null;
+        let bestScore = Infinity;
+        for (let i = 0; i < mainPool.length; i += 1) {
+          const n = mainPool[i];
+          if (n.edges.length < 3) continue;
+          if (placed.some(p => horizontalDistance(p, n) < BOT_MIN_SEPARATION + 0.25 && Math.abs(p.y - n.y) < BOT_HEIGHT)) continue;
+          const score = horizontalDistance(bot, n) + Math.abs(n.y - bot.y) * 2.5;
+          if (score < bestScore) { bestScore = score; best = n; }
+        }
+        if (best) {
+          bot.x = best.x;
+          bot.y = best.y;
+          bot.z = best.z;
+        }
+      }
+    }
+    bot.progressX = bot.x;
+    bot.progressZ = bot.z;
+    placed.push(bot);
     return bot;
   });
   Object.assign(match, createPracticeLoadout());
@@ -1596,6 +1722,7 @@ function botStep(match, bot, enemies) {
 
 function advanceBotEffects(match) {
   match.botTracers = [];
+  match.lastKill = null;
   for (const bot of match.bots) {
     bot.shot = false;
     if (!bot.alive) bot.deathAge = Math.min(BOT_FALL_SECONDS, (bot.deathAge ?? BOT_FALL_SECONDS) + TICK);

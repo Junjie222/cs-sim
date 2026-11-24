@@ -313,21 +313,79 @@ function useLocalActor(actor, source, team, { outline = false } = {}) {
   let actions = null;
   if (source.skinned && source.animations?.idle) {
     mixer = new THREE.AnimationMixer(model);
+    const makeDeathAction = clip => {
+      if (!clip) return null;
+      const action = mixer.clipAction(clip).setLoop(THREE.LoopOnce, 1);
+      action.paused = true;
+      action.clampWhenFinished = true;
+      return action;
+    };
     actions = {
       idle: mixer.clipAction(source.animations.idle).play(),
       run: source.animations.run ? mixer.clipAction(source.animations.run).play() : null,
       crouch: source.animations.crouch ? mixer.clipAction(source.animations.crouch) : null,
-      death: source.animations.death ? mixer.clipAction(source.animations.death).setLoop(THREE.LoopOnce, 1) : null,
+      death: makeDeathAction(source.animations.death),
+      deathHead: makeDeathAction(source.animations.deathHead),
+      deathHeadAlt: makeDeathAction(source.animations.deathHeadAlt),
+      deathLeg: makeDeathAction(source.animations.deathLeg),
     };
     actions.idle.paused = true;
     if (actions.run) actions.run.paused = true;
-    if (actions.death) {
-      actions.death.paused = true;
-      actions.death.clampWhenFinished = true;
-    }
   }
   state.localActor = { source, team, outline, model, mixer, actions, weaponSocket: model.getObjectByName('ThirdPersonWeaponSocket') };
   actor.add(model);
+}
+
+const HP_BAR_WIDTH = 0.62;
+const HP_BAR_HEIGHT = 0.048;
+
+function createBotHealthBar() {
+  const group = new THREE.Group();
+  group.name = 'BotHealthBar';
+  group.position.set(0, 2.04, 0);
+  const bgMat = new THREE.MeshBasicMaterial({
+    color: 0x0b1219, transparent: true, opacity: 0.84, depthTest: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false,
+  });
+  const trailMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff, transparent: true, opacity: 0.9, depthTest: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false,
+  });
+  const fillMat = new THREE.MeshBasicMaterial({
+    color: 0xff4655, transparent: true, opacity: 0.96, depthTest: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false,
+  });
+  const bg = new THREE.Mesh(new THREE.PlaneGeometry(HP_BAR_WIDTH + 0.055, HP_BAR_HEIGHT + 0.036), bgMat);
+  const trail = new THREE.Mesh(new THREE.PlaneGeometry(HP_BAR_WIDTH, HP_BAR_HEIGHT), trailMat);
+  const fill = new THREE.Mesh(new THREE.PlaneGeometry(HP_BAR_WIDTH, HP_BAR_HEIGHT), fillMat);
+  bg.renderOrder = 24;
+  trail.renderOrder = 25;
+  fill.renderOrder = 26;
+  trail.position.z = 0.002;
+  fill.position.z = 0.004;
+  group.add(bg, trail, fill);
+  group.userData = { fill, fillMat, trail, displayHp: 100 };
+  return group;
+}
+
+function updateBotHealthBar(healthBar, hp, isEnemy, camera, parentQuat) {
+  if (!healthBar) return;
+  const alive = hp > 0;
+  healthBar.visible = alive;
+  if (!alive) {
+    healthBar.userData.displayHp = 0;
+    return;
+  }
+  const ud = healthBar.userData;
+  const clamped = THREE.MathUtils.clamp(hp, 0, 100);
+  // Smooth white damage-drain trail so body/head chunks pop visually on each shot.
+  if (clamped > ud.displayHp) ud.displayHp = clamped;
+  else ud.displayHp += (clamped - ud.displayHp) * 0.14;
+  const frac = Math.max(0.001, clamped / 100);
+  const trailFrac = Math.max(frac, ud.displayHp / 100);
+  ud.fill.scale.x = frac;
+  ud.fill.position.x = -(1 - frac) * HP_BAR_WIDTH * 0.5;
+  ud.trail.scale.x = trailFrac;
+  ud.trail.position.x = -(1 - trailFrac) * HP_BAR_WIDTH * 0.5;
+  ud.fillMat.color.setHex(isEnemy ? (clamped <= 35 ? 0xff7b42 : 0xff4655) : 0x48e0c8);
+  healthBar.quaternion.copy(parentQuat).invert().multiply(camera.quaternion);
 }
 
 function actorModel(color, { botGlow = false } = {}) {
@@ -392,8 +450,23 @@ function actorModel(color, { botGlow = false } = {}) {
   }
   const weapon = weaponModel(actor, WEAPONS[0]);
   weapon.position.set(0.23, 1.20, -0.22);
-  actor.userData = { fallback, fallbackGlow, legs, weapon, vest, prevX: null, prevZ: null, prevTime: null, smoothedSpeed: 0 };
+  let healthBar = null;
+  if (botGlow) {
+    healthBar = createBotHealthBar();
+    actor.add(healthBar);
+  }
+  actor.userData = { fallback, fallbackGlow, healthBar, legs, weapon, vest, prevX: null, prevZ: null, prevTime: null, smoothedSpeed: 0 };
   return actor;
+}
+
+function pickDeathAction(actions, zone, botIndex = 0) {
+  if (!actions) return null;
+  if (zone === 'head') {
+    const preferred = botIndex % 2 === 0 ? actions.deathHead : actions.deathHeadAlt;
+    return preferred ?? actions.deathHead ?? actions.deathHeadAlt ?? actions.death ?? null;
+  }
+  if (zone === 'leg') return actions.deathLeg ?? actions.death ?? null;
+  return actions.death ?? actions.deathHead ?? null;
 }
 
 function poseActor(actor, pose, swing, speed) {
@@ -404,25 +477,30 @@ function poseActor(actor, pose, swing, speed) {
   const local = actor.userData.localActor;
   if (local) {
     actor.scale.y = 1 - stance * 0.24;
-    if (pose.botDeathAge != null && local.deathAge === pose.botDeathAge) return;
+    if (pose.botDeathAge != null && local.deathAge === pose.botDeathAge && local.deathZone === pose.botDeathZone) return;
     local.deathAge = pose.botDeathAge;
+    local.deathZone = pose.botDeathZone;
     if (local.weaponSocket) local.weaponSocket.visible = pose.botDeathAge == null;
     if (local.actions?.idle && local.mixer) {
-      const { idle, run, death } = local.actions;
-      const falling = death && pose.botDeathAge != null;
-      const deathWeight = falling ? THREE.MathUtils.smoothstep(pose.botDeathAge, 0, 0.09) : 0;
-      if (falling) {
-        death.play();
-        death.time = Math.min(1, pose.botDeathAge / BOT_FALL_SECONDS) * death.getClip().duration;
-        death.setEffectiveWeight(deathWeight);
-      } else if (death?.isScheduled()) {
-        death.stop();
-        death.paused = true;
+      const { idle, run } = local.actions;
+      const allDeaths = [local.actions.death, local.actions.deathHead, local.actions.deathHeadAlt, local.actions.deathLeg].filter(Boolean);
+      const chosenDeath = pose.botDeathAge != null ? pickDeathAction(local.actions, pose.botDeathZone, pose.botIndex) : null;
+      const falling = Boolean(chosenDeath);
+      const deathWeight = falling ? THREE.MathUtils.smoothstep(pose.botDeathAge, 0, 0.08) : 0;
+      for (const action of allDeaths) {
+        if (action === chosenDeath) {
+          action.play();
+          action.time = Math.min(1, pose.botDeathAge / BOT_FALL_SECONDS) * action.getClip().duration;
+          action.setEffectiveWeight(deathWeight);
+        } else if (action.isScheduled()) {
+          action.stop();
+          action.paused = true;
+        }
       }
       idle.time = swing % Math.max(0.01, idle.getClip().duration);
       idle.setEffectiveWeight(1 - deathWeight);
       if (run) {
-        const moveWeight = THREE.MathUtils.clamp(speed / 3.4, 0, 1);
+        const moveWeight = falling ? 0 : THREE.MathUtils.clamp(speed / 3.4, 0, 1);
         run.time = (swing * 1.15) % Math.max(0.01, run.getClip().duration);
         run.setEffectiveWeight(moveWeight);
       }
@@ -468,13 +546,14 @@ function createShotEffects(scene) {
   const color = new THREE.Color();
   const tracerColor = new THREE.Color(0xffe1b1);
   const impactColor = new THREE.Color(0xe7c9a4);
+  const headshotSparkColor = new THREE.Color(0xff4c3b);
 
   return function update(tracers) {
     if (!tracers?.length && !beams.visible && !impacts.visible) return;
     let beamCount = 0;
     let impactCount = 0;
     if (tracers) {
-      for (const { start: from, end: to, age, impact } of tracers) {
+      for (const { start: from, end: to, age, impact, headshot } of tracers) {
         if (age < 0 || age >= TRACER_SECONDS || beamCount === maxVisibleTracers) continue;
         start.fromArray(from);
         end.fromArray(to);
@@ -491,13 +570,13 @@ function createShotEffects(scene) {
           beams.setMatrixAt(beamCount, transform.matrix);
           beams.setColorAt(beamCount++, color.copy(tracerColor).multiplyScalar(remaining ** 2));
         }
-        if (impact && impactCount < maxVisibleTracers) {
+        if ((impact || headshot) && impactCount < maxVisibleTracers) {
           transform.position.copy(end);
           transform.quaternion.identity();
-          transform.scale.setScalar(0.024 * remaining);
+          transform.scale.setScalar((headshot ? 0.085 : 0.024) * remaining);
           transform.updateMatrix();
           impacts.setMatrixAt(impactCount, transform.matrix);
-          impacts.setColorAt(impactCount++, color.copy(impactColor).multiplyScalar(remaining));
+          impacts.setColorAt(impactCount++, color.copy(headshot ? headshotSparkColor : impactColor).multiplyScalar(headshot ? Math.min(1.6, remaining * 1.6) : remaining));
         }
       }
     }
@@ -903,12 +982,15 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
         ud.prevX = defeated ? null : row[0];
         ud.prevZ = row[2];
         ud.prevTime = time;
+        const deathZone = defeated ? (pose.botDeathZones?.[index] ?? 'body') : null;
         poseActor(model, { x: row[0], y: row[1], z: row[2], yaw: row[3], pitch: row[4],
-          shot: !defeated && row[6], botDeathAge: deathAge }, defeated ? 0 : time + index * 0.23, botSpeed);
+          shot: !defeated && row[6], botDeathAge: deathAge, botDeathZone: deathZone, botIndex: index }, defeated ? 0 : time + index * 0.23, botSpeed);
         // Static appearances and box actors lack a skeletal death clip. Tip them onto their back.
-        const fall = defeated && !ud.localActor?.actions?.death ? THREE.MathUtils.smoothstep(deathAge, 0, 0.55) : 0;
+        const hasDeathClip = Boolean(pickDeathAction(ud.localActor?.actions, deathZone, index));
+        const fall = defeated && !hasDeathClip ? THREE.MathUtils.smoothstep(deathAge, 0, 0.55) : 0;
         model.rotation.set(fall * Math.PI / 2, row[3], 0, 'YXZ');
         model.position.y += fall * 0.19;
+        updateBotHealthBar(ud.healthBar, row[5], isEnemy, camera, model.quaternion);
       } else {
         model.userData.prevX = null;
         model.userData.smoothedSpeed = 0;

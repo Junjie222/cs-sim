@@ -435,6 +435,62 @@ body:not(.screen-menu) .lobby,
   color: var(--accent);
 }
 
+/* Crisp Crosshair Hitmarker */
+.hitmarker {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 24px;
+  height: 24px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  z-index: 6;
+}
+.hitmarker > i {
+  position: absolute;
+  width: 7px;
+  height: 2px;
+  background: #fff6e0;
+  box-shadow: 0 0 4px rgba(0, 0, 0, 0.9);
+  border-radius: 1px;
+}
+.hitmarker.hs > i {
+  width: 9px;
+  height: 2.5px;
+  background: #ff4655;
+  box-shadow: 0 0 8px rgba(255, 70, 85, 0.95);
+}
+.hitmarker .hm-tl { top: 4px; left: 3px; transform: rotate(45deg); }
+.hitmarker .hm-tr { top: 4px; right: 3px; transform: rotate(-45deg); }
+.hitmarker .hm-bl { bottom: 4px; left: 3px; transform: rotate(-45deg); }
+.hitmarker .hm-br { bottom: 4px; right: 3px; transform: rotate(45deg); }
+
+/* Bottom-Center Valorant Kill Banner Emblem */
+.val-kill-banner {
+  position: absolute;
+  left: 50%;
+  bottom: 108px;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  pointer-events: none;
+  color: #ece8e1;
+  transition: opacity 0.25s ease, transform 0.16s cubic-bezier(0.2, 0.9, 0.2, 1.2);
+}
+.val-kill-banner.hs {
+  color: #ff4655;
+  filter: drop-shadow(0 0 12px rgba(255, 70, 85, 0.72));
+}
+.val-kill-banner:not(.hs) .val-kb-hs-cross { display: none; }
+.val-kill-banner.pop { transform: translateX(-50%) scale(1.18); }
+.val-kb-count {
+  font: 800 11px var(--font-mono);
+  letter-spacing: 0.12em;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.95);
+}
+
 /* Bottom-Center Unified Valorant Combat Dock */
 .val-center-dock {
   position: absolute;

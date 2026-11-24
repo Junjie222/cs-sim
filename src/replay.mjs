@@ -131,6 +131,14 @@ function checkedCombat(combat, tick) {
       return compact(age);
     });
   }
+  if (combat.botDeathZones !== undefined) {
+    const zones = combat.botDeathZones;
+    if (!Array.isArray(zones) || zones.length !== bots?.length) throw invalid();
+    fields.botDeathZones = Array.from(zones, zone => {
+      if (zone === null || zone === 'head' || zone === 'body' || zone === 'leg') return zone;
+      throw invalid();
+    });
+  }
   return fields;
 }
 
@@ -432,6 +440,7 @@ export function sampleReplay(replay, seconds) {
   if (a.bots) {
     if (a.bots.some(row => row[5] === 0)) {
       sample.botDeathAges = a.bots.map((row, i) => row[5] === 0 ? botDeathAgeAt(replay, index, tick, i) : null);
+      if (a.botDeathZones) sample.botDeathZones = a.botDeathZones;
     }
     // The project keeps raw one-tick pulses. Rendering needs a short flash window.
     const start = Math.max(0, Math.ceil(tick - SHOT_FLASH_SECONDS * replay.tickRate));

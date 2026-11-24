@@ -246,9 +246,12 @@ export async function loadDirectorPlayerModel({ code, rigBytes, appearanceBytes,
       const run = decodePlayerClip(clipsByKey.get('run'), shared.skeletonBones, rigScene, LOWER_BODY_BONE);
       const crouch = decodePlayerClip(clipsByKey.get('crouch'), shared.skeletonBones, rigScene);
       const death = decodePlayerClip(clipsByKey.get('death'), shared.skeletonBones, rigScene);
+      const deathHead = decodePlayerClip(clipsByKey.get('deathHead'), shared.skeletonBones, rigScene);
+      const deathHeadAlt = decodePlayerClip(clipsByKey.get('deathHeadAlt'), shared.skeletonBones, rigScene);
+      const deathLeg = decodePlayerClip(clipsByKey.get('deathLeg'), shared.skeletonBones, rigScene);
 
       if (idle && verifyRigPosture(rigScene, idle)) {
-        if (death) {
+        if (death || deathHead || deathHeadAlt || deathLeg) {
           // The prepared fall carries the head over two metres behind its standing bounds.
           // Each skinned part needs to stay drawable when only the fallen body enters the frame.
           rigScene.traverse(node => {
@@ -273,7 +276,7 @@ export async function loadDirectorPlayerModel({ code, rigBytes, appearanceBytes,
           code,
           scene: pivot,
           skinned: true,
-          animations: { idle, run, crouch, death },
+          animations: { idle, run, crouch, death, deathHead, deathHeadAlt, deathLeg },
         };
       }
     } catch {
