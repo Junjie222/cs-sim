@@ -1,10 +1,12 @@
 const maps = [
-  { id: 'local-haven', name: 'Haven', code: 'Triad' },
-  { id: 'local-bind', name: 'Bind', code: 'Duality', directory: 'packs/bind-20261026/maps/Duality' },
-  { id: 'local-corrode', name: 'Corrode', code: 'Rook', directory: 'packs/map-rook-pass/packs/maps/Rook' },
-  { id: 'local-lotus', name: 'Lotus', code: 'Jam',
+  { id: 'local-haven', name: 'Haven', code: 'Triad', region: 'Thimphu, Bhutan', sites: '3 Sites · A / B / C', accent: '#d8b46c' },
+  { id: 'local-bind', name: 'Bind', code: 'Duality', region: 'Rabat, Morocco', sites: '2 Sites · Teleporters', accent: '#e08e52',
+    directory: 'packs/bind-20261026/maps/Duality' },
+  { id: 'local-corrode', name: 'Corrode', code: 'Rook', region: 'Salt Mines, France', sites: '2 Sites · Multi-Level', accent: '#8ca9c4',
+    directory: 'packs/map-rook-pass/packs/maps/Rook' },
+  { id: 'local-lotus', name: 'Lotus', code: 'Jam', region: 'Western Ghats, India', sites: '3 Sites · Rotating Doors', accent: '#c97b84',
     directory: '.local/recorded-vfx-local-selection-20261109/candidate-r3/app/packs/maps/Jam', fromCheckout: true },
-  { id: 'local-abyss', name: 'Abyss', manifestName: 'Plummet', code: 'Plummet',
+  { id: 'local-abyss', name: 'Abyss', manifestName: 'Plummet', code: 'Plummet', region: 'Sør-Jan, Norway', sites: '2 Sites · Edge Jumps', accent: '#4ecdc4',
     directory: '.local/plummet-environment-complete-20261109/app/packs/maps/Plummet', fromCheckout: true },
 ];
 
@@ -29,4 +31,67 @@ const addedFirearms = [
   { code: 'HMG', name: 'Odin', category: 'Heavy', magazine: 100, reserve: 200, damage: 38, rate: 12, reload: 5, automatic: true, supplemental: true },
 ].map((weapon, index) => ({ ...weapon, slot: 18 + index, material: `${weapon.code}_S0_MI` }));
 
-module.exports = { maps, addedFirearms };
+const weaponCodeToSlot = Object.freeze({
+  AK: 0, Revolver: 1, Melee: 12, Carbine: 13, BasePistol: 14, MP5: 15, Boltsniper: 16,
+  ...Object.fromEntries(addedFirearms.map(weapon => [weapon.code, weapon.slot])),
+});
+
+const agentCatalog = Object.freeze([
+  { code: 'AggroBot', name: 'KAY/O', role: 'Initiator' },
+  { code: 'Wushu', name: 'Jett', role: 'Duelist' },
+  { code: 'Vampire', name: 'Reyna', role: 'Duelist' },
+  { code: 'Hunter', name: 'Sova', role: 'Initiator' },
+  { code: 'Thorne', name: 'Sage', role: 'Sentinel' },
+  { code: 'Smonk', name: 'Clove', role: 'Controller' },
+  { code: 'Sequoia', name: 'Iso', role: 'Duelist' },
+  { code: 'Iris', name: 'Vyse', role: 'Sentinel' },
+]);
+
+const skinDisplayNames = Object.freeze({
+  Anime2: "Yoru's Stylish Butterfly Comb",
+  Oni2: 'Onimaru Kunitsuna (Oni 2.0)',
+  Champions2026: 'Champions 2026',
+  VCT26Season: 'VCT 26 Season',
+  VCTCaps26_EDG: 'VCT EDG',
+  VCTCaps26_BBL: 'VCT BBL',
+  Galaxis: 'Kuronami / Galaxis',
+  Dynasty: 'Imperium / Dynasty',
+  AirSquad: 'Aemondir / Air Squad',
+  Coven: 'Nocturnum / Coven',
+  HypeBeast: 'Glitchpop',
+  HypeBeast2: 'Glitchpop 2.0',
+  CozyCafe: 'Cozy Cafe',
+  Circle: 'Araxys / Circle',
+  Nouveau: 'Prelude / Nouveau',
+  StarPower: 'Evori Dreamwings',
+  Edge2: 'EX.O / Edge 2.0',
+  Gunslinger2: 'Neo Frontier 2.0',
+  Anomaly: 'Singularity / Anomaly',
+  Hellfire: 'Reaver / Hellfire',
+  Ninja: 'Kuronami',
+  Demonstone2: 'Primordium / Demonstone',
+  Hazard: 'Radiant Crisis / Hazard',
+  Soulstealer2: 'Reaver 2.0',
+  Soulstealer3: 'Reaver 3.0',
+  ScorchTheSky: 'Kuronami / Scorch',
+  VoidBorn: 'ChronoVoid',
+  Spirit: 'Mystbloom / Spirit',
+  Protocol: 'Protocol 781-A',
+  Blackletter: 'Valiant / Blackletter',
+  Fusionwave: 'Spectrum / Fusionwave',
+  Commando: 'Recon',
+  King: 'Sovereign',
+  Hypedragon: 'Elderflame / Dragon',
+  Rogue: 'Ion / Rogue',
+  CrashOut: 'Overdrive',
+  Gastropub: 'Gastropub',
+  Pandemic: 'Viper / Pandemic',
+  Ashen: 'Forsaken / Ashen',
+  AlienSky: 'Sentinels of Light',
+  TactiJrpg: 'Radiant Entertainment',
+  Fallen: 'Ruination / Fallen',
+  Atlas: 'Atlas',
+  Cyberpunk2: 'RGX / Cyberpunk 2.0',
+});
+
+module.exports = { maps, addedFirearms, weaponCodeToSlot, agentCatalog, skinDisplayNames };

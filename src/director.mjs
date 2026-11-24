@@ -45,6 +45,43 @@ export function describeDirectorProject(text) {
   return { actors, playheadMs: project.PlayheadMs };
 }
 
+export function inspectDirectorProject(text) {
+  const project = projectFrom(text);
+  const actors = (project.SceneObjects ?? []).filter(isActor)
+    .map(({ Id: id, Name: name }) => ({ id, name }));
+  const shots = Array.isArray(project.Shots) ? project.Shots.length : 0;
+  return {
+    name: typeof project.Name === 'string' && project.Name.trim() ? project.Name.trim() : 'Director Project',
+    actors,
+    shots,
+    playheadMs: project.PlayheadMs,
+    demoPath: typeof project.Demo?.PathHint === 'string' ? project.Demo.PathHint : '',
+    activeTab: typeof project.ActiveTab === 'string' ? project.ActiveTab : 'shot',
+  };
+}
+
+function makeGuid() {
+  if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
+  const hex = n => Math.floor(Math.random() * 16 ** n).toString(16).padStart(n, '0');
+  return `${hex(8)}-${hex(4)}-4${hex(3)}-${((8 + Math.floor(Math.random() * 4)).toString(16))}${hex(3)}-${hex(12)}`;
+}
+
+function anchorFromProject(project) {
+  const active = Array.isArray(project.Shots)
+    ? project.Shots.find(shot => shot?.Id === project.ActiveShotId) ?? project.Shots.find(shot => Array.isArray(shot?.Keys) && shot.Keys.length > 0)
+    : null;
+  const firstKey = active?.Keys?.[0];
+  if (firstKey && [firstKey.X, firstKey.Y, firstKey.Z].every(Number.isFinite)) {
+    return {
+      X: firstKey.X,
+      Y: firstKey.Y,
+      Z: Math.max(-POSITION_LIMIT, firstKey.Z - 160),
+      Yaw: Number.isFinite(firstKey.Yaw) ? angle(firstKey.Yaw) : 0,
+    };
+  }
+  return { X: 0, Y: 0, Z: 0, Yaw: 0 };
+}
+
 function samplesInRange(replay, start, end) {
   const durationMs = Math.round((end - start) * 1000);
   const selected = new Map([[0, { seconds: start, priority: true }]]);
@@ -121,9 +158,32 @@ function occupiedTracks(project, propertyNames, startMs, endMs) {
   return originals;
 }
 
-export function buildDirectorProject({ text, replay, actorId, startMs, inSeconds = 0, outSeconds }) {
+export function buildDirectorProject({
+  text, replay, actorId, startMs, inSeconds = 0, outSeconds,
+  createActor = false, actorName = 'cs-sim Runner', agentCode = 'Wushu', weaponCode = 'AK',
+  exportCamera = false, cameraName = 'cs-sim POV', cameraFov = 78,
+}) {
   const project = projectFrom(text);
-  const actor = (project.SceneObjects ?? []).find(object => isActor(object) && object.Id === actorId);
+  let targetActorId = actorId;
+  let actor = (project.SceneObjects ?? []).find(object => isActor(object) && object.Id === targetActorId);
+  if (!actor && (createActor || targetActorId === '__new__')) {
+    const anchor = anchorFromProject(project);
+    targetActorId = makeGuid();
+    actor = {
+      Id: targetActorId,
+      Name: typeof actorName === 'string' && actorName.trim() ? actorName.trim().slice(0, 64) : 'cs-sim Runner',
+      Kind: 'actor',
+      X: anchor.X,
+      Y: anchor.Y,
+      Z: anchor.Z,
+      Yaw: anchor.Yaw,
+      Actor: {
+        Agent: typeof agentCode === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(agentCode) ? agentCode : 'Wushu',
+        Weapon: typeof weaponCode === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(weaponCode) ? weaponCode : 'AK',
+      },
+    };
+    project.SceneObjects = [...(project.SceneObjects ?? []), actor];
+  }
   if (!actor) {
     throw new Error('Add and select a visible, world-positioned Actor in the saved Director project.');
   }
@@ -148,7 +208,7 @@ export function buildDirectorProject({ text, replay, actorId, startMs, inSeconds
     throw new Error('Choose a valid Director timeline start for this clip.');
   }
 
-  const propertyNames = MOTION_FIELDS.map(field => `object.${actorId}.${field}`);
+  const propertyNames = MOTION_FIELDS.map(field => `object.${targetActorId}.${field}`);
   const originals = occupiedTracks(project, propertyNames, startMs, endMs);
   const remaining = name => MAX_KEYS - (originals.get(name)?.Keys.length ?? 0);
   const poseLimit = Math.min(...propertyNames.slice(0, -1).map(remaining));
@@ -157,7 +217,8 @@ export function buildDirectorProject({ text, replay, actorId, startMs, inSeconds
   const samples = samplesInRange(replay, inSeconds, outSeconds);
   const origin = samples[0].pose;
   const tracks = propertyNames.map(Property => ({ Property, Keys: [] }));
-  for (const { ms, pose } of motionSamples(samples, poseLimit)) {
+  const chosenSamples = motionSamples(samples, poseLimit);
+  for (const { ms, pose } of chosenSamples) {
     valuesAt(pose, origin, actor).forEach((value, index) => {
       tracks[index].Keys.push({ TimeMs: startMs + ms, Value: [value], Ease: 'linear' });
     });
@@ -181,6 +242,38 @@ export function buildDirectorProject({ text, replay, actorId, startMs, inSeconds
     return { ...track, Keys: [...track.Keys, ...added.Keys].sort((a, b) => a.TimeMs - b.TimeMs) };
   });
   project.SceneKeys.push(...additions.values());
+
+  if (exportCamera) {
+    const shotId = makeGuid();
+    const fov = Number.isFinite(cameraFov) ? Math.max(40, Math.min(120, cameraFov)) : 78;
+    const cameraSamples = motionSamples(samples, Math.min(240, poseLimit));
+    const keys = cameraSamples.map(({ ms, pose }) => {
+      const [x, y, z, yaw, pitch] = valuesAt(pose, origin, actor);
+      const eyeOffsetCm = ((pose.eyeY ?? (pose.y + (pose.crouched ? 1.02 : 1.65))) - pose.y) * 100;
+      return {
+        Id: makeGuid(),
+        TimeMs: startMs + ms,
+        X: x,
+        Y: y,
+        Z: z + eyeOffsetCm,
+        Yaw: yaw,
+        Pitch: pitch,
+        Roll: 0,
+        Fov: fov,
+        Cut: false,
+      };
+    });
+    const shot = {
+      Id: shotId,
+      Name: typeof cameraName === 'string' && cameraName.trim() ? cameraName.trim().slice(0, 64) : 'cs-sim POV',
+      DemoId: project.Demo.Sha256,
+      Keys: keys,
+      Interpolation: 'Cinematic',
+    };
+    project.Shots = [...(Array.isArray(project.Shots) ? project.Shots : []), shot];
+    project.ActiveShotId = shotId;
+  }
+
   project.PlayheadMs = startMs;
   project.ActiveTab = 'shot';
   project.WorkArea = { StartMs: startMs, EndMs: endMs };

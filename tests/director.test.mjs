@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildDirectorProject, describeDirectorProject } from '../src/director.mjs';
+import { buildDirectorProject, describeDirectorProject, inspectDirectorProject } from '../src/director.mjs';
 import { createRecorder } from '../src/replay.mjs';
 
 const actorId = '973da39a-1617-4657-988e-54f66d0702b0';
@@ -102,4 +102,39 @@ test('reports invalid capture ranges and actors with authored actions', () => {
   assert.throws(() => build({
     ...base, SceneObjects: [{ ...actor, Actor: { ...actor.Actor, Actions: [{ TimeMs: 1200, Kind: 'jump' }] } }],
   }), /authored actions/i);
+});
+
+test('auto-creates a world actor and optional POV camera campath when project has no actors', () => {
+  const emptyProject = {
+    ...base,
+    Name: 'Edit Hope',
+    SceneObjects: [],
+    SceneKeys: [],
+    Shots: [{ Id: '11111111-1111-4111-8111-111111111111', Name: 'Campath 1', DemoId: base.Demo.Sha256,
+      Keys: [{ Id: '22222222-2222-4222-8222-222222222222', TimeMs: 1000, X: 1200, Y: 400, Z: 260, Yaw: 0, Pitch: 0, Roll: 0, Fov: 76, Cut: false }] }],
+  };
+  const info = inspectDirectorProject(JSON.stringify(emptyProject));
+  assert.equal(info.name, 'Edit Hope');
+  assert.equal(info.actors.length, 0);
+  assert.equal(info.shots, 1);
+
+  const exported = JSON.parse(buildDirectorProject({
+    text: JSON.stringify(emptyProject),
+    replay: makeReplay(),
+    createActor: true,
+    agentCode: 'Wushu',
+    weaponCode: 'AK',
+    exportCamera: true,
+    cameraName: 'Bind Bhop POV',
+  }));
+  assert.equal(exported.SceneObjects.length, 1);
+  assert.equal(exported.SceneObjects[0].Kind, 'actor');
+  assert.equal(exported.SceneObjects[0].Actor.Agent, 'Wushu');
+  assert.equal(exported.SceneObjects[0].X, 1200);
+  assert.equal(exported.SceneObjects[0].Z, 100);
+  assert.equal(exported.SceneKeys.length, 6);
+  assert.equal(exported.Shots.length, 2);
+  assert.equal(exported.Shots[1].Name, 'Bind Bhop POV');
+  assert.equal(exported.ActiveShotId, exported.Shots[1].Id);
+  assert.equal(exported.Shots[1].Keys.length, 2);
 });

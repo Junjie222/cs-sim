@@ -44,12 +44,26 @@ export async function selectDirectorClipSlices(manifest, binary, weaponCode, rou
   const available = manifest.clips ?? [];
   const stockInspect = available.find(clip => clip?.target === 'arms' && clip.weapon === weaponCode &&
     typeof clip.source_path === 'string' && clip.source_path.endsWith(`/S0/1P/Anims/FP_Core_${weaponCode}_S0_Inspect.uasset`));
-  const selected = route ? [['idle', 'idle'], ['equip', 'equip'], ['fire', 'attack1'], ['secondary', 'attack_alt'], ['inspect', 'inspect']].flatMap(([state, sourceState]) =>
-    ['arms', 'gun'].flatMap(target => {
-      const name = route[sourceState]?.[target];
-      const entry = typeof name === 'string' && available.find(clip => clip?.target === target && clip.weapon === weaponCode && clip.name === name);
-      return entry ? [{ ...entry, state }] : [];
-    })) : [...available, ...(stockInspect ? [{ ...stockInspect, state: 'inspect' }] : [])];
+  const routeMap = [
+    ['idle', ['idle']],
+    ['equip', ['equip', 'fast_equip']],
+    ['fire', ['attack1', 'fire']],
+    ['secondary', ['attack_alt', 'fire_alt']],
+    ['reload', ['reload']],
+    ['inspect', ['inspect']],
+  ];
+  const selected = route ? [
+    ...routeMap.flatMap(([state, sourceStates]) =>
+      ['arms', 'gun'].flatMap(target => {
+        for (const sourceState of sourceStates) {
+          const name = route[sourceState]?.[target];
+          const entry = typeof name === 'string' && available.find(clip => clip?.target === target && clip.weapon === weaponCode && clip.name === name);
+          if (entry) return [{ ...entry, state }];
+        }
+        return [];
+      })),
+    ...(stockInspect ? [{ ...stockInspect, state: 'inspect' }] : []),
+  ] : [...available, ...(stockInspect ? [{ ...stockInspect, state: 'inspect' }] : [])];
   for (const entry of selected) {
     if (!entry || entry.weapon !== weaponCode) continue;
     const { target, state, frames, rate, length, bones, keyed, reliable, byte_offset: start } = entry;

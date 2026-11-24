@@ -450,6 +450,200 @@ function createStillView() {
   };
 }
 
+function createMotionBlurPass() {
+  const scene = new THREE.Scene();
+  scene.name = 'MotionBlurPost';
+  const camera = new THREE.Camera();
+  const invViewProj = new THREE.Matrix4();
+  const prevViewProj = new THREE.Matrix4();
+  const currViewProj = new THREE.Matrix4();
+  const currProj = new THREE.Matrix4();
+  const material = new THREE.ShaderMaterial({
+    uniforms: {
+      tColor: { value: null },
+      tDepth: { value: null },
+      invViewProj: { value: invViewProj },
+      prevViewProj: { value: prevViewProj },
+      strength: { value: 0 },
+      texelSize: { value: new THREE.Vector2(1 / 1280, 1 / 720) },
+    },
+    depthTest: false,
+    depthWrite: false,
+    toneMapped: false,
+    vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+    fragmentShader: `
+      uniform sampler2D tColor;
+      uniform sampler2D tDepth;
+      uniform mat4 invViewProj;
+      uniform mat4 prevViewProj;
+      uniform float strength;
+      uniform vec2 texelSize;
+      varying vec2 vUv;
+
+      float ign(vec2 p) {
+        return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+      }
+
+      void main() {
+        float depth = texture2D(tDepth, vUv).r;
+        float ndcZ = depth * 2.0 - 1.0;
+        vec4 clip = vec4(vUv * 2.0 - 1.0, ndcZ, 1.0);
+        vec4 world = invViewProj * clip;
+        world /= max(abs(world.w), 1e-5) * sign(world.w + 1e-9);
+        vec4 prevClip = prevViewProj * world;
+        vec2 prevUv = (prevClip.xy / max(abs(prevClip.w), 1e-5)) * 0.5 + 0.5;
+        vec2 vel = (vUv - prevUv) * strength;
+        float speed = length(vel);
+        float maxBlur = 0.065;
+        if (speed > maxBlur) vel *= maxBlur / speed;
+        if (speed < 0.00045) {
+          gl_FragColor = texture2D(tColor, vUv);
+          return;
+        }
+        float jitter = ign(gl_FragCoord.xy) - 0.5;
+        vec4 accum = vec4(0.0);
+        const int SAMPLES = 10;
+        float weightSum = 0.0;
+        for (int i = 0; i < SAMPLES; i++) {
+          float t = ((float(i) + 0.5 + jitter) / float(SAMPLES)) - 0.5;
+          vec2 uv = clamp(vUv + vel * t, vec2(0.001), vec2(0.999));
+          float w = 1.0 - abs(t) * 0.6;
+          accum += texture2D(tColor, uv) * w;
+          weightSum += w;
+        }
+        gl_FragColor = accum / weightSum;
+      }
+    `,
+  });
+  const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
+  quad.frustumCulled = false;
+  scene.add(quad);
+
+  let target = null;
+  let width = 0;
+  let height = 0;
+  let hasPrev = false;
+  let lastMode = null;
+  let lastPos = new THREE.Vector3();
+
+  function ensureTarget(w, h) {
+    if (target && width === w && height === h) return target;
+    target?.depthTexture?.dispose();
+    target?.dispose();
+    width = w;
+    height = h;
+    const depthTexture = new THREE.DepthTexture(w, h);
+    depthTexture.type = THREE.UnsignedIntType;
+    target = new THREE.WebGLRenderTarget(w, h, {
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      depthBuffer: true,
+      depthTexture,
+    });
+    material.uniforms.tColor.value = target.texture;
+    material.uniforms.tDepth.value = depthTexture;
+    material.uniforms.texelSize.value.set(1 / Math.max(1, w), 1 / Math.max(1, h));
+    return target;
+  }
+
+  return {
+    reset() {
+      hasPrev = false;
+    },
+    render(renderer, world, worldCamera, strength, mode, cut = false) {
+      const { width: w, height: h } = renderer.domElement;
+      const rt = ensureTarget(Math.max(1, w), Math.max(1, h));
+      worldCamera.updateMatrixWorld();
+      currProj.copy(worldCamera.projectionMatrix);
+      currViewProj.multiplyMatrices(currProj, worldCamera.matrixWorldInverse);
+      invViewProj.copy(currViewProj).invert();
+
+      const jumpedFar = hasPrev && lastPos.distanceToSquared(worldCamera.position) > 9;
+      if (!hasPrev || cut || mode !== lastMode || jumpedFar) {
+        prevViewProj.copy(currViewProj);
+      }
+
+      const prevTarget = renderer.getRenderTarget();
+      renderer.setRenderTarget(rt);
+      renderer.clear();
+      renderer.render(world, worldCamera);
+      renderer.setRenderTarget(prevTarget);
+
+      material.uniforms.strength.value = strength;
+      renderer.render(scene, camera);
+
+      prevViewProj.copy(currViewProj);
+      lastPos.copy(worldCamera.position);
+      lastMode = mode;
+      hasPrev = true;
+    },
+    dispose() {
+      target?.depthTexture?.dispose();
+      target?.dispose();
+      target = null;
+    },
+  };
+}
+
+function createGhostOverlay(scene) {
+  const ghost = actorModel(0x2ee6c5);
+  ghost.name = 'GhostRunner';
+  ghost.traverse(node => {
+    if (!node.isMesh) return;
+    node.material = node.material.clone();
+    node.material.transparent = true;
+    node.material.opacity = 0.42;
+    node.material.depthWrite = false;
+    node.material.emissive?.setHex(0x168d7a);
+    node.castShadow = false;
+    node.receiveShadow = false;
+  });
+  ghost.visible = false;
+
+  const trailGeometry = new THREE.BufferGeometry();
+  const trailMaterial = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.82, depthWrite: false });
+  const trailLine = new THREE.Line(trailGeometry, trailMaterial);
+  trailLine.name = 'GhostTrail';
+  trailLine.frustumCulled = false;
+  trailLine.visible = false;
+  scene.add(ghost, trailLine);
+  let lastTrail = null;
+
+  return function update(ghostPose, ghostTrail, time) {
+    ghost.visible = Boolean(ghostPose);
+    if (ghostPose) {
+      const speed = Math.hypot(ghostPose.vx ?? 0, ghostPose.vz ?? 0);
+      poseActor(ghost, ghostPose, time, speed);
+    }
+    if (ghostTrail !== lastTrail) {
+      lastTrail = ghostTrail;
+      if (Array.isArray(ghostTrail) && ghostTrail.length >= 2) {
+        const positions = new Float32Array(ghostTrail.length * 3);
+        const colors = new Float32Array(ghostTrail.length * 3);
+        const color = new THREE.Color();
+        for (let i = 0; i < ghostTrail.length; i++) {
+          const p = ghostTrail[i];
+          positions[i * 3] = p.x;
+          positions[i * 3 + 1] = p.y;
+          positions[i * 3 + 2] = p.z;
+          const speedRatio = THREE.MathUtils.clamp((p.speed - 180) / 220, 0, 1);
+          color.setHSL(0.54 - speedRatio * 0.44, 0.92, 0.56);
+          colors[i * 3] = color.r;
+          colors[i * 3 + 1] = color.g;
+          colors[i * 3 + 2] = color.b;
+        }
+        trailGeometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        trailGeometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+        trailGeometry.setDrawRange(0, ghostTrail.length);
+        trailGeometry.computeBoundingSphere();
+        trailLine.visible = true;
+      } else {
+        trailLine.visible = false;
+      }
+    }
+  };
+}
+
 function createScopeView() {
   const scene = new THREE.Scene();
   scene.name = 'OperatorScope';
@@ -498,7 +692,9 @@ export function createView(scene, map, { localWeapons = new Map() } = {}) {
   const camera = new THREE.PerspectiveCamera(62, 1, 0.027, 450);
   scene.add(camera);
   const updateShotEffects = createShotEffects(scene);
+  const updateGhost = createGhostOverlay(scene);
   const drawStillView = scene.userData.staticScenery ? createStillView() : null;
+  const motionBlurPass = createMotionBlurPass();
   const drawScope = createScopeView();
   const viewmodelScene = new THREE.Scene();
   viewmodelScene.name = 'FirstPersonViewmodels';
@@ -543,7 +739,8 @@ export function createView(scene, map, { localWeapons = new Map() } = {}) {
     if (mode === 'pov') {
       camera.position.copy(origin);
       camera.position.y = THREE.MathUtils.lerp(origin.y, y + 0.28, fall);
-      camera.rotation.copy(poseRotation.set(pitch - fall * 0.24, yaw, fall * 0.9, 'YXZ'));
+      const strafeRoll = Number.isFinite(pose.strafeTilt) && !scopeLevel ? THREE.MathUtils.clamp(pose.strafeTilt, -0.06, 0.06) : 0;
+      camera.rotation.copy(poseRotation.set(pitch - fall * 0.24, yaw, fall * 0.9 + strafeRoll, 'YXZ'));
     } else {
       vector.set(mode === 'wide' ? 5.2 : 0.48, mode === 'wide' ? 2.5 : 0.55, mode === 'wide' ? 7.8 : 3.75);
       if (mode === 'follow') vector.applyAxisAngle(THREE.Object3D.DEFAULT_UP, yaw);
@@ -584,6 +781,7 @@ export function createView(scene, map, { localWeapons = new Map() } = {}) {
           time + index * 0.23, pose.practiceBots ? 0 : 1.8);
       }
     }
+    updateGhost(pose.ghostPose ?? null, pose.ghostTrail ?? null, time);
     const nextHeld = mode === 'pov' && pose.health > 0 && !scopeLevel ? viewWeapons[pose.weapon] : undefined;
     if (nextHeld !== held) {
       // Leave inactive rigs off the render tree so their bones never update per frame.
@@ -617,30 +815,42 @@ export function createView(scene, map, { localWeapons = new Map() } = {}) {
       poseWeapon(model, pose, time);
     }
     updateShotEffects(pose.tracers);
-    if (drawStillView && renderer.copyFramebufferToTexture) {
-      const stillWorld = mode === 'pov' && !pose.bots?.length && !pose.tracers?.length && !renderer.getRenderTarget();
-      drawStillView(renderer, scene, camera, stillWorld);
-    } else renderer.render(scene, camera);
+    const blurStrength = Number.isFinite(pose.motionBlur) ? THREE.MathUtils.clamp(pose.motionBlur, 0, 1.5) : 0;
+    const canBlur = blurStrength > 0.001 && typeof renderer.setRenderTarget === 'function' && typeof renderer.getRenderTarget === 'function' && typeof renderer.clear === 'function';
+    if (canBlur) {
+      motionBlurPass.render(renderer, scene, camera, blurStrength, mode, Boolean(pose.motionBlurReset));
+    } else {
+      motionBlurPass.reset();
+      if (drawStillView && renderer.copyFramebufferToTexture) {
+        const stillWorld = mode === 'pov' && !pose.bots?.length && !pose.tracers?.length && !pose.ghostPose && !pose.ghostTrail?.length && !renderer.getRenderTarget();
+        drawStillView(renderer, scene, camera, stillWorld);
+      } else renderer.render(scene, camera);
+    }
     if (scopeLevel) drawScope(renderer, camera.aspect, operatorSteady(pose));
     if (!held) return;
 
     // As in Director's viewmodel viewport, the nearby camera gets its own light and depth.
     const { autoClear } = renderer;
     const authored = Boolean(held.userData.local?.eye);
+    const leftHand = Boolean(pose.leftHand);
     // Frame the complete prepared rig as a unit, keeping the hands registered to the weapon.
     const { category } = WEAPONS[pose.weapon];
-    const shift = authored && category !== 'Melee' ? 0.045 : 0;
+    const baseShift = authored && category !== 'Melee' ? 0.045 : 0;
+    const shift = leftHand ? -baseShift : baseShift;
     // A setback on the close pistol rig can expose the shoulder cut around the source eye.
     const distance = authored && category !== 'Pistol' ? 0.1 : 0;
     viewmodelCamera.position.z = distance;
     viewmodelCamera.near = viewmodelNear + distance;
     viewmodelCamera.fov = Number.isFinite(pose.viewmodelFov) ? THREE.MathUtils.clamp(pose.viewmodelFov, 46, 68) : defaultViewmodelFov;
     viewmodelCamera.setViewOffset(width, height, width * shift, 0, width, height);
+    // Negative scene X scale triggers Three.js's built-in determinant-based frontFaceCW winding flip cleanly.
+    viewmodelScene.scale.x = leftHand ? -1 : 1;
     try {
       renderer.autoClear = false;
       renderer.clearDepth();
       renderer.render(viewmodelScene, viewmodelCamera);
     } finally {
+      viewmodelScene.scale.x = 1;
       renderer.autoClear = autoClear;
     }
   }

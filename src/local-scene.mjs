@@ -405,13 +405,13 @@ export async function loadHavenSourceColors(files) {
     const imageName = entry?.DiffuseReference?.match?.(/\.([A-Za-z0-9_-]+)$/)?.[1]
     if (typeof entry?.Material !== 'string' || entry.EffectiveBlendMode !== 0 || entry.IsTranslucent !== false ||
         !Array.isArray(entry.Provenance) || !entry.Provenance.some(record => record?.GlbAlphaMode === 'OPAQUE') ||
-        !imageName || !/^[0-9a-f]{12}-[A-Za-z0-9_-]+\.png$/.test(entry.File)) continue
+        !imageName || !/^[0-9a-f]{12}-[A-Za-z0-9_.-]+\.png$/.test(entry.File)) continue
     const blob = byPath.get(prefix + entry.File)
     if (!blob) continue
 
     // These are straight RGB source textures; alpha does not encode opacity
     // for the authored opaque material, and must not premultiply away RGB.
-    if (!images.has(blob)) images.set(blob, loadPreparedHavenPng(blob, imageName, 1024).catch(() => null))
+    if (!images.has(blob)) images.set(blob, loadPreparedHavenPng(blob, imageName, 2048).catch(() => null))
     const texture = await images.get(blob)
     if (texture) colors.set(entry.Material, { imageName, texture })
   }
@@ -481,13 +481,163 @@ function restoreOpaqueColors(materials, sourceColors) {
   }
 }
 
-function applyHavenMaterials(materials, terrainBase, sourceColors, emissive) {
+const MAP_LIGHTING = Object.freeze({
+  'local-haven': { hemiSky: '#eef4ff', hemiGround: '#606474', hemiIntensity: 1.65, sunIntensity: 2.05 },
+  'local-bind': { hemiSky: '#fff2de', hemiGround: '#7a5f47', hemiIntensity: 1.38, sunIntensity: 1.85 },
+  'local-corrode': { hemiSky: '#dfe9f4', hemiGround: '#565d68', hemiIntensity: 1.55, sunIntensity: 1.95 },
+  'local-lotus': { hemiSky: '#f7eee0', hemiGround: '#665b4c', hemiIntensity: 1.5, sunIntensity: 1.95 },
+  'local-abyss': { hemiSky: '#d4e9fa', hemiGround: '#435364', hemiIntensity: 1.65, sunIntensity: 2.15 },
+})
+
+const BIND_FLOOR_FIXES = Object.freeze({
+  Concrete_M2_LargeSquareTilesC_MI: { texture: ['Concrete_M2_LargeSquareTiles_DF', 'Tile_M8_MediumLightBasic_DF', 'Stone_M3_StoneSandGroundTiles_DF'], color: '#d0c2ab', roughness: 0.92 },
+  Tile_M6_MoroccanA_MI: { texture: ['Stone_M3_StoneSandGroundTiles_DF', 'Tile_M8_MediumLightBasic_DF', 'Stone_M2_DF'], color: '#cbb99e', roughness: 0.9 },
+  Tile_M6_MoroccanB_MI: { texture: ['Stone_M3_StoneSandGroundTiles_DF', 'Tile_M8_MediumLightBasic_DF', 'Stone_M2_DF'], color: '#c4b195', roughness: 0.9 },
+  Tile_M6_MoroccanDamagedA_MI: { texture: ['Stone_M3_StoneSandGroundTiles_DF', 'Stone_M2_DF'], color: '#c0aa8d', roughness: 0.92 },
+  Tile_M6_MoroccanDamagedB_MI: { texture: ['Stone_M3_StoneSandGroundTiles_DF', 'Stone_M2_DF'], color: '#b8a184', roughness: 0.92 },
+  Tile_M5_StarShape_MI: { texture: ['Stone_M3_StoneSandGroundTiles_DF', 'Tile_M8_MediumLightBasic_DF'], color: '#cbbba3', roughness: 0.9 },
+  Sand_M2_SandWhispyCurves_MI: { color: '#cba67b', roughness: 0.95 },
+  Sand_M3_SandPackedDirt_MI: { texture: ['Dirt_M2_PackedDirt_DF', 'Stone_M4_StoneGroundBricksSand_DF'], color: '#c49f74', roughness: 0.95 },
+  Sand_M1_SandWoodB_MI: { texture: ['Wood_M10_DF', 'Wood_M10_Soft_DF', 'Dirt_M2_PackedDirt_DF'], color: '#ad8c68', roughness: 0.9 },
+  Destruction_M0_SolidBrokenBlend_MI: { texture: ['Adobe_M0_AdobeFlatWall_DF', 'Stone_M2_DF'], color: '#b7a186', roughness: 0.94 },
+  Water_M2_MI: { color: '#395753', roughness: 0.24 },
+  ColorPalette_M2_DualityBlendIcePlaster_MI: { color: '#c7b79e', roughness: 0.9 },
+})
+
+function isNearWhite(color) {
+  return color && color.r >= 0.94 && color.g >= 0.94 && color.b >= 0.94
+}
+
+function swapMaterialTexture(material, replacement, cache) {
+  if (!replacement) return
+  if (!material.map) {
+    material.map = replacement
+    return
+  }
+  const key = `${material.map.id}:${replacement.id}`
+  if (!cache.has(key)) {
+    const cloned = material.map.clone()
+    cloned.source = replacement.source
+    cloned.name = replacement.name
+    cloned.needsUpdate = true
+    cache.set(key, cloned)
+  }
+  material.map = cache.get(key)
+}
+
+function applyPreparedMapPolish(materials, mapId, maps) {
+  const swapCache = new Map()
+  const pickMap = names => {
+    for (const name of names ?? []) {
+      const found = maps.get(name)
+      if (found) return found
+    }
+    return undefined
+  }
+  for (const material of materials) {
+    if (!material.isMeshStandardMaterial) continue
+
+    // Bind (Duality): replace white blend-mask floor exports with their authored textures & warm desert tints.
+    if (mapId === 'local-bind') {
+      const fix = BIND_FLOOR_FIXES[material.name]
+      if (fix) {
+        if (fix.texture) swapMaterialTexture(material, pickMap(fix.texture), swapCache)
+        material.color.set(fix.color)
+        if (fix.roughness !== undefined) material.roughness = Math.max(material.roughness ?? 0.85, fix.roughness)
+        material.needsUpdate = true
+        continue
+      }
+      if (/^Adobe_M(?:3|10)_BrickBlend/.test(material.name) && isNearWhite(material.color)) {
+        const tint = /Orange/i.test(material.name) ? '#c98c5f'
+          : /Red/i.test(material.name) ? '#b46753'
+          : /Blue/i.test(material.name) ? '#6e879c'
+          : '#d6c8b2'
+        material.color.set(tint)
+        material.roughness = Math.max(material.roughness ?? 0.85, 0.9)
+        material.needsUpdate = true
+        continue
+      }
+      if (material.map?.name === 'Sand_M2_SandWhispyCurvesLow_DF' && isNearWhite(material.color)) {
+        material.color.set('#c7a277')
+        material.roughness = Math.max(material.roughness ?? 0.85, 0.94)
+        material.needsUpdate = true
+        continue
+      }
+    }
+
+    // Haven (Triad): restore authored plaster/brick tint colors on white multi-layer brick masks.
+    if (mapId === 'local-haven') {
+      if ((material.map?.name === 'Brick_M10_LongBricks_DF' || material.map?.name === 'Adobe_M10_BrickBlendMasks_DF') && isNearWhite(material.color)) {
+        const tint = /Red/i.test(material.name) ? '#845047'
+          : /Blue/i.test(material.name) ? '#727e88'
+          : /Moca/i.test(material.name) ? '#977a58'
+          : /Mustard/i.test(material.name) ? '#bda165'
+          : /WarmOrange/i.test(material.name) ? '#a6917b'
+          : /Dirt/i.test(material.name) ? '#857563'
+          : /White/i.test(material.name) ? '#ccc4b9'
+          : '#9b8c7d'
+        material.color.set(tint)
+        material.roughness = Math.max(material.roughness ?? 0.85, 0.9)
+        material.needsUpdate = true
+        continue
+      }
+    }
+
+    // Corrode (Rook): restore authored scrap metal & concrete blends exported as white Albedo_DF / Blank_M0_DF.
+    if (mapId === 'local-corrode') {
+      if (material.map?.name === 'Albedo_DF' && /^Metal_M0_ScrapJunkPanels/.test(material.name) && isNearWhite(material.color)) {
+        swapMaterialTexture(material, pickMap(['Metal_M0_ScrapJunkPanelsA_DF']), swapCache)
+        const tint = /Orange/i.test(material.name) ? '#d69c6d'
+          : /Dark/i.test(material.name) ? '#5a524e'
+          : '#8a6656'
+        material.color.set(tint)
+        material.roughness = Math.max(material.roughness ?? 0.7, 0.72)
+        material.needsUpdate = true
+        continue
+      }
+      if (/^Blend(?:able)?_ColorPalette_Dark/.test(material.name) && isNearWhite(material.color)) {
+        material.color.set(/Snow/i.test(material.name) ? '#73797f' : '#535750')
+        material.roughness = Math.max(material.roughness ?? 0.85, 0.9)
+        material.needsUpdate = true
+        continue
+      }
+    }
+
+    // Lotus (Jam): tone down pure-white edge-wear floater.
+    if (mapId === 'local-lotus' && material.name === 'Floater_26_M0_EdgeWear_MI1' && isNearWhite(material.color)) {
+      material.color.set('#a4927a')
+      material.needsUpdate = true
+      continue
+    }
+
+    // Abyss (Plummet): ground untextured white grass/wood/radianite meshes so they blend naturally.
+    if (mapId === 'local-abyss' && !material.map) {
+      if (material.name === 'Ground_M0_Grass__PlayerSpaceMI_V5_MRA_MI') {
+        material.color.set('#556847')
+        material.roughness = 0.92
+        material.needsUpdate = true
+      } else if (material.name === 'Trim_M0_GardenWoodA_Lighter_MI') {
+        material.color.set('#876a4e')
+        material.roughness = 0.86
+        material.needsUpdate = true
+      } else if (/^MI_Radianite_Emerald_|^MI_Emerald_Breakable/.test(material.name)) {
+        material.color.set('#2c7a62')
+        material.roughness = 0.36
+        material.metalness = 0.25
+        material.needsUpdate = true
+      }
+    }
+  }
+}
+
+function applyHavenMaterials(materials, terrainBase, sourceColors, emissive, mapId) {
   const authored = Array.from(materials).filter(material => {
     const source = material.userData.mvmSourceMaterial
     return material.map && typeof source === 'string' && source.endsWith(`/${material.name}.uasset`)
   })
   restoreOpaqueColors(authored, sourceColors)
   const maps = new Map(Array.from(materials, ({ map }) => [map?.name, map]))
+  applyPreparedMapPolish(materials, mapId, maps)
   for (const material of authored) {
     if (!material.isMeshStandardMaterial) continue
 
@@ -536,7 +686,9 @@ export async function loadHavenSun(file, code = 'Triad') {
   const { R: r, G: g, B: b } = color ?? {}
   if (!Number.isFinite(pitch) || pitch >= 0 || pitch < -90 || !Number.isFinite(yaw) || Math.abs(yaw) > 360 ||
       ![r, g, b].every(value => Number.isInteger(value) && value >= 0 && value <= 255) || r + g + b === 0) return undefined
-  const elevation = THREE.MathUtils.degToRad(pitch)
+  // A purely vertical (-90°) sun flattens vertical walls; tilt slightly so architectural facades keep depth.
+  const effectivePitch = pitch <= -85 ? -64 : pitch
+  const elevation = THREE.MathUtils.degToRad(effectivePitch)
   const bearing = THREE.MathUtils.degToRad(yaw)
   const flat = Math.cos(elevation)
   // The map GLB converts UE's (X, Y, Z) into (X, Z, Y). Place the light opposite its ray direction.
@@ -546,11 +698,12 @@ export async function loadHavenSun(file, code = 'Triad') {
   }
 }
 
-function addLocalLights(scene, point, hasAuthoredLights, staticShadows, sun) {
-  scene.add(new THREE.HemisphereLight('#eff5ff', '#606474', hasAuthoredLights ? 0.55 : 1.75))
+function addLocalLights(scene, point, hasAuthoredLights, staticShadows, sun, mapId) {
+  const lighting = MAP_LIGHTING[mapId] ?? { hemiSky: '#eff5ff', hemiGround: '#606474', hemiIntensity: 1.75, sunIntensity: 2.1 }
+  scene.add(new THREE.HemisphereLight(lighting.hemiSky, lighting.hemiGround, hasAuthoredLights ? 0.55 : lighting.hemiIntensity))
   if (hasAuthoredLights) return
 
-  const key = new THREE.DirectionalLight(sun?.color ?? '#fff2db', 2.1)
+  const key = new THREE.DirectionalLight(sun?.color ?? '#fff2db', lighting.sunIntensity)
   key.target.position.set(point.x, point.y, point.z)
   key.position.copy(key.target.position)
   if (sun) key.position.addScaledVector(sun.toLight, 45)
@@ -596,14 +749,14 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
     }
   })
   if (!hasGeometry) throw new Error('The GLB default scene does not contain any triangle meshes.')
-  if (havenMaterials) applyHavenMaterials(havenMaterials, terrainBase, sourceColors, emissive)
+  if (havenMaterials) applyHavenMaterials(havenMaterials, terrainBase, sourceColors, emissive, map.id)
   const preparedHaven = havenMaterials && !hasAuthoredLights &&
     Array.from(havenMaterials).some(material => typeof material.userData.mvmSourceMaterial === 'string')
   if (preparedHaven) {
     if (fog) installHavenFog(scene, havenMaterials, fog)
     for (const material of havenMaterials) {
       if (material.transparent && material.side === THREE.DoubleSide && !material.transmission) material.forceSinglePass = true
-      if (material.map) material.map.anisotropy = 4
+      if (material.map) material.map.anisotropy = 8
     }
     for (const mesh of havenMeshes) {
       const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
@@ -612,7 +765,7 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
     batchStaticMap(model, { multiDraw })
     scene.userData.staticScenery = true
   }
-  addLocalLights(scene, map.spawn, hasAuthoredLights, preparedHaven, preparedHaven && sun)
+  addLocalLights(scene, map.spawn, hasAuthoredLights, preparedHaven, preparedHaven && sun, map.id)
   scene.add(model)
   return scene
 }

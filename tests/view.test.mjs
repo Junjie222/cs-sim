@@ -338,3 +338,29 @@ test('refreshes static world shadows only when the active renderer changes', () 
   view.draw({ ...renderer }, pose, 'pov', 2);
   assert.equal(sun.shadow.needsUpdate, true);
 });
+
+test('renders motion blur pass, ghost runner, speed trail, and left-hand viewmodel cleanly', () => {
+  const world = new THREE.Scene();
+  const view = createView(world, map);
+  const passes = [];
+  let activeTarget = null;
+  const spy = {
+    ...renderer,
+    autoClear: true,
+    getRenderTarget() { return activeTarget; },
+    setRenderTarget(target) { activeTarget = target; },
+    clear() {},
+    render(scene) { passes.push(scene.name || 'world'); scene.updateMatrixWorld(true); },
+  };
+  view.draw(spy, {
+    ...pose,
+    motionBlur: 0.65,
+    leftHand: true,
+    strafeTilt: 0.02,
+    ghostPose: { x: 2, y: 0, z: -3, yaw: 0.4, pitch: 0, vx: 6, vz: 0 },
+    ghostTrail: [{ x: 0, y: 0.1, z: 0, speed: 250 }, { x: 2, y: 0.1, z: -3, speed: 310 }],
+  }, 'pov', 0.5);
+  assert.deepEqual(passes, ['world', 'MotionBlurPost', 'FirstPersonViewmodels']);
+  assert.equal(world.getObjectByName('GhostRunner')?.visible, true);
+  assert.equal(world.getObjectByName('GhostTrail')?.visible, true);
+});

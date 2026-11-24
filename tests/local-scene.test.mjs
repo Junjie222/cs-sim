@@ -226,3 +226,18 @@ test('unrelated source packages do not become Haven opaque overrides', async () 
   })
   assert.equal((await loadHavenSourceColors([payload])).size, 0)
 })
+
+test('Bind material polish replaces white sand-mask floor textures and tints with authored concrete and sand', () => {
+  const model = new Group()
+  const whiteMask = Object.assign(new Texture(), { name: 'Sand_M2_SandWhispyCurvesLow_DF' })
+  const concreteTex = Object.assign(new Texture(), { name: 'Concrete_M2_LargeSquareTiles_DF' })
+  const spawnFloor = new MeshStandardMaterial({ name: 'Concrete_M2_LargeSquareTilesC_MI', map: whiteMask, color: 0xffffff })
+  const sandFloor = new MeshStandardMaterial({ name: 'Sand_M2_SandWhispyCurves_MI', map: whiteMask, color: 0xffffff })
+  const refConcrete = new MeshStandardMaterial({ name: 'Concrete_Ref', map: concreteTex })
+  for (const mat of [spawnFloor, sandFloor, refConcrete]) model.add(new Mesh(new BoxGeometry(), mat))
+
+  createLocalWorldFromModel(parseLocalScene(scene({ id: 'bind' })), model)
+  assert.equal(spawnFloor.map.name, 'Concrete_M2_LargeSquareTiles_DF')
+  assert.ok(spawnFloor.color.r < 0.9 && spawnFloor.color.b < 0.7)
+  assert.ok(sandFloor.color.r < 0.9 && sandFloor.color.g < 0.7 && sandFloor.color.b < 0.5)
+})

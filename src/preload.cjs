@@ -6,6 +6,10 @@ contextBridge.exposeInMainWorld('studio', {
   readDirectorPack: () => ipcRenderer.invoke('read-director-pack'),
   listDirectorMaps: () => ipcRenderer.invoke('list-director-maps'),
   readDirectorMap: id => ipcRenderer.invoke('read-director-map', id),
+  listDirectorCosmetics: () => ipcRenderer.invoke('list-director-cosmetics'),
+  readDirectorCosmetic: key => ipcRenderer.invoke('read-director-cosmetic', key),
+  readDirectorAgentHands: code => ipcRenderer.invoke('read-director-agent-hands', code),
+  directorStatus: () => ipcRenderer.invoke('director-status'),
   listDirectorProjects: () => ipcRenderer.invoke('director-projects'),
   readDirectorProject: id => ipcRenderer.invoke('read-director-project', id),
 });

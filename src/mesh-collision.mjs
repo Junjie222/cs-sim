@@ -281,6 +281,67 @@ function pickSpawn(markers, nearbySolids) {
   return null;
 }
 
+function pickCheckpoints(markers, nearbySolids, spawn) {
+  const checkpoints = [{ ...spawn, id: 'spawn', name: 'Spawn', description: 'Return to the start of the map.' }];
+  const names = [
+    ['mid', 'Mid Plaza', 'Mid-map jump and strafe arena.'],
+    ['site-a', 'Site A Sector', 'A-site approach and box jumps.'],
+    ['site-b', 'Site B Sector', 'B-site lanes and angles.'],
+    ['upper', 'Upper Route', 'Elevated ledge and jumpbug drop.'],
+    ['flank', 'Far Flank', 'Opposite side spawn and long runway.'],
+  ];
+  const chosen = [spawn];
+  for (const mark of markers.slice(0, 60)) {
+    if (checkpoints.length >= names.length + 1) break;
+    if (chosen.some(other => Math.hypot(mark.x - other.x, mark.z - other.z) < 16)) continue;
+    const candidate = pickSpawn([mark], nearbySolids);
+    if (!candidate) continue;
+    if (chosen.some(other => Math.hypot(candidate.x - other.x, candidate.z - other.z) < 14)) continue;
+    const [id, name, description] = names[checkpoints.length - 1];
+    chosen.push(candidate);
+    checkpoints.push({ ...candidate, id, name, description });
+  }
+  return checkpoints;
+}
+
+function collectClusterSpawns(anchor, count, occupied, nearbySolids, faceTarget) {
+  const results = [];
+  const tryPoint = (x, z, expectedY) => {
+    const y = findStandingHeight(x, z, expectedY, 1.5, 0.8, nearbySolids);
+    if (y === undefined) return false;
+    if (occupied.some(other => Math.hypot(x - other.x, z - other.z) < 1.15 && Math.abs(y - other.y) < STAND_HEIGHT)) return false;
+    const yaw = faceTarget ? Math.atan2(x - faceTarget.x, z - faceTarget.z) : anchor.yaw ?? 0;
+    const pose = { x, y, z, yaw, pitch: 0 };
+    occupied.push(pose);
+    results.push(pose);
+    return true;
+  };
+  for (const radius of [0, 1.6, 2.8, 4.2, 5.8, 7.5, 9.5]) {
+    if (results.length >= count) break;
+    const steps = radius === 0 ? 1 : 12;
+    for (let index = 0; index < steps && results.length < count; index++) {
+      const angle = 2 * Math.PI * index / steps;
+      tryPoint(anchor.x + Math.cos(angle) * radius, anchor.z + Math.sin(angle) * radius, anchor.y);
+    }
+  }
+  return results;
+}
+
+function deriveMatchSpawns(spawn, checkpoints, markers, nearbySolids) {
+  const occupied = [spawn];
+  const farTarget = checkpoints.slice(1)
+    .sort((a, b) => Math.hypot(b.x - spawn.x, b.z - spawn.z) - Math.hypot(a.x - spawn.x, a.z - spawn.z))[0]
+    ?? markers.filter(mark => Math.hypot(mark.x - spawn.x, mark.z - spawn.z) >= 18)
+      .sort((a, b) => Math.hypot(b.x - spawn.x, b.z - spawn.z) - Math.hypot(a.x - spawn.x, a.z - spawn.z))[0];
+  if (!farTarget) return undefined;
+  const enemyAnchor = farTarget.yaw !== undefined ? farTarget : pickSpawn([farTarget], nearbySolids);
+  if (!enemyAnchor) return undefined;
+  const allies = collectClusterSpawns(spawn, 4, occupied, nearbySolids, enemyAnchor);
+  const enemies = collectClusterSpawns(enemyAnchor, 5, occupied, nearbySolids, spawn);
+  if (allies.length !== 4 || enemies.length !== 5) return undefined;
+  return [allies, enemies];
+}
+
 /** Approximate movement collision from a locally supplied static visual scene. */
 export function deriveMeshCollision(scene) {
   const { meshes, markers } = inspectMeshes(scene);
@@ -288,6 +349,7 @@ export function deriveMeshCollision(scene) {
   const { solids, nearbySolids } = collisionGrid(meshes, markers[0]);
   const spawn = pickSpawn(markers, nearbySolids);
   if (!spawn) throw new Error('A walkable spawn with standing clearance could not be derived. Choose a collision manifest.');
-  const checkpoints = [{ ...spawn, id: 'spawn', name: 'Spawn', description: 'Return to the start of the map.' }];
-  return { spawn, checkpoints, solids, nearbySolids };
+  const checkpoints = pickCheckpoints(markers, nearbySolids, spawn);
+  const matchSpawns = deriveMatchSpawns(spawn, checkpoints, markers, nearbySolids);
+  return { spawn, checkpoints, solids, nearbySolids, ...(matchSpawns && { matchSpawns }) };
 }

@@ -2,7 +2,7 @@ const { constants } = require('node:fs');
 const { open, readdir, realpath, stat } = require('node:fs/promises');
 const { createHash } = require('node:crypto');
 const path = require('node:path');
-const { maps, addedFirearms } = require('./prepared-catalog.cjs');
+const { maps, addedFirearms, weaponCodeToSlot, agentCatalog, skinDisplayNames } = require('./prepared-catalog.cjs');
 
 const directorProject = ['Director'];
 const directorPreview = ['.local', 'preview', 'app'];
@@ -322,4 +322,164 @@ async function readDirectorPack(documents) {
   return [...files, ...mapLayers];
 }
 
-module.exports = { findDirectorExecutable, findDirectorPack, listDirectorMaps, readDirectorMap, readDirectorPack };
+function pickCosmeticDiffuse(textures) {
+  if (!textures || typeof textures !== 'object') return null;
+  const preferred = textures.PM_Diffuse || textures.Albedo || textures.Diffuse || textures.BaseColor;
+  if (preferred?.file) return preferred.file;
+  for (const [key, value] of Object.entries(textures)) {
+    if (value?.file && /(?:_DF$|Diffuse|Albedo|BaseColor)/i.test(key)) return value.file;
+  }
+  return null;
+}
+
+function skinLabelFromTuple(tuple, weaponCode) {
+  const skinAsset = (tuple?.skin ?? '').split('/').pop().replace(/_PrimaryAsset$/i, '');
+  const chromaAsset = (tuple?.chroma ?? '').split('/').pop().replace(/_PrimaryAsset$/i, '');
+  const prefix = new RegExp(`^(?:SubMachineGun_|SawedOffShotgun_|RevolverPistol_|LeverSniper_|BoltSniper_|${weaponCode}_)`, 'i');
+  const themeKey = skinAsset.replace(prefix, '').replace(/^_/, '');
+  const chromaSuffix = chromaAsset.match(/_(v\d+)$/i)?.[1]?.toUpperCase() ?? '';
+  const friendly = skinDisplayNames[themeKey] ?? themeKey.replace(/_/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').trim();
+  return chromaSuffix ? `${friendly} (${chromaSuffix})` : friendly || skinAsset;
+}
+
+function safeCosmeticPath(relPath, extension) {
+  return typeof relPath === 'string' && /^library\/[a-f0-9]{64}\.(?:glb|png)$/i.test(relPath) && relPath.toLowerCase().endsWith(extension);
+}
+
+async function listDirectorCosmetics(documents) {
+  const root = await directorAssetRoot(documents).catch(() => null);
+  if (!root) return { skins: [], agents: [] };
+  const [cosManifest, povManifest] = await Promise.all([
+    inspectFile(root, 'source-cosmetics/cosmetic-manifest.json', 32 * megabyte).then(readBoundedFile).then(parseLocalJson).catch(() => null),
+    inspectFile(root, 'source-pov/pov-manifest.json', 16 * megabyte).then(readBoundedFile).then(parseLocalJson).catch(() => null),
+  ]);
+
+  const skins = [];
+  const seenLabels = new Set();
+  const routes = new Map((povManifest?.native_clip_routes ?? []).map(r => [`${r.weapon_code}:${r.variant_key}`, r]));
+  if (cosManifest?.schema === 'mvm-cosmetic-rigs-1' && Array.isArray(cosManifest.variants)) {
+    for (const variant of cosManifest.variants) {
+      const slot = weaponCodeToSlot[variant?.weapon_code];
+      if (!Number.isInteger(slot) || typeof variant.key !== 'string' || !/^[a-f0-9]{16,32}$/.test(variant.key)) continue;
+      if (!safeCosmeticPath(variant.rig?.file, '.glb')) continue;
+      const matFiles = (variant.materials ?? [])
+        .map(mat => ({ name: mat?.name, file: pickCosmeticDiffuse(mat?.textures) }))
+        .filter(row => typeof row.name === 'string' && safeCosmeticPath(row.file, '.png'));
+      if (!matFiles.length) continue;
+      const name = skinLabelFromTuple(variant.source_tuple, variant.weapon_code);
+      const dedupeKey = `${slot}:${name}`;
+      if (seenLabels.has(dedupeKey)) continue;
+      seenLabels.add(dedupeKey);
+      const hasRoute = routes.has(`${variant.weapon_code}:${variant.key}`);
+      skins.push({
+        key: variant.key,
+        slot,
+        weaponCode: variant.weapon_code,
+        name,
+        hasRoute,
+        melee: variant.weapon_code === 'Melee',
+      });
+    }
+  }
+
+  const agents = [];
+  if (povManifest?.schema === 'mvm-pov-rigs-1' && Array.isArray(povManifest.agents)) {
+    for (const entry of povManifest.agents) {
+      const meta = agentCatalog.find(item => item.code === entry?.code);
+      if (!meta || typeof entry?.rig?.file !== 'string' || !/^agents\/[A-Za-z0-9_-]+\.glb$/.test(entry.rig.file)) continue;
+      const valid = await inspectFile(root, `source-pov/${entry.rig.file}`, 64 * megabyte).then(() => true).catch(() => false);
+      if (valid) agents.push(meta);
+    }
+  }
+
+  return { skins, agents };
+}
+
+async function readDirectorCosmetic(documents, key) {
+  if (typeof key !== 'string' || !/^[a-f0-9]{16,32}$/.test(key)) throw new Error('Choose a supported weapon skin.');
+  const root = await directorAssetRoot(documents);
+  const [cosManifest, povManifest] = await Promise.all([
+    inspectFile(root, 'source-cosmetics/cosmetic-manifest.json', 32 * megabyte).then(readBoundedFile).then(parseLocalJson),
+    inspectFile(root, 'source-pov/pov-manifest.json', 16 * megabyte).then(readBoundedFile).then(parseLocalJson),
+  ]);
+  const variant = cosManifest?.variants?.find(entry => entry?.key === key);
+  const slot = weaponCodeToSlot[variant?.weapon_code];
+  if (!variant || !Number.isInteger(slot) || !safeCosmeticPath(variant.rig?.file, '.glb')) {
+    throw new Error('The selected weapon skin could not be found.');
+  }
+  const rigInfo = await inspectFile(root, `source-cosmetics/${variant.rig.file}`, 64 * megabyte);
+  const model = await readBoundedFile(rigInfo);
+
+  const materials = [];
+  const loadedTextures = new Map();
+  async function loadCosmeticPng(relFile) {
+    if (!safeCosmeticPath(relFile, '.png')) return null;
+    if (!loadedTextures.has(relFile)) {
+      const info = await inspectFile(root, `source-cosmetics/${relFile}`, 16 * megabyte).catch(() => null);
+      loadedTextures.set(relFile, info ? await readBoundedFile(info) : null);
+    }
+    return loadedTextures.get(relFile);
+  }
+
+  for (const mat of variant.materials ?? []) {
+    const file = pickCosmeticDiffuse(mat?.textures);
+    const texture = await loadCosmeticPng(file);
+    if (texture && typeof mat?.name === 'string') materials.push({ name: mat.name, bytes: texture.bytes });
+  }
+  if (!materials.length) throw new Error('The selected skin is missing its prepared textures.');
+
+  const attachments = [];
+  const allowedSockets = new Set(['Magazine_Main', 'Magazine_Extra', 'Reflex', 'MuzzlePoint', 'L_WeaponPointSocket']);
+  for (const attachment of variant.attachments ?? []) {
+    if (!allowedSockets.has(attachment?.socket) || !safeCosmeticPath(attachment?.rig?.file, '.glb')) continue;
+    const attInfo = await inspectFile(root, `source-cosmetics/${attachment.rig.file}`, 32 * megabyte).catch(() => null);
+    if (!attInfo) continue;
+    const attModel = await readBoundedFile(attInfo);
+    const attMats = [];
+    for (const mat of attachment.materials ?? []) {
+      const file = pickCosmeticDiffuse(mat?.textures);
+      const texture = await loadCosmeticPng(file);
+      if (texture && typeof mat?.name === 'string') attMats.push({ name: mat.name, bytes: texture.bytes });
+    }
+    attachments.push({ socket: attachment.socket, rootBone: attachment.root_bone ?? null, bytes: attModel.bytes, materials: attMats });
+  }
+
+  const route = (povManifest?.native_clip_routes ?? []).find(r => r?.weapon_code === variant.weapon_code && r?.variant_key === key)?.states ?? null;
+  return {
+    key,
+    slot,
+    weaponCode: variant.weapon_code,
+    name: skinLabelFromTuple(variant.source_tuple, variant.weapon_code),
+    model: model.bytes,
+    materials,
+    attachments,
+    route,
+  };
+}
+
+async function readDirectorAgentHands(documents, code) {
+  if (typeof code !== 'string' || !agentCatalog.some(entry => entry.code === code)) {
+    throw new Error('Choose a supported agent hand rig.');
+  }
+  const root = await directorAssetRoot(documents);
+  const povManifest = parseLocalJson(await readBoundedFile(await inspectFile(root, 'source-pov/pov-manifest.json', 16 * megabyte)));
+  const agent = povManifest?.agents?.find(entry => entry?.code === code);
+  if (!agent || !/^agents\/[A-Za-z0-9_-]+\.glb$/.test(agent.rig?.file ?? '')) {
+    throw new Error(`Agent hand rig "${code}" is unavailable.`);
+  }
+  const model = await readBoundedFile(await inspectFile(root, `source-pov/${agent.rig.file}`, 64 * megabyte));
+  const materials = [];
+  for (const mat of agent.materials ?? []) {
+    const file = mat?.base_color?.file;
+    if (typeof mat?.name !== 'string' || !/^agents\/[A-Za-z0-9_.-]+\.png$/.test(file ?? '')) continue;
+    const info = await inspectFile(root, `source-pov/${file}`, 16 * megabyte).catch(() => null);
+    if (info) materials.push({ name: mat.name, bytes: (await readBoundedFile(info)).bytes });
+  }
+  if (!materials.length) throw new Error(`Agent hand rig "${code}" is missing textures.`);
+  return { code, model: model.bytes, materials };
+}
+
+module.exports = {
+  findDirectorExecutable, findDirectorPack, listDirectorCosmetics, listDirectorMaps,
+  readDirectorAgentHands, readDirectorCosmetic, readDirectorMap, readDirectorPack,
+};

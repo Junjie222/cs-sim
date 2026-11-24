@@ -9,49 +9,291 @@
   <script src="build/renderer.js" defer></script>
 </head>
 <body class="screen-menu">
-  <main id="main-menu" class="main-menu">
-    <div class="identity"><span class="brand-mark" aria-hidden="true">CS</span><h1>cs-sim</h1></div>
-    <h2>Practice maps</h2>
-    <label for="map-choice" class="fine-print">Map</label>
-    <p id="haven-status" class="fine-print" role="status"></p>
-    <div class="menu-actions"><select id="map-choice" disabled><option value="local-haven">Haven</option></select><button id="play-haven" type="button" class="primary" disabled>Play</button></div>
-    <p class="fine-print">Unofficial fan project.</p>
+  <!-- ═══════════════════ LOBBY / MODE & MAP CHOOSER ═══════════════════ -->
+  <main id="main-menu" class="lobby">
+    <div class="lobby-bg" aria-hidden="true"></div>
+    <header class="lobby-header">
+      <div class="brand-lockup">
+        <span class="brand-emblem" aria-hidden="true">
+          <svg viewBox="0 0 32 32" width="22" height="22" fill="none">
+            <path d="M4 6L15 26H10L4 15V6Z" fill="currentColor"/>
+            <path d="M28 6L17 26H22L28 15V6Z" fill="#ff4655"/>
+            <path d="M13 10L16 15.5L19 10H13Z" fill="currentColor" opacity="0.65"/>
+          </svg>
+        </span>
+        <div>
+          <h1>cs-sim</h1>
+          <p class="brand-sub">128-TICK CS:GO MOVEMENT · REPLAY STUDIO</p>
+        </div>
+      </div>
+      <div class="lobby-badges">
+        <span id="director-pill" class="status-pill"><i class="dot"></i><span id="director-pill-text">Checking Director…</span></span>
+        <span class="status-pill muted"><i class="dot mint"></i>OFFLINE SANDBOX</span>
+      </div>
+    </header>
+
+    <div class="lobby-grid">
+      <section class="lobby-section" aria-label="Game mode selection">
+        <div class="section-head">
+          <span class="section-num">01</span>
+          <h2>SELECT MODE</h2>
+          <span class="section-line"></span>
+        </div>
+        <div id="lobby-modes" class="mode-grid" role="radiogroup" aria-label="Game mode">
+          <button type="button" class="mode-card" data-lobby-mode="practice" aria-pressed="true">
+            <span class="mode-tag">CS:GO KZ · 128T</span>
+            <strong>KZ SANDBOX</strong>
+            <small>Air-strafe, bhop, jumpbug, edgebug, checkpoints, teleport &amp; ghost recorder.</small>
+          </button>
+          <button type="button" class="mode-card" data-lobby-mode="clip" aria-pressed="false">
+            <span class="mode-tag accent">BELIEVABLE MATCH HUD</span>
+            <strong>CLIP STUDIO</strong>
+            <small>scoreboard, timer, killfeed &amp; clean capture ready for edits.</small>
+          </button>
+          <button type="button" class="mode-card" data-lobby-mode="match" aria-pressed="false">
+            <span class="mode-tag">5V5 ELIMINATION</span>
+            <strong>5V5 TACTICAL BOTS</strong>
+            <small>Play rounds against bots across all maps with buy menu &amp; round scoring.</small>
+          </button>
+        </div>
+
+        <div class="section-head spaced">
+          <span class="section-num">02</span>
+          <h2>SELECT MAP</h2>
+          <span class="section-line"></span>
+        </div>
+        <div id="map-cards" class="map-grid" role="radiogroup" aria-label="Practice maps"></div>
+        <select id="map-choice" hidden disabled><option value="local-haven">Haven</option></select>
+      </section>
+
+      <aside class="lobby-sidebar" aria-label="Quick configuration and launch">
+        <div class="sidebar-card">
+          <div class="section-head compact">
+            <span class="section-num">03</span>
+            <h2>QUICK CONFIG</h2>
+          </div>
+
+          <div class="quick-group">
+            <label for="lobby-physics">MOVEMENT FEEL</label>
+            <select id="lobby-physics">
+              <option value="csgo-kz">CS:GO KZ (128-tick · 300 u/s)</option>
+              <option value="csgo-bhop">CS:GO Bhop (Uncapped · 150 AA)</option>
+              <option value="css-bhop">CS:S Classic Bhop</option>
+              <option value="csgo-surf">CS:GO Surf (180 AA)</option>
+              <option value="valorant">Match</option>
+            </select>
+          </div>
+
+          <div class="quick-group">
+            <label for="lobby-hud-style">IN-GAME HUD</label>
+            <select id="lobby-hud-style">
+              <option value="valorant">Match HUD</option>
+              <option value="hybrid">HUD + KZ Speedometer</option>
+              <option value="kz">CS:GO KZ Telemetry Only</option>
+              <option value="minimal">Clean Cinematic (Crosshair Only)</option>
+            </select>
+          </div>
+
+          <div class="quick-group">
+            <label for="lobby-agent">FIRST-PERSON AGENT GLOVES</label>
+            <select id="lobby-agent">
+              <option value="AggroBot">KAY/O (AggroBot)</option>
+            </select>
+          </div>
+
+          <div class="quick-group">
+            <label for="lobby-blur">MOTION BLUR</label>
+            <select id="lobby-blur">
+              <option value="0">Off</option>
+              <option value="0.35">Subtle (90°)</option>
+              <option value="0.65" selected>Cinematic (180°)</option>
+              <option value="1.05">Fragmovie (360°)</option>
+            </select>
+          </div>
+
+          <div class="quick-stats" id="lobby-armory-summary">
+            <div><strong id="stat-maps">5</strong><span>MAPS</span></div>
+            <div><strong id="stat-skins">0</strong><span>SKINS</span></div>
+            <div><strong id="stat-knives">0</strong><span>KNIVES</span></div>
+          </div>
+
+          <p id="haven-status" class="status-note" role="status"></p>
+
+          <button id="play-haven" type="button" class="cta-play" disabled>
+            <span>PLAY</span>
+            <small id="play-sub">LOADING PACK…</small>
+          </button>
+
+          <div class="sidebar-secondary">
+            <button id="lobby-open-take" type="button" class="btn-ghost">OPEN SAVED TAKE (.JSON)</button>
+          </div>
+          <p class="legal-note">Unofficial fan movement sandbox.</p>
+        </div>
+      </aside>
+    </div>
   </main>
+
+  <!-- ═══════════════════ CLIP RECORDED / DIRECTOR HANDOFF ═══════════════════ -->
   <main id="take-ready" class="take-ready" hidden aria-labelledby="take-ready-heading">
     <div class="take-ready-panel">
-      <h1 id="take-ready-heading">Clip recorded</h1>
-      <p id="take-summary" class="fine-print"></p>
-      <button id="director" class="primary" type="button" disabled>Open in Director</button>
-      <div class="take-ready-actions">
-        <button id="save" type="button" disabled>Save take</button>
-        <button id="review-take" type="button" disabled>Review clip</button>
-        <button id="resume-take" type="button" disabled>Back to sandbox</button>
+      <span class="panel-kicker">CAPTURE COMPLETE // READY FOR EDIT</span>
+      <h1 id="take-ready-heading">CLIP RECORDED</h1>
+      <p id="take-summary" class="take-meta"></p>
+      <div class="handoff-highlight">
+        <div>
+          <strong>DIRECTOR HANDOFF</strong>
+          <small>Export 128 Hz player motion &amp; optional POV campath straight into a .mvmcine project.</small>
+        </div>
       </div>
-      <p id="take-status" role="status" class="fine-print"></p>
+      <button id="director" class="cta-play compact" type="button" disabled><span>OPEN IN DIRECTOR</span></button>
+      <div class="take-ready-actions">
+        <button id="review-take" type="button" disabled>Timeline &amp; 1080p Render</button>
+        <button id="save" type="button" disabled>Save Take (.json)</button>
+        <button id="resume-take" type="button" disabled>Back to Sandbox</button>
+      </div>
+      <p id="take-status" role="status" class="status-note"></p>
     </div>
   </main>
+
+  <!-- ═══════════════════ REPLAY STUDIO TOPBAR ═══════════════════ -->
   <header class="topbar">
-    <div class="identity"><span class="brand-mark" aria-hidden="true">CS</span><h1>cs-sim</h1></div>
-    <span class="offline"><i></i>Offline sandbox</span>
+    <div class="brand-lockup compact">
+      <span class="brand-emblem small" aria-hidden="true">CS</span>
+      <h1>cs-sim</h1>
+    </div>
+    <span class="status-pill muted"><i class="dot mint"></i>REPLAY &amp; DIRECTOR EXPORT</span>
     <div class="head-actions">
-      <button id="review-menu" type="button">Main menu</button>
+      <button id="review-open-take" type="button">Load Take</button>
+      <button id="review-menu" type="button">Main Menu</button>
     </div>
   </header>
+
+  <!-- ═══════════════════ MAIN STAGE + REPLAY WORKSPACE ═══════════════════ -->
   <main class="workspace">
     <section class="stage-column" aria-label="Movement viewport and replay timeline">
       <div class="stage-bar"><span id="stage-map"></span><span id="stage-mode">Practice view</span></div>
       <div id="stage" class="stage">
         <canvas id="arena" aria-label="First-person sandbox"></canvas>
         <output id="fps-readout" class="fps-readout" aria-label="Frames per second" hidden></output>
-        <div id="crosshair" aria-hidden="true"></div>
-        <div id="practice-hud" class="practice-hud" aria-hidden="true"><span id="surface">Grounded</span><strong id="velocity">0.0</strong><span>m/s</span></div>
+
+        <!-- Custom crosshair -->
+        <div id="crosshair" class="crosshair" aria-hidden="true">
+          <i class="ch-top"></i><i class="ch-bottom"></i><i class="ch-left"></i><i class="ch-right"></i><i class="ch-dot"></i>
+        </div>
+
+        <!-- ── IN-GAME HUD (BELIEVABLE CLIPS) ── -->
+        <div id="val-hud" class="val-hud" hidden aria-hidden="true">
+          <!-- Top-Left Tactical Radar -->
+          <div id="val-radar-wrap" class="val-radar-wrap">
+            <canvas id="val-radar" width="176" height="176"></canvas>
+            <span id="val-radar-callout" class="val-radar-callout">MAP</span>
+          </div>
+
+          <!-- Top-Center Match Scoreboard -->
+          <div class="val-top-bar">
+            <div class="val-team val-allies">
+              <div id="val-ally-pips" class="val-pips"></div>
+              <span id="val-score-ally" class="val-score">8</span>
+            </div>
+            <div class="val-clock-box">
+              <span id="val-round-timer">1:34</span>
+              <small id="val-round-label">ROUND 15</small>
+            </div>
+            <div class="val-team val-enemies">
+              <span id="val-score-enemy" class="val-score">6</span>
+              <div id="val-enemy-pips" class="val-pips"></div>
+            </div>
+          </div>
+
+          <!-- Top-Right Killfeed -->
+          <div id="val-killfeed" class="val-killfeed"></div>
+
+          <!-- Bottom-Center Kill Banner Emblem -->
+          <div id="val-kill-banner" class="val-kill-banner" hidden>
+            <div class="val-kill-diamond"><span>✦</span></div>
+            <strong id="val-kill-banner-text">ELIMINATED</strong>
+          </div>
+
+          <!-- Bottom Combat Dock -->
+          <div class="val-bottom-bar">
+            <div class="val-vitals">
+              <div class="val-shield">
+                <span class="val-shield-icon">◆</span>
+                <strong id="val-armor">50</strong>
+              </div>
+              <div class="val-hp">
+                <strong id="val-hp">100</strong>
+              </div>
+            </div>
+            <div class="val-abilities">
+              <div class="val-ab"><span>C</span><i></i><i></i></div>
+              <div class="val-ab"><span>Q</span><i></i><i></i></div>
+              <div class="val-ab ready"><span>E</span><i></i></div>
+              <div class="val-ab ult"><span>X</span><b>6/7</b></div>
+            </div>
+            <div class="val-weapon-dock">
+              <div class="val-ammo">
+                <strong id="val-ammo-mag">25</strong>
+                <span id="val-ammo-res">/ 75</span>
+              </div>
+              <div class="val-weapon-meta">
+                <span id="val-weapon-name">VANDAL</span>
+                <small id="val-weapon-skin">STANDARD</small>
+              </div>
+            </div>
+          </div>
+          <div id="val-slots" class="val-slots">
+            <span data-slot-pill="1"><b>1</b><em id="val-slot-1">VANDAL</em></span>
+            <span data-slot-pill="2"><b>2</b><em id="val-slot-2">SHERIFF</em></span>
+            <span data-slot-pill="3"><b>3</b><em id="val-slot-3">MELEE</em></span>
+          </div>
+        </div>
+
+        <!-- ── CS:GO KZ TELEMETRY OVERLAY ── -->
+        <div id="kz-hud" class="kz-hud" aria-hidden="true">
+          <div class="kz-speed-box">
+            <div id="kz-speed-row" class="kz-speed-row">
+              <strong id="velocity">0</strong>
+              <span id="speed-unit">u/s</span>
+            </div>
+            <div class="kz-sub-row">
+              <span id="surface">GROUND</span>
+              <span id="kz-sync">SYNC 0%</span>
+            </div>
+            <div id="kz-last-jump" class="kz-last-jump" hidden></div>
+          </div>
+          <div id="kz-keys" class="kz-keys">
+            <div class="kz-key-row"><i data-key="W">W</i></div>
+            <div class="kz-key-row"><i data-key="A">A</i><i data-key="S">S</i><i data-key="D">D</i></div>
+            <div class="kz-key-row wide"><i data-key="CTRL">CTRL</i><i data-key="JUMP">JUMP</i></div>
+          </div>
+        </div>
+
+        <!-- Compact KZ Checkpoint & Recorder Status Pill -->
+        <div id="kz-status-bar" class="kz-status-bar" hidden>
+          <span id="kz-cp-badge">CP 0/0</span>
+          <span id="kz-ghost-badge" hidden>GHOST</span>
+        </div>
+
         <div id="match-hud" class="match-hud" hidden></div>
-        <div id="game-keys" class="game-keys"><span><kbd>B</kbd> Weapons</span> <span><kbd>Esc</kbd> Settings</span> <span><kbd>F9</kbd> Record</span></div>
-        <div id="rec-live" class="rec-live" hidden><i class="rec-dot"></i><span id="rec-time">00:00.00</span></div>
+        <div id="game-keys" class="game-keys">
+          <span><kbd>B</kbd> Armory &amp; Skins</span>
+          <span><kbd>C</kbd>/<kbd>T</kbd> CP / TP</span>
+          <span><kbd>G</kbd> Aim TP</span>
+          <span><kbd>V</kbd> Noclip</span>
+          <span><kbd>F6</kbd> Move Rec</span>
+          <span><kbd>F9</kbd> Clip Rec</span>
+          <span><kbd>H</kbd> HUD</span>
+          <span><kbd>Esc</kbd> Config</span>
+        </div>
+        <div id="rec-live" class="rec-live" hidden><i class="rec-dot"></i><span id="rec-label">REC</span> <span id="rec-time">00:00.00</span></div>
         <div id="move-event" class="move-event" aria-live="polite" hidden></div>
+        <div id="toast-msg" class="toast-msg" hidden></div>
       </div>
+
+      <!-- ── REPLAY TIMELINE ── -->
       <div class="take">
-        <div class="take-head"><h2>Take timeline</h2><output id="clock">00:00.00 / 00:00.00</output></div>
+        <div class="take-head"><h2>TAKE TIMELINE</h2><output id="clock">00:00.00 / 00:00.00</output></div>
         <div class="timeline"><div id="markers" class="markers"></div><input id="seek" type="range" min="0" max="1" step="any" value="0" aria-label="Replay position" disabled></div>
         <div class="transport">
           <button id="play" type="button" disabled>▶ Play</button>
@@ -63,116 +305,378 @@
         <p id="trim-label" class="fine-print">Record or open a take to scrub and export it.</p>
       </div>
     </section>
+
     <aside class="inspector" aria-label="Cinematic export">
       <section class="exports">
-        <h2>Cinematic export</h2>
-        <button id="review-director" class="primary" type="button" disabled>Open in Director</button>
+        <h2>DIRECTOR &amp; VIDEO EXPORT</h2>
+        <button id="review-director" class="cta-play compact" type="button" disabled><span>OPEN IN DIRECTOR</span></button>
         <div class="row"><button id="review-save" type="button" disabled>Save take</button><button id="video" type="button" disabled>Render video</button></div>
-        <label class="look video-settings" for="video-fps"><span>1080p video</span><select id="video-fps"><option value="60">60 fps</option><option value="30">30 fps</option></select></label>
+        <label class="look video-settings" for="video-fps"><span>1080p frame rate</span><select id="video-fps"><option value="60">60 fps</option><option value="30">30 fps</option></select></label>
+        <label class="look video-settings" for="video-subframe-blur"><span>Export motion blur</span><select id="video-subframe-blur">
+          <option value="1">Post-process only</option>
+          <option value="4" selected>4× Subframe (Smooth)</option>
+          <option value="8">8× Subframe (Fragmovie)</option>
+        </select></label>
         <div id="progress-box" class="row" hidden><progress id="progress" value="0" max="1"></progress><button id="cancel" type="button">Cancel</button></div>
         <p id="status" role="status" class="fine-print"></p>
       </section>
     </aside>
   </main>
+
+  <!-- ═══════════════════ TACTICAL CONFIG DRAWER (ESC) ═══════════════════ -->
   <div id="pause" class="overlay" hidden>
-    <section class="overlay-content settings-content" aria-label="Sandbox settings">
-      <div class="overlay-heading"><h2 id="pause-heading">Settings</h2><button id="engage" type="button" class="primary">Resume</button></div>
+    <section class="overlay-content settings-content" aria-label="Sandbox configuration">
+      <div class="overlay-heading">
+        <div>
+          <span class="panel-kicker">COMMAND CONFIGURATION</span>
+          <h2 id="pause-heading">SETTINGS</h2>
+        </div>
+        <div class="row">
+          <button id="settings-buy" type="button">Armory &amp; Skins <kbd>B</kbd></button>
+          <button id="record" type="button"><i class="rec-dot"></i> Record take <kbd>F9</kbd></button>
+          <button id="engage" type="button" class="primary">RESUME</button>
+        </div>
+      </div>
+
       <nav class="settings-nav" aria-label="Settings areas">
-        <button type="button" data-settings-page="session" aria-controls="settings-session" aria-pressed="true">Session</button>
-        <button type="button" data-settings-page="movement" aria-controls="settings-movement" aria-pressed="false">Movement</button>
-        <button type="button" data-settings-page="mouse" aria-controls="settings-mouse" aria-pressed="false">Mouse</button>
-        <button type="button" data-settings-page="viewmodel" aria-controls="settings-viewmodel" aria-pressed="false">Viewmodel</button>
-        <button type="button" data-settings-page="graphics" aria-controls="settings-graphics" aria-pressed="false">Graphics</button>
+        <button type="button" data-settings-page="session" aria-controls="settings-session" aria-pressed="true">Session &amp; Map</button>
+        <button type="button" data-settings-page="movement" aria-controls="settings-movement" aria-pressed="false">CS Movement &amp; KZ</button>
+        <button type="button" data-settings-page="hud" aria-controls="settings-hud" aria-pressed="false">Clip HUD &amp; Crosshair</button>
+        <button type="button" data-settings-page="viewmodel" aria-controls="settings-viewmodel" aria-pressed="false">Viewmodel &amp; Mouse</button>
+        <button type="button" data-settings-page="graphics" aria-controls="settings-graphics" aria-pressed="false">Graphics &amp; Blur</button>
+        <button type="button" data-settings-page="controls" aria-controls="settings-controls" aria-pressed="false">Controls &amp; Audio</button>
       </nav>
+
+      <!-- TAB 1: SESSION & MAP -->
       <section id="settings-session" data-settings-panel="session" aria-label="Session">
-        <h3>Session</h3>
-        <div class="segment" aria-label="Mode"><button id="practice" aria-pressed="true" type="button">Practice</button><button id="match" aria-pressed="false" type="button">5v5 bots</button></div>
-        <div id="routes"><label for="checkpoints">Start point</label><select id="checkpoints"></select><p id="route-info" class="fine-print"></p></div>
-        <div id="practice-bots" class="practice-bots">
-          <h3>Practice enemies <output id="bot-count"></output></h3>
-          <p class="fine-print">Aim at the floor before pausing. Enemies fire while you record.</p>
-          <div class="row"><button id="place-bot" type="button">Place at crosshair</button><button id="clear-bots" type="button">Clear enemies</button></div>
-          <label class="check"><input id="live-bot-fire" type="checkbox"> Let enemies fire outside recordings</label>
-        </div>
-        <button id="reset" type="button">Reset position <kbd>R</kbd></button>
-        <div class="row settings-actions"><button id="return-menu" type="button">Main menu</button><button id="settings-buy" type="button">Weapons</button><button id="record" type="button">Record take <kbd>F9</kbd></button></div>
-      </section>
-      <section id="settings-movement" data-settings-panel="movement" aria-label="Movement" hidden>
-        <h3>Movement</h3>
-        <label class="check"><input id="auto-hop" type="checkbox" checked> Auto bunny hop</label>
-        <label class="look setting-select" for="pixel-surf-mode"><span>Pixel surf mode</span><select id="pixel-surf-mode">
-          <option value="realistic">Realistic</option><option value="creative">Creative</option>
-        </select></label>
-        <div class="movement-bindings">
-          <div class="bind-row"><span id="forward-bind-label">Forward</span><button id="forward-bind" aria-labelledby="forward-bind-label forward-bind" type="button"></button></div>
-          <div class="bind-row"><span id="backward-bind-label">Backward</span><button id="backward-bind" aria-labelledby="backward-bind-label backward-bind" type="button"></button></div>
-          <div class="bind-row"><span id="left-bind-label">Strafe left</span><button id="left-bind" aria-labelledby="left-bind-label left-bind" type="button"></button></div>
-          <div class="bind-row"><span id="right-bind-label">Strafe right</span><button id="right-bind" aria-labelledby="right-bind-label right-bind" type="button"></button></div>
-          <div class="bind-row"><span id="jump-bind-label">Jump</span><button id="jump-bind" aria-labelledby="jump-bind-label jump-bind" type="button"></button></div>
-          <div class="bind-row"><span id="crouch-bind-label">Crouch</span><button id="crouch-bind" aria-labelledby="crouch-bind-label crouch-bind" type="button"></button></div>
-          <div class="bind-row"><span id="jumpbug-bind-label">Jumpbug assist</span><button id="jumpbug-bind" aria-labelledby="jumpbug-bind-label jumpbug-bind" type="button"></button></div>
-          <div class="bind-row"><span id="edgebug-bind-label">Edgebug (hold)</span><button id="edgebug-bind" aria-labelledby="edgebug-bind-label edgebug-bind" type="button"></button></div>
-          <div class="bind-row"><span id="inspect-bind-label">Inspect weapon</span><button id="inspect-bind" aria-labelledby="inspect-bind-label inspect-bind" type="button"></button></div>
-          <div class="bind-row"><span id="noclip-bind-label">Noclip</span><button id="noclip-bind" aria-labelledby="noclip-bind-label noclip-bind" type="button"></button></div>
-          <div class="bind-row"><span id="pixelSurf-bind-label">Pixel surf (hold)</span><button id="pixelSurf-bind" aria-labelledby="pixelSurf-bind-label pixelSurf-bind" type="button"></button></div>
-        </div>
-        <p id="binding-status" class="fine-print" role="status">Select a binding to change it.</p>
-        <p id="control-info" class="fine-print">An unassigned wheel direction also jumps.</p>
-      </section>
-      <section id="settings-mouse" data-settings-panel="mouse" aria-label="Mouse" hidden>
-        <h3>Mouse</h3>
-        <label class="look" for="sensitivity"><span>Sensitivity</span><input id="sensitivity" type="range" min="0.25" max="3" step="0.05" value="1"><output id="sensitivity-value">1.00</output></label>
-        <label class="check"><input id="raw-mouse" type="checkbox" checked> Raw mouse input</label>
-        <label class="check"><input id="mouse-smoothing" type="checkbox" checked> Smooth mouse movement</label>
-      </section>
-      <section id="settings-viewmodel" data-settings-panel="viewmodel" aria-label="Viewmodel" hidden>
-        <h3>Viewmodel</h3>
-        <label class="look" for="viewmodel-fov"><span>Viewmodel FOV</span><input id="viewmodel-fov" type="range" min="46" max="68" value="54"><output id="viewmodel-fov-value">54°</output></label>
-        <div class="viewmodel-position" role="group" aria-label="Viewmodel position">
-          <label class="look" for="viewmodel-x"><span>X · Right</span><input id="viewmodel-x" type="range" min="-0.30" max="0.30" step="0.01" value="0"><output>0.00</output></label>
-          <label class="look" for="viewmodel-y"><span>Y · Up</span><input id="viewmodel-y" type="range" min="-0.30" max="0.30" step="0.01" value="0"><output>0.00</output></label>
-          <label class="look" for="viewmodel-z"><span>Z · Forward</span><input id="viewmodel-z" type="range" min="-0.30" max="0.30" step="0.01" value="0"><output>0.00</output></label>
-        </div>
-        <div class="viewmodel-motion" role="group" aria-label="Viewmodel bob and sway">
-          <label class="look" for="cl_bobamt_lat"><span>Lateral bob</span><input id="cl_bobamt_lat" type="range" min="0" max="2" step="0.05" value="0.4"><output>0.40</output></label>
-          <label class="look" for="cl_bobamt_vert"><span>Vertical bob</span><input id="cl_bobamt_vert" type="range" min="0" max="2" step="0.05" value="0.25"><output>0.25</output></label>
-          <label class="look" for="cl_bobcycle"><span>Bob cycle (s)</span><input id="cl_bobcycle" type="range" min="0.2" max="1.5" step="0.01" value="0.78"><output>0.78</output></label>
-          <label class="look" for="cl_wpn_sway_scale"><span>Turn sway</span><input id="cl_wpn_sway_scale" type="range" min="0" max="2" step="0.05" value="0.65"><output>0.65</output></label>
+        <div class="config-grid-2">
+          <div class="config-block">
+            <h3>GAME MODE</h3>
+            <div class="segment-3" aria-label="Mode">
+              <button id="practice" aria-pressed="true" type="button">KZ Sandbox</button>
+              <button id="clip-mode" aria-pressed="false" type="button">Clip Studio</button>
+              <button id="match" aria-pressed="false" type="button">5v5 Bots</button>
+            </div>
+            <label class="look setting-select" for="live-map-switch"><span>Switch map</span><select id="live-map-switch"></select></label>
+            <div id="routes">
+              <label class="look setting-select" for="checkpoints"><span>Map start point</span><select id="checkpoints"></select></label>
+              <p id="route-info" class="fine-print"></p>
+            </div>
+            <div class="row compact-top">
+              <button id="reset" type="button">Reset position</button>
+              <button id="return-menu" type="button">Main menu</button>
+            </div>
+          </div>
+
+          <div id="practice-bots" class="config-block">
+            <h3>PRACTICE TARGETS <output id="bot-count">0 / 9</output></h3>
+            <p class="fine-print">Aim at any floor before pressing Esc, then place an enemy target for clips.</p>
+            <div class="row">
+              <button id="place-bot" type="button">Place at crosshair</button>
+              <button id="clear-bots" type="button">Clear targets</button>
+            </div>
+            <label class="check"><input id="live-bot-fire" type="checkbox"> Enemies shoot outside recordings</label>
+            <div class="divider"></div>
+            <h3>DIRECTOR &amp; TAKES</h3>
+            <div class="row">
+              <button id="settings-open-take" type="button">Load Take (.json)</button>
+              <button id="settings-ghost-to-director" type="button" disabled>Send Move Run to Director</button>
+            </div>
+          </div>
         </div>
       </section>
-      <section id="settings-graphics" data-settings-panel="graphics" aria-label="Graphics" hidden>
-        <h3>Graphics</h3>
-        <label class="look setting-select" for="render-scale"><span>Render scale</span><select id="render-scale">
-          <option value="0.5">50%</option><option value="0.65">65%</option><option value="0.85" selected>85%</option><option value="1">100%</option>
-        </select></label>
-        <label class="check"><input id="reduced-distance" type="checkbox"> Reduced view distance</label>
-        <div class="row graphics-actions">
-          <label class="check"><input id="show-fps" type="checkbox" checked> Show FPS</label>
-          <button id="save-fps-log" type="button" disabled>Save FPS log</button>
+
+      <!-- TAB 2: CS MOVEMENT, CHECKPOINTS, TELEPORT & MOVEMENT RECORDER -->
+      <section id="settings-movement" data-settings-panel="movement" aria-label="CS Movement and KZ" hidden>
+        <div class="config-grid-2">
+          <div class="config-block">
+            <h3>CS:GO PHYSICS PRESET</h3>
+            <div class="preset-strip" id="physics-presets">
+              <button type="button" data-physics-preset="csgo-kz" aria-pressed="true">CS:GO KZ</button>
+              <button type="button" data-physics-preset="csgo-bhop" aria-pressed="false">CS:GO Bhop</button>
+              <button type="button" data-physics-preset="css-bhop" aria-pressed="false">CS:S</button>
+              <button type="button" data-physics-preset="csgo-surf" aria-pressed="false">Surf</button>
+              <button type="button" data-physics-preset="valorant" aria-pressed="false">Standard</button>
+            </div>
+            <label class="check"><input id="auto-hop" type="checkbox" checked> Auto bunny hop (hold Space)</label>
+            <label class="look" for="air-accel"><span>Air accel</span><input id="air-accel" type="range" min="15" max="250" step="5" value="100"><output id="air-accel-val">100</output></label>
+            <label class="look" for="max-speed"><span>Speed cap (u/s)</span><input id="max-speed" type="range" min="250" max="800" step="10" value="300"><output id="max-speed-val">300</output></label>
+            <label class="look" for="gravity-scale"><span>Gravity</span><input id="gravity-scale" type="range" min="10" max="28" step="0.5" value="20"><output id="gravity-scale-val">20.0</output></label>
+            <label class="look setting-select" for="pixel-surf-mode"><span>Pixel surf</span><select id="pixel-surf-mode">
+              <option value="realistic">Realistic</option><option value="creative">Creative (Wall Lock)</option>
+            </select></label>
+          </div>
+
+          <div class="config-block">
+            <h3>KZ CHECKPOINTS &amp; TELEPORT</h3>
+            <div class="row">
+              <button id="cp-save" type="button">Save CP <kbd>C</kbd></button>
+              <button id="cp-load" type="button">Teleport <kbd>T</kbd></button>
+              <button id="cp-undo" type="button">Undo <kbd>U</kbd></button>
+            </div>
+            <div class="row compact-top">
+              <button id="cp-prev" type="button">◀ Prev <kbd>[</kbd></button>
+              <button id="cp-next" type="button">Next ▶ <kbd>]</kbd></button>
+              <button id="cp-aim-tp" type="button">Aim TP <kbd>G</kbd></button>
+            </div>
+            <label class="check compact-top"><input id="cp-keep-vel" type="checkbox"> Preserve velocity on checkpoint save/TP</label>
+            <div class="cp-list-row">
+              <select id="cp-list"></select>
+              <button id="cp-clear" type="button">Clear</button>
+            </div>
+
+            <div class="divider"></div>
+            <h3>MOVEMENT RECORDER &amp; GHOST</h3>
+            <div class="row">
+              <button id="move-rec-toggle" type="button">● Record Run <kbd>F6</kbd></button>
+              <button id="ghost-play-toggle" type="button" disabled>▶ Ghost <kbd>F7</kbd></button>
+              <button id="ghost-ride-toggle" type="button" disabled>Ride POV <kbd>F8</kbd></button>
+            </div>
+            <div class="row compact-top">
+              <label class="check"><input id="ghost-loop" type="checkbox" checked> Loop ghost</label>
+              <label class="check"><input id="ghost-trail" type="checkbox" checked> 3D speed trail</label>
+            </div>
+            <p id="ghost-status" class="fine-print">Press F6 in-game to record a movement line, then F7 to race your ghost or send it to Director.</p>
+          </div>
         </div>
       </section>
+
+      <!-- TAB 3: BELIEVABLE CLIP HUD & CROSSHAIR STUDIO -->
+      <section id="settings-hud" data-settings-panel="hud" aria-label="Clip HUD and Crosshair" hidden>
+        <div class="config-grid-2">
+          <div class="config-block">
+            <h3>BELIEVABLE CLIP HUD <kbd>H</kbd></h3>
+            <label class="look setting-select" for="hud-style"><span>HUD layout</span><select id="hud-style">
+              <option value="valorant">Match HUD</option>
+              <option value="hybrid">HUD + KZ Speedometer</option>
+              <option value="kz">CS:GO KZ Telemetry Only</option>
+              <option value="minimal">Clean Cinematic (Crosshair Only)</option>
+            </select></label>
+            <div class="row">
+              <label class="look compact-field" for="fake-score-ally"><span>Allies</span><input id="fake-score-ally" type="number" min="0" max="25" value="8"></label>
+              <label class="look compact-field" for="fake-score-enemy"><span>Enemies</span><input id="fake-score-enemy" type="number" min="0" max="25" value="6"></label>
+              <label class="look compact-field" for="fake-armor"><span>Shield</span><select id="fake-armor"><option value="50" selected>50 Heavy</option><option value="25">25 Light</option><option value="0">0 None</option></select></label>
+            </div>
+            <div class="row">
+              <label class="look compact-field" for="fake-player-name"><span>Your tag</span><input id="fake-player-name" type="text" maxlength="20" value="Player"></label>
+              <label class="look compact-field" for="fake-enemy-name"><span>Enemy tag</span><input id="fake-enemy-name" type="text" maxlength="20" value="aspas"></label>
+            </div>
+            <label class="check"><input id="show-radar" type="checkbox" checked> Show tactical minimap radar</label>
+            <label class="check"><input id="show-kz-keys" type="checkbox" checked> Show WASD / Jump key overlay (KZ HUD)</label>
+            <label class="check"><input id="speed-in-units" type="checkbox" checked> Speedometer in CS units (u/s)</label>
+            <label class="check"><input id="clean-rec-hud" type="checkbox" checked> Hide REC badge &amp; key hints in the HUD</label>
+            <div class="row compact-top">
+              <button id="trigger-fake-kill" type="button">Test Killfeed <kbd>K</kbd></button>
+            </div>
+          </div>
+
+          <div class="config-block">
+            <h3>CROSSHAIR STUDIO</h3>
+            <div class="crosshair-preview-wrap">
+              <div id="ch-preview" class="ch-preview">
+                <i class="ch-top"></i><i class="ch-bottom"></i><i class="ch-left"></i><i class="ch-right"></i><i class="ch-dot"></i>
+              </div>
+              <div class="preset-strip" id="crosshair-presets">
+                <button type="button" data-ch-preset="val-pro">Val Cyan</button>
+                <button type="button" data-ch-preset="cs-classic">CS Green</button>
+                <button type="button" data-ch-preset="center-dot">Dot</button>
+                <button type="button" data-ch-preset="val-white">White</button>
+                <button type="button" data-ch-preset="cs-yellow">Yellow</button>
+                <button type="button" data-ch-preset="none">Off</button>
+              </div>
+            </div>
+            <label class="look setting-select" for="ch-color"><span>Color</span><select id="ch-color">
+              <option value="#00f5d4">Cyan</option>
+              <option value="#4cff4c">CS Green</option>
+              <option value="#ece8e1">White</option>
+              <option value="#ffe84d">Yellow</option>
+              <option value="#ff4655">Crimson</option>
+              <option value="#ff66e5">Pink</option>
+            </select></label>
+            <label class="look" for="ch-length"><span>Length</span><input id="ch-length" type="range" min="0" max="14" step="1" value="4"><output id="ch-length-val">4</output></label>
+            <label class="look" for="ch-thickness"><span>Thickness</span><input id="ch-thickness" type="range" min="1" max="5" step="1" value="2"><output id="ch-thickness-val">2</output></label>
+            <label class="look" for="ch-gap"><span>Center gap</span><input id="ch-gap" type="range" min="0" max="12" step="1" value="3"><output id="ch-gap-val">3</output></label>
+            <div class="row">
+              <label class="check"><input id="ch-outline" type="checkbox" checked> Outline</label>
+              <label class="check"><input id="ch-dot" type="checkbox"> Center dot</label>
+              <label class="check"><input id="ch-dynamic" type="checkbox"> Dynamic spread</label>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: VIEWMODEL, AGENT GLOVES & MOUSE -->
+      <section id="settings-viewmodel" data-settings-panel="viewmodel" aria-label="Viewmodel and Mouse" hidden>
+        <div class="config-grid-2">
+          <div class="config-block">
+            <h3>VIEWMODEL PRESETS &amp; HAND</h3>
+            <div class="preset-strip" id="viewmodel-presets">
+              <button type="button" data-vm-preset="valorant">Standard</button>
+              <button type="button" data-vm-preset="cs-classic">CS Classic</button>
+              <button type="button" data-vm-preset="cs-left">CS Left</button>
+              <button type="button" data-vm-preset="cs-centered">Centered</button>
+              <button type="button" data-vm-preset="minimal">Minimal</button>
+            </div>
+            <label class="look setting-select" for="agent-hands"><span>Agent gloves (1P)</span><select id="agent-hands"><option value="AggroBot">KAY/O (AggroBot)</option></select></label>
+            <label class="check"><input id="left-hand" type="checkbox"> Left-handed viewmodel (cl_righthand 0)</label>
+            <label class="look" for="viewmodel-fov"><span>Viewmodel FOV</span><input id="viewmodel-fov" type="range" min="46" max="68" value="54"><output id="viewmodel-fov-value">54°</output></label>
+            <div class="viewmodel-position" role="group" aria-label="Viewmodel position">
+              <label class="look" for="viewmodel-x"><span>X · Right</span><input id="viewmodel-x" type="range" min="-0.30" max="0.30" step="0.01" value="0"><output>0.00</output></label>
+              <label class="look" for="viewmodel-y"><span>Y · Up</span><input id="viewmodel-y" type="range" min="-0.30" max="0.30" step="0.01" value="0"><output>0.00</output></label>
+              <label class="look" for="viewmodel-z"><span>Z · Forward</span><input id="viewmodel-z" type="range" min="-0.30" max="0.30" step="0.01" value="0"><output>0.00</output></label>
+            </div>
+          </div>
+
+          <div class="config-block">
+            <h3>BOB, SWAY &amp; STRAFE TILT</h3>
+            <div class="viewmodel-motion" role="group" aria-label="Viewmodel bob and sway">
+              <label class="look" for="cl_bobamt_lat"><span>Lateral bob</span><input id="cl_bobamt_lat" type="range" min="0" max="2" step="0.05" value="0.4"><output>0.40</output></label>
+              <label class="look" for="cl_bobamt_vert"><span>Vertical bob</span><input id="cl_bobamt_vert" type="range" min="0" max="2" step="0.05" value="0.25"><output>0.25</output></label>
+              <label class="look" for="cl_bobcycle"><span>Bob cycle (s)</span><input id="cl_bobcycle" type="range" min="0.2" max="1.5" step="0.01" value="0.78"><output>0.78</output></label>
+              <label class="look" for="cl_wpn_sway_scale"><span>Turn sway</span><input id="cl_wpn_sway_scale" type="range" min="0" max="2" step="0.05" value="0.65"><output>0.65</output></label>
+              <label class="look" for="strafe-tilt"><span>Air-strafe tilt</span><input id="strafe-tilt" type="range" min="0" max="1.5" step="0.05" value="0.35"><output id="strafe-tilt-val">0.35</output></label>
+            </div>
+            <div class="divider"></div>
+            <h3>MOUSE INPUT</h3>
+            <label class="look" for="sensitivity"><span>Sensitivity</span><input id="sensitivity" type="range" min="0.25" max="3" step="0.05" value="1"><output id="sensitivity-value">1.00</output></label>
+            <label class="check"><input id="raw-mouse" type="checkbox" checked> Raw mouse input (no OS accel)</label>
+            <label class="check"><input id="mouse-smoothing" type="checkbox" checked> Smooth mouse movement</label>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 5: GRAPHICS & MOTION BLUR -->
+      <section id="settings-graphics" data-settings-panel="graphics" aria-label="Graphics and Motion Blur" hidden>
+        <div class="config-grid-2">
+          <div class="config-block">
+            <h3>MOTION BLUR ENGINE</h3>
+            <p class="fine-print">Real-time depth-reprojected camera velocity blur plus multi-subframe fragmovie blur in 1080p renders.</p>
+            <div class="preset-strip" id="blur-presets">
+              <button type="button" data-blur-preset="0">Off</button>
+              <button type="button" data-blur-preset="0.35">Subtle</button>
+              <button type="button" data-blur-preset="0.65" aria-pressed="true">Cinematic</button>
+              <button type="button" data-blur-preset="1.05">Fragmovie</button>
+            </div>
+            <label class="look" for="motion-blur"><span>Blur intensity</span><input id="motion-blur" type="range" min="0" max="1.5" step="0.05" value="0.65"><output id="motion-blur-val">0.65</output></label>
+          </div>
+
+          <div class="config-block">
+            <h3>RENDERING &amp; PERFORMANCE</h3>
+            <label class="look setting-select" for="render-scale"><span>Render scale</span><select id="render-scale">
+              <option value="0.5">50%</option><option value="0.65">65%</option><option value="0.85" selected>85%</option><option value="1">100% Native</option>
+            </select></label>
+            <label class="check"><input id="reduced-distance" type="checkbox"> Reduced view distance (boost FPS)</label>
+            <div class="row graphics-actions">
+              <label class="check"><input id="show-fps" type="checkbox"> Show FPS counter</label>
+              <button id="save-fps-log" type="button" disabled>Save FPS log</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 6: KEYBINDS & AUDIO -->
+      <section id="settings-controls" data-settings-panel="controls" aria-label="Controls and Audio" hidden>
+        <div class="config-grid-2">
+          <div class="config-block">
+            <h3>MOVEMENT KEYBINDS</h3>
+            <div class="movement-bindings">
+              <div class="bind-row"><span id="forward-bind-label">Forward</span><button id="forward-bind" aria-labelledby="forward-bind-label forward-bind" type="button"></button></div>
+              <div class="bind-row"><span id="backward-bind-label">Backward</span><button id="backward-bind" aria-labelledby="backward-bind-label backward-bind" type="button"></button></div>
+              <div class="bind-row"><span id="left-bind-label">Strafe left</span><button id="left-bind" aria-labelledby="left-bind-label left-bind" type="button"></button></div>
+              <div class="bind-row"><span id="right-bind-label">Strafe right</span><button id="right-bind" aria-labelledby="right-bind-label right-bind" type="button"></button></div>
+              <div class="bind-row"><span id="jump-bind-label">Jump</span><button id="jump-bind" aria-labelledby="jump-bind-label jump-bind" type="button"></button></div>
+              <div class="bind-row"><span id="crouch-bind-label">Crouch</span><button id="crouch-bind" aria-labelledby="crouch-bind-label crouch-bind" type="button"></button></div>
+              <div class="bind-row"><span id="jumpbug-bind-label">Jumpbug assist</span><button id="jumpbug-bind" aria-labelledby="jumpbug-bind-label jumpbug-bind" type="button"></button></div>
+              <div class="bind-row"><span id="edgebug-bind-label">Edgebug (hold)</span><button id="edgebug-bind" aria-labelledby="edgebug-bind-label edgebug-bind" type="button"></button></div>
+              <div class="bind-row"><span id="inspect-bind-label">Inspect weapon</span><button id="inspect-bind" aria-labelledby="inspect-bind-label inspect-bind" type="button"></button></div>
+              <div class="bind-row"><span id="noclip-bind-label">Noclip</span><button id="noclip-bind" aria-labelledby="noclip-bind-label noclip-bind" type="button"></button></div>
+              <div class="bind-row"><span id="pixelSurf-bind-label">Pixel surf (hold)</span><button id="pixelSurf-bind" aria-labelledby="pixelSurf-bind-label pixelSurf-bind" type="button"></button></div>
+            </div>
+            <p id="binding-status" class="fine-print" role="status">Select a binding to change it.</p>
+            <p id="control-info" class="fine-print">Scroll wheel jump works automatically on unassigned wheel directions (just like CS:GO).</p>
+          </div>
+
+          <div class="config-block">
+            <h3>SOUND &amp; QUICK SHORTCUTS</h3>
+            <label class="check"><input id="sfx-enabled" type="checkbox" checked> Enable weapon, footstep &amp; KZ sound effects</label>
+            <label class="look" for="sfx-volume"><span>Master volume</span><input id="sfx-volume" type="range" min="0" max="1" step="0.05" value="0.55"><output id="sfx-volume-val">55%</output></label>
+            <div class="divider"></div>
+            <div class="shortcut-list">
+              <div><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd><span>Primary / Sidearm / Knife</span></div>
+              <div><kbd>E</kbd><span>CS Quick-Switch (Last Weapon)</span></div>
+              <div><kbd>C</kbd> / <kbd>T</kbd> / <kbd>U</kbd><span>Save CP / Teleport / Undo TP</span></div>
+              <div><kbd>[</kbd> / <kbd>]</kbd> / <kbd>G</kbd><span>Prev / Next CP / Aim Teleport</span></div>
+              <div><kbd>F6</kbd> / <kbd>F7</kbd> / <kbd>F8</kbd><span>Move Recorder / Ghost / Ride POV</span></div>
+              <div><kbd>H</kbd> / <kbd>K</kbd><span>Cycle HUD / Trigger Killfeed</span></div>
+              <div><kbd>F9</kbd><span>Start / Stop Clip Recording</span></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <p id="live-status" role="status" class="fine-print"></p>
     </section>
   </div>
+
+  <!-- ═══════════════════ ARMORY & SKIN COLLECTION (B) ═══════════════════ -->
   <div id="buy" class="overlay" hidden>
-    <section class="overlay-content buy-content" aria-label="Weapons">
-      <div class="overlay-heading"><div><h2>Weapons</h2><p id="buy-round" class="fine-print"></p></div><button id="buy-done" class="primary" type="button">Play round</button></div>
-      <div id="weapons" class="weapons"></div>
+    <section class="overlay-content armory-content" aria-label="Armory and Skins">
+      <div class="overlay-heading">
+        <div>
+          <span class="panel-kicker">COLLECTION &amp; LOADOUT</span>
+          <h2>ARMORY &amp; SKINS</h2>
+          <p id="buy-round" class="fine-print"></p>
+        </div>
+        <div class="row">
+          <label class="look compact-inline" for="buy-agent-hands"><span>Gloves</span><select id="buy-agent-hands"><option value="AggroBot">KAY/O</option></select></label>
+          <button id="buy-done" class="primary" type="button">RESUME</button>
+        </div>
+      </div>
+
+      <nav id="armory-tabs" class="settings-nav" aria-label="Weapon categories">
+        <button type="button" data-weapon-cat="all" aria-pressed="true">All</button>
+        <button type="button" data-weapon-cat="Melee" aria-pressed="false">Knives</button>
+        <button type="button" data-weapon-cat="Rifle" aria-pressed="false">Rifles</button>
+        <button type="button" data-weapon-cat="Pistol" aria-pressed="false">Sidearms</button>
+        <button type="button" data-weapon-cat="SMG" aria-pressed="false">SMGs</button>
+        <button type="button" data-weapon-cat="Sniper" aria-pressed="false">Snipers</button>
+        <button type="button" data-weapon-cat="Shotgun" aria-pressed="false">Shotguns &amp; Heavy</button>
+      </nav>
+
+      <div class="armory-layout">
+        <div id="weapons" class="weapons"></div>
+        <aside class="skin-drawer" aria-label="Weapon skins">
+          <div class="skin-drawer-head">
+            <span class="panel-kicker">AVAILABLE SKINS</span>
+            <h3 id="skin-weapon-title">VANDAL</h3>
+          </div>
+          <div id="skin-list" class="skin-list"></div>
+          <p id="skin-status" class="fine-print" role="status"></p>
+        </aside>
+      </div>
     </section>
   </div>
+
   <input id="director-file" type="file" accept=".mvmcine" hidden>
+  <input id="take-file" type="file" accept=".json" hidden>
+
+  <!-- ═══════════════════ DIRECTOR EXPORT DIALOG ═══════════════════ -->
   <dialog id="director-dialog">
     <form id="director-form">
-      <h2>Open in Director</h2>
-      <p id="director-map-help" class="fine-print director-note">Choose a project for the recorded map.</p>
-      <label for="director-project">Project</label>
+      <span class="panel-kicker">DIRECTOR BRIDGE</span>
+      <h2>OPEN IN DIRECTOR</h2>
+      <p id="director-map-help" class="fine-print director-note">Choose a Director .mvmcine project to attach your movement clip.</p>
+      <label for="director-project">Director project</label>
       <div class="director-project-row"><select id="director-project"></select><button id="director-browse" type="button">Browse…</button></div>
       <p id="director-status" role="status" class="fine-print"></p>
       <div id="director-placement" hidden>
-        <label for="director-actor">Actor</label><select id="director-actor"></select>
-        <label for="director-start">Timeline start (seconds)</label><input type="number" id="director-start" min="0" step="0.001" required>
+        <label for="director-actor">Target actor</label>
+        <select id="director-actor"></select>
+        <label for="director-start">Timeline start (seconds)</label>
+        <input type="number" id="director-start" min="0" step="0.001" required>
+        <label class="check"><input id="director-export-camera" type="checkbox" checked> Also export POV Camera Campath shot into Director</label>
       </div>
-      <div class="row"><button id="director-cancel" type="button">Cancel</button><button id="director-submit" class="primary" type="submit" disabled>Save and open</button></div>
+      <div class="row"><button id="director-cancel" type="button">Cancel</button><button id="director-submit" class="primary" type="submit" disabled>Save &amp; Open in Director</button></div>
     </form>
   </dialog>
 </body>

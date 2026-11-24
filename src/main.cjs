@@ -6,7 +6,10 @@ const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { findDirectorExecutable, listDirectorMaps, readDirectorMap, readDirectorPack } = require('./located-pack.cjs');
+const {
+  findDirectorExecutable, listDirectorCosmetics, listDirectorMaps,
+  readDirectorAgentHands, readDirectorCosmetic, readDirectorMap, readDirectorPack,
+} = require('./located-pack.cjs');
 
 const origin = 'sandbox://studio';
 const entry = `${origin}/index.html`;
@@ -117,6 +120,26 @@ app.whenReady().then(() => {
     readingDirectorPack = true;
     try { return await readDirectorMap(app.getPath('documents'), id); }
     finally { readingDirectorPack = false; }
+  });
+  ipcMain.handle('list-director-cosmetics', event => {
+    if (!fromStudio(event)) throw new Error('Prepared Director cosmetics are unavailable.');
+    return listDirectorCosmetics(app.getPath('documents'));
+  });
+  ipcMain.handle('read-director-cosmetic', async (event, key) => {
+    if (!fromStudio(event)) throw new Error('Prepared Director cosmetics are unavailable.');
+    return readDirectorCosmetic(app.getPath('documents'), key);
+  });
+  ipcMain.handle('read-director-agent-hands', async (event, code) => {
+    if (!fromStudio(event)) throw new Error('Prepared Director agent hands are unavailable.');
+    return readDirectorAgentHands(app.getPath('documents'), code);
+  });
+  ipcMain.handle('director-status', async event => {
+    if (!fromStudio(event)) return { installed: false, projectCount: 0 };
+    const [exe, choices] = await Promise.all([
+      findDirectorExecutable(app.getPath('documents')).catch(() => null),
+      directorProjectChoices().catch(() => []),
+    ]);
+    return { installed: Boolean(exe), projectCount: choices.length };
   });
   let saving = false;
   ipcMain.handle('save-export', async (event, exportFile) => {
