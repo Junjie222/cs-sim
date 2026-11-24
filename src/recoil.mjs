@@ -162,6 +162,31 @@ export function stepRecoil(state, weapon, fired, seconds = TICK) {
   state.yaw += (state.yawTarget - state.yaw) * (1 - Math.exp(-seconds * 16));
 }
 
+const CAMERA_RECOIL_PITCH_SCALE = 0.50;
+const CAMERA_RECOIL_YAW_SCALE = 0.35;
+
+export function cameraRecoilScale(weapon = 0) {
+  const definition = WEAPONS[weapon];
+  if (definition?.category === 'Sniper' && definition.zoom) {
+    return { pitch: 1, yaw: 1 };
+  }
+  return { pitch: CAMERA_RECOIL_PITCH_SCALE, yaw: CAMERA_RECOIL_YAW_SCALE };
+}
+
+export function cameraRecoilPitch(state) {
+  return state.pitch * cameraRecoilScale(state.weapon).pitch;
+}
+
+export function cameraWithRecoil(pose, state) {
+  const scale = cameraRecoilScale(state.weapon);
+  const yaw = pose.yaw + state.yaw * scale.yaw;
+  return {
+    ...pose,
+    yaw: Math.atan2(Math.sin(yaw), Math.cos(yaw)),
+    pitch: Math.max(-1.53, Math.min(1.53, pose.pitch + state.pitch * scale.pitch)),
+  };
+}
+
 export function aimWithRecoil(pose, state) {
   const yaw = pose.yaw + state.yaw;
   return {

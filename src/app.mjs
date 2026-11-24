@@ -10,7 +10,7 @@ import { MOVEMENT_PRESETS, SOURCE_UNITS_PER_METER, STAND_HEIGHT, TICK, TICK_RATE
 import { loadMovementBindings, mouseButtonInput, movementActionForInput, movementKeyLabel, movementKeyPressed, rebindMovementKey, wheelInput } from './movement-bindings.mjs';
 import { createMatch, createPracticeRange, equipWeapon, FIREFLY_SLOT, KESTREL_SLOT, MAX_PRACTICE_BOTS, matchSnapshot, OPERATOR_SLOT, placePracticeBot, resetRound, shotAim, stepMatch, stepPracticeRange, tracePracticeShot, usesScope, WEAPONS, weaponReadySeconds } from './match.mjs';
 import { createRecorder, parseReplay, replayDuration, sampleReplay, TRACER_SECONDS } from './replay.mjs';
-import { aimWithRecoil, createRecoil, stepRecoil } from './recoil.mjs';
+import { aimWithRecoil, cameraRecoilPitch, cameraWithRecoil, createRecoil, stepRecoil } from './recoil.mjs';
 import { createFrameLog } from './frame-log.mjs';
 import { createMouseLook, lockMouse } from './mouse-look.mjs';
 import { createCrouchView, stepCrouchView } from './crouch-view.mjs';
@@ -345,8 +345,11 @@ function spawnPlayer(point) {
   state.grounded = true;
   return state;
 }
-function gameplayPose() {
+function basePose() {
   return { ...player, eyeY: crouchView.eyeY, stanceBlend: crouchView.stanceBlend, scopeLevel };
+}
+function gameplayPose() {
+  return cameraWithRecoil(basePose(), recoil);
 }
 const zoomSensitivity = () => 1 / (WEAPONS[(match ?? practiceLoadout).weapon].zoom?.[scopeLevel - 1] ?? 1);
 function clock(seconds) {
@@ -835,7 +838,31 @@ function updateTimeline() {
   elements.clock.textContent = `${clock(time)} / ${clock(duration)}`;
   elements.seek.value = Math.min(time, duration);
   elements.play.textContent = playing ? 'Ⅱ Pause' : '▶ Play';
-  $('trim-label').textContent = reviewing ? `Export range ${clock(trimIn)} to ${clock(trimOut)}` : 'Record or open a take to scrub and export it.';
+  const hasTake = reviewing && duration > 0;
+  const inPct = hasTake ? Math.max(0, Math.min(100, (trimIn / duration) * 100)) : 0;
+  const outPct = hasTake ? Math.max(inPct, Math.min(100, (trimOut / duration) * 100)) : 100;
+  const trimmed = hasTake && (trimIn > 1e-4 || trimOut < duration - 1e-4);
+  const narrow = outPct - inPct < 10;
+  $('trim-track').classList.toggle('has-take', hasTake);
+  $('trim-track').classList.toggle('is-trimmed', trimmed);
+  $('trim-track').classList.toggle('is-narrow', narrow);
+  $('trim-cut-in').style.width = `${inPct}%`;
+  $('trim-range').style.left = `${inPct}%`;
+  $('trim-range').style.width = `${Math.max(0, outPct - inPct)}%`;
+  $('trim-cut-out').style.left = `${outPct}%`;
+  $('trim-cut-out').style.width = `${Math.max(0, 100 - outPct)}%`;
+  const inHandle = $('trim-in-handle');
+  const outHandle = $('trim-out-handle');
+  inHandle.style.left = `${inPct}%`;
+  outHandle.style.left = `${outPct}%`;
+  inHandle.disabled = !hasTake || busy;
+  outHandle.disabled = !hasTake || busy;
+  inHandle.title = hasTake ? `Mark In: ${clock(trimIn)} (drag to adjust)` : 'Mark In';
+  outHandle.title = hasTake ? `Mark Out: ${clock(trimOut)} (drag to adjust)` : 'Mark Out';
+  $('trim-reset').disabled = !trimmed || busy;
+  $('trim-label').textContent = hasTake
+    ? `In ${clock(trimIn)} → Out ${clock(trimOut)} (${clock(Math.max(0, trimOut - trimIn))} selected)`
+    : 'Record or open a take to scrub and export it.';
 }
 
 function renderMapCards() {
@@ -1400,8 +1427,9 @@ function advance(yawDelta = 0) {
   }
   const input = { fire: drawn && (fire || firePulse), firePressed: drawn && firePulse, secondaryAttack: drawn && secondaryAttack,
     reload: drawn && reload, weapon: requestedWeapon, canAttack: drawn, reloadSeconds: reloadDuration };
+  const rawAim = basePose();
   const aim = gameplayPose();
-  const shotPose = aimWithRecoil(aim, recoil);
+  const shotPose = aimWithRecoil(rawAim, recoil);
   const wasReloading = loadout.reloading;
   if (match) stepMatch(match, shotPose, input, { playerInvulnerable: true });
   else stepPracticeRange(practiceLoadout, shotPose, input, Boolean(recorder) || $('live-bot-fire').checked, { playerInvulnerable: true });
@@ -2045,8 +2073,61 @@ elements.camera.onchange = () => {
   needsDraw = true;
 };
 elements.seek.oninput = () => { playing = false; time = Number(elements.seek.value); updateTimeline(); };
-$('mark-in').onclick = () => { trimIn = Math.min(time, trimOut - 1 / replay.tickRate); updateTimeline(); };
-$('mark-out').onclick = () => { trimOut = Math.max(time, trimIn + 1 / replay.tickRate); updateTimeline(); };
+$('mark-in').onclick = () => {
+  if (!replay) return;
+  trimIn = Math.min(time, trimOut - 1 / replay.tickRate);
+  updateTimeline();
+};
+$('mark-out').onclick = () => {
+  if (!replay) return;
+  trimOut = Math.max(time, trimIn + 1 / replay.tickRate);
+  updateTimeline();
+};
+$('trim-reset').onclick = () => {
+  if (!replay) return;
+  trimIn = 0;
+  trimOut = replayDuration(replay);
+  updateTimeline();
+};
+function bindTrimHandle(handle, edge) {
+  handle.addEventListener('pointerdown', event => {
+    if (!replay || busy) return;
+    event.preventDefault();
+    event.stopPropagation();
+    playing = false;
+    handle.setPointerCapture(event.pointerId);
+    const track = $('trim-track');
+    const duration = replayDuration(replay);
+    const minStep = 1 / replay.tickRate;
+    const applyPointer = clientX => {
+      const rect = track.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const frac = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+      const targetSeconds = frac * duration;
+      if (edge === 'in') {
+        trimIn = Math.max(0, Math.min(targetSeconds, trimOut - minStep));
+        time = trimIn;
+      } else {
+        trimOut = Math.min(duration, Math.max(targetSeconds, trimIn + minStep));
+        time = trimOut;
+      }
+      needsDraw = true;
+      updateTimeline();
+    };
+    applyPointer(event.clientX);
+    const onMove = moveEvent => applyPointer(moveEvent.clientX);
+    const onUp = () => {
+      handle.removeEventListener('pointermove', onMove);
+      handle.removeEventListener('pointerup', onUp);
+      handle.removeEventListener('pointercancel', onUp);
+    };
+    handle.addEventListener('pointermove', onMove);
+    handle.addEventListener('pointerup', onUp);
+    handle.addEventListener('pointercancel', onUp);
+  });
+}
+bindTrimHandle($('trim-in-handle'), 'in');
+bindTrimHandle($('trim-out-handle'), 'out');
 
 function takeName(suffix) { return `${map.id}-${suffix}-${Date.now()}`; }
 async function saveFile(extension, data, suffix, basePath) {
@@ -2948,7 +3029,7 @@ function frame(now) {
       const { yaw, pitch } = player;
       if (!routePlayback.active) {
         mouseLook.apply(player, sensitivity * zoomSensitivity(), TICK, smoothMouse && !firePulse,
-          firePulse ? firePressedAt : now - accumulator * 1000);
+          firePulse ? firePressedAt : now - accumulator * 1000, cameraRecoilPitch(recoil));
       }
       const yawDelta = Math.atan2(Math.sin(player.yaw - yaw), Math.cos(player.yaw - yaw));
       const pitchDelta = player.pitch - pitch;

@@ -224,12 +224,22 @@
       <!-- Replay Timeline -->
       <div class="take">
         <div class="take-head"><h2>Timeline</h2><output id="clock">00:00.00 / 00:00.00</output></div>
-        <div class="timeline"><div id="markers" class="markers"></div><input id="seek" type="range" min="0" max="1" step="any" value="0" aria-label="Replay position" disabled></div>
+        <div class="timeline" id="timeline">
+          <div id="trim-track" class="trim-track">
+            <div id="trim-cut-in" class="trim-cut trim-cut-in"></div>
+            <div id="trim-range" class="trim-range"></div>
+            <div id="trim-cut-out" class="trim-cut trim-cut-out"></div>
+            <button id="trim-in-handle" class="trim-handle trim-handle-in" type="button" title="Mark in" aria-label="Drag mark in" disabled><span>IN</span></button>
+            <button id="trim-out-handle" class="trim-handle trim-handle-out" type="button" title="Mark out" aria-label="Drag mark out" disabled><span>OUT</span></button>
+          </div>
+          <div id="markers" class="markers"></div>
+          <input id="seek" type="range" min="0" max="1" step="any" value="0" aria-label="Replay position" disabled>
+        </div>
         <div class="transport">
           <button id="play" type="button" disabled>Play</button>
           <select id="camera" aria-label="Replay camera" disabled><option value="pov">First person</option><option value="follow">Follow</option><option value="wide">Wide</option></select>
           <select id="rate" aria-label="Playback speed" disabled><option value="0.25">0.25x</option><option value="0.5">0.5x</option><option value="1" selected>1x</option></select>
-          <div class="trim"><button id="mark-in" type="button" disabled>Mark in</button><button id="mark-out" type="button" disabled>Mark out</button></div>
+          <div class="trim"><button id="mark-in" type="button" disabled>Mark in</button><button id="mark-out" type="button" disabled>Mark out</button><button id="trim-reset" type="button" disabled>Reset</button></div>
           <button id="live" type="button" disabled>Back to sandbox</button>
         </div>
         <p id="trim-label" class="fine-print">Record or open a take to scrub and export it.</p>

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
-import { aimWithRecoil, compensateRecoil, createRecoil, stepRecoil } from '../src/recoil.mjs';
+import { aimWithRecoil, cameraRecoilPitch, cameraWithRecoil, compensateRecoil, createRecoil, stepRecoil } from '../src/recoil.mjs';
 import { TICK, TICK_RATE } from '../src/movement.mjs';
 import { createMouseLook } from '../src/mouse-look.mjs';
 import { createPracticeRange, equipWeapon, OPERATOR_SLOT, placePracticeBot, shotAim, stepPracticeRange, WEAPONS } from '../src/match.mjs';
@@ -220,13 +220,30 @@ test('pulling mouse down during spray compensates climb without diving below aim
   assert.ok(phantom.pitch < vandal.pitch);
 });
 
-test('gameplay camera stays steady while combat shots apply real recoil in app.mjs', () => {
+test('camera gets partial visual recoil while bullets climb higher above the crosshair', () => {
+  const pose = { yaw: 0.2, pitch: 0.05 };
+  const rifle = createRecoil(0);
+  for (let tick = 0; tick <= 16 * 8; tick += 1) stepRecoil(rifle, 0, tick % 16 === 0);
+  const cam = cameraWithRecoil(pose, rifle);
+  const bullet = aimWithRecoil(pose, rifle);
+  // Camera visibly kicks upward & slightly laterally (so live play & playback move naturally),
+  // while bullets climb significantly higher and sway wider above the crosshair.
+  assert.ok(cam.pitch > pose.pitch + 0.03, 'expected visible camera recoil pitch climb');
+  assert.ok(bullet.pitch > cam.pitch + 0.03, 'expected bullets to climb clearly above camera crosshair');
+  assert.ok(Math.abs(cam.yaw - pose.yaw) > 0 && Math.abs(bullet.yaw - pose.yaw) > Math.abs(cam.yaw - pose.yaw) * 1.5);
+  assert.ok(Math.abs((cam.pitch - pose.pitch) - cameraRecoilPitch(rifle)) < 1e-9);
+
+  // Scoped bolt sniper keeps 1:1 visual pop on camera.
+  const op = createRecoil(OPERATOR_SLOT);
+  stepRecoil(op, OPERATOR_SLOT, true, 0.025);
+  assert.equal(cameraWithRecoil(pose, op).pitch, aimWithRecoil(pose, op).pitch);
+
   const source = fs.readFileSync(new URL('../src/app.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(source, /\bcompensateRecoil\b/);
   const poseMatch = source.match(/function gameplayPose\(\)\s*\{[\s\S]*?\n\}/);
   assert.ok(poseMatch, 'expected gameplayPose() in src/app.mjs');
-  assert.doesNotMatch(poseMatch[0], /\baimWithRecoil\b/);
-  assert.match(source, /const shotPose = aimWithRecoil\(aim, recoil\);/);
+  assert.match(poseMatch[0], /\bcameraWithRecoil\(basePose\(\), recoil\)/);
+  assert.match(source, /const shotPose = aimWithRecoil\(rawAim, recoil\);/);
   assert.match(source, /stepMatch\(match, shotPose,/);
   assert.match(source, /stepPracticeRange\(practiceLoadout, shotPose,/);
   assert.match(source, /tracePracticeShot\(map, shotAim\(shotPose, loadout\)/);
