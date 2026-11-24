@@ -364,3 +364,56 @@ test('renders motion blur pass, ghost runner, speed trail, and left-hand viewmod
   assert.equal(world.getObjectByName('GhostRunner')?.visible, true);
   assert.equal(world.getObjectByName('GhostTrail')?.visible, true);
 });
+
+test('motion blur post pass preserves HalfFloat HDR target and applies tone-mapping + sRGB colorspace', () => {
+  const world = new THREE.Scene();
+  const view = createView(world, map);
+  let blurScene = null;
+  let capturedTarget = null;
+  let activeTarget = null;
+  const spy = {
+    ...renderer,
+    autoClear: true,
+    getRenderTarget() { return activeTarget; },
+    setRenderTarget(target) {
+      activeTarget = target;
+      if (target) capturedTarget = target;
+    },
+    clear() {},
+    render(scene) {
+      if (scene.name === 'MotionBlurPost') blurScene = scene;
+      scene.updateMatrixWorld(true);
+    },
+  };
+  view.draw(spy, { ...pose, motionBlur: 0.65 }, 'pov', 0.5);
+  assert.ok(capturedTarget);
+  assert.equal(capturedTarget.texture.type, THREE.HalfFloatType);
+  assert.ok(blurScene);
+  const material = blurScene.children[0].material;
+  assert.equal(material.toneMapped, true);
+  assert.match(material.fragmentShader, /#include <tonemapping_fragment>/);
+  assert.match(material.fragmentShader, /#include <colorspace_fragment>/);
+  assert.match(material.fragmentShader, /depth < 0\.9999/);
+});
+
+test('mounts real 3P player models on bots, third-person player, and ghost while hiding box fallback', () => {
+  const world = new THREE.Scene();
+  const agentRoot = new THREE.Group();
+  agentRoot.name = 'DirectorPlayer_Wushu';
+  agentRoot.add(new THREE.Mesh(new THREE.BoxGeometry(0.4, 1.8, 0.4), new THREE.MeshStandardMaterial()));
+  const localPlayers = new Map([
+    ['Wushu', { code: 'Wushu', scene: agentRoot, skinned: false, animations: {} }],
+  ]);
+  const view = createView(world, map, { localPlayers });
+  view.draw(renderer, {
+    ...pose,
+    agentCode: 'Wushu',
+    bots: [[2, 0, -4, 0.5, 0, 100, 0]],
+    ghostPose: { x: 1, y: 0, z: -2, yaw: 0, pitch: 0, vx: 3, vz: 0 },
+  }, 'follow', 1.2);
+  let clonedActors = 0;
+  world.traverse(obj => {
+    if (obj.name === 'DirectorPlayer_Wushu' && obj !== agentRoot) clonedActors++;
+  });
+  assert.equal(clonedActors, 3);
+});

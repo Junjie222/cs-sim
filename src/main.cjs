@@ -7,8 +7,9 @@ const { once } = require('node:events');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const {
-  findDirectorExecutable, listDirectorCosmetics, listDirectorMaps,
+  findDirectorExecutable, listDirectorCosmetics, listDirectorMaps, listDirectorPlayers,
   readDirectorAgentHands, readDirectorCosmetic, readDirectorMap, readDirectorPack,
+  readDirectorPlayerAgent, readDirectorPlayerShared,
 } = require('./located-pack.cjs');
 
 const origin = 'sandbox://studio';
@@ -132,6 +133,18 @@ app.whenReady().then(() => {
   ipcMain.handle('read-director-agent-hands', async (event, code) => {
     if (!fromStudio(event)) throw new Error('Prepared Director agent hands are unavailable.');
     return readDirectorAgentHands(app.getPath('documents'), code);
+  });
+  ipcMain.handle('list-director-players', event => {
+    if (!fromStudio(event)) throw new Error('Prepared Director player models are unavailable.');
+    return listDirectorPlayers(app.getPath('documents'));
+  });
+  ipcMain.handle('read-director-player-agent', async (event, code) => {
+    if (!fromStudio(event)) throw new Error('Prepared Director player model is unavailable.');
+    return readDirectorPlayerAgent(app.getPath('documents'), code);
+  });
+  ipcMain.handle('read-director-player-shared', event => {
+    if (!fromStudio(event)) throw new Error('Prepared Director shared player data is unavailable.');
+    return readDirectorPlayerShared(app.getPath('documents'));
   });
   ipcMain.handle('director-status', async event => {
     if (!fromStudio(event)) return { installed: false, projectCount: 0 };

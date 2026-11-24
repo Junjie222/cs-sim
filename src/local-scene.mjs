@@ -482,7 +482,7 @@ function restoreOpaqueColors(materials, sourceColors) {
 }
 
 const MAP_LIGHTING = Object.freeze({
-  'local-haven': { hemiSky: '#eef4ff', hemiGround: '#606474', hemiIntensity: 1.65, sunIntensity: 2.05 },
+  'local-haven': { hemiSky: '#eff5ff', hemiGround: '#606474', hemiIntensity: 1.75, sunIntensity: 2.1 },
   'local-bind': { hemiSky: '#fff2de', hemiGround: '#7a5f47', hemiIntensity: 1.38, sunIntensity: 1.85 },
   'local-corrode': { hemiSky: '#dfe9f4', hemiGround: '#565d68', hemiIntensity: 1.55, sunIntensity: 1.95 },
   'local-lotus': { hemiSky: '#f7eee0', hemiGround: '#665b4c', hemiIntensity: 1.5, sunIntensity: 1.95 },
@@ -565,24 +565,6 @@ function applyPreparedMapPolish(materials, mapId, maps) {
       }
     }
 
-    // Haven (Triad): restore authored plaster/brick tint colors on white multi-layer brick masks.
-    if (mapId === 'local-haven') {
-      if ((material.map?.name === 'Brick_M10_LongBricks_DF' || material.map?.name === 'Adobe_M10_BrickBlendMasks_DF') && isNearWhite(material.color)) {
-        const tint = /Red/i.test(material.name) ? '#845047'
-          : /Blue/i.test(material.name) ? '#727e88'
-          : /Moca/i.test(material.name) ? '#977a58'
-          : /Mustard/i.test(material.name) ? '#bda165'
-          : /WarmOrange/i.test(material.name) ? '#a6917b'
-          : /Dirt/i.test(material.name) ? '#857563'
-          : /White/i.test(material.name) ? '#ccc4b9'
-          : '#9b8c7d'
-        material.color.set(tint)
-        material.roughness = Math.max(material.roughness ?? 0.85, 0.9)
-        material.needsUpdate = true
-        continue
-      }
-    }
-
     // Corrode (Rook): restore authored scrap metal & concrete blends exported as white Albedo_DF / Blank_M0_DF.
     if (mapId === 'local-corrode') {
       if (material.map?.name === 'Albedo_DF' && /^Metal_M0_ScrapJunkPanels/.test(material.name) && isNearWhite(material.color)) {
@@ -647,6 +629,8 @@ function applyHavenMaterials(materials, terrainBase, sourceColors, emissive, map
     const fallback = maps.get(material.name.includes('DirtGrass') ? 'Dirt_M2_PackedDirt_DF' : 'Stone_M8_StoneTileWalkway_DF')
     const base = roughStone ? terrainBase ?? fallback : fallback
     if (base && material.map.name === 'Grass_M0_Triad_DF' && !material.transparent && material.alphaTest === 0) {
+      const grassKey = material.customProgramCacheKey()
+      material.customProgramCacheKey = () => `${grassKey}:prepared-haven-grass`
       material.onBeforeCompile = shader => {
         shader.uniforms.havenTerrainBase = { value: base }
         shader.fragmentShader = 'uniform sampler2D havenTerrainBase;\n' + shader.fragmentShader.replace(

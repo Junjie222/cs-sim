@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { clone as cloneRig } from 'three/addons/utils/SkeletonUtils.js';
 import { directorArmBone, directorHandsAnchor } from './director-clips.mjs';
+import { applyTeamRimTint } from './director-players.mjs';
 import { CROUCH_HEIGHT, STAND_HEIGHT } from './movement.mjs';
 import { KESTREL_SLOT, operatorSteady, usesScope, weaponEquipSeconds, WEAPONS } from './match.mjs';
 import { TRACER_SECONDS } from './replay.mjs';
@@ -285,25 +286,71 @@ function poseWeapon(weapon, { shot, fireAge, reloadAge, equipAge, equipInterrupt
   }
 }
 
+const ALLY_AGENT_CODES = ['Wushu', 'Thorne', 'Hunter', 'Smonk'];
+const ENEMY_AGENT_CODES = ['Vampire', 'Sequoia', 'Iris', 'AggroBot', 'Wushu'];
+
+function resolveLocalPlayer(localPlayers, preferredCode) {
+  if (!localPlayers?.size) return undefined;
+  return (preferredCode && localPlayers.get(preferredCode)) ?? localPlayers.values().next().value;
+}
+
+function useLocalActor(actor, source, team) {
+  const state = actor.userData;
+  const previous = state.localActor;
+  if (previous?.source === source && previous?.team === team) return;
+
+  if (previous) {
+    previous.mixer?.stopAllAction();
+    previous.mixer?.uncacheRoot(previous.model);
+    previous.model.traverse(object => {
+      if (object.isSkinnedMesh) object.skeleton?.dispose();
+    });
+    previous.model.removeFromParent();
+    state.localActor = undefined;
+  }
+
+  state.fallback.visible = !source;
+  if (!source) return;
+
+  const model = cloneRig(source.scene);
+  applyTeamRimTint(model, team);
+  let mixer = null;
+  let actions = null;
+  if (source.skinned && source.animations?.idle) {
+    mixer = new THREE.AnimationMixer(model);
+    actions = {
+      idle: mixer.clipAction(source.animations.idle).play(),
+      run: source.animations.run ? mixer.clipAction(source.animations.run).play() : null,
+      crouch: source.animations.crouch ? mixer.clipAction(source.animations.crouch) : null,
+    };
+    actions.idle.paused = true;
+    if (actions.run) actions.run.paused = true;
+  }
+  state.localActor = { source, team, model, mixer, actions };
+  actor.add(model);
+}
+
 function actorModel(color) {
   const actor = new THREE.Group();
-  const vest = box(actor, [0.53, 0.62, 0.37], [0, 1.06, 0], color);
-  box(actor, [0.49, 0.19, 0.38], [0, 0.79, 0.012], 0x232b2e);
-  box(actor, [0.28, 0.31, 0.27], [0, 1.57, 0], 0x263134);
-  box(actor, [0.265, 0.086, 0.038], [0, 1.59, -0.147], 0xc3c9ae);
-  box(actor, [0.16, 0.48, 0.17], [-0.332, 1.07, -0.07], color).rotation.x = 0.32;
-  box(actor, [0.16, 0.48, 0.17], [0.332, 1.07, -0.07], color).rotation.x = 0.5;
+  const fallback = new THREE.Group();
+  actor.add(fallback);
+  const vest = box(fallback, [0.53, 0.62, 0.37], [0, 1.06, 0], color);
+  box(fallback, [0.49, 0.19, 0.38], [0, 0.79, 0.012], 0x232b2e);
+  box(fallback, [0.28, 0.31, 0.27], [0, 1.57, 0], 0x263134);
+  box(fallback, [0.265, 0.086, 0.038], [0, 1.59, -0.147], 0xc3c9ae);
+  box(fallback, [0.16, 0.48, 0.17], [-0.332, 1.07, -0.07], color).rotation.x = 0.32;
+  box(fallback, [0.16, 0.48, 0.17], [0.332, 1.07, -0.07], color).rotation.x = 0.5;
   const legs = [-0.144, 0.144].map(x => {
     const leg = new THREE.Group();
     leg.position.set(x, 0.70, 0);
-    actor.add(leg);
+    fallback.add(leg);
     box(leg, [0.19, 0.63, 0.19], [0, -0.275, 0], 0x42494a);
     box(leg, [0.19, 0.14, 0.27], [0, -0.63, -0.04], 0x232b2e);
     return leg;
   });
   const weapon = weaponModel(actor, WEAPONS[0]);
   weapon.position.set(0.23, 1.20, -0.22);
-  actor.userData = { legs, weapon, vest };
+  actor.userData = { fallback, legs, weapon, vest };
   return actor;
 }
 
@@ -311,7 +358,28 @@ function poseActor(actor, pose, swing, speed) {
   const { x, y, z, yaw, pitch = 0, crouched = false } = pose;
   actor.position.set(x, y, z);
   actor.rotation.y = yaw;
-  actor.scale.y = 1 - (pose.stanceBlend ?? Number(crouched)) * 0.32;
+  const stance = pose.stanceBlend ?? Number(crouched);
+  const local = actor.userData.localActor;
+  if (local) {
+    actor.scale.y = 1 - stance * 0.24;
+    if (local.actions?.idle && local.mixer) {
+      const { idle, run } = local.actions;
+      idle.time = swing % Math.max(0.01, idle.getClip().duration);
+      idle.setEffectiveWeight(1);
+      if (run) {
+        const moveWeight = THREE.MathUtils.clamp(speed / 4.5, 0, 1);
+        run.time = (swing * 1.15) % Math.max(0.01, run.getClip().duration);
+        run.setEffectiveWeight(moveWeight);
+      }
+      local.mixer.update(0);
+    } else {
+      const bob = Math.abs(Math.sin(swing * 8)) * 0.03 * THREE.MathUtils.clamp(speed / 4, 0, 1);
+      local.model.position.y = bob;
+    }
+    return;
+  }
+
+  actor.scale.y = 1 - stance * 0.32;
   const stride = Math.sin(swing * 10) * Math.min(0.51, speed * 0.115);
   actor.userData.legs[0].rotation.x = stride;
   actor.userData.legs[1].rotation.x = -stride;
@@ -469,7 +537,7 @@ function createMotionBlurPass() {
     },
     depthTest: false,
     depthWrite: false,
-    toneMapped: false,
+    toneMapped: true,
     vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
     fragmentShader: `
       uniform sampler2D tColor;
@@ -486,32 +554,42 @@ function createMotionBlurPass() {
 
       void main() {
         float depth = texture2D(tDepth, vUv).r;
-        float ndcZ = depth * 2.0 - 1.0;
-        vec4 clip = vec4(vUv * 2.0 - 1.0, ndcZ, 1.0);
-        vec4 world = invViewProj * clip;
-        world /= max(abs(world.w), 1e-5) * sign(world.w + 1e-9);
-        vec4 prevClip = prevViewProj * world;
-        vec2 prevUv = (prevClip.xy / max(abs(prevClip.w), 1e-5)) * 0.5 + 0.5;
-        vec2 vel = (vUv - prevUv) * strength;
-        float speed = length(vel);
-        float maxBlur = 0.065;
-        if (speed > maxBlur) vel *= maxBlur / speed;
-        if (speed < 0.00045) {
-          gl_FragColor = texture2D(tColor, vUv);
-          return;
+        vec4 result = texture2D(tColor, vUv);
+        if (depth < 0.9999) {
+          float ndcZ = depth * 2.0 - 1.0;
+          vec4 clip = vec4(vUv * 2.0 - 1.0, ndcZ, 1.0);
+          vec4 world = invViewProj * clip;
+          if (abs(world.w) > 1e-5) {
+            world /= world.w;
+            vec4 prevClip = prevViewProj * world;
+            if (prevClip.w > 1e-4) {
+              vec2 prevUv = (prevClip.xy / prevClip.w) * 0.5 + 0.5;
+              vec2 vel = (vUv - prevUv) * strength;
+              float speed = length(vel);
+              float maxBlur = 0.065;
+              if (speed > maxBlur) vel *= maxBlur / speed;
+              if (speed >= 0.00045) {
+                float jitter = ign(gl_FragCoord.xy) - 0.5;
+                vec4 accum = vec4(0.0);
+                const int SAMPLES = 10;
+                float weightSum = 0.0;
+                for (int i = 0; i < SAMPLES; i++) {
+                  float t = ((float(i) + 0.5 + jitter) / float(SAMPLES)) - 0.5;
+                  vec2 uv = clamp(vUv + vel * t, vec2(0.001), vec2(0.999));
+                  float sampleDepth = texture2D(tDepth, uv).r;
+                  float depthWeight = sampleDepth < 0.9999 ? 1.0 : 0.25;
+                  float w = (1.0 - abs(t) * 0.6) * depthWeight;
+                  accum += texture2D(tColor, uv) * w;
+                  weightSum += w;
+                }
+                if (weightSum > 1e-5) result = accum / weightSum;
+              }
+            }
+          }
         }
-        float jitter = ign(gl_FragCoord.xy) - 0.5;
-        vec4 accum = vec4(0.0);
-        const int SAMPLES = 10;
-        float weightSum = 0.0;
-        for (int i = 0; i < SAMPLES; i++) {
-          float t = ((float(i) + 0.5 + jitter) / float(SAMPLES)) - 0.5;
-          vec2 uv = clamp(vUv + vel * t, vec2(0.001), vec2(0.999));
-          float w = 1.0 - abs(t) * 0.6;
-          accum += texture2D(tColor, uv) * w;
-          weightSum += w;
-        }
-        gl_FragColor = accum / weightSum;
+        gl_FragColor = result;
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }
     `,
   });
@@ -535,6 +613,7 @@ function createMotionBlurPass() {
     const depthTexture = new THREE.DepthTexture(w, h);
     depthTexture.type = THREE.UnsignedIntType;
     target = new THREE.WebGLRenderTarget(w, h, {
+      type: THREE.HalfFloatType,
       minFilter: THREE.LinearFilter,
       magFilter: THREE.LinearFilter,
       depthBuffer: true,
@@ -585,7 +664,7 @@ function createMotionBlurPass() {
   };
 }
 
-function createGhostOverlay(scene) {
+function createGhostOverlay(scene, localPlayers) {
   const ghost = actorModel(0x2ee6c5);
   ghost.name = 'GhostRunner';
   ghost.traverse(node => {
@@ -609,9 +688,12 @@ function createGhostOverlay(scene) {
   scene.add(ghost, trailLine);
   let lastTrail = null;
 
-  return function update(ghostPose, ghostTrail, time) {
+  return function update(ghostPose, ghostTrail, time, agentCode) {
     ghost.visible = Boolean(ghostPose);
     if (ghostPose) {
+      const localGhost = resolveLocalPlayer(localPlayers, ghostPose.agentCode ?? agentCode);
+      useLocalActor(ghost, localGhost, 'ghost');
+      ghost.userData.weapon.visible = !localGhost;
       const speed = Math.hypot(ghostPose.vx ?? 0, ghostPose.vz ?? 0);
       poseActor(ghost, ghostPose, time, speed);
     }
@@ -688,11 +770,11 @@ export function createRenderer(canvas, pixelRatio = 1) {
   return renderer;
 }
 
-export function createView(scene, map, { localWeapons = new Map() } = {}) {
+export function createView(scene, map, { localWeapons = new Map(), localPlayers = new Map() } = {}) {
   const camera = new THREE.PerspectiveCamera(62, 1, 0.027, 450);
   scene.add(camera);
   const updateShotEffects = createShotEffects(scene);
-  const updateGhost = createGhostOverlay(scene);
+  const updateGhost = createGhostOverlay(scene, localPlayers);
   const drawStillView = scene.userData.staticScenery ? createStillView() : null;
   const motionBlurPass = createMotionBlurPass();
   const drawScope = createScopeView();
@@ -756,18 +838,24 @@ export function createView(scene, map, { localWeapons = new Map() } = {}) {
     }
     playerModel.visible = mode !== 'pov';
     if (playerModel.visible) {
-      if (playerModel.userData.weaponIndex !== (pose.weapon ?? 0)) {
-        const oldWeapon = playerModel.userData.weapon;
-        playerModel.userData.weaponIndex = pose.weapon ?? 0;
-        const newWeapon = weaponModel(playerModel, WEAPONS[pose.weapon] ?? WEAPONS[0]);
-        newWeapon.position.copy(oldWeapon.position);
-        useLocalWeapon(oldWeapon);
-        oldWeapon.userData.fallback.traverse(mesh => { if (mesh.isMesh) { mesh.geometry.dispose(); mesh.material.dispose(); } });
-        oldWeapon.removeFromParent();
-        playerModel.userData.weapon = newWeapon;
+      const localPlayerSource = resolveLocalPlayer(localPlayers, pose.agentCode);
+      useLocalActor(playerModel, localPlayerSource, 'ally');
+      if (!localPlayerSource) {
+        if (playerModel.userData.weaponIndex !== (pose.weapon ?? 0)) {
+          const oldWeapon = playerModel.userData.weapon;
+          playerModel.userData.weaponIndex = pose.weapon ?? 0;
+          const newWeapon = weaponModel(playerModel, WEAPONS[pose.weapon] ?? WEAPONS[0]);
+          newWeapon.position.copy(oldWeapon.position);
+          useLocalWeapon(oldWeapon);
+          oldWeapon.userData.fallback.traverse(mesh => { if (mesh.isMesh) { mesh.geometry.dispose(); mesh.material.dispose(); } });
+          oldWeapon.removeFromParent();
+          playerModel.userData.weapon = newWeapon;
+        }
+        useLocalWeapon(playerModel.userData.weapon, localWeapons.get(pose.weapon));
+        playerModel.userData.weapon.visible = Number.isInteger(pose.weapon);
+      } else {
+        playerModel.userData.weapon.visible = false;
       }
-      useLocalWeapon(playerModel.userData.weapon, localWeapons.get(pose.weapon));
-      playerModel.userData.weapon.visible = Number.isInteger(pose.weapon);
       poseActor(playerModel, pose, time, speed);
       playerModel.rotation.z = fall * 1.45;
       playerModel.position.y += fall * 0.19;
@@ -776,12 +864,19 @@ export function createView(scene, map, { localWeapons = new Map() } = {}) {
       const row = pose.bots?.[index];
       model.visible = Boolean(row && row[5] > 0);
       if (model.visible) {
-        model.userData.vest.material.color.setHex(pose.practiceBots || index >= 4 ? 0xb26352 : 0x578785);
+        const isEnemy = Boolean(pose.practiceBots || index >= 4);
+        const preferred = isEnemy
+          ? ENEMY_AGENT_CODES[(isEnemy && pose.practiceBots ? index : index - 4) % ENEMY_AGENT_CODES.length]
+          : ALLY_AGENT_CODES[index % ALLY_AGENT_CODES.length];
+        const localBot = resolveLocalPlayer(localPlayers, preferred);
+        useLocalActor(model, localBot, isEnemy ? 'enemy' : 'ally');
+        model.userData.weapon.visible = !localBot;
+        if (!localBot) model.userData.vest.material.color.setHex(isEnemy ? 0xb26352 : 0x578785);
         poseActor(model, { x: row[0], y: row[1], z: row[2], yaw: row[3], pitch: row[4], shot: row[6] },
           time + index * 0.23, pose.practiceBots ? 0 : 1.8);
       }
     }
-    updateGhost(pose.ghostPose ?? null, pose.ghostTrail ?? null, time);
+    updateGhost(pose.ghostPose ?? null, pose.ghostTrail ?? null, time, pose.agentCode);
     const nextHeld = mode === 'pov' && pose.health > 0 && !scopeLevel ? viewWeapons[pose.weapon] : undefined;
     if (nextHeld !== held) {
       // Leave inactive rigs off the render tree so their bones never update per frame.

@@ -1,6 +1,6 @@
 {
   "name": "cs-sim",
-  "version": "0.20.0",
+  "version": "0.21.0",
   "private": true,
   "description": "An offline movement sandbox and cinematic replay studio.",
   "main": "src/main.cjs",

@@ -241,3 +241,19 @@ test('Bind material polish replaces white sand-mask floor textures and tints wit
   assert.ok(spawnFloor.color.r < 0.9 && spawnFloor.color.b < 0.7)
   assert.ok(sandFloor.color.r < 0.9 && sandFloor.color.g < 0.7 && sandFloor.color.b < 0.5)
 })
+
+test('Haven lighting stays at bright baseline and Haven brick materials are not darkened', () => {
+  const model = new Group()
+  const brickTex = Object.assign(new Texture(), { name: 'Brick_M10_LongBricks_DF' })
+  const brickMat = new MeshStandardMaterial({ name: 'Brick_M0_LongBrickBlendPlasterRed_MI', map: brickTex, color: 0xffffff })
+  model.add(new Mesh(new BoxGeometry(), brickMat))
+
+  const world = createLocalWorldFromModel(parseLocalScene(scene({ id: 'haven' })), model)
+  const hemi = world.children.find(child => child.isHemisphereLight)
+  const dir = world.children.find(child => child.isDirectionalLight)
+  assert.equal(hemi.intensity, 1.75)
+  assert.equal(dir.intensity, 2.1)
+  assert.equal(brickMat.color.r, 1)
+  assert.equal(brickMat.color.g, 1)
+  assert.equal(brickMat.color.b, 1)
+})

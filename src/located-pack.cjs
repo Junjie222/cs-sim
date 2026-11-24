@@ -479,7 +479,124 @@ async function readDirectorAgentHands(documents, code) {
   return { code, model: model.bytes, materials };
 }
 
+async function listDirectorPlayers(documents) {
+  const root = await directorAssetRoot(documents).catch(() => null);
+  if (!root) return { agents: [], hasClips: false };
+  const manifest = await inspectFile(root, 'source-players/players-manifest.json', 2 * megabyte)
+    .then(readBoundedFile).then(parseLocalJson).catch(() => null);
+  if (manifest?.schema !== 'mvm-player-assets-1' || !Array.isArray(manifest.agents)) {
+    return { agents: [], hasClips: false };
+  }
+  const agents = [];
+  for (const entry of manifest.agents) {
+    const code = entry?.code;
+    if (!agentCatalog.some(item => item.code === code)) continue;
+    if (!/^agents\/[A-Za-z0-9_-]+\.glb$/.test(entry.rig?.file ?? '') ||
+        !/^agents\/[A-Za-z0-9_-]+-materials\.glb$/.test(entry.appearance?.file ?? '')) continue;
+    const ok = await Promise.all([
+      inspectFile(root, `source-players/${entry.rig.file}`, 32 * megabyte),
+      inspectFile(root, `source-players/${entry.appearance.file}`, 32 * megabyte),
+    ]).then(() => true).catch(() => false);
+    if (ok) agents.push(code);
+  }
+  const hasClips = await Promise.all([
+    inspectFile(root, 'source-players/clips-library.json', 16 * megabyte),
+    inspectFile(root, 'source-players/clips-library.bin', 256 * megabyte),
+  ]).then(() => true).catch(() => false);
+  return { agents, hasClips };
+}
+
+async function readDirectorPlayerAgent(documents, code) {
+  if (typeof code !== 'string' || !agentCatalog.some(entry => entry.code === code)) {
+    throw new Error('Choose a supported 3P agent model.');
+  }
+  const root = await directorAssetRoot(documents);
+  const manifest = parseLocalJson(await readBoundedFile(await inspectFile(root, 'source-players/players-manifest.json', 2 * megabyte)));
+  if (manifest?.schema !== 'mvm-player-assets-1' || !Array.isArray(manifest.agents)) {
+    throw new Error('Prepared 3P player manifest is unavailable.');
+  }
+  const entry = manifest.agents.find(item => item?.code === code);
+  if (!entry || !/^agents\/[A-Za-z0-9_-]+\.glb$/.test(entry.rig?.file ?? '') ||
+      !/^agents\/[A-Za-z0-9_-]+-materials\.glb$/.test(entry.appearance?.file ?? '')) {
+    throw new Error(`3P player model "${code}" is unavailable.`);
+  }
+  const [rigInfo, appearanceInfo] = await Promise.all([
+    inspectFile(root, `source-players/${entry.rig.file}`, 32 * megabyte),
+    inspectFile(root, `source-players/${entry.appearance.file}`, 32 * megabyte),
+  ]);
+  const [rig, appearance] = await Promise.all([readBoundedFile(rigInfo), readBoundedFile(appearanceInfo)]);
+  return { code, rig: rig.bytes, appearance: appearance.bytes };
+}
+
+async function readDirectorPlayerShared(documents) {
+  const root = await directorAssetRoot(documents);
+  const weaponDefs = [
+    ['AK', 'source-players/weapons/AK.glb'],
+    ['Revolver', 'source-players/weapons/Revolver.glb'],
+    ['Melee', 'source-players/weapons/Melee.glb'],
+  ];
+  const weapons = {};
+  for (const [key, rel] of weaponDefs) {
+    const info = await inspectFile(root, rel, 16 * megabyte).catch(() => null);
+    if (info) weapons[key] = (await readBoundedFile(info)).bytes;
+  }
+
+  let skeletonBones = [];
+  const clips = [];
+  const jsonInfo = await inspectFile(root, 'source-players/clips-library.json', 16 * megabyte).catch(() => null);
+  const binInfo = await inspectFile(root, 'source-players/clips-library.bin', 256 * megabyte).catch(() => null);
+  if (jsonInfo && binInfo) {
+    const meta = parseLocalJson(await readBoundedFile(jsonInfo));
+    if (meta?.schema === 'mvm-clip-library/1' && Array.isArray(meta.skeleton?.bones) && Array.isArray(meta.clips)) {
+      skeletonBones = meta.skeleton.bones.map(b => (typeof b === 'string' ? b : b?.name)).filter(Boolean);
+      const wanted = [
+        ['idle', 'TP_Core_AK_S0_IdlePose'],
+        ['run', 'TP_Core_RunN_LB'],
+        ['crouch', 'TP_Core_CrouchPose'],
+      ];
+      const handle = await open(binInfo.filename, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+      try {
+        const header = Buffer.alloc(32);
+        await handle.read(header, 0, 32, 0);
+        if (header.subarray(0, 8).toString('ascii') === 'MVMCLIPS') {
+          let totalBytes = 0;
+          for (const [key, name] of wanted) {
+            const clip = meta.clips.find(entry => entry?.name === name);
+            if (!clip || !Number.isSafeInteger(clip.byteOffset) || !Number.isSafeInteger(clip.byteLength) ||
+                clip.byteOffset < 32 || clip.byteLength <= 0 || clip.byteLength > 1024 ** 2 ||
+                clip.byteOffset + clip.byteLength > Number(binInfo.info.size)) continue;
+            totalBytes += clip.byteLength;
+            if (totalBytes > 2 * megabyte) break;
+            const buf = new Uint8Array(clip.byteLength);
+            let readOff = 0;
+            while (readOff < buf.length) {
+              const { bytesRead } = await handle.read(buf, readOff, buf.length - readOff, clip.byteOffset + readOff);
+              if (bytesRead === 0) break;
+              readOff += bytesRead;
+            }
+            if (readOff === buf.length) {
+              clips.push({
+                key,
+                name,
+                frameCount: clip.frameCount,
+                duration: clip.sequenceLengthSeconds > 0 ? clip.sequenceLengthSeconds : (clip.frameCount - 1) / (clip.keyRateHz || 30),
+                rate: clip.keyRateHz || 30,
+                keyedBones: typeof clip.keyedBones === 'string' ? clip.keyedBones : null,
+                bytes: buf.buffer,
+              });
+            }
+          }
+        }
+      } finally {
+        await handle.close();
+      }
+    }
+  }
+  return { skeletonBones, clips, weapons };
+}
+
 module.exports = {
-  findDirectorExecutable, findDirectorPack, listDirectorCosmetics, listDirectorMaps,
+  findDirectorExecutable, findDirectorPack, listDirectorCosmetics, listDirectorMaps, listDirectorPlayers,
   readDirectorAgentHands, readDirectorCosmetic, readDirectorMap, readDirectorPack,
+  readDirectorPlayerAgent, readDirectorPlayerShared,
 };
