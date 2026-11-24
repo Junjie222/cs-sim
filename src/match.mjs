@@ -357,10 +357,10 @@ export function shotAim(pose, loadout) {
       ? 0
       : (scoped ? 0.014 : 0.065) + motion * 0.033 + (pose.grounded === false ? 0.065 : 0);
   } else {
-    const burstSpread = Math.min(0.034, Math.max(0, burst - 1) * 0.0038);
-    const moveSpread = motion * 0.036 + (pose.grounded === false ? 0.068 : 0);
+    const burstSpread = Math.min(0.014, Math.max(0, burst - 2) * 0.0018);
+    const moveSpread = motion * 0.032 + (pose.grounded === false ? 0.062 : 0);
     // Standing first shot is dead-center accurate (0 random error); spray and movement widen bullets off crosshair.
-    spread = steadyStanding && burst <= 1 ? 0 : (scoped ? 0.0005 : 0.0012) + burstSpread + moveSpread;
+    spread = steadyStanding && burst <= 1 ? 0 : (scoped ? 0.0004 : 0.001) + burstSpread + moveSpread;
   }
   if (spread === 0) return pose;
   const phase = shotCount * 2.399963229728653;
@@ -801,6 +801,77 @@ function pickPatrolTarget(match, bot, fallbackEnemy) {
   return fallbackEnemy;
 }
 
+const BOT_MIN_SEPARATION = 0.92;
+const BOT_AVOID_RADIUS = 1.28;
+
+function crowdedAt(match, bot, point, minDistance = BOT_MIN_SEPARATION) {
+  for (const other of [match.player, ...match.bots]) {
+    if (other === bot || other.health <= 0 || Math.abs(other.y - point.y) > BOT_HEIGHT) continue;
+    if (horizontalDistance(point, other) < minDistance) return true;
+  }
+  return false;
+}
+
+function resolveBotOverlaps(match) {
+  const living = match.bots.filter(bot => bot.alive);
+  for (let pass = 0; pass < 2; pass += 1) {
+    for (let i = 0; i < living.length; i += 1) {
+      const a = living[i];
+      // Keep bots out of the player's body without moving the player.
+      if (match.health > 0 && Math.abs(a.y - match.player.y) <= BOT_HEIGHT) {
+        let dx = a.x - match.player.x;
+        let dz = a.z - match.player.z;
+        let dist = Math.hypot(dx, dz);
+        if (dist < BOT_MIN_SEPARATION) {
+          if (dist < 1e-4) {
+            const angle = (a.id * 2.399963229728653) % (Math.PI * 2);
+            dx = Math.cos(angle);
+            dz = Math.sin(angle);
+            dist = 1;
+          }
+          const push = (BOT_MIN_SEPARATION - dist) + 0.01;
+          const nextA = { x: a.x + (dx / dist) * push, y: a.y, z: a.z + (dz / dist) * push };
+          if (match.nav.travel(a, nextA)) {
+            a.x = nextA.x;
+            a.z = nextA.z;
+          }
+        }
+      }
+      for (let j = i + 1; j < living.length; j += 1) {
+        const b = living[j];
+        if (Math.abs(a.y - b.y) > BOT_HEIGHT) continue;
+        let dx = b.x - a.x;
+        let dz = b.z - a.z;
+        let dist = Math.hypot(dx, dz);
+        if (dist >= BOT_MIN_SEPARATION) continue;
+        if (dist < 1e-4) {
+          const angle = ((a.id * 7 + b.id * 13) * 1.1) % (Math.PI * 2);
+          dx = Math.cos(angle);
+          dz = Math.sin(angle);
+          dist = 1;
+        }
+        const overlap = (BOT_MIN_SEPARATION - dist) * 0.5 + 0.005;
+        const nx = dx / dist;
+        const nz = dz / dist;
+        const nextA = { x: a.x - nx * overlap, y: a.y, z: a.z - nz * overlap };
+        const nextB = { x: b.x + nx * overlap, y: b.y, z: b.z + nz * overlap };
+        const moveA = match.nav.travel(a, nextA);
+        const moveB = match.nav.travel(b, nextB);
+        if (moveA) { a.x = nextA.x; a.z = nextA.z; }
+        if (moveB) { b.x = nextB.x; b.z = nextB.z; }
+        // If one bot is pinned against a wall, push the other bot the full remaining overlap.
+        if (moveA && !moveB) {
+          const extraA = { x: a.x - nx * overlap, y: a.y, z: a.z - nz * overlap };
+          if (match.nav.travel(a, extraA)) { a.x = extraA.x; a.z = extraA.z; }
+        } else if (moveB && !moveA) {
+          const extraB = { x: b.x + nx * overlap, y: b.y, z: b.z + nz * overlap };
+          if (match.nav.travel(b, extraB)) { b.x = extraB.x; b.z = extraB.z; }
+        }
+      }
+    }
+  }
+}
+
 function botMove(match, bot, target) {
   const prevX = bot.x;
   const prevZ = bot.z;
@@ -840,17 +911,43 @@ function botMove(match, bot, target) {
   const adjusted = { ...next };
   for (const other of [match.player, ...match.bots]) {
     if (other === bot || other.health <= 0 || Math.abs(other.y - bot.y) > BOT_HEIGHT) continue;
-    const separation = horizontalDistance(next, other);
-    if (separation > 0.78 || separation < 0.01) continue;
-    const push = (0.78 - separation) * TICK * 4 / separation;
-    adjusted.x += (next.x - other.x) * push;
-    adjusted.z += (next.z - other.z) * push;
+    let dx = adjusted.x - other.x;
+    let dz = adjusted.z - other.z;
+    let separation = Math.hypot(dx, dz);
+    if (separation >= BOT_AVOID_RADIUS) continue;
+    if (separation < 1e-4) {
+      const angle = (bot.id * 2.399963229728653) % (Math.PI * 2);
+      dx = Math.cos(angle);
+      dz = Math.sin(angle);
+      separation = 1;
+    }
+    const nx = dx / separation;
+    const nz = dz / separation;
+    if (separation < BOT_MIN_SEPARATION) {
+      const overlap = BOT_MIN_SEPARATION - separation;
+      adjusted.x += nx * overlap;
+      adjusted.z += nz * overlap;
+    } else {
+      // Smooth steering cushion before contact so squadmates fan out naturally around each other.
+      const factor = (BOT_AVOID_RADIUS - separation) / (BOT_AVOID_RADIUS - BOT_MIN_SEPARATION);
+      const side = bot.id % 2 === 0 ? 1 : -1;
+      const steer = factor * moveSpeed * TICK * 0.65;
+      adjusted.x += (nx * 0.55 - nz * side * 0.85) * steer;
+      adjusted.z += (nz * 0.55 + nx * side * 0.85) * steer;
+    }
   }
-  const destination = match.nav.travel(bot, adjusted) ? adjusted : next;
-  bot.x = destination.x;
-  bot.z = destination.z;
-  const snappedY = match.nav.floorHeight ? match.nav.floorHeight(bot.x, bot.z, bot.y) : bot.y;
-  bot.y += Math.max(-0.14, Math.min(0.14, snappedY - bot.y));
+  let destination = null;
+  if (match.nav.travel(bot, adjusted) && !crowdedAt(match, bot, adjusted, BOT_MIN_SEPARATION * 0.96)) {
+    destination = adjusted;
+  } else if (!crowdedAt(match, bot, next, BOT_MIN_SEPARATION)) {
+    destination = next;
+  }
+  if (destination) {
+    bot.x = destination.x;
+    bot.z = destination.z;
+    const snappedY = match.nav.floorHeight ? match.nav.floorHeight(bot.x, bot.z, bot.y) : bot.y;
+    bot.y += Math.max(-0.14, Math.min(0.14, snappedY - bot.y));
+  }
 
   if (Math.hypot(bot.x - prevX, bot.z - prevZ) < 0.002) bot.stuckTicks += 1;
   else bot.stuckTicks = 0;
@@ -868,8 +965,8 @@ function botCombatStrafe(match, bot, enemy) {
   const perpZ = -Math.sin(bot.yaw) * bot.strafeDir;
   const strafeStep = 2.15 * TICK;
   const candidate = { x: bot.x + perpX * strafeStep, y: bot.y, z: bot.z + perpZ * strafeStep };
-  // Keep comfortable engagement distance and stay out of walls.
-  if (horizontalDistance(candidate, enemy) > 2.6 && match.nav.travel(bot, candidate)) {
+  // Keep comfortable engagement distance, stay out of walls, and never strafe into another actor.
+  if (horizontalDistance(candidate, enemy) > 2.6 && !crowdedAt(match, bot, candidate, BOT_MIN_SEPARATION) && match.nav.travel(bot, candidate)) {
     bot.x = candidate.x;
     bot.z = candidate.z;
     if (match.nav.floorHeight) {
@@ -974,6 +1071,7 @@ export function stepMatch(match, player, input = {}, options = {}) {
   for (const bot of match.bots) {
     botStep(match, bot, bot.team === 0 ? enemies : allies);
   }
+  resolveBotOverlaps(match);
 
   const teamSize = [Number(match.health > 0), 0];
   for (const bot of match.bots) teamSize[bot.team] += Number(bot.alive);

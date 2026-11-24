@@ -10,7 +10,7 @@ import { MOVEMENT_PRESETS, SOURCE_UNITS_PER_METER, STAND_HEIGHT, TICK, TICK_RATE
 import { loadMovementBindings, mouseButtonInput, movementActionForInput, movementKeyLabel, movementKeyPressed, rebindMovementKey, wheelInput } from './movement-bindings.mjs';
 import { createMatch, createPracticeRange, equipWeapon, FIREFLY_SLOT, KESTREL_SLOT, MAX_PRACTICE_BOTS, matchSnapshot, OPERATOR_SLOT, placePracticeBot, resetRound, shotAim, stepMatch, stepPracticeRange, tracePracticeShot, usesScope, WEAPONS, weaponReadySeconds } from './match.mjs';
 import { createRecorder, parseReplay, replayDuration, sampleReplay, TRACER_SECONDS } from './replay.mjs';
-import { aimWithRecoil, cameraRecoilPitch, cameraWithRecoil, createRecoil, stepRecoil } from './recoil.mjs';
+import { aimWithRecoil, cameraRecoilPitch, cameraWithRecoil, compensateRecoil, createRecoil, stepRecoil } from './recoil.mjs';
 import { createFrameLog } from './frame-log.mjs';
 import { createMouseLook, lockMouse } from './mouse-look.mjs';
 import { createCrouchView, stepCrouchView } from './crouch-view.mjs';
@@ -3093,6 +3093,7 @@ function frame(now) {
       }
       const yawDelta = Math.atan2(Math.sin(player.yaw - yaw), Math.cos(player.yaw - yaw));
       const pitchDelta = player.pitch - pitch;
+      if (!routePlayback.active) compensateRecoil(recoil, player, pitchDelta, yawDelta);
       stepViewmodelState(viewmodelState, player, yawDelta, pitchDelta, TICK, viewmodelMotion[2]);
       advance(yawDelta);
       ticks += 1;

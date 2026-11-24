@@ -103,12 +103,12 @@ export function viewmodelMotion(pose, time) {
 }
 
 const fireKickProfiles = {
-  Rifle: { z: 0.042, y: 0.006, pitch: 0.068, roll: -0.020, attack: 0.015, decay: 0.085, sustainZ: 0.20, sustainPitch: 0.52 },
-  SMG: { z: 0.030, y: 0.004, pitch: 0.046, roll: -0.015, attack: 0.014, decay: 0.068, sustainZ: 0.16, sustainPitch: 0.42 },
-  Heavy: { z: 0.036, y: 0.005, pitch: 0.054, roll: -0.018, attack: 0.015, decay: 0.080, sustainZ: 0.20, sustainPitch: 0.46 },
-  Pistol: { z: 0.036, y: 0.007, pitch: 0.088, roll: -0.020, attack: 0.014, decay: 0.105, sustainZ: 0.14, sustainPitch: 0.42 },
-  Shotgun: { z: 0.054, y: 0.009, pitch: 0.092, roll: -0.026, attack: 0.016, decay: 0.120, sustainZ: 0.09, sustainPitch: 0.24 },
-  Sniper: { z: 0.042, y: 0.007, pitch: 0.068, roll: -0.020, attack: 0.016, decay: 0.125, sustainZ: 0.07, sustainPitch: 0.18 },
+  Rifle: { z: 0.036, y: 0.005, pitch: 0.056, roll: -0.016, attack: 0.015, decay: 0.082, sustainZ: 0.16, sustainPitch: 0.42 },
+  SMG: { z: 0.026, y: 0.004, pitch: 0.040, roll: -0.013, attack: 0.014, decay: 0.066, sustainZ: 0.14, sustainPitch: 0.34 },
+  Heavy: { z: 0.032, y: 0.005, pitch: 0.048, roll: -0.015, attack: 0.015, decay: 0.078, sustainZ: 0.16, sustainPitch: 0.38 },
+  Pistol: { z: 0.032, y: 0.006, pitch: 0.072, roll: -0.018, attack: 0.014, decay: 0.095, sustainZ: 0.11, sustainPitch: 0.32 },
+  Shotgun: { z: 0.048, y: 0.008, pitch: 0.082, roll: -0.022, attack: 0.016, decay: 0.115, sustainZ: 0.08, sustainPitch: 0.22 },
+  Sniper: { z: 0.038, y: 0.006, pitch: 0.060, roll: -0.018, attack: 0.016, decay: 0.120, sustainZ: 0.06, sustainPitch: 0.16 },
 };
 
 const heavyAuthoredKick = new Set(['Shorty', 'Bucky', 'Operator', 'Marshal', 'Outlaw']);
@@ -118,7 +118,7 @@ export function weaponFireKick(pose, definition) {
     return { x: 0, y: 0, z: 0, pitch: 0, yaw: 0, roll: 0 };
   }
   const profile = fireKickProfiles[definition.category] ?? fireKickProfiles.Rifle;
-  const authoredScale = definition.name === 'Sheriff' ? 1.35 : heavyAuthoredKick.has(definition.name) ? 0.72 : 1;
+  const authoredScale = definition.name === 'Sheriff' ? 1.05 : heavyAuthoredKick.has(definition.name) ? 0.68 : 1;
   const age = pose.fireAge;
   let impulse = 0;
   if (Number.isFinite(age) && age >= 0 && age < 0.7) {

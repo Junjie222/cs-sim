@@ -233,11 +233,12 @@ test('camera gets partial visual recoil while bullets climb higher above the cro
   assert.ok(Math.abs(cam.yaw - pose.yaw) > 0 && Math.abs(bullet.yaw - pose.yaw) > Math.abs(cam.yaw - pose.yaw) * 1.5);
   assert.ok(Math.abs((cam.pitch - pose.pitch) - cameraRecoilPitch(rifle)) < 1e-9);
 
-  // Sheriff (Revolver) delivers a crisp, clearly visible upward camera punch (~3.5+ deg).
+  // Sheriff (Revolver) delivers a crisp, controllable upward camera punch (~2.2 deg).
   const sheriff = createRecoil(1);
   stepRecoil(sheriff, 1, true);
   const sheriffCam = cameraWithRecoil(pose, sheriff);
-  assert.ok((sheriffCam.pitch - pose.pitch) * 180 / Math.PI > 3.0, 'expected noticeable Sheriff camera punch');
+  const sheriffDeg = (sheriffCam.pitch - pose.pitch) * 180 / Math.PI;
+  assert.ok(sheriffDeg > 1.8 && sheriffDeg < 3.0, `expected balanced Sheriff camera punch, got ${sheriffDeg.toFixed(2)}°`);
 
   // Scoped bolt sniper keeps 1:1 visual pop on camera.
   const op = createRecoil(OPERATOR_SLOT);
@@ -245,7 +246,7 @@ test('camera gets partial visual recoil while bullets climb higher above the cro
   assert.equal(cameraWithRecoil(pose, op).pitch, aimWithRecoil(pose, op).pitch);
 
   const source = fs.readFileSync(new URL('../src/app.mjs', import.meta.url), 'utf8');
-  assert.doesNotMatch(source, /\bcompensateRecoil\b/);
+  assert.match(source, /\bcompensateRecoil\(recoil, player, pitchDelta, yawDelta\)/);
   const poseMatch = source.match(/function gameplayPose\(\)\s*\{[\s\S]*?\n\}/);
   assert.ok(poseMatch, 'expected gameplayPose() in src/app.mjs');
   assert.match(poseMatch[0], /\bcameraWithRecoil\(basePose\(\), recoil\)/);

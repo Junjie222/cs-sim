@@ -392,3 +392,21 @@ test('standing first bullet of a rifle has zero random spread', () => {
   assert.equal(aimed.yaw, standing.yaw);
   assert.equal(aimed.pitch, standing.pitch);
 });
+
+test('bots maintain physical separation and never overlap inside each other while routing or strafing', () => {
+  const map = arena();
+  const match = createMatch(map);
+  // Place two allied bots directly on top of each other to verify immediate hard separation, then run combat ticks.
+  match.bots[0].x = match.bots[1].x = 0;
+  match.bots[0].z = match.bots[1].z = 6;
+  for (let tick = 0; tick < TICK_RATE * 6 && match.phase === 'playing'; tick += 1) {
+    stepMatch(match, player, {}, { playerInvulnerable: true });
+    const living = match.bots.filter(b => b.alive);
+    for (let i = 0; i < living.length; i += 1) {
+      for (let j = i + 1; j < living.length; j += 1) {
+        const dist = Math.hypot(living[i].x - living[j].x, living[i].z - living[j].z);
+        assert.ok(dist >= 0.85, `bots ${living[i].id} and ${living[j].id} overlapped at tick ${tick} (dist=${dist.toFixed(3)})`);
+      }
+    }
+  }
+});
