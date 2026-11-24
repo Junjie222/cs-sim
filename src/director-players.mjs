@@ -13,6 +13,11 @@ const WEAPON_POINT_BASIS = new THREE.Matrix4().makeBasis(
 );
 const WEAPON_POINT_QUATERNION = new THREE.Quaternion().setFromRotationMatrix(WEAPON_POINT_BASIS);
 
+// Share a single parsed 3P rifle template across all agent rigs instead of parsing AK.glb 8 times.
+const sharedWeaponCache = new WeakMap();
+// Share team-tinted materials per (baseMaterial, team) so all bots share 2 shader sets instead of cloning per instance.
+const teamMaterialCache = new WeakMap();
+
 /**
  * Decode a single 3P skeletal animation clip slice extracted from clips-library.bin
  * into a Three.js AnimationClip converted from UE Z-up centimetres to glTF Y-up metres.
@@ -129,11 +134,31 @@ function collectMaterialLibrary(appearanceScene) {
   return byName;
 }
 
+function disposeSceneGeometryOnly(root) {
+  const seenGeo = new Set();
+  const seenMat = new Set();
+  root.traverse(node => {
+    if (!node.isMesh) return;
+    if (node.geometry && !seenGeo.has(node.geometry)) {
+      seenGeo.add(node.geometry);
+      node.geometry.dispose();
+    }
+    const list = Array.isArray(node.material) ? node.material : [node.material];
+    for (const mat of list) {
+      if (mat && !seenMat.has(mat)) {
+        seenMat.add(mat);
+        mat.dispose();
+      }
+    }
+  });
+}
+
 function applyMaterialLibrary(root, byName) {
   root.traverse(node => {
     if (!node.isMesh) return;
-    node.frustumCulled = false;
-    node.castShadow = true;
+    node.frustumCulled = true;
+    // Static map shadow maps do not need dynamic 106-bone skinned shadow passes.
+    node.castShadow = false;
     node.receiveShadow = true;
     const mapMat = mat => (mat?.name && byName.get(mat.name)) || normalizeAgentMaterial(mat);
     node.material = Array.isArray(node.material) ? node.material.map(mapMat) : mapMat(node.material);
@@ -164,25 +189,39 @@ function verifyRigPosture(rigScene, idleClip) {
     pelvisPos.y >= 0.6 && pelvisPos.y <= 1.3;
 }
 
+function loadSharedWeaponTemplate(weaponBytes) {
+  if (!weaponBytes || typeof weaponBytes !== 'object') return Promise.resolve(null);
+  let promise = sharedWeaponCache.get(weaponBytes);
+  if (!promise) {
+    promise = loadEmbeddedGlb(weaponBytes).then(({ scene: gunScene }) => {
+      gunScene.traverse(node => {
+        if (!node.isMesh) return;
+        node.castShadow = false;
+        node.receiveShadow = true;
+        node.frustumCulled = true;
+      });
+      const rootBone = gunScene.getObjectByName('Root');
+      if (rootBone) {
+        gunScene.updateMatrixWorld(true);
+        const offset = rootBone.getWorldPosition(new THREE.Vector3());
+        gunScene.position.sub(offset);
+      }
+      return gunScene;
+    }).catch(() => null);
+    sharedWeaponCache.set(weaponBytes, promise);
+  }
+  return promise;
+}
+
 function attachThirdPersonWeapon(rigScene, weaponBytes) {
   const socket = rigScene.getObjectByName('R_WeaponMaster');
   if (!socket || !weaponBytes) return Promise.resolve(false);
-  return loadEmbeddedGlb(weaponBytes).then(({ scene: gunScene }) => {
-    gunScene.traverse(node => {
-      if (!node.isMesh) return;
-      node.castShadow = true;
-      node.receiveShadow = true;
-      node.frustumCulled = false;
-    });
+  return loadSharedWeaponTemplate(weaponBytes).then(template => {
+    if (!template) return false;
+    const gunScene = template.clone(true);
     const holder = new THREE.Group();
     holder.name = 'ThirdPersonWeaponSocket';
     holder.quaternion.copy(WEAPON_POINT_QUATERNION);
-    const rootBone = gunScene.getObjectByName('Root');
-    if (rootBone) {
-      gunScene.updateMatrixWorld(true);
-      const offset = rootBone.getWorldPosition(new THREE.Vector3());
-      gunScene.position.sub(offset);
-    }
     holder.add(gunScene);
     socket.add(holder);
     return true;
@@ -208,6 +247,8 @@ export async function loadDirectorPlayerModel({ code, rigBytes, appearanceBytes,
       const crouch = decodePlayerClip(clipsByKey.get('crouch'), shared.skeletonBones, rigScene);
 
       if (idle && verifyRigPosture(rigScene, idle)) {
+        // Free the temporary appearance mesh buffers now that materials are transferred to the skinned rig.
+        disposeSceneGeometryOnly(appearanceScene);
         if (shared.weapons?.AK) {
           await attachThirdPersonWeapon(rigScene, shared.weapons.AK);
         }
@@ -247,18 +288,24 @@ export async function loadDirectorPlayerModel({ code, rigBytes, appearanceBytes,
 }
 
 /**
- * Clone materials on an actor instance and apply a restrained Fresnel rim or holographic ghost tint.
+ * Share a cached team-tinted Fresnel rim material variant per (baseMaterial, team)
+ * so multiple bot instances share compiled GPU shaders instead of duplicating them.
  */
 export function applyTeamRimTint(root, team) {
-  const cloned = new Map();
   const isGhost = team === 'ghost';
   const rimRgb = team === 'enemy' ? [0.95, 0.24, 0.30] : [0.28, 0.88, 0.76];
   const rimWeight = team === 'enemy' ? 0.28 : 0.18;
   const cacheTag = `mvm-team-rim-${team}`;
 
-  const cloneMat = material => {
+  const getTeamMaterial = material => {
     if (!material) return material;
-    if (cloned.has(material)) return cloned.get(material);
+    let byTeam = teamMaterialCache.get(material);
+    if (!byTeam) {
+      byTeam = new Map();
+      teamMaterialCache.set(material, byTeam);
+    }
+    if (byTeam.has(team)) return byTeam.get(team);
+
     const next = material.clone();
     if (isGhost) {
       next.transparent = true;
@@ -282,16 +329,14 @@ export function applyTeamRimTint(root, team) {
       };
       next.needsUpdate = true;
     }
-    cloned.set(material, next);
+    byTeam.set(team, next);
     return next;
   };
 
   root.traverse(node => {
     if (!node.isMesh) return;
-    if (isGhost) {
-      node.castShadow = false;
-      node.receiveShadow = false;
-    }
-    node.material = Array.isArray(node.material) ? node.material.map(cloneMat) : cloneMat(node.material);
+    node.castShadow = false;
+    if (isGhost) node.receiveShadow = false;
+    node.material = Array.isArray(node.material) ? node.material.map(getTeamMaterial) : getTeamMaterial(node.material);
   });
 }

@@ -1,4 +1,4 @@
-import { TICK, TICK_RATE } from './movement.mjs';
+import { STAND_HEIGHT, standingPosition, TICK, TICK_RATE } from './movement.mjs';
 import prepared from './prepared-catalog.cjs';
 
 export const FIREFLY_SLOT = 12;
@@ -67,10 +67,15 @@ export function operatorSteady(pose) {
 const MAX_RANGE = 80;
 const PRACTICE_TRACE_STEP = 3;
 const TRACE_MARGIN = 0.00001;
-const BOT_VIEW = 31;
+const BOT_VIEW = 42;
 const BOT_RADIUS = 0.3;
 const BOT_HEIGHT = 1.75;
 const NAV_STEP = 1.6;
+const NAV_MAX_NODES = 2600;
+const NAV_MAX_STEP_UP = 0.55;
+const NAV_MAX_DROP = 1.65;
+const SPATIAL_CELL = 4;
+const LOS_SCAN_STRIDE = 8; // 16 Hz bot LOS checks instead of 128 Hz — 8× faster with smooth per-tick movement
 const NEIGHBORS = [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [-1, 1], [1, -1], [1, 1]];
 
 const angleDelta = (target, angle) => Math.atan2(Math.sin(target - angle), Math.cos(target - angle));
@@ -99,9 +104,141 @@ function intersect(origin, vector, bounds, maxDistance) {
   return enter;
 }
 
-function traceWorld(world, origin, vector, maxDistance) {
+/**
+ * Spatial hash grid over AABB bounds for O(1) raycasting and horizontal clearance queries.
+ * Eliminates the O(N_solids) 128Hz bottleneck on large maps (Haven, Bind, Corrode, Lotus, Abyss).
+ */
+function createSpatialIndex(boundsList) {
+  const cells = new Map();
+  const keyOf = (cx, cz) => `${cx},${cz}`;
+  for (let i = 0; i < boundsList.length; i += 1) {
+    const [min, max] = boundsList[i];
+    const x0 = Math.floor(min[0] / SPATIAL_CELL);
+    const x1 = Math.floor(max[0] / SPATIAL_CELL);
+    const z0 = Math.floor(min[2] / SPATIAL_CELL);
+    const z1 = Math.floor(max[2] / SPATIAL_CELL);
+    for (let cx = x0; cx <= x1; cx += 1) {
+      for (let cz = z0; cz <= z1; cz += 1) {
+        const key = keyOf(cx, cz);
+        let bucket = cells.get(key);
+        if (!bucket) { bucket = []; cells.set(key, bucket); }
+        bucket.push(i);
+      }
+    }
+  }
+  const stamp = new Uint32Array(boundsList.length);
+  let queryId = 0;
+
+  function trace(origin, vector, maxDistance) {
+    if (boundsList.length <= 24) {
+      let distance = maxDistance;
+      for (const solid of boundsList) distance = Math.min(distance, intersect(origin, vector, solid, distance));
+      return distance;
+    }
+    const q = (++queryId) >>> 0;
+    if (q === 0) stamp.fill(0);
+    let distance = maxDistance;
+    const vx = vector[0];
+    const vz = vector[2];
+    const endX = origin[0] + vx * maxDistance;
+    const endZ = origin[2] + vz * maxDistance;
+    const len2D = Math.hypot(endX - origin[0], endZ - origin[2]);
+    const steps = Math.max(1, Math.ceil(len2D / (SPATIAL_CELL * 0.5)));
+    for (let s = 0; s <= steps; s += 1) {
+      const frac = s / steps;
+      if (frac * maxDistance > distance) break;
+      const px = origin[0] + (endX - origin[0]) * frac;
+      const pz = origin[2] + (endZ - origin[2]) * frac;
+      const cx = Math.floor(px / SPATIAL_CELL);
+      const cz = Math.floor(pz / SPATIAL_CELL);
+      for (let ox = -1; ox <= 1; ox += 1) {
+        for (let oz = -1; oz <= 1; oz += 1) {
+          const bucket = cells.get(keyOf(cx + ox, cz + oz));
+          if (!bucket) continue;
+          for (let k = 0; k < bucket.length; k += 1) {
+            const idx = bucket[k];
+            if (stamp[idx] === q) continue;
+            stamp[idx] = q;
+            const hit = intersect(origin, vector, boundsList[idx], distance);
+            if (hit < distance) distance = hit;
+          }
+        }
+      }
+    }
+    return distance;
+  }
+
+  function queryAabb(minX, maxX, minZ, maxZ, visitor) {
+    const q = (++queryId) >>> 0;
+    if (q === 0) stamp.fill(0);
+    const x0 = Math.floor(minX / SPATIAL_CELL);
+    const x1 = Math.floor(maxX / SPATIAL_CELL);
+    const z0 = Math.floor(minZ / SPATIAL_CELL);
+    const z1 = Math.floor(maxZ / SPATIAL_CELL);
+    for (let cx = x0; cx <= x1; cx += 1) {
+      for (let cz = z0; cz <= z1; cz += 1) {
+        const bucket = cells.get(keyOf(cx, cz));
+        if (!bucket) continue;
+        for (let k = 0; k < bucket.length; k += 1) {
+          const idx = bucket[k];
+          if (stamp[idx] === q) continue;
+          stamp[idx] = q;
+          if (visitor(boundsList[idx]) === false) return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  return { trace, queryAabb };
+}
+
+function createNearbyIndex(map) {
+  function trace(origin, vector, maxDistance) {
+    const len = Math.hypot(vector[0], vector[1], vector[2]);
+    if (len < 1e-9 || maxDistance <= 0) return maxDistance;
+    const totalDist = len * maxDistance;
+    const ux = vector[0] / len;
+    const uy = vector[1] / len;
+    const uz = vector[2] / len;
+    let bestT = maxDistance;
+    const stepSize = 3.5;
+    for (let start = 0; start < totalDist; start += stepSize) {
+      const end = Math.min(totalDist, start + stepSize);
+      const mid = (start + end) * 0.5;
+      const half = (end - start) * 0.5;
+      const px = origin[0] + ux * mid;
+      const py = origin[1] + uy * mid;
+      const pz = origin[2] + uz * mid;
+      const radius = half * Math.max(Math.abs(ux), Math.abs(uz)) + 0.05;
+      const vertical = half * Math.abs(uy) + 0.05;
+      const endT = Math.min(bestT, end / len);
+      for (const solid of map.nearbySolids(px, pz, radius, py - vertical, py + vertical)) {
+        const t = intersect(origin, vector, boundsOf(solid), endT);
+        if (t < bestT) bestT = t;
+      }
+      if (bestT <= end / len + 1e-6) break;
+    }
+    return bestT;
+  }
+
+  function queryAabb(minX, maxX, minZ, maxZ, visitor, lowY, highY) {
+    const cx = (minX + maxX) * 0.5;
+    const cz = (minZ + maxZ) * 0.5;
+    const radius = Math.max((maxX - minX) * 0.5, (maxZ - minZ) * 0.5) + 0.1;
+    for (const solid of map.nearbySolids(cx, cz, radius, lowY, highY)) {
+      if (visitor(boundsOf(solid)) === false) return false;
+    }
+    return true;
+  }
+
+  return { trace, queryAabb };
+}
+
+function traceWorld(worldOrIndex, origin, vector, maxDistance) {
+  if (typeof worldOrIndex?.trace === 'function') return worldOrIndex.trace(origin, vector, maxDistance);
   let distance = maxDistance;
-  for (const solid of world) distance = Math.min(distance, intersect(origin, vector, solid, distance));
+  for (const solid of worldOrIndex) distance = Math.min(distance, intersect(origin, vector, solid, distance));
   return distance;
 }
 
@@ -114,8 +251,6 @@ export function tracePracticeShot(map, pose, range = MAX_RANGE) {
   const vector = direction(pose.yaw, pose.pitch);
   let distance = Infinity;
   if (map.nearbySolids) {
-    // Query successive short sections so the first wall stops the trace, even
-    // when the collision grid contains the entire map.
     for (let start = 0; start < range; start += PRACTICE_TRACE_STEP) {
       const end = Math.min(range, start + PRACTICE_TRACE_STEP);
       const middle = (start + end) / 2;
@@ -148,7 +283,9 @@ function shoot(match, actor, team, yaw, pitch, damage, range = MAX_RANGE) {
   if (match.practice) {
     const { to, impact } = tracePracticeShot(match.map, { ...actor, yaw, pitch }, range);
     distance = impact ? Math.min(range, Math.hypot(to[0] - from[0], to[1] - from[1], to[2] - from[2])) : range;
-  } else distance = traceWorld(match.world, from, vector, range);
+  } else {
+    distance = traceWorld(match.worldIndex ?? match.world, from, vector, range);
+  }
   let target = null;
   for (const candidate of [match.player, ...match.bots]) {
     if (candidate === actor || candidate.health <= 0) continue;
@@ -195,74 +332,237 @@ function shootWeapon(match, weapon, secondary) {
   return { ...shot, melee: Boolean(weapon.melee), secondary };
 }
 
-function createNavigation(map, world) {
-  const y = map.spawn.y;
-  const floor = world.filter(([, max]) => Math.abs(max[1] - y) < 0.001)
-    .sort((a, b) => floorArea(b) - floorArea(a))[0];
-  if (!floor) throw new Error(`Bot arena ${map.id ?? 'layout'} needs a walkable spawn floor.`);
-
-  const blockers = world.filter(([min, max]) => max[1] > y + 0.08 && min[1] < y + BOT_HEIGHT)
-    .map(([min, max]) => [[min[0] - BOT_RADIUS, y - 1, min[2] - BOT_RADIUS], [max[0] + BOT_RADIUS, y + 1, max[2] + BOT_RADIUS]]);
-  const nodes = [];
-  const grid = new Map();
-  const gridKey = (col, row) => `${col},${row}`;
-
-  function travel(from, to) {
-    const origin = [from.x, y, from.z];
-    const vector = [to.x - from.x, 0, to.z - from.z];
-    return blockers.every(blocker => intersect(origin, vector, blocker, 1) === Infinity);
-  }
-
-  const width = Math.floor((floor[1][0] - floor[0][0] - 2 * BOT_RADIUS) / NAV_STEP);
-  const depth = Math.floor((floor[1][2] - floor[0][2] - 2 * BOT_RADIUS) / NAV_STEP);
-  const offsetX = (floor[0][0] + floor[1][0] - width * NAV_STEP) / 2;
-  const offsetZ = (floor[0][2] + floor[1][2] - depth * NAV_STEP) / 2;
-  for (let col = 0; col <= width; col += 1) {
-    for (let row = 0; row <= depth; row += 1) {
-      const node = { x: offsetX + col * NAV_STEP, y, z: offsetZ + row * NAV_STEP, col, row, index: nodes.length, edges: [] };
-      if (!travel(node, node)) continue;
-      nodes.push(node);
-      grid.set(gridKey(col, row), node);
-    }
-  }
-
-  for (const node of nodes) {
-    node.edges = NEIGHBORS.map(([dx, dz]) => grid.get(gridKey(node.col + dx, node.row + dz)))
-      .filter(neighbor => neighbor && travel(node, neighbor));
-  }
-
-  return { nodes, travel };
-}
-
 function floorArea([min, max]) {
   return (max[0] - min[0]) * (max[2] - min[2]);
 }
 
-function route(nav, from, target) {
-  if (nav.travel(from, target)) return [target];
-  let start;
-  let nearestDistance = Infinity;
-  for (const node of nav.nodes) {
-    const distance = horizontalDistance(from, node);
-    if (distance >= nearestDistance || !nav.travel(from, node)) continue;
-    start = node;
-    nearestDistance = distance;
+function buildNodeBuckets(nodes, cellSize = 4) {
+  const buckets = new Map();
+  const keyOf = (cx, cz) => `${cx},${cz}`;
+  for (const node of nodes) {
+    const key = keyOf(Math.floor(node.x / cellSize), Math.floor(node.z / cellSize));
+    let list = buckets.get(key);
+    if (!list) { list = []; buckets.set(key, list); }
+    list.push(node);
   }
+  return { buckets, cellSize, keyOf };
+}
+
+function nearestWalkableNode(nav, from) {
+  const { buckets, cellSize, keyOf } = nav.nodeBuckets;
+  const cx = Math.floor(from.x / cellSize);
+  const cz = Math.floor(from.z / cellSize);
+  let best = null;
+  let bestDist = Infinity;
+  // Search expanding local rings first (O(1) on big maps) before falling back to full scan.
+  for (let ring = 0; ring <= 4; ring += 1) {
+    for (let dx = -ring; dx <= ring; dx += 1) {
+      for (let dz = -ring; dz <= ring; dz += 1) {
+        if (ring > 0 && Math.abs(dx) < ring && Math.abs(dz) < ring) continue;
+        const list = buckets.get(keyOf(cx + dx, cz + dz));
+        if (!list) continue;
+        for (const node of list) {
+          if (Math.abs((node.y ?? 0) - (from.y ?? 0)) > 2.2) continue;
+          const dist = horizontalDistance(from, node);
+          if (dist < bestDist && nav.travel(from, node)) {
+            best = node;
+            bestDist = dist;
+          }
+        }
+      }
+    }
+    if (best) return best;
+  }
+  for (const node of nav.nodes) {
+    const dist = horizontalDistance(from, node) + Math.abs((node.y ?? 0) - (from.y ?? 0)) * 2;
+    if (dist < bestDist && nav.travel(from, node)) {
+      best = node;
+      bestDist = dist;
+    }
+  }
+  return best;
+}
+
+/**
+ * Multi-elevation flood-fill navigation for full Valorant maps (Haven, Bind, Corrode, Lotus, Abyss),
+ * plus crisp single-floor grid mode for flat arenas / tests.
+ */
+function createNavigation(map, world, worldIndex) {
+  const allSpawns = [map.spawn, ...(map.matchSpawns?.flat() ?? []), ...(map.checkpoints ?? [])]
+    .filter(p => p && Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z));
+  const flatArena = !map.nearbySolids && world.length <= 24 &&
+    allSpawns.every(p => Math.abs(p.y - map.spawn.y) < 0.15);
+
+  if (flatArena) {
+    const y = map.spawn.y;
+    const floor = world.filter(([, max]) => Math.abs(max[1] - y) < 0.001)
+      .sort((a, b) => floorArea(b) - floorArea(a))[0];
+    if (!floor) throw new Error(`Bot arena ${map.id ?? 'layout'} needs a walkable spawn floor.`);
+
+    const blockers = world.filter(([min, max]) => max[1] > y + 0.08 && min[1] < y + BOT_HEIGHT)
+      .map(([min, max]) => [[min[0] - BOT_RADIUS, y - 1, min[2] - BOT_RADIUS], [max[0] + BOT_RADIUS, y + 1, max[2] + BOT_RADIUS]]);
+    const nodes = [];
+    const grid = new Map();
+    const gridKey = (col, row) => `${col},${row}`;
+
+    function travel(from, to) {
+      const origin = [from.x, y, from.z];
+      const vector = [to.x - from.x, 0, to.z - from.z];
+      return blockers.every(blocker => intersect(origin, vector, blocker, 1) === Infinity);
+    }
+
+    const width = Math.floor((floor[1][0] - floor[0][0] - 2 * BOT_RADIUS) / NAV_STEP);
+    const depth = Math.floor((floor[1][2] - floor[0][2] - 2 * BOT_RADIUS) / NAV_STEP);
+    const offsetX = (floor[0][0] + floor[1][0] - width * NAV_STEP) / 2;
+    const offsetZ = (floor[0][2] + floor[1][2] - depth * NAV_STEP) / 2;
+    for (let col = 0; col <= width; col += 1) {
+      for (let row = 0; row <= depth; row += 1) {
+        const node = { x: offsetX + col * NAV_STEP, y, z: offsetZ + row * NAV_STEP, col, row, index: nodes.length, edges: [] };
+        if (!travel(node, node)) continue;
+        nodes.push(node);
+        grid.set(gridKey(col, row), node);
+      }
+    }
+    for (const node of nodes) {
+      node.edges = NEIGHBORS.map(([dx, dz]) => grid.get(gridKey(node.col + dx, node.row + dz)))
+        .filter(neighbor => neighbor && travel(node, neighbor));
+    }
+    return {
+      nodes,
+      travel,
+      floorHeight: () => y,
+      nodeBuckets: buildNodeBuckets(nodes),
+    };
+  }
+
+  // Multi-elevation walkable navigation for real prepared maps
+  function sampleFloor(x, z, refY) {
+    const solids = map.nearbySolids?.(x, z, BOT_RADIUS + 0.15, refY - NAV_MAX_DROP - 0.5, refY + STAND_HEIGHT + NAV_MAX_STEP_UP + 0.5)
+      ?? map.solids;
+    const minFloor = refY - NAV_MAX_DROP;
+    const maxFloor = refY + NAV_MAX_STEP_UP;
+    let bestTop = -Infinity;
+    for (let i = 0; i < solids.length; i += 1) {
+      const s = solids[i];
+      if (Math.abs(x - s.x) >= s.w / 2 + BOT_RADIUS || Math.abs(z - s.z) >= s.d / 2 + BOT_RADIUS) continue;
+      const top = s.y + s.h / 2;
+      if (top >= minFloor && top <= maxFloor && top > bestTop) bestTop = top;
+    }
+    if (!Number.isFinite(bestTop)) return null;
+    // Check vertical standing clearance from bestTop + 0.05 to bestTop + BOT_HEIGHT - 0.05
+    for (let i = 0; i < solids.length; i += 1) {
+      const s = solids[i];
+      if (Math.abs(x - s.x) >= s.w / 2 + BOT_RADIUS - 0.02 || Math.abs(z - s.z) >= s.d / 2 + BOT_RADIUS - 0.02) continue;
+      const bottom = s.y - s.h / 2;
+      const top = s.y + s.h / 2;
+      if (top > bestTop + 0.05 && bottom < bestTop + BOT_HEIGHT - 0.05) return null;
+    }
+    return bestTop;
+  }
+
+  function travel(from, to) {
+    const fromY = from.y ?? map.spawn.y;
+    const toY = to.y ?? fromY;
+    if (Math.abs(toY - fromY) > NAV_MAX_DROP + 0.25) return false;
+    const baseY = Math.max(fromY, toY);
+    const minY = baseY + 0.48;
+    const maxY = baseY + BOT_HEIGHT - 0.08;
+    const minX = Math.min(from.x, to.x) - BOT_RADIUS;
+    const maxX = Math.max(from.x, to.x) + BOT_RADIUS;
+    const minZ = Math.min(from.z, to.z) - BOT_RADIUS;
+    const maxZ = Math.max(from.z, to.z) + BOT_RADIUS;
+    const origin = [from.x, (minY + maxY) * 0.5, from.z];
+    const vector = [to.x - from.x, 0, to.z - from.z];
+    const expandedHalfY = (maxY - minY) * 0.5;
+    return worldIndex.queryAabb(minX, maxX, minZ, maxZ, ([bMin, bMax]) => {
+      if (bMax[1] <= minY || bMin[1] >= maxY) return true;
+      const inflated = [
+        [bMin[0] - BOT_RADIUS, origin[1] - expandedHalfY - 0.2, bMin[2] - BOT_RADIUS],
+        [bMax[0] + BOT_RADIUS, origin[1] + expandedHalfY + 0.2, bMax[2] + BOT_RADIUS],
+      ];
+      return intersect(origin, vector, inflated, 1) === Infinity;
+    }, minY, maxY);
+  }
+
+  const step = 1.9;
+  const nodes = [];
+  const grid = new Map();
+  const keyOf = (col, row) => `${col},${row}`;
+  const queue = [];
+
+  function tryAddNode(col, row, refY) {
+    const key = keyOf(col, row);
+    if (grid.has(key) || nodes.length >= NAV_MAX_NODES) return grid.get(key) ?? null;
+    const x = col * step;
+    const z = row * step;
+    const y = sampleFloor(x, z, refY);
+    if (y === null) return null;
+    const node = { x, y, z, col, row, index: nodes.length, edges: [] };
+    nodes.push(node);
+    grid.set(key, node);
+    queue.push(node);
+    return node;
+  }
+
+  for (const seed of allSpawns) {
+    const col = Math.round(seed.x / step);
+    const row = Math.round(seed.z / step);
+    tryAddNode(col, row, seed.y);
+  }
+
+  // Breadth-first flood-fill across the playable floor from all spawns & checkpoints.
+  for (let cursor = 0; cursor < queue.length && nodes.length < NAV_MAX_NODES; cursor += 1) {
+    const current = queue[cursor];
+    for (const [dx, dz] of NEIGHBORS) {
+      const nc = current.col + dx;
+      const nr = current.row + dz;
+      let neighbor = grid.get(keyOf(nc, nr));
+      if (!neighbor) {
+        neighbor = tryAddNode(nc, nr, current.y);
+      }
+      if (!neighbor) continue;
+      const dy = neighbor.y - current.y;
+      if (dy > NAV_MAX_STEP_UP + 0.08 || dy < -NAV_MAX_DROP) continue;
+      if (!travel(current, neighbor)) continue;
+      if (!current.edges.includes(neighbor)) current.edges.push(neighbor);
+      if (Math.abs(dy) <= NAV_MAX_STEP_UP + 0.08 && !neighbor.edges.includes(current)) {
+        neighbor.edges.push(current);
+      }
+    }
+  }
+
+  return {
+    nodes,
+    travel,
+    floorHeight(x, z, refY) {
+      const h = sampleFloor(x, z, refY);
+      return h !== null ? h : refY;
+    },
+    nodeBuckets: buildNodeBuckets(nodes, 4),
+  };
+}
+
+function route(nav, from, target) {
+  if (Math.abs((target.y ?? from.y) - from.y) <= NAV_MAX_STEP_UP && horizontalDistance(from, target) <= 18 && nav.travel(from, target)) {
+    return [target];
+  }
+  const start = nearestWalkableNode(nav, from);
   if (!start) return [];
 
   const queue = [start];
   const parents = new Int32Array(nav.nodes.length).fill(-1);
   parents[start.index] = start.index;
   let best = start;
-  let bestDistance = horizontalDistance(start, target);
+  let bestDistance = horizontalDistance(start, target) + Math.abs((start.y ?? 0) - (target.y ?? 0)) * 1.5;
   for (let cursor = 0; cursor < queue.length; cursor += 1) {
     const node = queue[cursor];
-    const distance = horizontalDistance(node, target);
-    if (distance < bestDistance) {
+    const hDist = horizontalDistance(node, target);
+    const score = hDist + Math.abs((node.y ?? 0) - (target.y ?? 0)) * 1.5;
+    if (score < bestDistance) {
       best = node;
-      bestDistance = distance;
+      bestDistance = score;
     }
-    if (distance <= NAV_STEP && nav.travel(node, target)) {
+    if (hDist <= NAV_STEP * 1.5 && Math.abs((node.y ?? 0) - (target.y ?? 0)) <= NAV_MAX_STEP_UP && nav.travel(node, target)) {
       best = node;
       break;
     }
@@ -273,7 +573,8 @@ function route(nav, from, target) {
     }
   }
 
-  const path = nav.travel(best, target) ? [target] : [];
+  const canReachTarget = Math.abs((best.y ?? 0) - (target.y ?? 0)) <= NAV_MAX_STEP_UP && nav.travel(best, target);
+  const path = canReachTarget ? [target] : [];
   while (best.index !== start.index) {
     path.push(best);
     best = nav.nodes[parents[best.index]];
@@ -287,7 +588,13 @@ function newBot(spawn, id) {
   return {
     ...spawn, id, team, health: 100, alive: true, weapon: 0, shot: false,
     yaw: spawn.yaw ?? (team === 0 ? 0 : Math.PI), pitch: 0,
-    target: null, targetSince: 0, fireAt: 0, planAt: id * 4, path: [],
+    target: null, targetSince: 0, fireAt: 0, planAt: id * 7, path: [],
+    visibleEnemy: null, visibleHeight: 0,
+    strafeDir: id % 2 === 0 ? 1 : -1,
+    strafeUntil: 0,
+    burstShots: 0,
+    stuckTicks: 0,
+    patrolGoal: null,
   };
 }
 
@@ -301,7 +608,7 @@ export function createPracticeLoadout() {
 }
 
 export function createPracticeRange(map, loadout = createPracticeLoadout()) {
-  return Object.assign(loadout, { practice: true, map, bots: [], player: {}, health: 100, playerKills: 0, shotTrace: null });
+  return Object.assign(loadout, { practice: true, map, bots: [], botTracers: [], player: {}, health: 100, playerKills: 0, shotTrace: null });
 }
 
 export function placePracticeBot(range, point) {
@@ -315,6 +622,7 @@ export function placePracticeBot(range, point) {
 }
 
 export function stepPracticeRange(range, player, input, enemyFire) {
+  range.botTracers = [];
   Object.assign(range.player, player, { health: range.health, team: 0 });
   stepPracticeLoadout(range, { ...input, canAttack: input.canAttack !== false && range.health > 0 });
   range.shotTrace = range.shot && range.bots.length ? shootWeapon(range, WEAPONS[range.weapon], range.shotSecondary) : null;
@@ -329,6 +637,7 @@ export function stepPracticeRange(range, player, input, enemyFire) {
     bot.fireAt = range.tick + Math.ceil(0.28 * TICK_RATE);
     const ray = shoot(range, bot, bot.team, bot.yaw, bot.pitch, 22, Math.hypot(distance, height - (bot.y + 1.62)) + 0.4);
     bot.shot = ray.hit;
+    range.botTracers.push({ from: ray.from, to: ray.to, impact: ray.impact });
   }
 }
 
@@ -336,8 +645,10 @@ export function createMatch(map) {
   if (map.matchSpawns?.[0]?.length !== 4 || map.matchSpawns?.[1]?.length !== 5) {
     throw new Error('A bot arena needs four allied and five enemy spawn points.');
   }
-  const world = map.solids.map(boundsOf);
-  const match = { map, world, nav: createNavigation(map, world), round: 0, score: [0, 0] };
+  // Reuse the map's pre-built spatial grid when present instead of duplicating 500k+ solids!
+  const world = map.nearbySolids ? null : map.solids.map(boundsOf);
+  const worldIndex = map.nearbySolids ? createNearbyIndex(map) : createSpatialIndex(world);
+  const match = { map, world, worldIndex, nav: createNavigation(map, world ?? [], worldIndex), round: 0, score: [0, 0] };
   resetRound(match);
   return match;
 }
@@ -352,6 +663,7 @@ export function resetRound(match) {
   match.bots = match.map.matchSpawns.flat().map(newBot);
   Object.assign(match, createPracticeLoadout());
   match.shot = null;
+  match.botTracers = [];
 }
 
 function publishWeapon(loadout) {
@@ -418,100 +730,186 @@ export function stepPracticeLoadout(loadout, input = {}) {
   loadout.shot = updateWeapon(loadout, input, input.canAttack !== false) !== null;
 }
 
-function face(bot, x, y, z) {
+function face(bot, x, y, z, turnRate = 0.052) {
   const yaw = Math.atan2(bot.x - x, bot.z - z);
   const pitch = Math.atan2(y - bot.y - 1.62, Math.hypot(bot.x - x, bot.z - z));
-  bot.yaw += Math.max(-0.045, Math.min(0.045, angleDelta(yaw, bot.yaw)));
+  bot.yaw += Math.max(-turnRate, Math.min(turnRate, angleDelta(yaw, bot.yaw)));
   bot.yaw = angleDelta(bot.yaw, 0);
-  bot.pitch += Math.max(-0.035, Math.min(0.035, pitch - bot.pitch));
+  bot.pitch += Math.max(-0.038, Math.min(0.038, pitch - bot.pitch));
   return Math.abs(angleDelta(yaw, bot.yaw)) + Math.abs(pitch - bot.pitch);
 }
 
+function pickPatrolTarget(match, bot, fallbackEnemy) {
+  if (match.nav.nodes.length > 0 && (bot.stuckTicks > 40 || !fallbackEnemy)) {
+    const idx = (bot.id * 137 + match.round * 53 + Math.floor(match.tick / 128) * 29) % match.nav.nodes.length;
+    bot.patrolGoal = match.nav.nodes[idx];
+    bot.stuckTicks = 0;
+    return bot.patrolGoal;
+  }
+  return fallbackEnemy;
+}
+
 function botMove(match, bot, target) {
-  if (match.tick >= bot.planAt) {
-    bot.path = route(match.nav, bot, target);
-    bot.planAt = match.tick + 79 + bot.id * 3;
+  const prevX = bot.x;
+  const prevZ = bot.z;
+
+  if (match.tick >= bot.planAt || !bot.path.length) {
+    const goal = bot.patrolGoal && horizontalDistance(bot, bot.patrolGoal) > 1.2
+      ? bot.patrolGoal
+      : target;
+    bot.path = goal ? route(match.nav, bot, goal) : [];
+    if (!bot.path.length && match.nav.nodes.length) {
+      const patrol = pickPatrolTarget(match, bot, null);
+      if (patrol) bot.path = route(match.nav, bot, patrol);
+    }
+    bot.planAt = match.tick + 85 + bot.id * 5;
   }
 
-  while (bot.path.length > 0 && horizontalDistance(bot, bot.path[0]) < 0.14) bot.path.shift();
+  while (bot.path.length > 0 && horizontalDistance(bot, bot.path[0]) < 0.22) bot.path.shift();
   const point = bot.path[0];
-  if (!point) return;
-  const distance = horizontalDistance(bot, point);
-  const scale = Math.min(distance, (3.2 + (bot.id % 3) * 0.15) * TICK) / distance;
-  const next = { x: bot.x + (point.x - bot.x) * scale, z: bot.z + (point.z - bot.z) * scale };
-  if (!match.nav.travel(bot, next)) {
-    bot.planAt = match.tick + 18;
-    bot.path = [];
+  if (!point) {
+    bot.patrolGoal = null;
+    bot.stuckTicks += 1;
     return;
   }
-  face(bot, point.x, bot.y + 1.62, point.z);
+  const distance = horizontalDistance(bot, point);
+  const moveSpeed = 4.9 + (bot.id % 3) * 0.25;
+  const scale = Math.min(distance, moveSpeed * TICK) / Math.max(1e-6, distance);
+  const nextY = point.y !== undefined ? bot.y + Math.max(-0.08, Math.min(0.08, point.y - bot.y)) : bot.y;
+  const next = { x: bot.x + (point.x - bot.x) * scale, y: nextY, z: bot.z + (point.z - bot.z) * scale };
+  if (!match.nav.travel(bot, next)) {
+    bot.planAt = match.tick + 14;
+    bot.path = [];
+    bot.stuckTicks += 8;
+    return;
+  }
+  face(bot, point.x, (point.y ?? bot.y) + 1.62, point.z, 0.048);
 
   const adjusted = { ...next };
   for (const other of [match.player, ...match.bots]) {
     if (other === bot || other.health <= 0 || Math.abs(other.y - bot.y) > BOT_HEIGHT) continue;
     const separation = horizontalDistance(next, other);
-    if (separation > 0.75 || separation < 0.01) continue;
-    const push = (0.75 - separation) * TICK * 4 / separation;
+    if (separation > 0.78 || separation < 0.01) continue;
+    const push = (0.78 - separation) * TICK * 4 / separation;
     adjusted.x += (next.x - other.x) * push;
     adjusted.z += (next.z - other.z) * push;
   }
   const destination = match.nav.travel(bot, adjusted) ? adjusted : next;
   bot.x = destination.x;
   bot.z = destination.z;
+  const snappedY = match.nav.floorHeight ? match.nav.floorHeight(bot.x, bot.z, bot.y) : bot.y;
+  bot.y += Math.max(-0.14, Math.min(0.14, snappedY - bot.y));
+
+  if (Math.hypot(bot.x - prevX, bot.z - prevZ) < 0.002) bot.stuckTicks += 1;
+  else bot.stuckTicks = 0;
+}
+
+function botCombatStrafe(match, bot, enemy) {
+  // Valorant-style counter-strafe: burst 2-3 shots while stationary, then micro-strafe between bursts.
+  const bursting = bot.burstShots > 0 && bot.burstShots < 3;
+  if (bursting) return;
+  if (match.tick >= bot.strafeUntil) {
+    bot.strafeDir = -bot.strafeDir;
+    bot.strafeUntil = match.tick + 28 + ((bot.id * 11 + match.tick) % 34);
+  }
+  const perpX = Math.cos(bot.yaw) * bot.strafeDir;
+  const perpZ = -Math.sin(bot.yaw) * bot.strafeDir;
+  const strafeStep = 2.15 * TICK;
+  const candidate = { x: bot.x + perpX * strafeStep, y: bot.y, z: bot.z + perpZ * strafeStep };
+  // Keep comfortable engagement distance and stay out of walls.
+  if (horizontalDistance(candidate, enemy) > 2.6 && match.nav.travel(bot, candidate)) {
+    bot.x = candidate.x;
+    bot.z = candidate.z;
+    if (match.nav.floorHeight) {
+      const snappedY = match.nav.floorHeight(bot.x, bot.z, bot.y);
+      bot.y += Math.max(-0.12, Math.min(0.12, snappedY - bot.y));
+    }
+  } else {
+    bot.strafeDir = -bot.strafeDir;
+  }
 }
 
 function botStep(match, bot, enemies) {
   if (!bot.alive) return;
-  const from = eyes(bot);
-  const nearest = enemies.map(enemy => ({ enemy, distance: horizontalDistance(bot, enemy) })).sort((a, b) => a.distance - b.distance);
-  let visible = null;
-  for (const { enemy, distance } of nearest) {
-    if (distance > BOT_VIEW) break;
-    const height = enemy.y + (enemy.crouched ? 0.75 : 1.25);
-    const vector = [enemy.x - from[0], height - from[1], enemy.z - from[2]];
-    const clear = traceWorld(match.world, from, vector, 1) >= 1;
-    const friendly = [match.player, ...match.bots].some(ally => ally !== bot && ally.team === bot.team && ally.health > 0
-      && intersect(from, vector, actorBounds(ally), 1) < 1);
-    if (clear && !friendly) {
-      visible = { enemy, height };
-      break;
+
+  // Throttle expensive LOS sight scans to 16 Hz (staggered per bot), while verifying cached target is alive.
+  const shouldScan = ((match.tick + bot.id) % LOS_SCAN_STRIDE) === 0 || !bot.visibleEnemy || bot.visibleEnemy.health <= 0;
+  if (shouldScan) {
+    const from = eyes(bot);
+    let visible = null;
+    // Partial sort by horizontal distance (small array <= 5).
+    const nearest = enemies.map(enemy => ({ enemy, distance: horizontalDistance(bot, enemy) }))
+      .sort((a, b) => a.distance - b.distance);
+    for (const { enemy, distance } of nearest) {
+      if (distance > BOT_VIEW) break;
+      const height = enemy.y + (enemy.crouched ? 0.75 : 1.25);
+      const vector = [enemy.x - from[0], height - from[1], enemy.z - from[2]];
+      const clear = traceWorld(match.worldIndex ?? match.world, from, vector, 1) >= 1;
+      if (!clear) continue;
+      const friendly = [match.player, ...match.bots].some(ally => ally !== bot && ally.team === bot.team && ally.health > 0
+        && intersect(from, vector, actorBounds(ally), 1) < 1);
+      if (!friendly) {
+        visible = { enemy, height };
+        break;
+      }
     }
+    bot.visibleEnemy = visible?.enemy ?? null;
+    bot.visibleHeight = visible?.height ?? 0;
+    bot.nearestEnemy = nearest[0]?.enemy ?? null;
+  } else if (bot.visibleEnemy) {
+    bot.visibleHeight = bot.visibleEnemy.y + (bot.visibleEnemy.crouched ? 0.75 : 1.25);
   }
 
-  if (!visible) {
+  if (!bot.visibleEnemy) {
     bot.target = null;
-    if (nearest.length > 0) botMove(match, bot, nearest[0].enemy);
+    bot.burstShots = 0;
+    const goal = bot.nearestEnemy ?? enemies[0];
+    if (goal) botMove(match, bot, goal);
     return;
   }
 
-  if (bot.target !== visible.enemy) {
-    bot.target = visible.enemy;
+  const enemy = bot.visibleEnemy;
+  if (bot.target !== enemy) {
+    bot.target = enemy;
     bot.targetSince = match.tick;
+    bot.burstShots = 0;
   }
-  const alignment = face(bot, visible.enemy.x, visible.height, visible.enemy.z);
-  const reactionTicks = 42 + (bot.id * 17 + match.round * 7) % 55;
-  if (alignment < 0.08 && match.tick >= bot.fireAt && match.tick >= bot.targetSince + reactionTicks) {
+  const alignment = face(bot, enemy.x, bot.visibleHeight, enemy.z, 0.062);
+  botCombatStrafe(match, bot, enemy);
+  const reactionTicks = 34 + (bot.id * 17 + match.round * 7) % 44;
+  if (alignment < 0.09 && match.tick >= bot.fireAt && match.tick >= bot.targetSince + reactionTicks) {
     const drift = (bot.id * 9 + match.tick) * 1.47;
-    shoot(match, bot, bot.team, bot.yaw + Math.sin(drift) * 0.034, bot.pitch + Math.cos(drift) * 0.016, 16);
+    const ray = shoot(match, bot, bot.team, bot.yaw + Math.sin(drift) * 0.032, bot.pitch + Math.cos(drift) * 0.015, 16);
     bot.shot = true;
-    bot.fireAt = match.tick + 35 + bot.id % 5 * 3;
+    match.botTracers.push({ from: ray.from, to: ray.to, impact: ray.impact });
+    bot.burstShots = (bot.burstShots + 1) % 4;
+    // Brief rhythmic pause after 3-shot burst so bots counter-strafe cleanly.
+    bot.fireAt = match.tick + (bot.burstShots === 0 ? 44 : 18 + (bot.id % 4) * 3);
   }
 }
 
 export function stepMatch(match, player, input = {}) {
   match.shot = null;
   match.shotSecondary = false;
+  match.botTracers = [];
   for (const bot of match.bots) bot.shot = false;
   if (match.phase !== 'playing') return;
 
-  // Preserve the player reference so bots can measure reaction time against the same target.
   Object.assign(match.player, player, { health: match.health, team: 0 });
   match.tick += 1;
   const weapon = updateWeapon(match, input, match.health > 0 && input.canAttack !== false);
   if (weapon) match.shot = shootWeapon(match, weapon, match.shotSecondary);
+
+  const allies = [];
+  const enemies = [];
+  if (match.health > 0) allies.push(match.player);
   for (const bot of match.bots) {
-    const enemies = [match.player, ...match.bots].filter(enemy => enemy.team !== bot.team && enemy.health > 0);
-    botStep(match, bot, enemies);
+    if (!bot.alive) continue;
+    if (bot.team === 0) allies.push(bot);
+    else enemies.push(bot);
+  }
+  for (const bot of match.bots) {
+    botStep(match, bot, bot.team === 0 ? enemies : allies);
   }
 
   const teamSize = [Number(match.health > 0), 0];

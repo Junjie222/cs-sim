@@ -3,10 +3,11 @@ import { openLocalLibrary } from './local-library.mjs';
 import { loadLocalWeapon } from './local-weapon.mjs';
 import { resolveHavenPack } from './haven-pack.mjs';
 import { deriveMeshCollision } from './mesh-collision.mjs';
-import { loadDirectorCosmeticWeapon, loadDirectorWeapon, resolveDirectorWeaponFiles } from './director-weapons.mjs';
+import { loadDirectorCosmeticWeapon, loadDirectorWeapon, mountCustomDirectorMelee, resolveDirectorWeaponFiles } from './director-weapons.mjs';
 import { selectDirectorClipSlices } from './director-clips.mjs';
 import { loadDirectorPlayerModel } from './director-players.mjs';
-import { MOVEMENT, MOVEMENT_PRESETS, SOURCE_UNITS_PER_METER, STAND_HEIGHT, TICK, TICK_RATE, createPlayer, standingPosition, stepPlayer, toggleNoclip } from './movement.mjs';
+import { buildCsgoKnifeScene, CSGO_KNIFE_ROUTES, CSGO_KNIVES, isCsgoKnifeKey } from './csgo-knives.mjs';
+import { MOVEMENT_PRESETS, SOURCE_UNITS_PER_METER, STAND_HEIGHT, TICK, TICK_RATE, createPlayer, standingPosition, stepPlayer, toggleNoclip } from './movement.mjs';
 import { loadMovementBindings, mouseButtonInput, movementActionForInput, movementKeyLabel, movementKeyPressed, rebindMovementKey, wheelInput } from './movement-bindings.mjs';
 import { createMatch, createPracticeRange, equipWeapon, FIREFLY_SLOT, KESTREL_SLOT, MAX_PRACTICE_BOTS, matchSnapshot, OPERATOR_SLOT, placePracticeBot, resetRound, shotAim, stepMatch, stepPracticeRange, tracePracticeShot, usesScope, WEAPONS, weaponReadySeconds } from './match.mjs';
 import { createRecorder, parseReplay, replayDuration, sampleReplay, TRACER_SECONDS } from './replay.mjs';
@@ -18,7 +19,13 @@ import { createRenderer, createView, findWeaponClip } from './view.mjs';
 import { renderVideo } from './video.mjs';
 import { buildDirectorProject, inspectDirectorProject } from './director.mjs';
 import { createViewmodelState, DEFAULT_VIEWMODEL_MOTION, resetViewmodelState, stepViewmodelState, VIEWMODEL_PRESETS } from './viewmodel-motion.mjs';
-import { clearCheckpoints, createCheckpointStack, createGhostState, createStrafeTracker, CROSSHAIR_PRESETS, currentCheckpoint, loadGhostReplay, resetStrafeTracker, resolveCrosshairTeleport, saveCheckpoint, stepCheckpoint, stepGhost, stepStrafeTracker, teleportToCheckpoint, undoLastTeleport } from './kz-tools.mjs';
+import {
+  clearCheckpoints, createCheckpointStack, createRoutePlayback, createRouteStore, createStrafeTracker,
+  CROSSHAIR_PRESETS, deleteMovementRoute, exportMovementRoute, importMovementRoute, resetStrafeTracker,
+  resolveCrosshairTeleport, routesForMap, saveCheckpoint, saveMovementRoute, selectedMovementRoute,
+  startRoutePlayback, stepCheckpoint, stepRoutePlayback, stepStrafeTracker, stopRoutePlayback,
+  teleportToCheckpoint, undoLastTeleport,
+} from './kz-tools.mjs';
 import { createSoundEngine } from './sfx.mjs';
 import prepared from './prepared-catalog.cjs';
 
@@ -45,67 +52,128 @@ const frameLog = createFrameLog();
 const mouseLook = createMouseLook();
 const sfx = createSoundEngine();
 const strafeTracker = createStrafeTracker();
-const ghost = createGhostState();
 const checkpointsByMap = new Map();
+const routePlayback = createRoutePlayback();
 const eventNames = { jump: 'Jump', bhop: 'Bunny Hop', jumpbug: 'Jumpbug', edgebug: 'Edgebug' };
 const HUD_STYLES = ['indicators', 'valorant', 'clean'];
 const WEAPON_SLOT_CODES = Object.fromEntries(Object.entries(prepared.weaponCodeToSlot).map(([code, slot]) => [slot, code]));
+const MAX_TICKS_PER_FRAME = 4;
+const MAX_SIM_MS_PER_FRAME = 10;
+
+// The settings a new profile starts with
+const USER_DEFAULT_SETTINGS = Object.freeze({
+  forward: 'KeyW',
+  backward: 'KeyS',
+  left: 'KeyA',
+  right: 'KeyD',
+  jump: 'Space',
+  crouch: 'ControlLeft',
+  jumpbug: 'MouseMiddle',
+  edgebug: 'Mouse5',
+  inspect: 'KeyF',
+  noclip: 'KeyZ',
+  pixelSurf: 'Mouse4',
+  autoHop: true,
+  sensitivity: '0.25',
+  renderScale: '1',
+  mouseSmoothing: true,
+  rawMouse: true,
+  pixelSurfMode: 'creative',
+  viewmodelFov: 47,
+  viewmodelOffset: [0.06, -0.02, -0.01],
+  viewmodelMotion: [0.05, 0.05, 1.5, 0.3],
+  liveBotFire: false,
+  showFps: true,
+  reducedDistance: true,
+  practiceWeapon: 0,
+  practicePrimary: 0,
+  practiceSidearm: 1,
+  physicsPreset: 'csgo-kz',
+  hudStyle: 'indicators',
+  lobbyMode: 'match',
+  agentCode: 'Wushu',
+  leftHand: false,
+  strafeTilt: 0,
+  motionBlur: 1.05,
+  sfxEnabled: true,
+  sfxVolume: 0.55,
+  fakeScoreAlly: 8,
+  fakeScoreEnemy: 6,
+  fakeArmor: 50,
+  fakePlayerName: 'Player',
+  fakeEnemyName: 'aspas',
+  cleanRecHud: true,
+  cpKeepVel: false,
+  indShowTech: true,
+  indShowSpeed: true,
+  indShowTakeoff: true,
+  valShowMinimap: true,
+});
 
 // Director cosmetic/armory state
 let povManifestData = null;
 let povAnimationsBlob = null;
 let cosmeticCatalog = { skins: [], agents: [] };
 let activeAgentHands = null;
-let selectedAgentCode = 'AggroBot';
+let selectedAgentCode = USER_DEFAULT_SETTINGS.agentCode;
 let armoryCategory = 'all';
 let armoryFocusedSlot = 0;
 
-// Settings persistence & v2 UI/renderer migration
+// Lazy 3P player model loader state (avoids loading all 8 heavy GLBs eagerly at startup)
+let playerModelsPromise = null;
+let playerModelsLoaded = false;
+
+// Settings: what was saved, else USER_DEFAULT_SETTINGS
 let stored = {};
 try { stored = JSON.parse(localStorage.getItem('settings') ?? '{}') ?? {}; } catch { /* Restore defaults. */ }
 let storedCheckpoints = {};
 try { storedCheckpoints = JSON.parse(localStorage.getItem('kz-checkpoints') ?? '{}') ?? {}; } catch { /* Defaults */ }
+let storedRoutes = [];
+try { storedRoutes = JSON.parse(localStorage.getItem('movement-routes') ?? '[]') ?? []; } catch { /* Defaults */ }
+const routeStore = createRouteStore(storedRoutes);
 
-const migratedV2 = stored.uiVersion === 2;
-let bindings = loadMovementBindings(stored);
-let physicsPreset = MOVEMENT_PRESETS[stored.physicsPreset] ? stored.physicsPreset : 'csgo-kz';
+const hasStoredBindings = ['forward', 'jumpbug', 'edgebug', 'pixelSurf'].some(k => typeof stored[k] === 'string');
+let bindings = loadMovementBindings(hasStoredBindings ? stored : USER_DEFAULT_SETTINGS);
+let physicsPreset = MOVEMENT_PRESETS[stored.physicsPreset] ? stored.physicsPreset : USER_DEFAULT_SETTINGS.physicsPreset;
 const customPhysics = { ...MOVEMENT_PRESETS[physicsPreset].physics, ...(stored.customPhysics ?? {}) };
 const migrateHudStyle = value => {
   if (HUD_STYLES.includes(value)) return value;
   if (value === 'valorant') return 'valorant';
   if (value === 'minimal') return 'clean';
-  return 'indicators';
+  return USER_DEFAULT_SETTINGS.hudStyle;
 };
-let hudStyle = migratedV2 ? migrateHudStyle(stored.hudStyle) : (stored.hudStyle === 'valorant' ? 'valorant' : 'indicators');
-let lobbyMode = ['practice', 'match'].includes(stored.lobbyMode) ? stored.lobbyMode : 'practice';
+let hudStyle = stored.hudStyle ? migrateHudStyle(stored.hudStyle) : USER_DEFAULT_SETTINGS.hudStyle;
+let lobbyMode = ['practice', 'match'].includes(stored.lobbyMode) ? stored.lobbyMode : USER_DEFAULT_SETTINGS.lobbyMode;
 let crosshairConfig = { ...CROSSHAIR_PRESETS['val-pro'], ...(stored.crosshair ?? {}) };
-selectedAgentCode = typeof stored.agentCode === 'string' ? stored.agentCode : 'AggroBot';
+selectedAgentCode = typeof stored.agentCode === 'string' ? stored.agentCode : USER_DEFAULT_SETTINGS.agentCode;
+let savedKnifeSkinKey = typeof stored.selectedKnifeSkin === 'string' ? stored.selectedKnifeSkin : null;
 
-$('auto-hop').checked = stored.autoHop ?? true;
-elements.sensitivity.value = stored.sensitivity ?? '1';
-$('mouse-smoothing').checked = stored.mouseSmoothing !== false;
-$('raw-mouse').checked = stored.rawMouse !== false;
-$('pixel-surf-mode').value = stored.pixelSurfMode === 'creative' ? 'creative' : 'realistic';
-$('render-scale').value = ['0.5', '0.65', '0.85', '1'].includes(stored.renderScale) ? stored.renderScale : '0.85';
-$('viewmodel-fov').value = Number.isFinite(stored.viewmodelFov) ? stored.viewmodelFov : 54;
-$('show-fps').checked = stored.showFps === true;
-$('reduced-distance').checked = stored.reducedDistance === true;
-$('live-bot-fire').checked = stored.liveBotFire === true;
-$('left-hand').checked = stored.leftHand === true;
-$('strafe-tilt').value = Number.isFinite(stored.strafeTilt) ? stored.strafeTilt : 0.35;
-$('motion-blur').value = migratedV2 && Number.isFinite(stored.motionBlur) ? stored.motionBlur : 0;
-$('sfx-enabled').checked = stored.sfxEnabled !== false;
-$('sfx-volume').value = Number.isFinite(stored.sfxVolume) ? stored.sfxVolume : 0.55;
-$('fake-score-ally').value = Number.isFinite(stored.fakeScoreAlly) ? stored.fakeScoreAlly : 8;
-$('fake-score-enemy').value = Number.isFinite(stored.fakeScoreEnemy) ? stored.fakeScoreEnemy : 6;
-$('fake-armor').value = ['0', '25', '50'].includes(String(stored.fakeArmor)) ? String(stored.fakeArmor) : '50';
-$('fake-player-name').value = typeof stored.fakePlayerName === 'string' && stored.fakePlayerName.trim() ? stored.fakePlayerName : 'Player';
-$('fake-enemy-name').value = typeof stored.fakeEnemyName === 'string' && stored.fakeEnemyName.trim() ? stored.fakeEnemyName : 'aspas';
-$('clean-rec-hud').checked = stored.cleanRecHud !== false;
-$('cp-keep-vel').checked = stored.cpKeepVel === true;
-$('ind-show-tech').checked = stored.indShowTech !== false;
-$('ind-show-speed').checked = stored.indShowSpeed !== false;
-$('ind-show-takeoff').checked = stored.indShowTakeoff !== false;
+$('auto-hop').checked = stored.autoHop ?? USER_DEFAULT_SETTINGS.autoHop;
+elements.sensitivity.value = stored.sensitivity ?? USER_DEFAULT_SETTINGS.sensitivity;
+$('mouse-smoothing').checked = stored.mouseSmoothing ?? USER_DEFAULT_SETTINGS.mouseSmoothing;
+$('raw-mouse').checked = stored.rawMouse ?? USER_DEFAULT_SETTINGS.rawMouse;
+$('pixel-surf-mode').value = stored.pixelSurfMode === 'realistic' ? 'realistic' : USER_DEFAULT_SETTINGS.pixelSurfMode;
+$('render-scale').value = ['0.5', '0.65', '0.85', '1'].includes(stored.renderScale) ? stored.renderScale : USER_DEFAULT_SETTINGS.renderScale;
+$('viewmodel-fov').value = Number.isFinite(stored.viewmodelFov) ? stored.viewmodelFov : USER_DEFAULT_SETTINGS.viewmodelFov;
+$('show-fps').checked = stored.showFps ?? USER_DEFAULT_SETTINGS.showFps;
+$('reduced-distance').checked = stored.reducedDistance ?? USER_DEFAULT_SETTINGS.reducedDistance;
+$('live-bot-fire').checked = stored.liveBotFire ?? USER_DEFAULT_SETTINGS.liveBotFire;
+$('left-hand').checked = stored.leftHand ?? USER_DEFAULT_SETTINGS.leftHand;
+$('strafe-tilt').value = Number.isFinite(stored.strafeTilt) ? stored.strafeTilt : USER_DEFAULT_SETTINGS.strafeTilt;
+$('motion-blur').value = Number.isFinite(stored.motionBlur) ? stored.motionBlur : USER_DEFAULT_SETTINGS.motionBlur;
+$('sfx-enabled').checked = stored.sfxEnabled ?? USER_DEFAULT_SETTINGS.sfxEnabled;
+$('sfx-volume').value = Number.isFinite(stored.sfxVolume) ? stored.sfxVolume : USER_DEFAULT_SETTINGS.sfxVolume;
+$('fake-score-ally').value = Number.isFinite(stored.fakeScoreAlly) ? stored.fakeScoreAlly : USER_DEFAULT_SETTINGS.fakeScoreAlly;
+$('fake-score-enemy').value = Number.isFinite(stored.fakeScoreEnemy) ? stored.fakeScoreEnemy : USER_DEFAULT_SETTINGS.fakeScoreEnemy;
+$('fake-armor').value = ['0', '25', '50'].includes(String(stored.fakeArmor)) ? String(stored.fakeArmor) : String(USER_DEFAULT_SETTINGS.fakeArmor);
+$('fake-player-name').value = typeof stored.fakePlayerName === 'string' && stored.fakePlayerName.trim() ? stored.fakePlayerName : USER_DEFAULT_SETTINGS.fakePlayerName;
+$('fake-enemy-name').value = typeof stored.fakeEnemyName === 'string' && stored.fakeEnemyName.trim() ? stored.fakeEnemyName : USER_DEFAULT_SETTINGS.fakeEnemyName;
+$('clean-rec-hud').checked = stored.cleanRecHud ?? USER_DEFAULT_SETTINGS.cleanRecHud;
+$('cp-keep-vel').checked = stored.cpKeepVel ?? USER_DEFAULT_SETTINGS.cpKeepVel;
+$('ind-show-tech').checked = stored.indShowTech ?? USER_DEFAULT_SETTINGS.indShowTech;
+$('ind-show-speed').checked = stored.indShowSpeed ?? USER_DEFAULT_SETTINGS.indShowSpeed;
+$('ind-show-takeoff').checked = stored.indShowTakeoff ?? USER_DEFAULT_SETTINGS.indShowTakeoff;
+$('val-show-minimap').checked = stored.valShowMinimap ?? USER_DEFAULT_SETTINGS.valShowMinimap;
 $('hud-style').value = hudStyle;
 $('lobby-hud-style').value = hudStyle;
 $('lobby-mode').value = lobbyMode;
@@ -117,13 +185,13 @@ $('gravity-scale').value = customPhysics.gravity;
 const viewmodelControls = ['x', 'y', 'z'].map(axis => $(`viewmodel-${axis}`));
 const viewmodelOffset = viewmodelControls.map((control, axis) => {
   const value = stored.viewmodelOffset?.[axis];
-  control.value = Number.isFinite(value) ? value : 0;
+  control.value = Number.isFinite(value) ? value : USER_DEFAULT_SETTINGS.viewmodelOffset[axis];
   return control.valueAsNumber;
 });
 const motionControls = ['cl_bobamt_lat', 'cl_bobamt_vert', 'cl_bobcycle', 'cl_wpn_sway_scale'].map($);
 const viewmodelMotion = motionControls.map((control, index) => {
   const value = stored.viewmodelMotion?.[index];
-  control.value = Number.isFinite(value) ? value : DEFAULT_VIEWMODEL_MOTION[index];
+  control.value = Number.isFinite(value) ? value : USER_DEFAULT_SETTINGS.viewmodelMotion[index] ?? DEFAULT_VIEWMODEL_MOTION[index];
   return control.valueAsNumber;
 });
 const viewmodelState = createViewmodelState();
@@ -143,9 +211,9 @@ let atMenu = true;
 let overlay = null;
 let practiceLoadout = null;
 const savedSlot = (slot, fallback) => Number.isInteger(slot) && WEAPONS[slot] ? slot : fallback;
-let practiceWeapon = savedSlot(stored.practiceWeapon, 0);
-let practicePrimary = savedSlot(stored.practicePrimary, 0);
-let practiceSidearm = savedSlot(stored.practiceSidearm, 1);
+let practiceWeapon = savedSlot(stored.practiceWeapon, USER_DEFAULT_SETTINGS.practiceWeapon);
+let practicePrimary = savedSlot(stored.practicePrimary, USER_DEFAULT_SETTINGS.practicePrimary);
+let practiceSidearm = savedSlot(stored.practiceSidearm, USER_DEFAULT_SETTINGS.practiceSidearm);
 let lastWeaponSlot = 1;
 let replay = null;
 let recorder = null;
@@ -205,6 +273,7 @@ let takeoffAt = -Infinity;
 let wasGroundedInd = true;
 let activeSettingsPage = 'session';
 const killfeedEntries = [];
+let killfeedDirty = false;
 
 function getCpStack(mapId = map?.id) {
   if (!mapId) return createCheckpointStack();
@@ -220,6 +289,18 @@ function persistCheckpoints() {
     for (const [id, stack] of checkpointsByMap) out[id] = stack.entries;
     localStorage.setItem('kz-checkpoints', JSON.stringify(out));
   } catch { /* Session-only fallback */ }
+}
+
+function persistRoutes() {
+  try {
+    localStorage.setItem('movement-routes', JSON.stringify(routeStore.routes));
+  } catch {
+    // If routes grow near quota, trim oldest route and retry once.
+    if (routeStore.routes.length > 1) {
+      routeStore.routes.pop();
+      try { localStorage.setItem('movement-routes', JSON.stringify(routeStore.routes)); } catch { /* Session-only */ }
+    }
+  }
 }
 
 function toast(message, seconds = 1.8) {
@@ -251,7 +332,7 @@ function roundClockLabel(seconds) {
 function saveSettings() {
   try {
     localStorage.setItem('settings', JSON.stringify({
-      uiVersion: 2,
+      uiVersion: 3,
       ...bindings,
       autoHop: $('auto-hop').checked,
       sensitivity: elements.sensitivity.value,
@@ -274,6 +355,7 @@ function saveSettings() {
       lobbyMode,
       crosshair: crosshairConfig,
       agentCode: selectedAgentCode,
+      selectedKnifeSkin: savedKnifeSkinKey,
       leftHand: $('left-hand').checked,
       strafeTilt: Number($('strafe-tilt').value),
       motionBlur: Number($('motion-blur').value),
@@ -289,6 +371,7 @@ function saveSettings() {
       indShowTech: $('ind-show-tech').checked,
       indShowSpeed: $('ind-show-speed').checked,
       indShowTakeoff: $('ind-show-takeoff').checked,
+      valShowMinimap: $('val-show-minimap').checked,
     }));
   } catch { /* Settings work for this session. */ }
 }
@@ -351,13 +434,17 @@ function pushKillfeed({ killer, victim, weaponLabel, headshot = true }) {
   if (killfeedEntries.length > 5) killfeedEntries.pop();
   fakeKillStreak = Math.min(5, fakeKillStreak + 1);
   sfx.kill(fakeKillStreak);
+  killfeedDirty = true;
   renderKillfeed();
 }
 
 function renderKillfeed() {
-  const activeEntries = killfeedEntries.filter(entry => simulated < entry.until);
-  killfeedEntries.length = 0;
-  killfeedEntries.push(...activeEntries);
+  const before = killfeedEntries.length;
+  for (let i = killfeedEntries.length - 1; i >= 0; i--) {
+    if (simulated >= killfeedEntries[i].until) killfeedEntries.splice(i, 1);
+  }
+  if (!killfeedDirty && killfeedEntries.length === before) return;
+  killfeedDirty = false;
   const feed = $('val-killfeed');
   feed.replaceChildren(...killfeedEntries.map(entry => {
     const row = document.createElement('div');
@@ -369,7 +456,9 @@ function renderKillfeed() {
     w.textContent = entry.weaponLabel.toUpperCase();
     const hs = document.createElement('span');
     hs.className = 'kf-hs';
-    hs.textContent = entry.headshot ? 'HS' : '';
+    if (entry.headshot) {
+      hs.innerHTML = '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="8" cy="8" r="4.5"/><path d="M8 1.5V4M8 12V14.5M1.5 8H4M12 8H14.5"/></svg>';
+    }
     const v = document.createElement('span');
     v.textContent = entry.victim;
     row.append(k, w, hs, v);
@@ -440,12 +529,54 @@ async function applyCosmeticSkin(slot, skinKey) {
   if (!skinKey || skinKey === 'stock') {
     selectedSkinBySlot.delete(slot);
     activeSkinNames.delete(slot);
+    if (slot === FIREFLY_SLOT) { savedKnifeSkinKey = null; saveSettings(); }
     const stock = stockWeapons.get(slot);
     if (stock) localWeapons.set(slot, stock);
     if (statusEl) statusEl.textContent = `Equipped standard ${weaponBaseName(slot)}.`;
+    needsDraw = true;
     refresh();
     return true;
   }
+
+  // Custom CS:GO-style procedural knives mounted directly onto the first-person hands + native melee clips!
+  if (slot === FIREFLY_SLOT && isCsgoKnifeKey(skinKey)) {
+    if (statusEl) statusEl.textContent = 'Building knife & native animations…';
+    try {
+      const { def, scene: knifeScene } = buildCsgoKnifeScene(skinKey);
+      const routeVariant = CSGO_KNIFE_ROUTES[def.routeKey] ?? CSGO_KNIFE_ROUTES.classic;
+      const routeEntry = povManifestData?.native_clip_routes?.find(
+        r => r?.weapon_code === 'Melee' && r?.variant_key === routeVariant,
+      );
+      const directorClips = povManifestData && povAnimationsBlob
+        ? await selectDirectorClipSlices(povManifestData, povAnimationsBlob, 'Melee', routeEntry?.states).catch(() => undefined)
+        : undefined;
+      const baseRec = stockWeaponRecords.get(FIREFLY_SLOT) ?? stockWeaponRecords.get(0);
+      const handsModel = activeAgentHands?.model ?? baseRec?.handsModel;
+      const handsTexture = activeAgentHands ? undefined : baseRec?.handsTexture;
+      const handsMaterials = activeAgentHands?.materials;
+      const asset = await mountCustomDirectorMelee({
+        name: def.name,
+        modelScene: knifeScene,
+        directorClips,
+        handsModel,
+        handsTexture,
+        handsMaterials,
+      });
+      localWeapons.set(FIREFLY_SLOT, asset);
+      selectedSkinBySlot.set(FIREFLY_SLOT, skinKey);
+      activeSkinNames.set(FIREFLY_SLOT, def.name);
+      savedKnifeSkinKey = skinKey;
+      saveSettings();
+      if (statusEl) statusEl.textContent = `Equipped ${def.name}.`;
+      needsDraw = true;
+      refresh();
+      return true;
+    } catch (error) {
+      if (statusEl) statusEl.textContent = error.message;
+      return false;
+    }
+  }
+
   if (statusEl) statusEl.textContent = 'Loading skin model & animations…';
   try {
     const data = await window.studio.readDirectorCosmetic(skinKey);
@@ -481,6 +612,7 @@ async function applyCosmeticSkin(slot, skinKey) {
     localWeapons.set(slot, asset);
     selectedSkinBySlot.set(slot, skinKey);
     activeSkinNames.set(slot, data.name);
+    if (slot === FIREFLY_SLOT) { savedKnifeSkinKey = skinKey; saveSettings(); }
     if (statusEl) statusEl.textContent = `Equipped ${data.name}.`;
     needsDraw = true;
     refresh();
@@ -491,7 +623,7 @@ async function applyCosmeticSkin(slot, skinKey) {
   }
 }
 
-async function switchAgentHands(code) {
+async function switchAgentHands(code, quiet = false) {
   selectedAgentCode = code;
   $('agent-hands').value = code;
   $('buy-agent-hands').value = code;
@@ -504,7 +636,6 @@ async function switchAgentHands(code) {
       model: new Blob([data.model]),
       materials: data.materials.map(m => ({ name: m.name, texture: new Blob([m.bytes], { type: 'image/png' }) })),
     };
-    // Refresh currently held slot immediately so the user sees the new gloves right away!
     const activeSlot = (match ?? practiceLoadout)?.weapon;
     const slotsToRefresh = new Set([activeSlot, 0, 1, FIREFLY_SLOT].filter(s => Number.isInteger(s)));
     for (const slot of slotsToRefresh) {
@@ -520,8 +651,10 @@ async function switchAgentHands(code) {
       }
     }
     needsDraw = true;
-    const label = prepared.agentCatalog.find(a => a.code === code)?.name ?? code;
-    toast(`1P Gloves: ${label}`);
+    if (!quiet) {
+      const label = prepared.agentCatalog.find(a => a.code === code)?.name ?? code;
+      toast(`1P Gloves: ${label}`);
+    }
   } catch { /* Keep previous gloves if unavailable */ }
 }
 
@@ -594,14 +727,18 @@ function startSession(course, requestedMode = lobbyMode) {
   fakeRoundClock = 96;
   fakeKillStreak = 0;
   killfeedEntries.length = 0;
+  killfeedDirty = true;
+  stopRoutePlayback(routePlayback);
   tell();
   selectMap(course);
+  if (mode === 'match') void ensureDirectorPlayerModels();
 }
 
 function goMenu() {
   if (busy) return;
   if (recorder) { record(); return; }
   if (moveRecorder) stopMoveRecorder(false);
+  stopRoutePlayback(routePlayback);
   atMenu = true;
   reviewing = playing = false;
   replay = null;
@@ -670,12 +807,10 @@ function selectMap(course, waypoint = course.checkpoints[0], placed) {
   resetStrafeTracker(strafeTracker);
   previousPose = null;
   motionBlurReset = true;
-  if (ghost.replay && ghost.replay.mapId !== map.id) {
-    loadGhostReplay(ghost, null);
-    ghost.ridePov = false;
-  }
+  stopRoutePlayback(routePlayback);
   practiceLoadout = mode === 'practice' ? restorePracticeLoadout(placed) : null;
   match = mode === 'match' ? createMatch(map) : null;
+  if (mode === 'match' || placed?.length) void ensureDirectorPlayerModels();
   shotAt = reloadAt = -Infinity;
   secondaryShot = false;
   scopeLevel = 0;
@@ -744,10 +879,11 @@ function renderArmory() {
     const button = document.createElement('button');
     button.type = 'button';
     const title = document.createElement('strong');
-    title.textContent = item.name;
+    title.textContent = index === FIREFLY_SLOT ? 'Knives & Melee' : item.name;
     const category = document.createElement('small');
-    const skinCount = cosmeticCatalog.skins.filter(s => s.slot === index).length;
-    category.textContent = index === KESTREL_SLOT ? 'Sniper · Bolt-action' : `${item.category}${skinCount ? ` · ${skinCount} skins` : ''}`;
+    const riotSkinCount = cosmeticCatalog.skins.filter(s => s.slot === index).length;
+    const totalSkins = riotSkinCount + (index === FIREFLY_SLOT ? CSGO_KNIVES.length : 0);
+    category.textContent = index === KESTREL_SLOT ? 'Sniper · Bolt-action' : `${item.category}${totalSkins ? ` · ${totalSkins} skins` : ''}`;
     button.append(title, category);
     const activeSkin = activeSkinNames.get(index);
     if (activeSkin) {
@@ -777,10 +913,9 @@ function renderArmory() {
     return button;
   }));
 
-  // Render Skin Drawer for focused slot
   const focused = WEAPONS[armoryFocusedSlot] ? armoryFocusedSlot : loadout.weapon;
-  $('skin-weapon-title').textContent = weaponBaseName(focused).toUpperCase();
-  const skins = cosmeticCatalog.skins.filter(s => s.slot === focused);
+  $('skin-weapon-title').textContent = focused === FIREFLY_SLOT ? 'KNIVES' : weaponBaseName(focused).toUpperCase();
+  const riotSkins = cosmeticCatalog.skins.filter(s => s.slot === focused);
   const activeKey = selectedSkinBySlot.get(focused) ?? 'stock';
   const skinButtons = [];
 
@@ -795,7 +930,30 @@ function renderArmory() {
   stockBtn.onclick = () => { void applyCosmeticSkin(focused, 'stock'); };
   skinButtons.push(stockBtn);
 
-  for (const skin of skins) {
+  // Present CS:GO-inspired knives right at the top when Knives slot is focused
+  if (focused === FIREFLY_SLOT) {
+    for (const knife of CSGO_KNIVES) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.setAttribute('aria-pressed', String(activeKey === knife.key));
+      const nm = document.createElement('span');
+      nm.textContent = knife.name;
+      const tag = document.createElement('small');
+      tag.className = 'csgo-tag';
+      tag.textContent = knife.tag;
+      btn.append(nm, tag);
+      btn.onclick = () => {
+        equipWeapon(loadout, FIREFLY_SLOT);
+        rememberPracticeWeapon(FIREFLY_SLOT);
+        equipAt = simulated;
+        weaponReadyAt = simulated + weaponReadySeconds(FIREFLY_SLOT);
+        void applyCosmeticSkin(FIREFLY_SLOT, knife.key);
+      };
+      skinButtons.push(btn);
+    }
+  }
+
+  for (const skin of riotSkins) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.setAttribute('aria-pressed', String(activeKey === skin.key));
@@ -807,6 +965,8 @@ function renderArmory() {
     btn.onclick = () => {
       equipWeapon(loadout, focused);
       rememberPracticeWeapon(focused);
+      equipAt = simulated;
+      weaponReadyAt = simulated + weaponReadySeconds(focused);
       void applyCosmeticSkin(focused, skin.key);
     };
     skinButtons.push(btn);
@@ -832,19 +992,34 @@ function refreshCheckpointsUi() {
   $('cp-clear').disabled = stack.entries.length === 0;
 }
 
-function refreshGhostUi() {
-  const hasGhost = Boolean(ghost.replay);
-  $('ghost-play-toggle').disabled = !hasGhost;
-  $('ghost-ride-toggle').disabled = !hasGhost;
-  $('settings-ghost-to-director').disabled = !hasGhost || busy || Boolean(recorder);
-  $('move-rec-toggle').textContent = moveRecorder ? 'Stop (F6)' : 'Record (F6)';
-  $('ghost-play-toggle').textContent = ghost.playing ? 'Pause (F7)' : 'Ghost (F7)';
-  $('ghost-ride-toggle').setAttribute('aria-pressed', String(ghost.ridePov));
-  $('ghost-status').textContent = moveRecorder
-    ? `Recording (${clock(moveRecordedTicks * TICK)})… F6 stops`
-    : hasGhost
-      ? `Ghost ${clock(replayDuration(ghost.replay))} · ${ghost.playing ? 'Playing' : 'Paused'}${ghost.ridePov ? ' · POV' : ''}`
-      : 'Press F6 to record a run, then F7 to play ghost.';
+function refreshRoutesUi() {
+  const mapRoutes = map ? routesForMap(routeStore, map.id) : [];
+  const selected = map ? selectedMovementRoute(routeStore, map.id) : null;
+  if (selected && routeStore.selectedId !== selected.id) routeStore.selectedId = selected.id;
+  const list = $('route-list');
+  if (mapRoutes.length === 0) {
+    list.replaceChildren(new Option('No saved routes for this map (F6)', ''));
+    list.disabled = true;
+  } else {
+    list.replaceChildren(...mapRoutes.map(r => new Option(`${r.name} (${clock(r.duration)})`, r.id)));
+    list.value = selected.id;
+    list.disabled = false;
+  }
+  const hasRoute = Boolean(selected);
+  $('move-rec-toggle').textContent = moveRecorder ? 'Stop & Save (F6)' : 'Record Route (F6)';
+  $('route-play-toggle').disabled = !hasRoute || Boolean(moveRecorder);
+  $('route-play-toggle').textContent = routePlayback.active ? 'Stop Route (F7)' : 'Play Route (F7)';
+  $('route-delete').disabled = !hasRoute || routePlayback.active;
+  $('route-record-replay').disabled = !hasRoute || busy || Boolean(moveRecorder) || Boolean(recorder);
+  $('route-open-replay').disabled = !hasRoute || busy || Boolean(recorder);
+  $('route-export').disabled = !hasRoute || busy;
+  $('route-status').textContent = moveRecorder
+    ? `Recording route (${clock(moveRecordedTicks * TICK)})… Press F6 to save.`
+    : routePlayback.active
+      ? `Playing "${routePlayback.route.name}"${routePlayback.recordToTake ? ' (recording to Replay)' : ''}… F7 stops.`
+      : hasRoute
+        ? `${mapRoutes.length} route(s) saved on ${map.name}. F7 plays live; Record Route to Replay captures a take.`
+        : 'Press F6 in-game to record & save a movement route, then F7 or Record Route to Replay.';
 }
 
 function refresh() {
@@ -869,7 +1044,7 @@ function refresh() {
   elements.engage.disabled = busy || reviewing;
   const hideRec = hudStyle === 'valorant' && $('clean-rec-hud').checked;
   elements['rec-live'].hidden = (!recorder && !moveRecorder) || (hideRec && Boolean(recorder) && !moveRecorder);
-  $('rec-label').textContent = recorder ? 'REC' : 'MOVE';
+  $('rec-label').textContent = recorder ? 'REC' : 'ROUTE';
   elements.record.disabled = busy || reviewing || atMenu;
   elements.record.textContent = recorder ? 'Stop (F9)' : 'Record (F9)';
   for (const id of ['seek', 'play', 'camera', 'rate', 'mark-in', 'mark-out', 'live', 'save', 'director',
@@ -919,7 +1094,7 @@ function refresh() {
   syncPhysicsReadouts();
   syncCrosshairControls();
   refreshCheckpointsUi();
-  refreshGhostUi();
+  refreshRoutesUi();
   renderMapCards();
   updateTimeline();
 }
@@ -930,6 +1105,7 @@ function openReplay(take) {
   replay = take;
   reviewing = true;
   reviewDetails = false;
+  stopRoutePlayback(routePlayback);
   unlock();
   playing = false;
   trimIn = time = 0;
@@ -989,6 +1165,7 @@ function record() {
   if (recorder) {
     const take = recorder.finish();
     recorder = null;
+    stopRoutePlayback(routePlayback);
     if (!take || replayDuration(take) <= 0) { tell('Enter the sandbox and move before stopping the take.'); refresh(); return; }
     tell();
     openReplay(take);
@@ -1009,29 +1186,57 @@ function toggleMoveRecorder() {
     stopMoveRecorder(true);
     return;
   }
+  stopRoutePlayback(routePlayback);
   moveRecorder = createRecorder({ mapId: map.id, checkpointId: checkpoint.id, tickRate: TICK_RATE, quickEquip: true });
   moveRecordedTicks = 0;
   moveRecorder.capture(gameplayPose(), [], combatSnapshot());
-  toast('Movement recorder started (F6 to stop)');
+  toast('Recording movement route… (F6 to save)');
   refresh();
 }
 
-function stopMoveRecorder(loadIntoGhost = true) {
+function stopMoveRecorder(save = true) {
   if (!moveRecorder) return;
   const take = moveRecorder.finish();
   moveRecorder = null;
-  if (loadIntoGhost && take && replayDuration(take) > 0) {
-    loadGhostReplay(ghost, take);
-    ghost.loop = $('ghost-loop').checked;
-    ghost.showTrail = $('ghost-trail').checked;
-    toast(`Movement run saved (${clock(replayDuration(take))}) · Ghost playing!`);
+  if (save && take && replayDuration(take) > 0) {
+    const entry = saveMovementRoute(routeStore, take, { mapName: map?.name });
+    if (entry) {
+      persistRoutes();
+      toast(`Saved "${entry.name}" (${clock(entry.duration)}) · F7 to play!`);
+    }
   } else {
-    toast('Movement recording cleared');
+    toast('Route recording discarded');
   }
   refresh();
 }
 
+function toggleRoutePlayback({ recordToTake = false } = {}) {
+  if (atMenu || reviewing || busy || !map) return;
+  if (routePlayback.active && !recordToTake) {
+    stopRoutePlayback(routePlayback);
+    toast('Route playback stopped', 1.1);
+    refresh();
+    return;
+  }
+  const route = selectedMovementRoute(routeStore, map.id);
+  if (!route) { toast('No saved route on this map (Press F6 to record one)'); return; }
+  if (moveRecorder) stopMoveRecorder(false);
+  const first = route.replay.frames[0];
+  applyTeleportPose(first);
+  startRoutePlayback(routePlayback, route, { recordToTake });
+  if (recordToTake && !recorder) {
+    recorder = createRecorder({ mapId: map.id, checkpointId: checkpoint.id, tickRate: TICK_RATE, quickEquip: true });
+    recordedTicks = 0;
+    elements['rec-time'].textContent = clock(0);
+    recorder.capture(gameplayPose(), [], combatSnapshot());
+  }
+  toast(recordToTake ? `Recording "${route.name}" to Replay…` : `Playing "${route.name}" (F7 stops)`, 1.6);
+  refresh();
+  if (!active()) lock();
+}
+
 function resetPosition() {
+  stopRoutePlayback(routePlayback);
   if (match) { resetRound(match); player = spawnPlayer(map.spawn); }
   else { practiceLoadout = restorePracticeLoadout(practiceLoadout.bots); player = spawnPlayer(checkpoint); }
   shotAt = reloadAt = -Infinity;
@@ -1054,63 +1259,93 @@ function resetPosition() {
 }
 
 function advance(yawDelta = 0) {
-  const pressed = action => movementKeyPressed(inputKeys, bindings[action], inputPulses);
-  const axis = (positive, negative) => Number(pressed(positive)) - Number(pressed(negative));
-  const strafeInput = axis('right', 'left');
-  const forwardInput = axis('forward', 'backward');
-  const edgebugAssist = pressed('edgebug');
-  const travel = Math.hypot(player.vx, player.vz) * TICK;
-  const verticalTravel = Math.abs(player.vy) * TICK;
-  const solids = map.nearbySolids?.(player.x, player.z, 0.8 + travel,
-    player.y - 2.5 - verticalTravel, player.y + STAND_HEIGHT + 1.3 + verticalTravel) ?? map.solids;
   const loadout = match ?? practiceLoadout;
   const canMove = loadout.health > 0 && (!match || match.phase === 'playing');
-  if (noclipPulse && canMove) {
-    toggleNoclip(player, solids);
-    crouchView = createCrouchView(player);
-    toast(player.noclipOrigin ? 'Noclip ON' : 'Noclip OFF', 1.0);
-  }
-  preLandVy = player.vy;
-  const preJumpSpeed = Math.hypot(player.vx, player.vz);
-  const events = canMove ? stepPlayer(player, {
-    forward: forwardInput, strafe: strafeInput, yaw: player.yaw, pitch: player.pitch,
-    jump: jumpPulse || pressed('jump'), crouch: pressed('crouch'),
-    jumpbugAssist: pressed('jumpbug'), edgebugAssist, pixelSurf: pressed('pixelSurf'),
-    pixelSurfMode: $('pixel-surf-mode').value,
-  }, solids, { autoHop: $('auto-hop').checked, physics: customPhysics }) : [];
-  if (events.includes('edgebug')) lastEbHitAt = simulated;
-  if (events.includes('jumpbug')) lastJbHitAt = simulated;
-  if (player.pixelSurfing) lastPxHitAt = simulated;
-  if (events.includes('jump') || events.includes('bhop') || events.includes('jumpbug')) {
-    takeoffSpeed = Math.round(preJumpSpeed * SOURCE_UNITS_PER_METER);
-    takeoffAt = simulated;
-  } else if (!player.grounded && wasGroundedInd && player.vy > 0) {
-    takeoffSpeed = Math.round(Math.hypot(player.vx, player.vz) * SOURCE_UNITS_PER_METER);
-    takeoffAt = simulated;
-  }
-  wasGroundedInd = player.grounded;
-  stepCrouchView(crouchView, player, solids);
-  stepStrafeTracker(strafeTracker, player, { forward: forwardInput, strafe: strafeInput }, yawDelta, events);
+  let events = [];
 
-  // Smooth CS:GO air-strafe roll
-  const tiltScale = $('strafe-tilt').valueAsNumber;
-  const targetRoll = (!player.grounded && !player.noclipOrigin ? -strafeInput * 0.022 * tiltScale : -strafeInput * 0.006 * tiltScale);
-  currentStrafeRoll += (targetRoll - currentStrafeRoll) * (1 - Math.exp(-TICK / 0.075));
-
-  // Procedural movement audio
-  for (const ev of events) sfx.jump(ev);
-  if (!wasGroundedSfx && player.grounded && !events.length) sfx.land(preLandVy < -7.5);
-  wasGroundedSfx = player.grounded;
-  if (player.grounded && !player.noclipOrigin && canMove) {
-    const hSpeed = Math.hypot(player.vx, player.vz);
-    if (hSpeed > 1.8) {
-      footstepDistance += hSpeed * TICK;
-      const stride = player.crouched ? 1.55 : 2.15;
-      if (footstepDistance >= stride) {
-        footstepDistance = 0;
-        sfx.step(player.crouched);
+  if (routePlayback.active && canMove) {
+    const step = stepRoutePlayback(routePlayback, TICK);
+    if (step?.pose) {
+      const p = step.pose;
+      player.x = p.x;
+      player.y = p.y;
+      player.z = p.z;
+      player.vx = p.vx ?? 0;
+      player.vy = p.vy ?? 0;
+      player.vz = p.vz ?? 0;
+      player.yaw = p.yaw;
+      player.pitch = p.pitch;
+      player.crouched = Boolean(p.crouched);
+      player.grounded = Boolean(p.grounded);
+      crouchView.eyeY = p.eyeY ?? (p.y + (p.crouched ? 1.02 : 1.52));
+      crouchView.stanceBlend = p.stanceBlend ?? Number(Boolean(p.crouched));
+    }
+    if (step?.finished) {
+      const shouldFinishTake = routePlayback.recordToTake && Boolean(recorder);
+      stopRoutePlayback(routePlayback);
+      if (shouldFinishTake) {
+        recorder.capture(gameplayPose(), events, combatSnapshot());
+        record();
+        return;
       }
-    } else footstepDistance = 1.4;
+      toast('Route finished', 1.2);
+      refresh();
+    }
+  } else {
+    const pressed = action => movementKeyPressed(inputKeys, bindings[action], inputPulses);
+    const axis = (positive, negative) => Number(pressed(positive)) - Number(pressed(negative));
+    const strafeInput = axis('right', 'left');
+    const forwardInput = axis('forward', 'backward');
+    const edgebugAssist = pressed('edgebug');
+    const travel = Math.hypot(player.vx, player.vz) * TICK;
+    const verticalTravel = Math.abs(player.vy) * TICK;
+    const solids = map.nearbySolids?.(player.x, player.z, 0.8 + travel,
+      player.y - 2.5 - verticalTravel, player.y + STAND_HEIGHT + 1.3 + verticalTravel) ?? map.solids;
+    if (noclipPulse && canMove) {
+      toggleNoclip(player, solids);
+      crouchView = createCrouchView(player);
+      toast(player.noclipOrigin ? 'Noclip ON' : 'Noclip OFF', 1.0);
+    }
+    preLandVy = player.vy;
+    const preJumpSpeed = Math.hypot(player.vx, player.vz);
+    events = canMove ? stepPlayer(player, {
+      forward: forwardInput, strafe: strafeInput, yaw: player.yaw, pitch: player.pitch,
+      jump: jumpPulse || pressed('jump'), crouch: pressed('crouch'),
+      jumpbugAssist: pressed('jumpbug'), edgebugAssist, pixelSurf: pressed('pixelSurf'),
+      pixelSurfMode: $('pixel-surf-mode').value,
+    }, solids, { autoHop: $('auto-hop').checked, physics: customPhysics }) : [];
+    if (events.includes('edgebug')) lastEbHitAt = simulated;
+    if (events.includes('jumpbug')) lastJbHitAt = simulated;
+    if (player.pixelSurfing) lastPxHitAt = simulated;
+    if (events.includes('jump') || events.includes('bhop') || events.includes('jumpbug')) {
+      takeoffSpeed = Math.round(preJumpSpeed * SOURCE_UNITS_PER_METER);
+      takeoffAt = simulated;
+    } else if (!player.grounded && wasGroundedInd && player.vy > 0) {
+      takeoffSpeed = Math.round(Math.hypot(player.vx, player.vz) * SOURCE_UNITS_PER_METER);
+      takeoffAt = simulated;
+    }
+    wasGroundedInd = player.grounded;
+    stepCrouchView(crouchView, player, solids);
+    stepStrafeTracker(strafeTracker, player, { forward: forwardInput, strafe: strafeInput }, yawDelta, events);
+
+    const tiltScale = $('strafe-tilt').valueAsNumber;
+    const targetRoll = (!player.grounded && !player.noclipOrigin ? -strafeInput * 0.022 * tiltScale : -strafeInput * 0.006 * tiltScale);
+    currentStrafeRoll += (targetRoll - currentStrafeRoll) * (1 - Math.exp(-TICK / 0.075));
+
+    for (const ev of events) sfx.jump(ev);
+    if (!wasGroundedSfx && player.grounded && !events.length) sfx.land(preLandVy < -7.5);
+    wasGroundedSfx = player.grounded;
+    if (player.grounded && !player.noclipOrigin && canMove) {
+      const hSpeed = Math.hypot(player.vx, player.vz);
+      if (hSpeed > 1.8) {
+        footstepDistance += hSpeed * TICK;
+        const stride = player.crouched ? 1.55 : 2.15;
+        if (footstepDistance >= stride) {
+          footstepDistance = 0;
+          sfx.step(player.crouched);
+        }
+      } else footstepDistance = 1.4;
+    }
   }
 
   const priorWeapon = loadout.weapon;
@@ -1134,6 +1369,13 @@ function advance(yawDelta = 0) {
   if (match) stepMatch(match, aim, input);
   else stepPracticeRange(practiceLoadout, aim, input, Boolean(recorder) || $('live-bot-fire').checked);
   if (!wasReloading && loadout.reloading) sfx.reload();
+
+  // Render bot muzzle tracers during 5v5 & practice combat
+  if (loadout.botTracers?.length) {
+    for (const bt of loadout.botTracers) {
+      recentTracers.push({ tracer: { start: bt.from, end: bt.to, impact: bt.impact }, seconds: simulated + TICK });
+    }
+  }
 
   if ((loadout.playerKills ?? 0) > priorKills) {
     pushKillfeed({
@@ -1292,7 +1534,10 @@ $('place-bot').onclick = () => {
     ? standingPosition({ x, y, z, yaw }, solids) : null;
   if (!point) tell('Aim at a clear floor at least two metres away, then pause again.');
   else if (!placePracticeBot(practiceLoadout, point)) tell('That spot is too close to another enemy.');
-  else tell('Target placed. Shoot to test killfeed or start recording.');
+  else {
+    void ensureDirectorPlayerModels();
+    tell('Target placed. Shoot to test killfeed or start recording.');
+  }
   refresh();
 };
 $('buy-done').onclick = lock;
@@ -1345,7 +1590,7 @@ $('air-accel').oninput = () => { customPhysics.airAcceleration = $('air-accel').
 $('max-speed').oninput = () => { customPhysics.maxHorizontalSpeed = $('max-speed').valueAsNumber / SOURCE_UNITS_PER_METER; syncPhysicsReadouts(); saveSettings(); };
 $('gravity-scale').oninput = () => { customPhysics.gravity = $('gravity-scale').valueAsNumber; syncPhysicsReadouts(); saveSettings(); };
 
-// Checkpoints & Movement Recorder UI buttons
+// Checkpoints & Movement Route Recorder UI buttons
 $('cp-save').onclick = handleSaveCp;
 $('cp-load').onclick = () => handleLoadCp(Number($('cp-list').value));
 $('cp-undo').onclick = handleUndoTp;
@@ -1355,28 +1600,54 @@ $('cp-aim-tp').onclick = handleAimTeleport;
 $('cp-list').onchange = () => { getCpStack().index = Number($('cp-list').value); refreshCheckpointsUi(); };
 $('cp-clear').onclick = () => { clearCheckpoints(getCpStack()); persistCheckpoints(); refreshCheckpointsUi(); };
 $('cp-keep-vel').onchange = saveSettings;
+
 $('move-rec-toggle').onclick = toggleMoveRecorder;
-$('ghost-play-toggle').onclick = () => {
-  if (!ghost.replay) return;
-  ghost.playing = !ghost.playing;
-  refreshGhostUi();
+$('route-play-toggle').onclick = () => toggleRoutePlayback({ recordToTake: false });
+$('route-record-replay').onclick = () => toggleRoutePlayback({ recordToTake: true });
+$('route-list').onchange = () => { routeStore.selectedId = $('route-list').value; refreshRoutesUi(); };
+$('route-delete').onclick = () => {
+  const sel = selectedMovementRoute(routeStore, map?.id);
+  if (!sel) return;
+  deleteMovementRoute(routeStore, sel.id);
+  persistRoutes();
+  toast(`Deleted "${sel.name}"`);
+  refreshRoutesUi();
 };
-$('ghost-ride-toggle').onclick = () => {
-  if (!ghost.replay) return;
-  ghost.ridePov = !ghost.ridePov;
-  if (ghost.ridePov) ghost.playing = true;
-  refreshGhostUi();
+$('route-open-replay').onclick = () => {
+  const sel = selectedMovementRoute(routeStore, map?.id);
+  if (!sel || busy || recorder) return;
+  openReplay(sel.replay);
 };
-$('ghost-loop').onchange = () => { ghost.loop = $('ghost-loop').checked; };
-$('ghost-trail').onchange = () => { ghost.showTrail = $('ghost-trail').checked; needsDraw = true; };
-$('settings-ghost-to-director').onclick = () => {
-  if (!ghost.replay || busy || recorder) return;
-  openReplay(ghost.replay);
+$('route-export').onclick = async () => {
+  const sel = selectedMovementRoute(routeStore, map?.id);
+  if (!sel || busy) return;
+  busy = true;
+  refresh();
+  try { await saveFile('json', exportMovementRoute(sel), 'route'); }
+  catch (error) { tell(error.message); }
+  finally { busy = false; refresh(); }
+};
+$('route-import').onclick = () => $('route-file').click();
+$('route-file').onchange = async () => {
+  const input = $('route-file');
+  const file = input.files[0];
+  input.value = '';
+  if (!file || busy) return;
+  try {
+    const { name, replay: importedReplay } = importMovementRoute(await file.text(), [...availableMapIds]);
+    const def = prepared.maps.find(row => row.id === importedReplay.mapId);
+    const saved = saveMovementRoute(routeStore, importedReplay, { name, mapName: def?.name });
+    if (saved) {
+      persistRoutes();
+      toast(`Imported route "${saved.name}"`);
+      refreshRoutesUi();
+    }
+  } catch (error) { tell(error.message); }
 };
 
 // HUD & Indicator controls
 for (const id of ['fake-score-ally', 'fake-score-enemy', 'fake-armor', 'fake-player-name', 'fake-enemy-name',
-  'clean-rec-hud', 'ind-show-tech', 'ind-show-speed', 'ind-show-takeoff']) {
+  'clean-rec-hud', 'ind-show-tech', 'ind-show-speed', 'ind-show-takeoff', 'val-show-minimap']) {
   $(id).onchange = () => { saveSettings(); refresh(); };
 }
 $('trigger-fake-kill').onclick = () => {
@@ -1441,6 +1712,7 @@ for (const btn of document.querySelectorAll('[data-weapon-cat]')) {
   btn.onclick = () => {
     armoryCategory = btn.dataset.weaponCat;
     for (const tab of document.querySelectorAll('[data-weapon-cat]')) tab.setAttribute('aria-pressed', String(tab === btn));
+    if (armoryCategory === 'Melee') armoryFocusedSlot = FIREFLY_SLOT;
     renderArmory();
   };
 }
@@ -1524,7 +1796,9 @@ window.addEventListener('blur', () => {
   }
 });
 document.addEventListener('mousemove', event => {
-  if (active() && (match ?? practiceLoadout).health > 0) mouseLook.add(event.movementX, event.movementY, event.timeStamp);
+  if (active() && !routePlayback.active && (match ?? practiceLoadout).health > 0) {
+    mouseLook.add(event.movementX, event.movementY, event.timeStamp);
+  }
 });
 
 function captureBinding(code) {
@@ -1650,8 +1924,7 @@ document.addEventListener('keydown', event => {
   else if (event.code === 'BracketRight') handleStepCp(1);
   else if (event.code === 'KeyG') handleAimTeleport();
   else if (event.code === 'F6') toggleMoveRecorder();
-  else if (event.code === 'F7' && ghost.replay) { ghost.playing = !ghost.playing; toast(ghost.playing ? 'Ghost playing' : 'Ghost paused', 1.0); refreshGhostUi(); }
-  else if (event.code === 'F8' && ghost.replay) { ghost.ridePov = !ghost.ridePov; if (ghost.ridePov) ghost.playing = true; toast(ghost.ridePov ? 'Riding ghost POV' : 'Back to player POV', 1.2); refreshGhostUi(); }
+  else if (event.code === 'F7') toggleRoutePlayback({ recordToTake: false });
   else if (event.code === 'KeyH') {
     const next = HUD_STYLES[(HUD_STYLES.indexOf(hudStyle) + 1) % HUD_STYLES.length];
     applyHudStyle(next);
@@ -1714,6 +1987,10 @@ elements.play.onclick = () => {
   if (!playing && (time >= trimOut || time < trimIn)) time = trimIn;
   playing = !playing;
   updateTimeline();
+};
+elements.camera.onchange = () => {
+  if (elements.camera.value !== 'pov') void ensureDirectorPlayerModels();
+  needsDraw = true;
 };
 elements.seek.oninput = () => { playing = false; time = Number(elements.seek.value); updateTimeline(); };
 $('mark-in').onclick = () => { trimIn = Math.min(time, trimOut - 1 / replay.tickRate); updateTimeline(); };
@@ -1984,7 +2261,6 @@ async function preparedLayers(files, model) {
 }
 
 async function loadAdditionalMap(definition) {
-  // Always prefer fresh prepared Director files so colour/material layers stay complete and up to date.
   try {
     const files = localFiles(await window.studio.readDirectorMap(definition.id));
     const model = files.find(file => file.webkitRelativePath === `${definition.directory}/scene.glb`);
@@ -2098,36 +2374,50 @@ function populateAgentSelectors(agents) {
   }
 }
 
-async function loadDirectorPlayerModels() {
-  if (!window.studio.listDirectorPlayers || !window.studio.readDirectorPlayerShared || !window.studio.readDirectorPlayerAgent) return;
-  try {
-    const info = await window.studio.listDirectorPlayers();
-    if (!info?.agents?.length) return;
-    const sharedRaw = await window.studio.readDirectorPlayerShared().catch(() => null);
-    const shared = sharedRaw ? {
-      skeletonBones: sharedRaw.skeletonBones ?? [],
-      clips: sharedRaw.clips ?? [],
-      weapons: sharedRaw.weapons ?? {},
-    } : null;
-    for (const code of info.agents) {
-      if (localPlayers.has(code)) continue;
-      try {
-        const raw = await window.studio.readDirectorPlayerAgent(code);
-        const model = await loadDirectorPlayerModel({
-          code: raw.code,
-          rigBytes: raw.rig,
-          appearanceBytes: raw.appearance,
-          shared,
-        });
-        localPlayers.set(code, model);
-        needsDraw = true;
-      } catch {
-        // Skip any unavailable/corrupted 3P agent without blocking sandbox play.
-      }
-    }
-  } catch {
-    // Fallback box bots remain available if source-players is missing.
+// Lazy, capped third-person player loader (loads only 4 distinct agents when bots/3P are actually active — cuts RAM/VRAM ~80%!)
+function ensureDirectorPlayerModels() {
+  if (playerModelsLoaded) return Promise.resolve();
+  if (playerModelsPromise) return playerModelsPromise;
+  if (!window.studio.listDirectorPlayers || !window.studio.readDirectorPlayerShared || !window.studio.readDirectorPlayerAgent) {
+    return Promise.resolve();
   }
+  playerModelsPromise = (async () => {
+    try {
+      const info = await window.studio.listDirectorPlayers();
+      if (!info?.agents?.length) return;
+      const sharedRaw = await window.studio.readDirectorPlayerShared().catch(() => null);
+      const shared = sharedRaw ? {
+        skeletonBones: sharedRaw.skeletonBones ?? [],
+        clips: sharedRaw.clips ?? [],
+        weapons: sharedRaw.weapons ?? {},
+      } : null;
+      const preferredOrder = [...new Set([selectedAgentCode, 'Wushu', 'Vampire', 'Thorne', 'Smonk', ...info.agents])]
+        .filter(code => info.agents.includes(code))
+        .slice(0, 4);
+      for (const code of preferredOrder) {
+        if (localPlayers.has(code)) continue;
+        try {
+          const raw = await window.studio.readDirectorPlayerAgent(code);
+          const model = await loadDirectorPlayerModel({
+            code: raw.code,
+            rigBytes: raw.rig,
+            appearanceBytes: raw.appearance,
+            shared,
+          });
+          localPlayers.set(code, model);
+          needsDraw = true;
+        } catch {
+          // Skip unavailable 3P agent cleanly.
+        }
+      }
+      playerModelsLoaded = true;
+    } catch {
+      // Fallback actors stay available if source-players is missing.
+    } finally {
+      playerModelsPromise = null;
+    }
+  })();
+  return playerModelsPromise;
 }
 
 async function bootstrapAssets() {
@@ -2151,7 +2441,10 @@ async function bootstrapAssets() {
     cosmeticCatalog = await cosmeticsPromise;
     populateAgentSelectors(cosmeticCatalog.agents);
     if (selectedAgentCode !== 'AggroBot' && cosmeticCatalog.agents.some(a => a.code === selectedAgentCode)) {
-      await switchAgentHands(selectedAgentCode);
+      await switchAgentHands(selectedAgentCode, true);
+    }
+    if (savedKnifeSkinKey && localWeapons.has(FIREFLY_SLOT)) {
+      await applyCosmeticSkin(FIREFLY_SLOT, savedKnifeSkinKey).catch(() => {});
     }
 
     const dirStatus = await directorStatusPromise;
@@ -2167,8 +2460,99 @@ async function bootstrapAssets() {
     }
     restoringLibrary = false;
     refresh();
-    void loadDirectorPlayerModels();
   }
+}
+
+// ── Minimap Renderer ──
+const minimapCanvas = $('val-minimap');
+const minimapCtx = minimapCanvas?.getContext?.('2d') ?? null;
+
+function drawValorantMinimap(pose, loadout) {
+  const wrap = $('val-minimap-wrap');
+  const showMap = $('val-show-minimap').checked;
+  wrap.hidden = !showMap;
+  if (!showMap || !minimapCtx || !map) return;
+
+  const w = minimapCanvas.width;
+  const h = minimapCanvas.height;
+  const cx = w / 2;
+  const cy = h / 2;
+  const scale = 2.4; // pixels per metre
+
+  minimapCtx.clearRect(0, 0, w, h);
+  minimapCtx.save();
+  minimapCtx.beginPath();
+  minimapCtx.arc(cx, cy, cx - 1, 0, Math.PI * 2);
+  minimapCtx.clip();
+
+  // Subtle radar rings & cross lines
+  minimapCtx.strokeStyle = 'rgba(236, 232, 225, 0.08)';
+  minimapCtx.lineWidth = 1;
+  minimapCtx.beginPath();
+  minimapCtx.arc(cx, cy, 34, 0, Math.PI * 2);
+  minimapCtx.arc(cx, cy, 64, 0, Math.PI * 2);
+  minimapCtx.moveTo(cx, 0); minimapCtx.lineTo(cx, h);
+  minimapCtx.moveTo(0, cy); minimapCtx.lineTo(w, cy);
+  minimapCtx.stroke();
+
+  // Rotate map relative to player facing direction so "up" is always forward
+  const cos = Math.cos(pose.yaw);
+  const sin = Math.sin(pose.yaw);
+  const toScreen = (wx, wz) => {
+    const dx = wx - pose.x;
+    const dz = wz - pose.z;
+    const rx = dx * cos - dz * sin;
+    const rz = dx * sin + dz * cos;
+    return [cx + rx * scale, cy + rz * scale];
+  };
+
+  // Draw nearby map geometry silhouettes
+  const solids = map.nearbySolids?.(pose.x, pose.z, 34, pose.y - 4, pose.y + 4) ?? map.solids ?? [];
+  minimapCtx.fillStyle = 'rgba(130, 152, 174, 0.28)';
+  minimapCtx.strokeStyle = 'rgba(236, 232, 225, 0.22)';
+  for (let i = 0; i < solids.length && i < 180; i++) {
+    const s = solids[i];
+    if (s.h < 0.7) continue;
+    const [sx, sy] = toScreen(s.x, s.z);
+    if (sx < -24 || sx > w + 24 || sy < -24 || sy > h + 24) continue;
+    const rw = Math.max(2, Math.min(28, s.w * scale));
+    const rd = Math.max(2, Math.min(28, s.d * scale));
+    minimapCtx.fillRect(sx - rw / 2, sy - rd / 2, rw, rd);
+  }
+
+  // Draw bots (allies teal, enemies coral)
+  for (const bot of loadout.bots ?? []) {
+    if (!bot.alive) continue;
+    const [bx, by] = toScreen(bot.x, bot.z);
+    if (Math.hypot(bx - cx, by - cy) > cx - 6) continue;
+    minimapCtx.fillStyle = bot.team === 0 ? '#5ce8d2' : '#ff4655';
+    minimapCtx.beginPath();
+    minimapCtx.arc(bx, by, 4, 0, Math.PI * 2);
+    minimapCtx.fill();
+    minimapCtx.strokeStyle = '#0f1923';
+    minimapCtx.lineWidth = 1.2;
+    minimapCtx.stroke();
+  }
+
+  // Player vision cone + arrow at center
+  minimapCtx.fillStyle = 'rgba(236, 232, 225, 0.14)';
+  minimapCtx.beginPath();
+  minimapCtx.moveTo(cx, cy);
+  minimapCtx.arc(cx, cy, 42, -Math.PI * 0.72, -Math.PI * 0.28);
+  minimapCtx.closePath();
+  minimapCtx.fill();
+
+  minimapCtx.fillStyle = '#ffffff';
+  minimapCtx.beginPath();
+  minimapCtx.moveTo(cx, cy - 6);
+  minimapCtx.lineTo(cx + 4.5, cy + 4.5);
+  minimapCtx.lineTo(cx, cy + 2);
+  minimapCtx.lineTo(cx - 4.5, cy + 4.5);
+  minimapCtx.closePath();
+  minimapCtx.fill();
+
+  minimapCtx.restore();
+  $('val-map-callout').textContent = map.name.toUpperCase();
 }
 
 // ── Main Simulation & Render Loop ──
@@ -2179,7 +2563,10 @@ let lastViewTime;
 let fpsWasRunning = false;
 new ResizeObserver(() => { resized = true; }).observe(stage);
 
-function renderValorantHud(loadout) {
+const ALLY_INITIALS = ['J', 'S', 'O', 'V', 'K'];
+const ENEMY_INITIALS = ['R', 'C', 'O', 'J', 'S'];
+
+function renderValorantHud(loadout, pose) {
   const showVal = !reviewing && (hudStyle === 'valorant' || Boolean(match));
   $('val-hud').hidden = !showVal;
   if (!showVal) return;
@@ -2191,31 +2578,62 @@ function renderValorantHud(loadout) {
 
   $('val-score-ally').textContent = String(allyScore);
   $('val-score-enemy').textContent = String(enemyScore);
+  $('val-round-sub').textContent = isMatch ? `ROUND ${match.round}` : `ROUND ${allyScore + enemyScore + 1}`;
   const clockEl = $('val-round-timer');
   clockEl.textContent = roundClockLabel(timerSec);
   clockEl.classList.toggle('low', timerSec <= 20);
 
-  const allyAlive = isMatch ? Number(match.health > 0) + match.bots.slice(0, 4).filter(b => b.alive).length : 5;
-  const enemyAlive = isMatch ? match.bots.slice(4).filter(b => b.alive).length : Math.max(1, 5 - (practiceLoadout?.bots?.filter(b => !b.alive)?.length ?? 0));
-  const buildPips = (container, alive) => {
+  const allyAliveList = isMatch
+    ? [match.health > 0, ...match.bots.slice(0, 4).map(b => b.alive)]
+    : [true, true, true, true, true];
+  const enemyAliveList = isMatch
+    ? match.bots.slice(4).map(b => b.alive)
+    : Array.from({ length: 5 }, (_, i) => i < Math.max(1, 5 - (practiceLoadout?.bots?.filter(b => !b.alive)?.length ?? 0)));
+
+  const buildRoster = (container, states, letters) => {
     if (container.childElementCount !== 5) {
-      container.replaceChildren(...Array.from({ length: 5 }, () => {
+      container.replaceChildren(...letters.map(ch => {
         const el = document.createElement('span');
-        el.className = 'val-pip';
+        el.className = 'val-agent-tile';
+        el.textContent = ch;
         return el;
       }));
     }
-    [...container.children].forEach((el, idx) => el.classList.toggle('dead', idx >= alive));
+    [...container.children].forEach((el, idx) => el.classList.toggle('dead', !states[idx]));
   };
-  buildPips($('val-ally-pips'), allyAlive);
-  buildPips($('val-enemy-pips'), enemyAlive);
+  buildRoster($('val-ally-pips'), allyAliveList, ALLY_INITIALS);
+  buildRoster($('val-enemy-pips'), enemyAliveList, ENEMY_INITIALS);
 
-  $('val-hp').textContent = String(Math.ceil(Math.max(0, loadout.health)));
+  const hp = Math.ceil(Math.max(0, loadout.health));
+  const hpEl = $('val-hp');
+  hpEl.textContent = String(hp);
+  hpEl.classList.toggle('low', hp <= 30);
+  const hpFill = $('val-hp-fill');
+  hpFill.style.width = `${Math.max(0, Math.min(100, hp))}%`;
+  hpFill.classList.toggle('low', hp <= 30);
   $('val-armor').textContent = String(loadout.health > 0 ? Number($('fake-armor').value) : 0);
+
   const item = WEAPONS[loadout.weapon];
-  $('val-ammo-mag').textContent = item.melee ? '∞' : loadout.reloading ? 'RLD' : String(loadout.ammo);
+  const magEl = $('val-ammo-mag');
+  const lowAmmo = !item.melee && !loadout.reloading && item.magazine > 0 && loadout.ammo <= Math.ceil(item.magazine * 0.25);
+  magEl.textContent = item.melee ? '∞' : loadout.reloading ? 'RLD' : String(loadout.ammo);
+  magEl.classList.toggle('low', lowAmmo);
   $('val-ammo-res').textContent = item.melee ? '' : `/ ${loadout.reserve}`;
-  $('val-weapon-name').textContent = item.name.toUpperCase();
+  const ammoFill = $('val-ammo-fill');
+  ammoFill.style.width = item.melee ? '100%' : `${Math.max(0, Math.min(100, (loadout.ammo / Math.max(1, item.magazine)) * 100))}%`;
+  ammoFill.classList.toggle('low', lowAmmo);
+  $('val-weapon-name').textContent = weaponName(loadout.weapon).toUpperCase();
+
+  // Bottom-right weapon slot stack (1 Primary, 2 Sidearm, 3 Melee)
+  $('val-slot1-name').textContent = weaponBaseName(loadout.primaryWeapon).toUpperCase();
+  $('val-slot2-name').textContent = weaponBaseName(loadout.sidearmWeapon).toUpperCase();
+  $('val-slot3-name').textContent = (activeSkinNames.get(FIREFLY_SLOT) ?? 'MELEE').toUpperCase();
+  const activeSlotNum = loadout.weapon === FIREFLY_SLOT ? '3' : WEAPONS[loadout.weapon]?.category === 'Pistol' ? '2' : '1';
+  for (const row of document.querySelectorAll('[data-slot-row]')) {
+    row.classList.toggle('active', row.dataset.slotRow === activeSlotNum);
+  }
+
+  drawValorantMinimap(pose, loadout);
   renderKillfeed();
 }
 
@@ -2228,21 +2646,21 @@ function renderIndicators(pose, isLive) {
   const ebHeld = movementKeyPressed(inputKeys, bindings.edgebug, inputPulses);
   const jbHeld = movementKeyPressed(inputKeys, bindings.jumpbug, inputPulses);
   const pxHeld = movementKeyPressed(inputKeys, bindings.pixelSurf, inputPulses);
-  const ebHit = simulated - lastEbHitAt < 0.85;
-  const jbHit = simulated - lastJbHitAt < 0.85;
-  const pxActive = Boolean(player?.pixelSurfing) || (simulated - lastPxHitAt < 0.45);
+  const ebGlow = simulated - lastEbHitAt < 0.55;
+  const jbGlow = simulated - lastJbHitAt < 0.55;
+  const pxGlow = Boolean(player?.pixelSurfing) || (simulated - lastPxHitAt < 0.4);
 
-  const setToken = (id, held, lit) => {
+  // Shown only while the key is held; brighter on a landing or a trigger.
+  const setToken = (id, held, glow) => {
     const el = $(id);
-    el.hidden = !showTech || (!held && !lit);
+    el.hidden = !showTech || !held;
     if (!el.hidden) {
-      el.classList.toggle('hit', lit && !held);
-      el.classList.toggle('active', held || lit);
+      el.classList.toggle('glow', glow);
     }
   };
-  setToken('ind-eb', ebHeld, ebHit);
-  setToken('ind-jb', jbHeld, jbHit);
-  setToken('ind-px', pxHeld, pxActive);
+  setToken('ind-eb', ebHeld, ebGlow);
+  setToken('ind-jb', jbHeld, jbGlow);
+  setToken('ind-px', pxHeld, pxGlow);
   $('ih-tech').hidden = !showTech || ($('ind-eb').hidden && $('ind-jb').hidden && $('ind-px').hidden);
 
   const showSpeed = $('ind-show-speed').checked;
@@ -2265,7 +2683,7 @@ function renderIndicators(pose, isLive) {
 function frame(now) {
   requestAnimationFrame(frame);
   const frameMs = Math.max(0, now - previous);
-  const elapsed = Math.min(0.1, frameMs / 1000);
+  const elapsed = Math.min(0.05, frameMs / 1000);
   previous = now;
   if (videoJob || atMenu || (reviewing && !reviewDetails)) {
     if (fpsWasRunning) frameLog.pause();
@@ -2287,29 +2705,30 @@ function frame(now) {
   if (running) {
     const sensitivity = elements.sensitivity.valueAsNumber;
     const smoothMouse = $('mouse-smoothing').checked;
-    accumulator += elapsed;
-    while (accumulator >= TICK && active()) {
+    accumulator = Math.min(accumulator + elapsed, TICK * MAX_TICKS_PER_FRAME);
+    while (accumulator >= TICK && active() && ticks < MAX_TICKS_PER_FRAME) {
       accumulator -= TICK;
       previousPose = { x: player.x, y: player.y, z: player.z, vx: player.vx, vz: player.vz,
         eyeY: crouchView.eyeY, stanceBlend: crouchView.stanceBlend,
         bobBlend: viewmodelState.bobBlend, bobPhase: viewmodelState.bobPhase, airY: viewmodelState.airY,
         swayX: sway[0], swayY: sway[1], recoilPitch: recoil.pitch, recoilYaw: recoil.yaw };
       const { yaw, pitch } = player;
-      mouseLook.apply(player, sensitivity * zoomSensitivity(), TICK, smoothMouse && !firePulse,
-        now - accumulator * 1000);
+      if (!routePlayback.active) {
+        mouseLook.apply(player, sensitivity * zoomSensitivity(), TICK, smoothMouse && !firePulse,
+          now - accumulator * 1000);
+      }
       const yawDelta = Math.atan2(Math.sin(player.yaw - yaw), Math.cos(player.yaw - yaw));
       stepViewmodelState(viewmodelState, player, yawDelta, player.pitch - pitch, TICK, viewmodelMotion[2]);
       advance(yawDelta);
       ticks += 1;
+      // Time-budget guard: prevents any 128Hz spiral-of-death lock on slow frames
+      if (performance.now() - simulationStart >= MAX_SIM_MS_PER_FRAME) {
+        accumulator = 0;
+        break;
+      }
     }
   }
   const simulationMs = performance.now() - simulationStart;
-
-  // Step ghost playback in live sandbox
-  let ghostPose = null;
-  if (!reviewing && ghost.replay) {
-    ghostPose = stepGhost(ghost, running ? elapsed : 0);
-  }
 
   if (reviewing && playing) {
     time = Math.min(trimOut, time + elapsed * Number(elements.rate.value));
@@ -2319,7 +2738,7 @@ function frame(now) {
   const camera = reviewing ? elements.camera.value : 'pov';
   const renderTime = running ? simulated + accumulator : simulated;
   const viewTime = reviewing ? time : renderTime;
-  const redraw = needsDraw || running || ghost.playing || viewTime !== lastViewTime || camera !== lastCamera;
+  const redraw = needsDraw || running || viewTime !== lastViewTime || camera !== lastCamera;
   const updateHud = needsDraw || now - lastHudUpdate >= 50;
   const alpha = running && previousPose ? Math.max(0, Math.min(1, accumulator / TICK)) : 1;
   const lerp = (from, to) => from + (to - from) * alpha;
@@ -2334,23 +2753,22 @@ function frame(now) {
     livePose.eyeY = lerp(previousPose.eyeY, livePose.eyeY);
     livePose.stanceBlend = lerp(previousPose.stanceBlend, livePose.stanceBlend);
   }
-  const sampled = reviewing ? sampleReplay(replay, time)
-    : (ghost.ridePov && ghostPose ? { ...ghostPose, health: 100 } : {
-      ...livePose, ...combatSnapshot(), shot: fireAge <= 0.065, fireAge,
-      deathAge: renderTime - deathAt,
-      secondaryShot, tracers: recentTracers.map(({ tracer, seconds }) => ({ ...tracer, age: renderTime - seconds })),
-      reloadAge: renderTime - reloadAt, equipAge: renderTime - equipAt, inspectAge: renderTime - inspectAt,
-      sway: previousPose && alpha < 1 ? [lerp(previousPose.swayX, sway[0]), lerp(previousPose.swayY, sway[1])] : sway,
-      bobBlend: previousPose && alpha < 1 ? lerp(previousPose.bobBlend, viewmodelState.bobBlend) : viewmodelState.bobBlend,
-      bobPhase: previousPose && alpha < 1 ? previousPose.bobPhase + ((viewmodelState.bobPhase - previousPose.bobPhase + Math.PI * 3) % (Math.PI * 2) - Math.PI) * alpha : viewmodelState.bobPhase,
-      airY: previousPose && alpha < 1 ? lerp(previousPose.airY, viewmodelState.airY) : viewmodelState.airY,
-      recoilPitch: previousPose && alpha < 1 ? lerp(previousPose.recoilPitch, recoil.pitch) : recoil.pitch,
-      recoilYaw: previousPose && alpha < 1 ? lerp(previousPose.recoilYaw, recoil.yaw) : recoil.yaw,
-      strafeTilt: currentStrafeRoll,
-      ghostPose: ghost.ridePov ? null : ghostPose,
-      ghostTrail: ghost.showTrail && ghost.trail.length ? ghost.trail : null,
-    });
-  if (running && !ghost.ridePov) mouseLook.preview(sampled, elements.sensitivity.valueAsNumber * zoomSensitivity(), $('mouse-smoothing').checked);
+  const sampled = reviewing ? sampleReplay(replay, time) : {
+    ...livePose, ...combatSnapshot(), shot: fireAge <= 0.065, fireAge,
+    deathAge: renderTime - deathAt,
+    secondaryShot, tracers: recentTracers.map(({ tracer, seconds }) => ({ ...tracer, age: renderTime - seconds })),
+    reloadAge: renderTime - reloadAt, equipAge: renderTime - equipAt, inspectAge: renderTime - inspectAt,
+    sway: previousPose && alpha < 1 ? [lerp(previousPose.swayX, sway[0]), lerp(previousPose.swayY, sway[1])] : sway,
+    bobBlend: previousPose && alpha < 1 ? lerp(previousPose.bobBlend, viewmodelState.bobBlend) : viewmodelState.bobBlend,
+    bobPhase: previousPose && alpha < 1 ? previousPose.bobPhase + ((viewmodelState.bobPhase - previousPose.bobPhase + Math.PI * 3) % (Math.PI * 2) - Math.PI) * alpha : viewmodelState.bobPhase,
+    airY: previousPose && alpha < 1 ? lerp(previousPose.airY, viewmodelState.airY) : viewmodelState.airY,
+    recoilPitch: previousPose && alpha < 1 ? lerp(previousPose.recoilPitch, recoil.pitch) : recoil.pitch,
+    recoilYaw: previousPose && alpha < 1 ? lerp(previousPose.recoilYaw, recoil.yaw) : recoil.yaw,
+    strafeTilt: currentStrafeRoll,
+  };
+  if (running && !routePlayback.active) {
+    mouseLook.preview(sampled, elements.sensitivity.valueAsNumber * zoomSensitivity(), $('mouse-smoothing').checked);
+  }
   const pose = {
     ...sampled,
     agentCode: selectedAgentCode,
@@ -2364,7 +2782,7 @@ function frame(now) {
   };
   motionBlurReset = false;
 
-  // Keep movement indicators instantaneous (every frame)
+  // Hold-only movement indicators update instantaneously every frame
   renderIndicators(pose, running);
 
   if (!redraw && !updateHud) return;
@@ -2390,7 +2808,6 @@ function frame(now) {
   $('fps-readout').hidden = reviewing || !running || !$('show-fps').checked;
   $('fps-readout').textContent = fps ? `${Math.round(fps.fps)} FPS` : '';
 
-  // Crosshair stays visible in live play AND when adjusting HUD settings live
   const editingHud = overlay === 'settings' && activeSettingsPage === 'hud';
   const chHidden = reviewing || (!running && !editingHud) || Boolean(pose.scopeLevel) || pose.health <= 0 || (crosshairConfig.length === 0 && !crosshairConfig.dot);
   elements.crosshair.hidden = chHidden;
@@ -2400,15 +2817,30 @@ function frame(now) {
   }
 
   const loadout = match ?? practiceLoadout;
-  renderValorantHud(loadout);
-  $('toast-msg').hidden = reviewing || simulated >= toastUntil;
-  elements['rec-time'].textContent = clock((recorder ? recordedTicks : moveRecordedTicks) * TICK);
-  if (ghost.playing) refreshGhostUi();
+  if (loadout) renderValorantHud(loadout, pose);
 
-  const showFallbackMatch = !reviewing && !match && hudStyle !== 'valorant' && loadout.health <= 0;
-  $('match-hud').hidden = !showFallbackMatch;
-  if (showFallbackMatch) {
-    $('match-hud').textContent = recorder ? 'Eliminated · F9 to finish' : 'Eliminated · Enter to reset';
+  if (recorder) $('rec-time').textContent = clock(recordedTicks * TICK);
+  else if (moveRecorder) $('rec-time').textContent = clock(moveRecordedTicks * TICK);
+  if (toastUntil && simulated > toastUntil) {
+    $('toast-msg').hidden = true;
+    toastUntil = 0;
+  }
+
+  if (match && !reviewing) {
+    if (match.phase === 'ended') {
+      elements['match-hud'].hidden = false;
+      elements['match-hud'].textContent = `${match.winner === 0 ? 'ROUND WON' : match.winner === 1 ? 'ROUND LOST' : 'ROUND DRAW'} · Press Enter`;
+    } else if (match.health <= 0) {
+      elements['match-hud'].hidden = false;
+      elements['match-hud'].textContent = 'ELIMINATED · Waiting for round end';
+    } else {
+      elements['match-hud'].hidden = true;
+    }
+  } else if (practiceLoadout && practiceLoadout.health <= 0 && !reviewing) {
+    elements['match-hud'].hidden = false;
+    elements['match-hud'].textContent = 'ELIMINATED · Press Enter to reset';
+  } else {
+    elements['match-hud'].hidden = true;
   }
 }
 

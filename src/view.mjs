@@ -25,7 +25,7 @@ const scopedFov = Object.fromEntries(WEAPONS.flatMap(weapon => weapon.zoom ?? []
 const equipSettleSeconds = 0.085;
 const actionSettleSeconds = 0.08;
 const fireEntrySeconds = 0.016;
-const maxVisibleTracers = 8;
+const maxVisibleTracers = 16;
 const fallbackInspectSeconds = 1.15;
 const muzzleFlashSeconds = 0.036;
 const suppressedWeapons = new Set(['Ghost', 'Phantom', 'Spectre']);
@@ -194,7 +194,6 @@ function useLocalWeapon(weapon, source, firstPerson = false) {
   const eye = model.name === directorHandsAnchor && model.getObjectByName(directorArmBone('Camera'));
   const mixer = new THREE.AnimationMixer(model);
   if (firstPerson) {
-    // Resolve skeletal bindings before the first equip, shot or inspect reaches play.
     for (const clip of new Set(Object.values(clips))) if (clip) mixer.clipAction(clip);
   }
   const reloadMagazine = model.getObjectByName('DirectorReloadMagazine');
@@ -278,7 +277,6 @@ function poseWeapon(weapon, { shot, fireAge, reloadAge, equipAge, equipInterrupt
   }
   if (local.reloadMagazine) local.reloadMagazine.visible = Boolean(clip && clip === clips.reload);
   if (local.eye) {
-    // Keep the prepared arm camera at our origin; the real hand socket carries the weapon.
     local.eye.updateWorldMatrix(true, false);
     directorCameraLocal.copy(local.model.matrixWorld).invert().multiply(local.eye.matrixWorld);
     local.model.matrix.multiplyMatrices(directorCameraAxes, directorCameraLocal.invert());
@@ -286,8 +284,8 @@ function poseWeapon(weapon, { shot, fireAge, reloadAge, equipAge, equipInterrupt
   }
 }
 
-const ALLY_AGENT_CODES = ['Wushu', 'Thorne', 'Hunter', 'Smonk'];
-const ENEMY_AGENT_CODES = ['Vampire', 'Sequoia', 'Iris', 'AggroBot', 'Wushu'];
+const ALLY_AGENT_CODES = ['Wushu', 'Thorne', 'Smonk', 'Hunter'];
+const ENEMY_AGENT_CODES = ['Vampire', 'Smonk', 'Thorne', 'Wushu', 'Vampire'];
 
 function resolveLocalPlayer(localPlayers, preferredCode) {
   if (!localPlayers?.size) return undefined;
@@ -350,7 +348,7 @@ function actorModel(color) {
   });
   const weapon = weaponModel(actor, WEAPONS[0]);
   weapon.position.set(0.23, 1.20, -0.22);
-  actor.userData = { fallback, legs, weapon, vest };
+  actor.userData = { fallback, legs, weapon, vest, prevX: null, prevZ: null, prevTime: null, smoothedSpeed: 0 };
   return actor;
 }
 
@@ -367,13 +365,13 @@ function poseActor(actor, pose, swing, speed) {
       idle.time = swing % Math.max(0.01, idle.getClip().duration);
       idle.setEffectiveWeight(1);
       if (run) {
-        const moveWeight = THREE.MathUtils.clamp(speed / 4.5, 0, 1);
+        const moveWeight = THREE.MathUtils.clamp(speed / 3.4, 0, 1);
         run.time = (swing * 1.15) % Math.max(0.01, run.getClip().duration);
         run.setEffectiveWeight(moveWeight);
       }
       local.mixer.update(0);
     } else {
-      const bob = Math.abs(Math.sin(swing * 8)) * 0.03 * THREE.MathUtils.clamp(speed / 4, 0, 1);
+      const bob = Math.abs(Math.sin(swing * 8)) * 0.025 * THREE.MathUtils.clamp(speed / 3.5, 0, 1);
       local.model.position.y = bob;
     }
     return;
@@ -428,7 +426,6 @@ function createShotEffects(scene) {
         const length = Math.min(distance, 4);
         if (length > 0.01) {
           travel.divideScalar(distance);
-          // The shot resolves immediately. Leave a thin, stationary streak that fades in place.
           transform.position.copy(start).addScaledVector(travel, length * 0.5);
           transform.quaternion.setFromUnitVectors(THREE.Object3D.DEFAULT_UP, travel);
           const radius = 0.0055 * remaining ** 2;
@@ -500,7 +497,6 @@ function createStillView() {
         texture = new THREE.FramebufferTexture(width, height);
         material.uniforms.image.value = texture;
       }
-      // Store the displayed world before clearing its depth and drawing the hands.
       renderer.copyFramebufferToTexture(texture);
       ready = true;
     }
@@ -566,12 +562,12 @@ function createMotionBlurPass() {
               vec2 prevUv = (prevClip.xy / prevClip.w) * 0.5 + 0.5;
               vec2 vel = (vUv - prevUv) * strength;
               float speed = length(vel);
-              float maxBlur = 0.065;
+              float maxBlur = 0.06;
               if (speed > maxBlur) vel *= maxBlur / speed;
-              if (speed >= 0.00045) {
+              if (speed >= 0.0005) {
                 float jitter = ign(gl_FragCoord.xy) - 0.5;
                 vec4 accum = vec4(0.0);
-                const int SAMPLES = 10;
+                const int SAMPLES = 8;
                 float weightSum = 0.0;
                 for (int i = 0; i < SAMPLES; i++) {
                   float t = ((float(i) + 0.5 + jitter) / float(SAMPLES)) - 0.5;
@@ -629,6 +625,17 @@ function createMotionBlurPass() {
     reset() {
       hasPrev = false;
     },
+    release() {
+      hasPrev = false;
+      if (target) {
+        target.depthTexture?.dispose();
+        target.dispose();
+        target = null;
+        width = height = 0;
+        material.uniforms.tColor.value = null;
+        material.uniforms.tDepth.value = null;
+      }
+    },
     render(renderer, world, worldCamera, strength, mode, cut = false) {
       const { width: w, height: h } = renderer.domElement;
       const rt = ensureTarget(Math.max(1, w), Math.max(1, h));
@@ -657,72 +664,8 @@ function createMotionBlurPass() {
       hasPrev = true;
     },
     dispose() {
-      target?.depthTexture?.dispose();
-      target?.dispose();
-      target = null;
+      this.release();
     },
-  };
-}
-
-function createGhostOverlay(scene, localPlayers) {
-  const ghost = actorModel(0x2ee6c5);
-  ghost.name = 'GhostRunner';
-  ghost.traverse(node => {
-    if (!node.isMesh) return;
-    node.material = node.material.clone();
-    node.material.transparent = true;
-    node.material.opacity = 0.42;
-    node.material.depthWrite = false;
-    node.material.emissive?.setHex(0x168d7a);
-    node.castShadow = false;
-    node.receiveShadow = false;
-  });
-  ghost.visible = false;
-
-  const trailGeometry = new THREE.BufferGeometry();
-  const trailMaterial = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.82, depthWrite: false });
-  const trailLine = new THREE.Line(trailGeometry, trailMaterial);
-  trailLine.name = 'GhostTrail';
-  trailLine.frustumCulled = false;
-  trailLine.visible = false;
-  scene.add(ghost, trailLine);
-  let lastTrail = null;
-
-  return function update(ghostPose, ghostTrail, time, agentCode) {
-    ghost.visible = Boolean(ghostPose);
-    if (ghostPose) {
-      const localGhost = resolveLocalPlayer(localPlayers, ghostPose.agentCode ?? agentCode);
-      useLocalActor(ghost, localGhost, 'ghost');
-      ghost.userData.weapon.visible = !localGhost;
-      const speed = Math.hypot(ghostPose.vx ?? 0, ghostPose.vz ?? 0);
-      poseActor(ghost, ghostPose, time, speed);
-    }
-    if (ghostTrail !== lastTrail) {
-      lastTrail = ghostTrail;
-      if (Array.isArray(ghostTrail) && ghostTrail.length >= 2) {
-        const positions = new Float32Array(ghostTrail.length * 3);
-        const colors = new Float32Array(ghostTrail.length * 3);
-        const color = new THREE.Color();
-        for (let i = 0; i < ghostTrail.length; i++) {
-          const p = ghostTrail[i];
-          positions[i * 3] = p.x;
-          positions[i * 3 + 1] = p.y;
-          positions[i * 3 + 2] = p.z;
-          const speedRatio = THREE.MathUtils.clamp((p.speed - 180) / 220, 0, 1);
-          color.setHSL(0.54 - speedRatio * 0.44, 0.92, 0.56);
-          colors[i * 3] = color.r;
-          colors[i * 3 + 1] = color.g;
-          colors[i * 3 + 2] = color.b;
-        }
-        trailGeometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-        trailGeometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-        trailGeometry.setDrawRange(0, ghostTrail.length);
-        trailGeometry.computeBoundingSphere();
-        trailLine.visible = true;
-      } else {
-        trailLine.visible = false;
-      }
-    }
   };
 }
 
@@ -774,7 +717,6 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
   const camera = new THREE.PerspectiveCamera(62, 1, 0.027, 450);
   scene.add(camera);
   const updateShotEffects = createShotEffects(scene);
-  const updateGhost = createGhostOverlay(scene, localPlayers);
   const drawStillView = scene.userData.staticScenery ? createStillView() : null;
   const motionBlurPass = createMotionBlurPass();
   const drawScope = createScopeView();
@@ -866,20 +808,39 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       if (model.visible) {
         const isEnemy = Boolean(pose.practiceBots || index >= 4);
         const preferred = isEnemy
-          ? ENEMY_AGENT_CODES[(isEnemy && pose.practiceBots ? index : index - 4) % ENEMY_AGENT_CODES.length]
+          ? ENEMY_AGENT_CODES[(pose.practiceBots ? index : index - 4) % ENEMY_AGENT_CODES.length]
           : ALLY_AGENT_CODES[index % ALLY_AGENT_CODES.length];
         const localBot = resolveLocalPlayer(localPlayers, preferred);
         useLocalActor(model, localBot, isEnemy ? 'enemy' : 'ally');
         model.userData.weapon.visible = !localBot;
         if (!localBot) model.userData.vest.material.color.setHex(isEnemy ? 0xb26352 : 0x578785);
+        // Compute real bot horizontal speed from position deltas so idle bots stand still instead of running in place.
+        const ud = model.userData;
+        let botSpeed = 0;
+        if (!pose.practiceBots && ud.prevX !== null && ud.prevTime !== null) {
+          const dt = Math.abs(time - ud.prevTime);
+          if (dt > 1e-4 && dt < 0.5) {
+            const inst = Math.hypot(row[0] - ud.prevX, row[2] - ud.prevZ) / dt;
+            ud.smoothedSpeed = ud.smoothedSpeed * 0.72 + Math.min(6, inst) * 0.28;
+          } else if (dt >= 0.5) {
+            ud.smoothedSpeed = 0;
+          }
+          botSpeed = ud.smoothedSpeed < 0.18 ? 0 : ud.smoothedSpeed;
+        } else {
+          ud.smoothedSpeed = 0;
+        }
+        ud.prevX = row[0];
+        ud.prevZ = row[2];
+        ud.prevTime = time;
         poseActor(model, { x: row[0], y: row[1], z: row[2], yaw: row[3], pitch: row[4], shot: row[6] },
-          time + index * 0.23, pose.practiceBots ? 0 : 1.8);
+          time + index * 0.23, botSpeed);
+      } else {
+        model.userData.prevX = null;
+        model.userData.smoothedSpeed = 0;
       }
     }
-    updateGhost(pose.ghostPose ?? null, pose.ghostTrail ?? null, time, pose.agentCode);
     const nextHeld = mode === 'pov' && pose.health > 0 && !scopeLevel ? viewWeapons[pose.weapon] : undefined;
     if (nextHeld !== held) {
-      // Leave inactive rigs off the render tree so their bones never update per frame.
       if (held) weaponRack.add(held);
       if (nextHeld) viewmodelScene.add(nextHeld);
       held = nextHeld;
@@ -915,30 +876,26 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     if (canBlur) {
       motionBlurPass.render(renderer, scene, camera, blurStrength, mode, Boolean(pose.motionBlurReset));
     } else {
-      motionBlurPass.reset();
+      motionBlurPass.release();
       if (drawStillView && renderer.copyFramebufferToTexture) {
-        const stillWorld = mode === 'pov' && !pose.bots?.length && !pose.tracers?.length && !pose.ghostPose && !pose.ghostTrail?.length && !renderer.getRenderTarget();
+        const stillWorld = mode === 'pov' && !pose.bots?.length && !pose.tracers?.length && !renderer.getRenderTarget();
         drawStillView(renderer, scene, camera, stillWorld);
       } else renderer.render(scene, camera);
     }
     if (scopeLevel) drawScope(renderer, camera.aspect, operatorSteady(pose));
     if (!held) return;
 
-    // As in Director's viewmodel viewport, the nearby camera gets its own light and depth.
     const { autoClear } = renderer;
     const authored = Boolean(held.userData.local?.eye);
     const leftHand = Boolean(pose.leftHand);
-    // Frame the complete prepared rig as a unit, keeping the hands registered to the weapon.
     const { category } = WEAPONS[pose.weapon];
     const baseShift = authored && category !== 'Melee' ? 0.045 : 0;
     const shift = leftHand ? -baseShift : baseShift;
-    // A setback on the close pistol rig can expose the shoulder cut around the source eye.
     const distance = authored && category !== 'Pistol' ? 0.1 : 0;
     viewmodelCamera.position.z = distance;
     viewmodelCamera.near = viewmodelNear + distance;
     viewmodelCamera.fov = Number.isFinite(pose.viewmodelFov) ? THREE.MathUtils.clamp(pose.viewmodelFov, 46, 68) : defaultViewmodelFov;
     viewmodelCamera.setViewOffset(width, height, width * shift, 0, width, height);
-    // Negative scene X scale triggers Three.js's built-in determinant-based frontFaceCW winding flip cleanly.
     viewmodelScene.scale.x = leftHand ? -1 : 1;
     try {
       renderer.autoClear = false;

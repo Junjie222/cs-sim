@@ -296,6 +296,38 @@ async function prepareFirstPerson(weapon, clips, handsModel, handsTexture, hands
   return animations.some(clip => clip.name === 'idle') ? { scene, animations } : null;
 }
 
+export async function mountCustomDirectorMelee({
+  name, modelScene, directorClips, handsModel, handsTexture, handsMaterials,
+}) {
+  const root = modelScene.getObjectByName('Root');
+  const grip = root?.getWorldPosition(new Vector3()) ?? new Vector3();
+  const gripOffset = new Group();
+  gripOffset.position.copy(grip).negate();
+  gripOffset.add(modelScene);
+  const direction = new Group();
+  const heldRotation = await directorIdleGripRotation(
+    directorClips,
+    root?.getWorldQuaternion(new Quaternion()) ?? new Quaternion(),
+  ).catch(() => null);
+  if (heldRotation) direction.quaternion.copy(heldRotation);
+  else direction.rotation.set(-Math.PI / 2, 0, 0);
+  direction.add(gripOffset);
+  const gripMotion = new Group();
+  gripMotion.name = directorGripName;
+  gripMotion.add(direction);
+  const alignedWeapon = new Group();
+  alignedWeapon.name = `CustomCSGOMelee_${name.replace(/[^A-Za-z0-9_-]/g, '_')}`;
+  alignedWeapon.add(gripMotion);
+  const playback = await directorAnimationClips(directorClips, alignedWeapon).catch(() => []);
+  const firstPerson = await prepareFirstPerson(modelScene, directorClips, handsModel, handsTexture, handsMaterials).catch(() => null);
+  return {
+    scene: alignedWeapon,
+    animations: playback,
+    displayName: name,
+    ...(firstPerson && { firstPerson }),
+  };
+}
+
 export async function loadDirectorCosmeticWeapon({
   slot, name, weaponCode, model, materials, attachments = [],
   directorClips, handsModel, handsTexture, handsMaterials,

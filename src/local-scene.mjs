@@ -537,6 +537,32 @@ function applyPreparedMapPolish(materials, mapId, maps) {
   for (const material of materials) {
     if (!material.isMeshStandardMaterial) continue
 
+    // Universal foliage & leaf white-mask fixes across all prepared maps (greyscale leaf masks exported with white factor).
+    if (/^Foliage_1_M0_VegetationLeaves_MI/.test(material.name) && isNearWhite(material.color)) {
+      material.color.set('#536938')
+      material.roughness = Math.max(material.roughness ?? 0.85, 0.85)
+      material.needsUpdate = true
+      continue
+    }
+    if (material.name === 'Plant_0_M0_Fallenleaves01_MI' && isNearWhite(material.color)) {
+      material.color.set('#6e5c3e')
+      material.roughness = Math.max(material.roughness ?? 0.88, 0.88)
+      material.needsUpdate = true
+      continue
+    }
+    if (material.name === 'Plant_0_M0_Dead_MI' && isNearWhite(material.color)) {
+      material.color.set('#6f6148')
+      material.roughness = Math.max(material.roughness ?? 0.88, 0.88)
+      material.needsUpdate = true
+      continue
+    }
+    if (material.name === 'Ground_M0_BlendGrassRadialPattern_ConcreteCallout_MI_V5_MRA_Inst' && !material.map && isNearWhite(material.color)) {
+      material.color.set('#5c6368')
+      material.roughness = 0.9
+      material.needsUpdate = true
+      continue
+    }
+
     // Bind (Duality): replace white blend-mask floor exports with their authored textures & warm desert tints.
     if (mapId === 'local-bind') {
       const fix = BIND_FLOOR_FIXES[material.name]
@@ -649,12 +675,12 @@ function applyHavenMaterials(materials, terrainBase, sourceColors, emissive, map
     applyEmissive(material, emissive?.get(material.name))
 
     // Restore some of the fill missing from the prepared foliage lighting.
-    // Keep the source cutoff so sky remains visible between the leaves.
+    // Multiply emissive by material.color so white-mask leaves tinted green never blow out to pure white!
     if (/^(Tree|Foliage|Plant|Grass)_/.test(material.name) && material.alphaTest > 0 &&
         !material.emissiveMap && material.emissive.getHex() === 0) {
-      material.emissive.setHex(0xffffff)
+      material.emissive.copy(material.color)
       material.emissiveMap = material.map
-      material.emissiveIntensity = 0.62
+      material.emissiveIntensity = 0.35
       material.needsUpdate = true
     }
   }

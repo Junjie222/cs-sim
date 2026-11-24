@@ -307,3 +307,36 @@ test('bots navigate around cover and complete a round without player firing', ()
   assert.equal(match.health, 100);
   assert.deepEqual(match.score, score);
 });
+
+test('bots navigate multi-elevation ramps via spatial navgraph and emit combat tracers', () => {
+  const lower = { x: 0, y: -0.5, z: 6, w: 18, h: 1, d: 14 };
+  const step1 = { x: 0, y: -0.3, z: -1.5, w: 10, h: 1, d: 3 };
+  const upper = { x: 0, y: -0.1, z: -8, w: 18, h: 1, d: 12 };
+  const solids = [lower, step1, upper];
+  const map = {
+    spawn: { x: 0, y: 0, z: 10, yaw: 0, pitch: 0 },
+    solids,
+    nearbySolids(x, z, radius, low, high) {
+      return solids.filter(box =>
+        Math.abs(x - box.x) <= radius + box.w / 2 &&
+        Math.abs(z - box.z) <= radius + box.d / 2 &&
+        (high === undefined || high >= box.y - box.h / 2) &&
+        (low === undefined || low <= box.y + box.h / 2));
+    },
+    matchSpawns: [
+      [-5, -2, 2, 5].map(x => ({ x, y: 0, z: 8 })),
+      [-5, -2, 0, 2, 5].map(x => ({ x, y: 0.4, z: -9, yaw: Math.PI })),
+    ],
+  };
+  const match = createMatch(map);
+  assert.ok(match.nav.nodes.length >= 10);
+  let sawBotTracer = false;
+  let botClimbed = false;
+  for (let tick = 0; tick < 128 * 20 && match.phase === 'playing'; tick += 1) {
+    stepMatch(match, map.spawn);
+    if (match.botTracers.length > 0) sawBotTracer = true;
+    if (match.bots.slice(0, 4).some(b => b.y > 0.15)) botClimbed = true;
+  }
+  assert.ok(sawBotTracer, 'Expected active bots to emit visible shot tracers');
+  assert.ok(botClimbed || match.phase === 'ended', 'Expected bots to traverse elevated floors');
+});

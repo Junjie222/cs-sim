@@ -7,6 +7,7 @@ const smoothstep = (x, edge0, edge1) => {
 export const DEFAULT_VIEWMODEL_MOTION = Object.freeze([0.4, 0.25, 0.78, 0.65]);
 
 export const VIEWMODEL_PRESETS = Object.freeze({
+  'my-saved': Object.freeze({ name: 'My Saved', fov: 47, offset: [0.06, -0.02, -0.01], motion: [0.05, 0.05, 1.5, 0.3], leftHand: false, strafeTilt: 0 }),
   valorant: Object.freeze({ name: 'Valorant Default', fov: 54, offset: [0, 0, 0], motion: [0.4, 0.25, 0.78, 0.65], leftHand: false, strafeTilt: 0.35 }),
   'cs-classic': Object.freeze({ name: 'CS:GO Classic', fov: 62, offset: [0.06, -0.04, 0.08], motion: [0.32, 0.18, 0.74, 0.75], leftHand: false, strafeTilt: 0.65 }),
   'cs-left': Object.freeze({ name: 'CS:GO Left Hand', fov: 62, offset: [0.06, -0.04, 0.08], motion: [0.32, 0.18, 0.74, 0.75], leftHand: true, strafeTilt: 0.65 }),

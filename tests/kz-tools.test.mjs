@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MOVEMENT_PRESETS, SOURCE_UNITS_PER_METER, createPlayer, stepPlayer } from '../src/movement.mjs';
-import { buildGhostTrail, clearCheckpoints, createCheckpointStack, createGhostState, createStrafeTracker, loadGhostReplay, removeCheckpoint, resolveCrosshairTeleport, saveCheckpoint, stepCheckpoint, stepGhost, stepStrafeTracker, teleportToCheckpoint, undoLastTeleport } from '../src/kz-tools.mjs';
+import {
+  clearCheckpoints, createCheckpointStack, createRoutePlayback, createRouteStore, createStrafeTracker,
+  deleteMovementRoute, exportMovementRoute, importMovementRoute, removeCheckpoint, renameMovementRoute,
+  resolveCrosshairTeleport, routesForMap, saveCheckpoint, saveMovementRoute, selectedMovementRoute,
+  startRoutePlayback, stepCheckpoint, stepRoutePlayback, stepStrafeTracker, teleportToCheckpoint, undoLastTeleport,
+} from '../src/kz-tools.mjs';
 import { createRecorder } from '../src/replay.mjs';
 
 const floor = [{ x: 0, y: -1, z: 0, w: 60, h: 2, d: 60 }];
@@ -74,18 +79,36 @@ test('CS:GO Bhop preset allows faster air speed than standard KZ cap', () => {
   assert.ok(Math.hypot(p.vx, p.vz) * SOURCE_UNITS_PER_METER > 350);
 });
 
-test('movement ghost builds speed-colored trail and loops smoothly', () => {
-  const rec = createRecorder({ mapId: 'local-bind', tickRate: 64 });
+test('movement route recorder saves, exports/imports, and plays routes back cleanly for replays', () => {
+  const rec = createRecorder({ mapId: 'local-haven', tickRate: 64 });
   for (let i = 0; i < 65; i++) {
-    rec.capture({ x: i * 0.1, y: 0, z: 0, vx: 6.4, vy: 0, vz: 0, yaw: 0, pitch: 0, grounded: true, crouched: false });
+    rec.capture({ x: i * 0.1, y: 0, z: 0, vx: 6.4, vy: 0, vz: 0, yaw: 0.25, pitch: 0, grounded: true, crouched: false });
   }
   const replay = rec.finish();
-  const ghost = createGhostState();
-  loadGhostReplay(ghost, replay);
-  assert.ok(buildGhostTrail(replay).length >= 2);
-  assert.equal(ghost.playing, true);
-  const mid = stepGhost(ghost, 0.5);
-  assert.ok(mid.x > 2 && mid.x < 4.5);
-  stepGhost(ghost, 0.75);
-  assert.ok(ghost.time >= 0 && ghost.time < 1);
+  const store = createRouteStore();
+  const saved = saveMovementRoute(store, replay, { mapName: 'Haven' });
+  assert.ok(saved);
+  assert.equal(saved.name, 'Haven Route 1');
+  assert.equal(routesForMap(store, 'local-haven').length, 1);
+  assert.equal(selectedMovementRoute(store, 'local-haven').id, saved.id);
+  assert.equal(renameMovementRoute(store, saved.id, 'A-Long Bhop'), true);
+  assert.equal(saved.name, 'A-Long Bhop');
+
+  const json = exportMovementRoute(saved);
+  const imported = importMovementRoute(json, ['local-haven']);
+  assert.equal(imported.name, 'A-Long Bhop');
+  assert.equal(imported.replay.frames.length, 65);
+
+  const playback = createRoutePlayback();
+  assert.equal(startRoutePlayback(playback, saved, { recordToTake: true }), true);
+  const first = stepRoutePlayback(playback, 0.5);
+  assert.equal(first.finished, false);
+  assert.ok(first.pose.x >= 0 && first.pose.x < 1);
+  const mid = stepRoutePlayback(playback, 0.6);
+  assert.equal(mid.finished, true);
+  assert.ok(mid.pose.x > 2.5);
+  assert.equal(playback.active, false);
+
+  assert.equal(deleteMovementRoute(store, saved.id), true);
+  assert.equal(routesForMap(store, 'local-haven').length, 0);
 });

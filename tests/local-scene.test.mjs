@@ -257,3 +257,23 @@ test('Haven lighting stays at bright baseline and Haven brick materials are not 
   assert.equal(brickMat.color.g, 1)
   assert.equal(brickMat.color.b, 1)
 })
+
+test('foliage white-mask leaves are tinted green and emissive preserves material color instead of blowing out to white', () => {
+  const model = new Group()
+  const leafMask = Object.assign(new Texture(), { name: 'Foliage_1_M0_VegetationLeaves_DF' })
+  const bushMask = Object.assign(new Texture(), { name: 'Foliage_0_M0_SmallBush_DF' })
+  const whiteLeaves = new MeshStandardMaterial({ name: 'Foliage_1_M0_VegetationLeaves_MI', map: leafMask, alphaTest: 0.33, color: 0xffffff })
+  whiteLeaves.userData.mvmSourceMaterial = 'ShooterGame/Content/Environment/Triad/Foliage/Foliage_1_M0_VegetationLeaves_MI.uasset'
+  const greenBush = new MeshStandardMaterial({ name: 'Foliage_0_M0_SmallBush_MI', map: bushMask, alphaTest: 0.33, color: 0x244214 })
+  greenBush.userData.mvmSourceMaterial = 'ShooterGame/Content/Environment/Triad/Foliage/Foliage_0_M0_SmallBush_MI.uasset'
+  model.add(new Mesh(new BoxGeometry(), whiteLeaves), new Mesh(new BoxGeometry(), greenBush))
+
+  createLocalWorldFromModel(parseLocalScene(scene({ id: 'haven' })), model)
+  // White leaf mask must be tinted green (green channel > red and blue, never pure white)
+  assert.ok(whiteLeaves.color.g > whiteLeaves.color.r && whiteLeaves.color.g > whiteLeaves.color.b)
+  assert.ok(whiteLeaves.color.r < 0.7 && whiteLeaves.color.b < 0.5)
+  // Emissive fill must copy the green tint rather than adding 0xffffff pure white!
+  assert.ok(Math.abs(whiteLeaves.emissive.r - whiteLeaves.color.r) < 1e-6)
+  assert.ok(Math.abs(greenBush.emissive.g - greenBush.color.g) < 1e-6)
+  assert.ok(greenBush.emissive.r < 0.3 && greenBush.emissive.b < 0.2)
+})

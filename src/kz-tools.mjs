@@ -1,8 +1,9 @@
 import { SOURCE_UNITS_PER_METER, STAND_HEIGHT, standingPosition } from './movement.mjs';
 import { tracePracticeShot } from './match.mjs';
-import { replayDuration, sampleReplay } from './replay.mjs';
+import { parseReplay, replayDuration, sampleReplay } from './replay.mjs';
 
 export const MAX_CHECKPOINTS = 32;
+export const MAX_SAVED_ROUTES = 24;
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 
@@ -107,7 +108,6 @@ export function resolveCrosshairTeleport(map, aimPose, maxDistance = 42) {
   const dz = hz - fz;
   const dist = Math.hypot(dx, dy, dz);
   if (dist < 0.6) return null;
-  // Probe slightly back from the hit point and at the hit point to land cleanly on walls/ledges/floors.
   const probes = [
     [hx, hy, hz],
     [hx - (dx / dist) * 0.42, hy - (dy / dist) * 0.42, hz - (dz / dist) * 0.42],
@@ -126,7 +126,7 @@ export function createStrafeTracker() {
   return {
     unitsSpeed: 0,
     prevSpeed: 0,
-    trend: 0, // +1 gaining, -1 losing, 0 steady
+    trend: 0,
     airborne: false,
     airTicks: 0,
     syncTicks: 0,
@@ -169,7 +169,6 @@ export function stepStrafeTracker(tracker, player, input, yawDelta, events = [])
       tracker.strafeCount += 1;
       tracker.lastStrafeSign = strafeSign;
     }
-    // Positive yawDelta turns left (strafe < 0), negative yawDelta turns right (strafe > 0).
     const synced = (strafe < 0 && yawDelta > 1e-4) || (strafe > 0 && yawDelta < -1e-4) || deltaSpeed > 0.12;
     if (synced) tracker.syncTicks += 1;
   } else if (player.grounded && tracker.airborne) {
@@ -192,56 +191,126 @@ export function stepStrafeTracker(tracker, player, input, yawDelta, events = [])
   return tracker;
 }
 
-/** Movement ghost playback helper built directly on top of valorant-source replay data. */
-export function createGhostState() {
+/**
+ * Movement Route Recorder & Player (route saving + live playback into Replay/Director).
+ * Routes store full 128 Hz replay data so any saved route can be replayed live on your player OR sent
+ * directly into Replay Studio / 1080p Render / Director.
+ */
+export function createRouteStore(initial = []) {
+  const routes = Array.isArray(initial)
+    ? initial.filter(r => r && typeof r.id === 'string' && typeof r.name === 'string' && r.replay?.frames?.length >= 2).slice(0, MAX_SAVED_ROUTES)
+    : [];
   return {
-    replay: null,
-    playing: false,
-    loop: true,
-    showTrail: true,
-    ridePov: false,
-    time: 0,
-    rate: 1,
-    trail: [],
+    routes,
+    selectedId: routes[0]?.id ?? null,
   };
 }
 
-export function buildGhostTrail(replay, maxPoints = 320) {
-  if (!replay?.frames?.length) return [];
-  const frames = replay.frames;
-  const step = Math.max(1, Math.floor(frames.length / maxPoints));
-  const points = [];
-  for (let i = 0; i < frames.length; i += step) {
-    const f = frames[i];
-    points.push({ x: f.x, y: f.y + 0.14, z: f.z, speed: Math.hypot(f.vx, f.vz) * SOURCE_UNITS_PER_METER });
-  }
-  const last = frames.at(-1);
-  if (points.at(-1)?.x !== last.x || points.at(-1)?.z !== last.z) {
-    points.push({ x: last.x, y: last.y + 0.14, z: last.z, speed: Math.hypot(last.vx, last.vz) * SOURCE_UNITS_PER_METER });
-  }
-  return points;
+export function saveMovementRoute(store, replay, { name, mapName } = {}) {
+  if (!replay?.frames?.length || replay.frames.length < 2) return null;
+  const duration = replayDuration(replay);
+  if (duration <= 0) return null;
+  const id = `route-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const sameMapCount = store.routes.filter(r => r.mapId === replay.mapId).length;
+  const label = typeof name === 'string' && name.trim()
+    ? name.trim().slice(0, 48)
+    : `${mapName || replay.mapId} Route ${sameMapCount + 1}`;
+  const entry = {
+    id,
+    name: label,
+    mapId: replay.mapId,
+    duration,
+    savedAt: Date.now(),
+    replay,
+  };
+  if (store.routes.length >= MAX_SAVED_ROUTES) store.routes.pop();
+  store.routes.unshift(entry);
+  store.selectedId = entry.id;
+  return entry;
 }
 
-export function loadGhostReplay(ghost, replay) {
-  ghost.replay = replay ?? null;
-  ghost.time = 0;
-  ghost.playing = Boolean(replay);
-  ghost.trail = replay ? buildGhostTrail(replay) : [];
+export function routesForMap(store, mapId) {
+  return store.routes.filter(r => r.mapId === mapId);
 }
 
-export function stepGhost(ghost, elapsedSeconds) {
-  if (!ghost.replay || !ghost.playing) return ghost.replay ? sampleReplay(ghost.replay, ghost.time) : null;
-  const duration = replayDuration(ghost.replay);
-  if (duration <= 0) return sampleReplay(ghost.replay, 0);
-  ghost.time += elapsedSeconds * ghost.rate;
-  if (ghost.time >= duration) {
-    if (ghost.loop) ghost.time = ghost.time % duration;
-    else {
-      ghost.time = duration;
-      ghost.playing = false;
-    }
+export function selectedMovementRoute(store, mapId) {
+  const mapRoutes = mapId ? routesForMap(store, mapId) : store.routes;
+  return mapRoutes.find(r => r.id === store.selectedId) ?? mapRoutes[0] ?? null;
+}
+
+export function renameMovementRoute(store, id, name) {
+  const route = store.routes.find(r => r.id === id);
+  const trimmed = typeof name === 'string' ? name.trim().slice(0, 48) : '';
+  if (!route || !trimmed) return false;
+  route.name = trimmed;
+  return true;
+}
+
+export function deleteMovementRoute(store, id) {
+  const idx = store.routes.findIndex(r => r.id === id);
+  if (idx < 0) return false;
+  store.routes.splice(idx, 1);
+  if (store.selectedId === id) store.selectedId = store.routes[0]?.id ?? null;
+  return true;
+}
+
+export function exportMovementRoute(route) {
+  if (!route?.replay) return null;
+  return JSON.stringify({
+    kind: 'valorant-source-route',
+    version: 1,
+    name: route.name,
+    mapId: route.mapId,
+    savedAt: route.savedAt ?? Date.now(),
+    replay: route.replay,
+  });
+}
+
+export function importMovementRoute(text, allowedMapIds) {
+  let parsed;
+  try { parsed = JSON.parse(text); } catch { throw new Error('Route file is not valid JSON.'); }
+  const rawReplay = parsed?.kind === 'valorant-source-route' ? parsed.replay : parsed;
+  const replay = parseReplay(JSON.stringify(rawReplay), allowedMapIds);
+  const name = typeof parsed?.name === 'string' && parsed.name.trim() ? parsed.name.trim().slice(0, 48) : undefined;
+  return { name, replay };
+}
+
+/** Live route playback state: drives the local player along a saved route tick-by-tick. */
+export function createRoutePlayback() {
+  return {
+    active: false,
+    route: null,
+    time: 0,
+    recordToTake: false,
+  };
+}
+
+export function startRoutePlayback(playback, route, { recordToTake = false } = {}) {
+  if (!route?.replay?.frames?.length || replayDuration(route.replay) <= 0) return false;
+  playback.active = true;
+  playback.route = route;
+  playback.time = 0;
+  playback.recordToTake = Boolean(recordToTake);
+  return true;
+}
+
+export function stopRoutePlayback(playback) {
+  playback.active = false;
+  playback.recordToTake = false;
+  playback.time = 0;
+}
+
+export function stepRoutePlayback(playback, dt) {
+  if (!playback.active || !playback.route?.replay) return null;
+  const replay = playback.route.replay;
+  const duration = replayDuration(replay);
+  const pose = sampleReplay(replay, Math.min(playback.time, duration));
+  playback.time += dt;
+  const finished = playback.time >= duration;
+  if (finished) {
+    playback.active = false;
   }
-  return sampleReplay(ghost.replay, ghost.time);
+  return { pose, finished, progress: duration > 0 ? Math.min(1, playback.time / duration) : 1 };
 }
 
 export const CROSSHAIR_PRESETS = Object.freeze({

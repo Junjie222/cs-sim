@@ -339,7 +339,7 @@ test('refreshes static world shadows only when the active renderer changes', () 
   assert.equal(sun.shadow.needsUpdate, true);
 });
 
-test('renders motion blur pass, ghost runner, speed trail, and left-hand viewmodel cleanly', () => {
+test('renders motion blur pass and left-hand viewmodel cleanly without ghost overlay', () => {
   const world = new THREE.Scene();
   const view = createView(world, map);
   const passes = [];
@@ -357,12 +357,10 @@ test('renders motion blur pass, ghost runner, speed trail, and left-hand viewmod
     motionBlur: 0.65,
     leftHand: true,
     strafeTilt: 0.02,
-    ghostPose: { x: 2, y: 0, z: -3, yaw: 0.4, pitch: 0, vx: 6, vz: 0 },
-    ghostTrail: [{ x: 0, y: 0.1, z: 0, speed: 250 }, { x: 2, y: 0.1, z: -3, speed: 310 }],
   }, 'pov', 0.5);
   assert.deepEqual(passes, ['world', 'MotionBlurPost', 'FirstPersonViewmodels']);
-  assert.equal(world.getObjectByName('GhostRunner')?.visible, true);
-  assert.equal(world.getObjectByName('GhostTrail')?.visible, true);
+  assert.equal(world.getObjectByName('GhostRunner'), undefined);
+  assert.equal(world.getObjectByName('GhostTrail'), undefined);
 });
 
 test('motion blur post pass preserves HalfFloat HDR target and applies tone-mapping + sRGB colorspace', () => {
@@ -396,7 +394,7 @@ test('motion blur post pass preserves HalfFloat HDR target and applies tone-mapp
   assert.match(material.fragmentShader, /depth < 0\.9999/);
 });
 
-test('mounts real 3P player models on bots, third-person player, and ghost while hiding box fallback', () => {
+test('mounts real 3P player models on bots and third-person player while hiding box fallback', () => {
   const world = new THREE.Scene();
   const agentRoot = new THREE.Group();
   agentRoot.name = 'DirectorPlayer_Wushu';
@@ -409,11 +407,10 @@ test('mounts real 3P player models on bots, third-person player, and ghost while
     ...pose,
     agentCode: 'Wushu',
     bots: [[2, 0, -4, 0.5, 0, 100, 0]],
-    ghostPose: { x: 1, y: 0, z: -2, yaw: 0, pitch: 0, vx: 3, vz: 0 },
   }, 'follow', 1.2);
   let clonedActors = 0;
   world.traverse(obj => {
     if (obj.name === 'DirectorPlayer_Wushu' && obj !== agentRoot) clonedActors++;
   });
-  assert.equal(clonedActors, 3);
+  assert.equal(clonedActors, 2);
 });
