@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
-import { applyTeamRimTint, decodePlayerClip, loadDirectorPlayerModel } from '../src/director-players.mjs';
+import { applyTeamRimTint, decodePlayerClip, loadDirectorPlayerModel, setBotGlowActive } from '../src/director-players.mjs';
 
 function makeMinimalGlb({ name = 'Mesh', height = 2.0 } = {}) {
   const positions = new Float32Array([
@@ -82,16 +82,47 @@ test('loadDirectorPlayerModel falls back safely to oriented baked appearance mes
   assert.equal(loaded.scene.children[0].rotation.y, Math.PI / 2);
   assert.ok(Math.abs(loaded.scene.children[0].scale.x - 0.9) < 1e-6);
 
-  applyTeamRimTint(loaded.scene, 'enemy');
+  applyTeamRimTint(loaded.scene, 'enemy', { outline: true });
   let tintedMat = null;
-  loaded.scene.traverse(obj => { if (obj.isMesh) tintedMat = obj.material; });
+  const outlineMeshes = [];
+  loaded.scene.traverse(obj => {
+    if (!obj.isMesh) return;
+    if (obj.userData.mvmBotOutline) outlineMeshes.push(obj);
+    else tintedMat = obj.material;
+  });
   assert.ok(tintedMat.customProgramCacheKey().includes('mvm-team-rim-enemy'));
   assert.ok(tintedMat.roughness >= 0.58);
   assert.ok(tintedMat.metalness <= 0.35);
+  assert.equal(tintedMat.stencilWrite, true);
+  assert.equal(tintedMat.stencilZPass, THREE.ReplaceStencilOp);
+
+  const visibleOutline = outlineMeshes.find(m => m.name.endsWith('_GlowOutline'));
+  const xrayFill = outlineMeshes.find(m => m.name.endsWith('_XrayFill'));
+  const xrayOutline = outlineMeshes.find(m => m.name.endsWith('_XrayOutline'));
+  assert.ok(visibleOutline, 'expected Source-only visible bot glow outline shell');
+  assert.ok(xrayFill, 'expected Source-only through-wall X-ray fill shell');
+  assert.ok(xrayOutline, 'expected Source-only through-wall X-ray outline shell');
+  assert.equal(visibleOutline.material.stencilFunc, THREE.NotEqualStencilFunc);
+  assert.equal(xrayFill.material.depthFunc, THREE.GreaterDepth);
+  assert.equal(xrayFill.material.depthWrite, false);
+  assert.equal(xrayFill.material.stencilFunc, THREE.NotEqualStencilFunc);
+  assert.equal(xrayFill.material.stencilZPass, THREE.ReplaceStencilOp);
+  assert.equal(xrayOutline.material.depthFunc, THREE.GreaterDepth);
+  assert.equal(xrayOutline.material.depthWrite, false);
+  assert.equal(xrayOutline.material.stencilFunc, THREE.NotEqualStencilFunc);
+  assert.ok(outlineMeshes.every(m => m.visible));
+
+  setBotGlowActive(loaded.scene, false);
+  assert.ok(outlineMeshes.every(m => !m.visible));
+  let deadMat = null;
+  loaded.scene.traverse(obj => { if (obj.isMesh && !obj.userData.mvmBotOutline) deadMat = obj.material; });
+  assert.equal(deadMat.stencilWrite, false);
+  setBotGlowActive(loaded.scene, true);
+  assert.ok(outlineMeshes.every(m => m.visible));
 
   applyTeamRimTint(loaded.scene, 'ghost');
   let ghostMat = null;
-  loaded.scene.traverse(obj => { if (obj.isMesh) ghostMat = obj.material; });
+  loaded.scene.traverse(obj => { if (obj.isMesh && !obj.userData.mvmBotOutline) ghostMat = obj.material; });
   assert.equal(ghostMat.transparent, true);
   assert.equal(ghostMat.opacity, 0.42);
 });

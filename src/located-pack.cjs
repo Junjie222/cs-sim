@@ -198,7 +198,7 @@ async function directorHasActorPov(executable) {
     const dll = await inspectFile(path.dirname(executable), 'Director.dll', 64 * megabyte);
     const { bytes } = await readBoundedFile(dll);
     const metadata = Buffer.from(bytes);
-    return metadata.includes('ActorPovAt\0') && metadata.includes('ActorAirborne\0');
+    return metadata.includes('ActorPovAt\0') && metadata.includes('ActorAirborne\0') && metadata.includes('ActorMotionTrack\0');
   } catch { return false; }
 }
 

@@ -1,13 +1,33 @@
+import { BOT_FALL_SECONDS, FIREFLY_SLOT, WEAPONS } from './match.mjs';
 import { replayDuration, sampleReplay } from './replay.mjs';
 
 const FORMAT = 'mvm-cine-project-1';
 const MAX_BYTES = 4 * 1024 * 1024;
 const MAX_TIME_MS = 86_400_000;
 const MAX_KEYS = 1000;
+const MAX_TRACK_SAMPLES = 48_000;
+const MAX_ACTIONS = 400;
+const MAX_POV_EVENTS = 8000;
+const RUNNER_TRACK_STEP_MS = 15; // ~66 Hz + exact event ticks -> butter-smooth interpolation with tiny size
+const BOT_TRACK_STEP_MS = 31;    // ~32 Hz for moving bots; stationary bots collapse to 2 samples
 const POSITION_LIMIT = 1_000_000;
 const DEG = 180 / Math.PI;
 const GUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const MOTION_FIELDS = ['x', 'y', 'z', 'yaw', 'actor-pitch', 'actor-crouch'];
+const DEFAULT_HIDDEN_PLAYERS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+const DEFAULT_DEATH_CLIP = 'TP_Core_Death_Head_Front_SM';
+const ALLY_AGENT_CODES = ['Wushu', 'Thorne', 'Smonk', 'Hunter'];
+const ENEMY_AGENT_CODES = ['Vampire', 'Smonk', 'Thorne', 'Wushu', 'Vampire'];
+const AGENT_LABELS = {
+  Wushu: 'Jett',
+  Vampire: 'Reyna',
+  Thorne: 'Sage',
+  Smonk: 'Omen',
+  Hunter: 'Sova',
+  AggroBot: 'Gekko',
+  Sequoia: 'Iso',
+  Iris: 'Clove',
+};
 const utf8 = new TextEncoder();
 
 function projectFrom(text) {
@@ -38,15 +58,183 @@ function isActor(object) {
     (object.Attachment == null || object.Attachment === 'world') && !object.Hidden;
 }
 
+function bytesToBase64(bytes) {
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
+  }
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(base64) {
+  if (typeof Buffer !== 'undefined') {
+    const buf = Buffer.from(base64, 'base64');
+    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  }
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+/**
+ * Pack captured actor motion samples into a compact little-endian float32 base64 track.
+ * Stride 6: [dtMs, x, y, z, yaw, pitch]
+ * Stride 8: [dtMs, x, y, z, yaw, pitch, eyeZ, crouch]
+ */
+export function encodeActorTrack(startMs, samples, includeEye = false) {
+  if (!Array.isArray(samples) || samples.length < 2 || samples.length > MAX_TRACK_SAMPLES) {
+    throw new Error('Captured actor track must contain between 2 and 48,000 samples.');
+  }
+  const stride = includeEye ? 8 : 6;
+  const buffer = new ArrayBuffer(samples.length * stride * 4);
+  const view = new DataView(buffer);
+  let prevDt = -1;
+  for (let i = 0; i < samples.length; i += 1) {
+    const s = samples[i];
+    const dt = i === 0 ? 0 : Math.max(prevDt + 0.5, s.dtMs);
+    prevDt = dt;
+    const base = i * stride * 4;
+    view.setFloat32(base, dt, true);
+    view.setFloat32(base + 4, s.x, true);
+    view.setFloat32(base + 8, s.y, true);
+    view.setFloat32(base + 12, s.z, true);
+    view.setFloat32(base + 16, s.yaw, true);
+    view.setFloat32(base + 20, s.pitch, true);
+    if (includeEye) {
+      view.setFloat32(base + 24, s.eyeZ, true);
+      view.setFloat32(base + 28, Math.max(0, Math.min(1, s.crouch ?? 0)), true);
+    }
+  }
+  return {
+    StartMs: startMs,
+    Count: samples.length,
+    Stride: stride,
+    Data: bytesToBase64(new Uint8Array(buffer)),
+  };
+}
+
+export function decodeActorTrack(track) {
+  if (!track || typeof track.Data !== 'string' || !Number.isInteger(track.Count) ||
+      (track.Stride !== 6 && track.Stride !== 8)) {
+    throw new Error('Invalid captured actor track.');
+  }
+  const bytes = base64ToBytes(track.Data);
+  const expected = track.Count * track.Stride * 4;
+  if (bytes.byteLength !== expected) throw new Error('Captured actor track byte length mismatch.');
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const rows = [];
+  for (let i = 0; i < track.Count; i += 1) {
+    const base = i * track.Stride * 4;
+    const dtMs = view.getFloat32(base, true);
+    const row = {
+      timeMs: track.StartMs + dtMs,
+      dtMs,
+      x: view.getFloat32(base + 4, true),
+      y: view.getFloat32(base + 8, true),
+      z: view.getFloat32(base + 12, true),
+      yaw: view.getFloat32(base + 16, true),
+      pitch: view.getFloat32(base + 20, true),
+    };
+    if (track.Stride === 8) {
+      row.eyeZ = view.getFloat32(base + 24, true);
+      row.crouch = view.getFloat32(base + 28, true);
+    }
+    rows.push(row);
+  }
+  return rows;
+}
+
+function stockFallbackKeys(samples, maxKeys = 120) {
+  if (samples.length <= maxKeys) return samples;
+  const picked = [samples[0]];
+  const inner = maxKeys - 2;
+  for (let i = 0; i < inner; i += 1) {
+    const idx = 1 + Math.floor((i + 0.5) * (samples.length - 2) / inner);
+    if (samples[idx] !== picked.at(-1)) picked.push(samples[idx]);
+  }
+  picked.push(samples.at(-1));
+  return picked;
+}
+
+/**
+ * Strip patched-Director extensions so an unpatched stock Director install can still open the project.
+ * Materializes a lightweight SceneKeys fallback for tracked actors only when converting for stock Director.
+ */
 export function forStockDirector(text) {
   const project = projectFrom(text);
+  const selectedActorId = project.SelectedActorId;
   if (project.SelectedActorId && project.ActiveTab === 'player') project.ActiveTab = 'shot';
   delete project.SelectedActorId;
   for (const shot of project.Shots ?? []) delete shot.PovActorId;
+
+  const fallbackTracks = [];
+  const existingProps = new Set((project.SceneKeys ?? []).map(t => t?.Property));
+  let stockCameraSamples = null;
+
   for (const object of project.SceneObjects ?? []) {
     if (!object.Actor) continue;
+    const rawTrack = object.Actor.Track;
+    delete object.Actor.Track;
+    delete object.Actor.PovEvents;
+    delete object.Actor.IsBot;
     delete object.Actor.Airborne;
     delete object.Actor.EquipmentChanges;
+    if (rawTrack && !existingProps.has(`object.${object.Id}.x`)) {
+      try {
+        const decoded = decodeActorTrack(rawTrack);
+        const sampled = stockFallbackKeys(decoded, object.Id === selectedActorId ? 180 : 60);
+        if (object.Id === selectedActorId) stockCameraSamples = sampled;
+        const fields = ['x', 'y', 'z', 'yaw', 'actor-pitch', ...(rawTrack.Stride === 8 ? ['actor-crouch'] : [])];
+        const tracks = fields.map(field => ({ Property: `object.${object.Id}.${field}`, Keys: [] }));
+        let lastTime = -1;
+        for (const row of sampled) {
+          const t = Math.round(row.timeMs);
+          if (t <= lastTime || t > MAX_TIME_MS) continue;
+          lastTime = t;
+          tracks[0].Keys.push({ TimeMs: t, Value: [row.x], Ease: 'linear' });
+          tracks[1].Keys.push({ TimeMs: t, Value: [row.y], Ease: 'linear' });
+          tracks[2].Keys.push({ TimeMs: t, Value: [row.z], Ease: 'linear' });
+          tracks[3].Keys.push({ TimeMs: t, Value: [row.yaw], Ease: 'linear' });
+          tracks[4].Keys.push({ TimeMs: t, Value: [row.pitch], Ease: 'linear' });
+          if (tracks[5]) tracks[5].Keys.push({ TimeMs: t, Value: [row.crouch ?? 0], Ease: 'hold' });
+        }
+        if (tracks[0].Keys.length >= 2) fallbackTracks.push(...tracks);
+      } catch { /* Ignore malformed track in fallback mode. */ }
+    }
+  }
+  if (fallbackTracks.length) {
+    project.SceneKeys = [...(project.SceneKeys ?? []), ...fallbackTracks];
+  }
+  if (stockCameraSamples && Array.isArray(project.Shots) && project.Shots.length > 0 &&
+      project.Shots[0].Keys.length === 0) {
+    const fov = Number.isFinite(project.ShotCameraFov) ? project.ShotCameraFov : 103;
+    let lastTime = -1;
+    const keys = [];
+    for (const row of stockCameraSamples) {
+      const t = Math.round(row.timeMs);
+      if (t <= lastTime || t > MAX_TIME_MS) continue;
+      lastTime = t;
+      keys.push({
+        Id: makeGuid(),
+        TimeMs: t,
+        X: row.x,
+        Y: row.y,
+        Z: row.eyeZ ?? (row.z + 162 - 60 * (row.crouch ?? 0)),
+        Yaw: angle(90 - row.yaw),
+        Pitch: row.pitch,
+        Roll: 0,
+        Fov: fov,
+        Cut: false,
+      });
+    }
+    if (keys.length >= 2) {
+      project.Shots[0].Keys = keys;
+      project.Shots[0].Interpolation = 'Linear';
+    }
   }
   return JSON.stringify(project, null, 2);
 }
@@ -103,7 +291,9 @@ function samplesInRange(replay, start, end) {
     const seconds = tick / replay.tickRate;
     const ms = Math.round((seconds - start) * 1000);
     if (ms > 0 && ms < durationMs) {
-      selected.set(ms, { seconds, priority: eventTicks.has(tick) });
+      const frame = replay.frames[tick];
+      const priority = eventTicks.has(tick) || Boolean(frame?.shot || frame?.equip || frame?.inspect);
+      selected.set(ms, { seconds, priority });
     }
   }
   selected.set(durationMs, { seconds: end, priority: true });
@@ -114,6 +304,8 @@ function samplesInRange(replay, start, end) {
     const previous = samples[i - 1];
     const current = samples[i];
     if (previous.pose.grounded !== current.pose.grounded ||
+        previous.pose.crouched !== current.pose.crouched ||
+        previous.pose.weapon !== current.pose.weapon ||
         (!current.pose.grounded && previous.pose.vy > 0 && current.pose.vy <= 0)) {
       previous.priority = true;
       current.priority = true;
@@ -122,18 +314,27 @@ function samplesInRange(replay, start, end) {
   return samples;
 }
 
-function spread(samples, count) {
-  if (samples.length <= count) return samples;
-  return Array.from({ length: count }, (_, index) =>
-    samples[Math.floor((index + 0.5) * samples.length / count)]);
-}
-
-function motionSamples(samples, limit) {
-  if (samples.length <= limit) return samples;
-  const middle = samples.slice(1, -1);
-  const priority = spread(middle.filter(sample => sample.priority), limit - 2);
-  const ordinary = spread(middle.filter(sample => !sample.priority), limit - 2 - priority.length);
-  return [samples[0], ...priority, ...ordinary, samples.at(-1)].sort((a, b) => a.ms - b.ms);
+function downsampleForTrack(samples, minStepMs, limit = MAX_TRACK_SAMPLES) {
+  if (samples.length <= 2) return samples;
+  const kept = [samples[0]];
+  let lastMs = samples[0].ms;
+  for (let i = 1; i < samples.length - 1; i += 1) {
+    const item = samples[i];
+    if (item.priority || item.ms - lastMs >= minStepMs) {
+      kept.push(item);
+      lastMs = item.ms;
+    }
+  }
+  kept.push(samples.at(-1));
+  if (kept.length <= limit) return kept;
+  const reduced = [kept[0]];
+  const inner = limit - 2;
+  for (let i = 0; i < inner; i += 1) {
+    const idx = 1 + Math.floor((i + 0.5) * (kept.length - 2) / inner);
+    if (kept[idx] !== reduced.at(-1)) reduced.push(kept[idx]);
+  }
+  reduced.push(kept.at(-1));
+  return reduced;
 }
 
 function angle(degrees) {
@@ -141,6 +342,10 @@ function angle(degrees) {
     ? degrees
     : ((degrees + 180) % 360 + 360) % 360 - 180;
   return normalized === 0 ? 0 : normalized;
+}
+
+function angleDiffDeg(a, b) {
+  return Math.abs(angle(a - b));
 }
 
 function valuesAt(pose, origin, actor) {
@@ -221,44 +426,259 @@ function captureAirborne(samples, startMs) {
   return spans;
 }
 
-function capturedEquipment(samples, startMs, replay, weaponCodes, fallback) {
-  if (!weaponCodes) return [];
-  const changes = [];
-  for (const { ms, pose } of samples) {
-    if (!Number.isInteger(pose.weapon)) continue;
-    const code = weaponCodes[pose.weapon] ?? fallback;
-    if (typeof code !== 'string' || !/^[A-Za-z0-9_]{1,64}$/.test(code)) continue;
-    const skin = replay.weaponSkins?.[pose.weapon];
-    const last = changes.at(-1);
-    if (last?.Weapon !== code || last.Skin !== skin) {
-      changes.push({ TimeMs: startMs + ms, Weapon: code, ...(skin && { Skin: skin }) });
-    }
-  }
-  return changes;
+function resolveWeaponCode(slot, weaponCodes, fallback) {
+  if (!Number.isInteger(slot)) return fallback;
+  const mapped = weaponCodes?.[slot];
+  if (typeof mapped === 'string' && /^[A-Za-z0-9_]{1,64}$/.test(mapped)) return mapped;
+  if (slot === FIREFLY_SLOT || WEAPONS[slot]?.melee) return 'Melee';
+  return fallback;
 }
 
-function collectShotTimesMs(replay, inSeconds, outSeconds, startMs) {
-  const times = [];
-  const startTick = Math.max(0, Math.ceil(inSeconds * replay.tickRate));
-  const endTick = Math.min(replay.frames.length - 1, Math.floor(outSeconds * replay.tickRate));
-  let lastMs = -1;
-  for (let tick = startTick; tick <= endTick; tick += 1) {
-    const frame = replay.frames[tick];
-    const fired = Boolean(frame?.shot);
-    if (fired) {
-      const ms = startMs + Math.round((tick / replay.tickRate - inSeconds) * 1000);
-      if (ms > lastMs && ms <= MAX_TIME_MS && times.length < 4000) {
-        times.push(ms);
-        lastMs = ms;
-      }
-    }
-  }
-  return times;
+function isMeleeWeapon(slot, code) {
+  return code === 'Melee' || Boolean(WEAPONS[slot]?.melee);
 }
 
 /**
- * Create a brand-new standalone Director .mvmcine project bound to the current map's .vrf demo,
- * placing the recorded actor and optional POV camera campath at their exact world coordinates on that map.
+ * Extract equipment changes, firearm shots, 1P animation events (equip/reload/inspect/melee attacks),
+ * and matching 3P ActorActions from the exact tick range of the replay.
+ */
+function collectRunnerCombat(replay, inSeconds, outSeconds, startMs, weaponCodes, fallbackWeapon) {
+  const startTick = Math.max(0, Math.floor(inSeconds * replay.tickRate));
+  const endTick = Math.min(replay.frames.length - 1, Math.ceil(outSeconds * replay.tickRate));
+  const endMs = startMs + Math.round((outSeconds - inSeconds) * 1000);
+  const equipment = [];
+  const shots = [];
+  const povEvents = [];
+  const actionsByTime = new Map();
+
+  const recordAction = (timeMs, action) => {
+    if (timeMs < 0 || timeMs > MAX_TIME_MS || actionsByTime.size >= MAX_ACTIONS) return;
+    if (!actionsByTime.has(timeMs)) actionsByTime.set(timeMs, action);
+  };
+  const pushPovEvent = event => {
+    if (povEvents.length >= MAX_POV_EVENTS) return;
+    const prev = povEvents.at(-1);
+    if (prev && prev.TimeMs === event.TimeMs && prev.Kind === event.Kind) return;
+    povEvents.push(event);
+  };
+
+  let prevWeaponKey = null;
+  let wasReloading = false;
+  let openReload = null;
+  let lastShotMs = -1;
+  let knifeCombo = 0;
+
+  for (let tick = startTick; tick <= endTick; tick += 1) {
+    const frame = replay.frames[tick];
+    if (!frame) continue;
+    const rawMs = startMs + Math.round((tick / replay.tickRate - inSeconds) * 1000);
+    const ms = Math.max(startMs, Math.min(endMs, rawMs));
+    const slot = Number.isInteger(frame.weapon) ? frame.weapon : undefined;
+    const code = resolveWeaponCode(slot, weaponCodes, fallbackWeapon);
+    const skin = slot !== undefined ? replay.weaponSkins?.[slot] : undefined;
+    const weaponKey = `${code}:${skin ?? ''}`;
+
+    const switched = prevWeaponKey !== null && weaponKey !== prevWeaponKey;
+    if (prevWeaponKey === null || switched) {
+      const lastEq = equipment.at(-1);
+      const eqTime = lastEq && ms <= lastEq.TimeMs ? lastEq.TimeMs + 1 : ms;
+      if (eqTime <= MAX_TIME_MS) {
+        equipment.push({ TimeMs: eqTime, Weapon: code, ...(skin && { Skin: skin }) });
+      }
+      prevWeaponKey = weaponKey;
+    }
+
+    if (switched || frame.equip === true) {
+      if (openReload) {
+        openReload.EndMs = Math.max(openReload.TimeMs + 1, ms);
+        openReload = null;
+      }
+      wasReloading = false;
+      pushPovEvent({ TimeMs: ms, Kind: 'equip' });
+      if (switched) recordAction(ms, { TimeMs: ms, Kind: 'equip' });
+    }
+
+    const reloadingNow = Boolean(frame.reloading);
+    if (reloadingNow && !wasReloading) {
+      openReload = { TimeMs: ms, Kind: 'reload', EndMs: endMs };
+      pushPovEvent(openReload);
+      recordAction(ms, { TimeMs: ms, Kind: 'reload' });
+    } else if (!reloadingNow && wasReloading && openReload) {
+      openReload.EndMs = Math.max(openReload.TimeMs + 1, ms);
+      openReload = null;
+    }
+    wasReloading = reloadingNow;
+
+    if (frame.inspect === true) {
+      pushPovEvent({ TimeMs: ms, Kind: 'inspect' });
+    }
+
+    if (frame.shot === true) {
+      if (openReload) {
+        openReload.EndMs = Math.max(openReload.TimeMs + 1, ms);
+        openReload = null;
+      }
+      if (isMeleeWeapon(slot, code)) {
+        const secondary = Boolean(frame.secondaryShot);
+        pushPovEvent({ TimeMs: ms, Kind: secondary ? 'attack_alt' : 'attack' });
+        knifeCombo = (knifeCombo % 4) + 1;
+        recordAction(ms, { TimeMs: ms, Kind: 'play', Clip: `knife-${knifeCombo}` });
+      } else if (ms > lastShotMs && ms <= MAX_TIME_MS && shots.length < 4000) {
+        shots.push(ms);
+        lastShotMs = ms;
+      }
+    }
+  }
+
+  const actions = [...actionsByTime.values()].sort((a, b) => a.TimeMs - b.TimeMs);
+  return { equipment, shots, povEvents, actions };
+}
+
+function botPoseChanged(a, b) {
+  return Math.abs(a.x - b.x) > 0.15 || Math.abs(a.y - b.y) > 0.15 || Math.abs(a.z - b.z) > 0.15 ||
+    angleDiffDeg(a.yaw, b.yaw) > 0.08 || Math.abs(a.pitch - b.pitch) > 0.08;
+}
+
+function deduplicateBotTrackSamples(samples) {
+  if (samples.length <= 2) return samples;
+  const out = [samples[0]];
+  for (let i = 1; i < samples.length - 1; i += 1) {
+    const prev = out.at(-1);
+    const cur = samples[i];
+    const next = samples[i + 1];
+    if (botPoseChanged(prev, cur) || botPoseChanged(cur, next)) {
+      out.push(cur);
+    }
+  }
+  out.push(samples.at(-1));
+  return out;
+}
+
+function findInitialBotDeathMs(replay, startTick, inSeconds, startMs, botIndex) {
+  for (let t = startTick; t > 0; t -= 1) {
+    if (replay.frames[t - 1]?.bots?.[botIndex]?.[5] > 0) {
+      const deathSeconds = t / replay.tickRate;
+      return Math.max(0, startMs + Math.round((deathSeconds - inSeconds) * 1000));
+    }
+  }
+  const initialAge = replay.frames[0]?.botDeathAges?.[botIndex] ?? BOT_FALL_SECONDS;
+  return Math.max(0, startMs - Math.round((inSeconds + initialAge) * 1000));
+}
+
+/**
+ * Export all recorded sandbox bots (Practice range bots and 5v5 bots) as Director actors
+ * with deduplicated smooth motion tracks, shots, and persistent deaths.
+ */
+function collectBotActors(replay, inSeconds, outSeconds, startMs, transformPose = null) {
+  const startTick = Math.max(0, Math.floor(inSeconds * replay.tickRate));
+  const endTick = Math.min(replay.frames.length - 1, Math.ceil(outSeconds * replay.tickRate));
+  const durationMs = Math.max(1, Math.round((outSeconds - inSeconds) * 1000));
+  let maxBots = 0;
+  let isPractice = false;
+  for (let tick = startTick; tick <= endTick; tick += 1) {
+    const frame = replay.frames[tick];
+    if (frame?.practiceBots) isPractice = true;
+    if (Array.isArray(frame?.bots) && frame.bots.length > maxBots) maxBots = frame.bots.length;
+  }
+  if (maxBots === 0) return [];
+
+  const bots = [];
+  for (let b = 0; b < maxBots; b += 1) {
+    const rawSamples = [];
+    const shots = [];
+    let lastShotMs = -1;
+    let lastSampledMs = -Infinity;
+    let prevAlive = null;
+    let deathMs = null;
+
+    for (let tick = startTick; tick <= endTick; tick += 1) {
+      const row = replay.frames[tick]?.bots?.[b];
+      if (!row) continue;
+      const dtMs = Math.max(0, Math.min(durationMs, Math.round((tick / replay.tickRate - inSeconds) * 1000)));
+      const alive = row[5] > 0;
+      const fired = alive && Boolean(row[6]);
+
+      if (prevAlive === null) {
+        if (!alive) deathMs = findInitialBotDeathMs(replay, tick, inSeconds, startMs, b);
+      } else if (prevAlive && !alive && deathMs === null) {
+        deathMs = startMs + dtMs;
+      }
+      prevAlive = alive;
+
+      if (fired) {
+        const shotMs = startMs + dtMs;
+        if (shotMs > lastShotMs && shotMs <= MAX_TIME_MS && shots.length < 4000) {
+          shots.push(shotMs);
+          lastShotMs = shotMs;
+        }
+      }
+
+      const mustKeep = rawSamples.length === 0 || tick === endTick || fired || (deathMs === startMs + dtMs);
+      if (mustKeep || dtMs - lastSampledMs >= BOT_TRACK_STEP_MS) {
+        const botPose = { x: row[0], y: row[1], z: row[2], yaw: row[3], pitch: row[4], crouched: false };
+        const mapped = transformPose ? transformPose(botPose) : worldPoseToDirector(botPose);
+        if (rawSamples.length > 0 && rawSamples.at(-1).dtMs === dtMs) {
+          rawSamples[rawSamples.length - 1] = {
+            dtMs, x: mapped.x, y: mapped.y, z: mapped.z, yaw: mapped.actorYaw, pitch: mapped.pitch,
+          };
+        } else {
+          rawSamples.push({
+            dtMs, x: mapped.x, y: mapped.y, z: mapped.z, yaw: mapped.actorYaw, pitch: mapped.pitch,
+          });
+        }
+        lastSampledMs = dtMs;
+      }
+    }
+
+    if (rawSamples.length === 0) continue;
+    if (rawSamples.length === 1) {
+      rawSamples.push({ ...rawSamples[0], dtMs: Math.max(1, durationMs) });
+    } else if (rawSamples.at(-1).dtMs <= rawSamples[0].dtMs) {
+      rawSamples[rawSamples.length - 1] = { ...rawSamples.at(-1), dtMs: rawSamples[0].dtMs + 1 };
+    }
+    const compactSamples = deduplicateBotTrackSamples(rawSamples);
+    const first = compactSamples[0];
+    const isEnemy = isPractice || b >= 4;
+    const agentCode = isEnemy
+      ? ENEMY_AGENT_CODES[(isPractice ? b : b - 4) % ENEMY_AGENT_CODES.length]
+      : ALLY_AGENT_CODES[b % ALLY_AGENT_CODES.length];
+    const label = AGENT_LABELS[agentCode] ?? agentCode;
+    const botName = isPractice
+      ? `Practice Bot ${b + 1} (${label})`
+      : (isEnemy ? `Enemy Bot ${b - 3} (${label})` : `Ally Bot ${b + 1} (${label})`);
+
+    bots.push({
+      Id: makeGuid(),
+      Name: botName,
+      Kind: 'actor',
+      X: first.x,
+      Y: first.y,
+      Z: first.z,
+      Yaw: first.yaw,
+      Actor: {
+        Agent: agentCode,
+        Weapon: 'AK',
+        AimPitch: first.pitch,
+        Crouch: 0,
+        Ads: 0,
+        IsBot: true,
+        ShotEffects: true,
+        ...(shots.length > 0 && { Shots: shots }),
+        ...(deathMs !== null && { Actions: [{ TimeMs: deathMs, Kind: 'death', Clip: DEFAULT_DEATH_CLIP }] }),
+        Track: encodeActorTrack(startMs, compactSamples, false),
+      },
+    });
+  }
+
+  return bots;
+}
+
+/**
+ * Create a brand-new standalone Director .mvmcine project bound to the current map's .vrf demo:
+ * - Clean empty Campath 1 (0 keyframes) and no cluttered SceneKeys
+ * - Smooth runner Track + full 1P weapon animations (equip, reload, inspect, fire, melee attacks)
+ * - Exported sandbox bots with smooth motion, shots, and persistent deaths
+ * - Hidden original .vrf demo players + muted ghost demo audio
  */
 export function createStandaloneDirectorProject({
   name,
@@ -270,7 +690,6 @@ export function createStandaloneDirectorProject({
   weaponCode = 'AK',
   weaponCodes,
   exportCamera = true,
-  cameraName = 'cs-sim POV',
   cameraFov = 103,
   startMs = 5000,
   inSeconds = 0,
@@ -303,7 +722,6 @@ export function createStandaloneDirectorProject({
   const timestamp = (now instanceof Date ? now : new Date(now)).toISOString();
   const projectName = sanitizeDirectorName(name, 'cs-sim Take');
   const safeActorName = sanitizeDirectorName(actorName, 'cs-sim Runner').slice(0, 80);
-  const safeCameraName = sanitizeDirectorName(cameraName, 'cs-sim POV').slice(0, 128);
   const safeAgent = typeof agentCode === 'string' && /^[A-Za-z0-9_]{1,64}$/.test(agentCode) ? agentCode : 'Wushu';
   const safeWeapon = typeof weaponCode === 'string' && /^[A-Za-z0-9_]{1,64}$/.test(weaponCode) ? weaponCode : 'AK';
   const fov = Number.isFinite(cameraFov) ? Math.max(20, Math.min(150, cameraFov)) : 103;
@@ -313,8 +731,20 @@ export function createStandaloneDirectorProject({
   const firstWorld = worldPoseToDirector(firstSample);
   const actorId = makeGuid();
   const airborne = captureAirborne(samples, startMs);
-  const equipment = capturedEquipment(samples, startMs, replay, weaponCodes, safeWeapon);
-  const shotTimes = collectShotTimesMs(replay, inSeconds, outSeconds, startMs);
+  const combat = collectRunnerCombat(replay, inSeconds, outSeconds, startMs, weaponCodes, safeWeapon);
+  const trackSamples = downsampleForTrack(samples, RUNNER_TRACK_STEP_MS).map(({ ms, pose }) => {
+    const w = worldPoseToDirector(pose);
+    return {
+      dtMs: ms,
+      x: w.x,
+      y: w.y,
+      z: w.z,
+      yaw: w.actorYaw,
+      pitch: w.pitch,
+      eyeZ: w.eyeZ,
+      crouch: pose.stanceBlend ?? Number(Boolean(pose.crouched)),
+    };
+  });
 
   const actor = {
     Id: actorId,
@@ -326,73 +756,30 @@ export function createStandaloneDirectorProject({
     Yaw: firstWorld.actorYaw,
     Actor: {
       Agent: safeAgent,
-      Weapon: equipment[0]?.Weapon ?? safeWeapon,
-      ...(equipment[0]?.Skin && { Skin: equipment[0].Skin }),
-      ...(equipment.length > 1 && { EquipmentChanges: equipment }),
+      Weapon: combat.equipment[0]?.Weapon ?? safeWeapon,
+      ...(combat.equipment[0]?.Skin && { Skin: combat.equipment[0].Skin }),
+      ...(combat.equipment.length > 1 && { EquipmentChanges: combat.equipment }),
       AimPitch: firstWorld.pitch,
-      Crouch: Number(Boolean(firstSample.crouched)),
+      Crouch: firstSample.stanceBlend ?? Number(Boolean(firstSample.crouched)),
       Ads: 0,
-      ...(airborne.length && { Airborne: airborne }),
+      ...(airborne.length > 0 && { Airborne: airborne }),
       ShotEffects: true,
-      ...(shotTimes.length > 0 && { Shots: shotTimes }),
+      ...(combat.shots.length > 0 && { Shots: combat.shots }),
+      ...(combat.actions.length > 0 && { Actions: combat.actions }),
+      ...(combat.povEvents.length > 0 && { PovEvents: combat.povEvents }),
+      Track: encodeActorTrack(startMs, trackSamples, true),
     },
   };
 
-  const propertyNames = MOTION_FIELDS.map(field => `object.${actorId}.${field}`);
-  const tracks = propertyNames.map(Property => ({ Property, Keys: [] }));
-  const chosenSamples = motionSamples(samples, MAX_KEYS);
-  for (const { ms, pose } of chosenSamples) {
-    const w = worldPoseToDirector(pose);
-    const values = [w.x, w.y, w.z, w.actorYaw, w.pitch];
-    for (let i = 0; i < values.length; i += 1) {
-      tracks[i].Keys.push({ TimeMs: startMs + ms, Value: [values[i]], Ease: 'linear' });
-    }
-  }
-  const crouchTrack = tracks.at(-1);
-  let lastCrouched;
-  for (const { ms, pose } of samples) {
-    if (pose.crouched === lastCrouched && ms !== durationMs) continue;
-    lastCrouched = pose.crouched;
-    crouchTrack.Keys.push({ TimeMs: startMs + ms, Value: [Number(Boolean(pose.crouched))], Ease: 'hold' });
-  }
-  if (crouchTrack.Keys.length > MAX_KEYS) {
-    const trimmed = motionSamples(
-      crouchTrack.Keys.map(k => ({ ms: k.TimeMs - startMs, key: k, priority: false })),
-      MAX_KEYS,
-    ).map(item => item.key);
-    crouchTrack.Keys = trimmed;
-  }
-
-  const shots = [];
-  let activeShotId = null;
-  if (exportCamera) {
-    const shotId = makeGuid();
-    const cameraSamples = chosenSamples;
-    const keys = cameraSamples.map(({ ms, pose }) => {
-      const w = worldPoseToDirector(pose);
-      return {
-        Id: makeGuid(),
-        TimeMs: startMs + ms,
-        X: w.x,
-        Y: w.y,
-        Z: w.eyeZ,
-        Yaw: w.cameraYaw,
-        Pitch: w.pitch,
-        Roll: 0,
-        Fov: fov,
-        Cut: false,
-      };
-    });
-    shots.push({
-      Id: shotId,
-      Name: safeCameraName,
-      PovActorId: actorId,
-      DemoId: demoSha256,
-      Keys: keys,
-      Interpolation: 'Linear',
-    });
-    activeShotId = shotId;
-  }
+  const botActors = collectBotActors(replay, inSeconds, outSeconds, startMs);
+  const campathId = makeGuid();
+  const shots = [{
+    Id: campathId,
+    Name: 'Campath 1',
+    DemoId: demoSha256,
+    Keys: [],
+    Interpolation: 'Cinematic',
+  }];
 
   const project = {
     Format: FORMAT,
@@ -404,7 +791,7 @@ export function createStandaloneDirectorProject({
       PathHint: demoPath,
     },
     Shots: shots,
-    ActiveShotId: activeShotId,
+    ActiveShotId: campathId,
     PlayheadMs: startMs,
     ActiveTab: exportCamera ? 'player' : 'shot',
     ...(exportCamera && { SelectedActorId: actorId }),
@@ -414,6 +801,7 @@ export function createStandaloneDirectorProject({
     WorkArea: { StartMs: startMs, EndMs: endMs },
     ViewportMode: 0,
     Audio: null,
+    NativeAudioEnabled: false,
     Render: {
       Quality: 0,
       Size: 1,
@@ -427,8 +815,8 @@ export function createStandaloneDirectorProject({
     Crosshair: { Enabled: true },
     Composition: null,
     Weather: null,
-    SceneKeys: tracks,
-    SceneObjects: [actor],
+    HiddenPlayers: [...DEFAULT_HIDDEN_PLAYERS],
+    SceneObjects: [actor, ...botActors],
     Notes: '',
   };
 
@@ -460,7 +848,7 @@ function occupiedTracks(project, propertyNames, startMs, endMs) {
 export function buildDirectorProject({
   text, replay, actorId, startMs, inSeconds = 0, outSeconds,
   createActor = false, actorName = 'cs-sim Runner', agentCode = 'Wushu', weaponCode = 'AK', weaponCodes,
-  exportCamera = false, cameraName = 'cs-sim POV', cameraFov = 78,
+  exportCamera = false,
 }) {
   const project = projectFrom(text);
   let targetActorId = actorId;
@@ -508,10 +896,7 @@ export function buildDirectorProject({
   }
 
   const propertyNames = MOTION_FIELDS.map(field => `object.${targetActorId}.${field}`);
-  const originals = occupiedTracks(project, propertyNames, startMs, endMs);
-  const remaining = name => MAX_KEYS - (originals.get(name)?.Keys.length ?? 0);
-  const poseLimit = Math.min(...propertyNames.slice(0, -1).map(remaining));
-  if (poseLimit < 2) throw new Error('The motion tracks are full. Choose an actor with fewer keys.');
+  occupiedTracks(project, propertyNames, startMs, endMs);
 
   const samples = samplesInRange(replay, inSeconds, outSeconds);
   const origin = samples[0].pose;
@@ -521,84 +906,57 @@ export function buildDirectorProject({
     throw new Error('The selected actor already has captured jumps within this take.');
   }
   if (airborne.length) actor.Actor.Airborne = [...previousAir, ...airborne].sort((a, b) => a.StartMs - b.StartMs);
-  const equipment = capturedEquipment(samples, startMs, replay, weaponCodes, actor.Actor.Weapon);
-  if (equipment.length) {
+
+  const combat = collectRunnerCombat(replay, inSeconds, outSeconds, startMs, weaponCodes, actor.Actor.Weapon);
+  if (combat.equipment.length) {
     const original = actor.Actor.EquipmentChanges ?? [];
-    if (original.some(key => key.TimeMs >= startMs && key.TimeMs <= endMs)) throw new Error('The selected actor already changes weapons during this take.');
+    if (original.some(key => key.TimeMs >= startMs && key.TimeMs <= endMs)) {
+      throw new Error('The selected actor already changes weapons during this take.');
+    }
     const prior = original.filter(key => key.TimeMs < startMs).at(-1) ?? actor.Actor;
     const restore = endMs < MAX_TIME_MS && !original.some(key => key.TimeMs === endMs + 1)
       ? [{ TimeMs: endMs + 1, Weapon: prior.Weapon, ...(prior.Skin && { Skin: prior.Skin }) }] : [];
-    actor.Actor.EquipmentChanges = [...original, ...equipment, ...restore].sort((a, b) => a.TimeMs - b.TimeMs);
+    actor.Actor.EquipmentChanges = [...original, ...combat.equipment, ...restore].sort((a, b) => a.TimeMs - b.TimeMs);
   }
-  const shotTimes = collectShotTimesMs(replay, inSeconds, outSeconds, startMs);
-  if (shotTimes.length) {
-    const shots = [...new Set([...(actor.Actor.Shots ?? []), ...shotTimes])].sort((a, b) => a - b);
-    if (shots.length > 4000) throw new Error('This actor has too many shots. Trim the take or choose a fresh actor.');
-    actor.Actor.Shots = shots;
+  if (combat.shots.length) {
+    const mergedShots = [...new Set([...(actor.Actor.Shots ?? []), ...combat.shots])].sort((a, b) => a - b);
+    if (mergedShots.length > 4000) throw new Error('This actor has too many shots. Trim the take or choose a fresh actor.');
+    actor.Actor.Shots = mergedShots;
   }
-  const tracks = propertyNames.map(Property => ({ Property, Keys: [] }));
-  const chosenSamples = motionSamples(samples, poseLimit);
-  for (const { ms, pose } of chosenSamples) {
-    valuesAt(pose, origin, actor).forEach((value, index) => {
-      tracks[index].Keys.push({ TimeMs: startMs + ms, Value: [value], Ease: 'linear' });
-    });
-  }
-  const crouch = tracks.at(-1);
-  let lastCrouched;
-  for (const { ms, pose } of samples) {
-    if (pose.crouched === lastCrouched && ms !== durationMs) continue;
-    lastCrouched = pose.crouched;
-    crouch.Keys.push({ TimeMs: startMs + ms, Value: [Number(pose.crouched)], Ease: 'hold' });
-  }
-  if (crouch.Keys.length > remaining(crouch.Property)) {
-    throw new Error('The capture has too many crouch changes for this actor. Trim the take or choose a fresh actor.');
-  }
+  if (combat.actions.length) actor.Actor.Actions = combat.actions;
+  if (combat.povEvents.length) actor.Actor.PovEvents = combat.povEvents;
 
-  const additions = new Map(tracks.map(track => [track.Property, track]));
-  project.SceneKeys = (project.SceneKeys ?? []).map(track => {
-    const added = additions.get(track?.Property);
-    if (!added) return track;
-    additions.delete(track.Property);
-    return { ...track, Keys: [...track.Keys, ...added.Keys].sort((a, b) => a.TimeMs - b.TimeMs) };
+  const trackSamples = downsampleForTrack(samples, RUNNER_TRACK_STEP_MS).map(({ ms, pose }) => {
+    const [x, y, z, yaw, pitch] = valuesAt(pose, origin, actor);
+    const eyeOffsetCm = ((pose.eyeY ?? (pose.y + (pose.crouched ? 1.02 : 1.62))) - pose.y) * 100;
+    return {
+      dtMs: ms,
+      x,
+      y,
+      z,
+      yaw,
+      pitch,
+      eyeZ: z + eyeOffsetCm,
+      crouch: pose.stanceBlend ?? Number(Boolean(pose.crouched)),
+    };
   });
-  project.SceneKeys.push(...additions.values());
+  actor.Actor.Track = encodeActorTrack(startMs, trackSamples, true);
+
+  const botActors = collectBotActors(replay, inSeconds, outSeconds, startMs, botPose => {
+    const [x, y, z, actorYaw, pitch] = valuesAt(botPose, origin, actor);
+    return { x, y, z, actorYaw, pitch };
+  });
+  if (botActors.length) {
+    project.SceneObjects = [...(project.SceneObjects ?? []), ...botActors];
+  }
 
   if (exportCamera) {
-    const shotId = makeGuid();
-    const fov = Number.isFinite(cameraFov) ? Math.max(40, Math.min(120, cameraFov)) : 78;
-    const cameraSamples = chosenSamples;
-    const keys = cameraSamples.map(({ ms, pose }) => {
-      const [x, y, z, yaw, pitch] = valuesAt(pose, origin, actor);
-      const eyeOffsetCm = ((pose.eyeY ?? (pose.y + (pose.crouched ? 1.02 : 1.65))) - pose.y) * 100;
-      return {
-        Id: makeGuid(),
-        TimeMs: startMs + ms,
-        X: x,
-        Y: y,
-        Z: z + eyeOffsetCm,
-        Yaw: angle(90 - yaw),
-        Pitch: pitch,
-        Roll: 0,
-        Fov: fov,
-        Cut: false,
-      };
-    });
-    const shot = {
-      Id: shotId,
-      Name: typeof cameraName === 'string' && cameraName.trim() ? cameraName.trim().slice(0, 64) : 'cs-sim POV',
-      DemoId: project.Demo.Sha256,
-      PovActorId: targetActorId,
-      Keys: keys,
-      Interpolation: 'Linear',
-    };
-    project.Shots = [...(Array.isArray(project.Shots) ? project.Shots : []), shot];
-    project.ActiveShotId = shotId;
     project.SelectedActorId = targetActorId;
   }
-
   project.PlayheadMs = startMs;
   project.ActiveTab = exportCamera ? 'player' : 'shot';
   project.WorkArea = { StartMs: startMs, EndMs: endMs };
+
   const output = JSON.stringify(project, null, 2);
   if (utf8.encode(output).length > MAX_BYTES) {
     throw new Error('The Director project copy exceeds 4 MiB. Trim the take or start with a smaller project.');

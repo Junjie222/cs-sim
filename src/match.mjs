@@ -333,9 +333,9 @@ export function shotAim(pose, loadout) {
       ? 0
       : (scoped ? 0.014 : 0.065) + motion * 0.033 + (pose.grounded === false ? 0.065 : 0);
   } else {
-    const burstSpread = Math.min(0.022, Math.max(0, burst - 1) * 0.0024);
-    const moveSpread = motion * 0.009 + (pose.grounded === false ? 0.028 : 0);
-    // Standing first shot is dead-center accurate (0 random error); spray and movement add spread cleanly.
+    const burstSpread = Math.min(0.034, Math.max(0, burst - 1) * 0.0038);
+    const moveSpread = motion * 0.036 + (pose.grounded === false ? 0.068 : 0);
+    // Standing first shot is dead-center accurate (0 random error); spray and movement widen bullets off crosshair.
     spread = steadyStanding && burst <= 1 ? 0 : (scoped ? 0.0005 : 0.0012) + burstSpread + moveSpread;
   }
   if (spread === 0) return pose;

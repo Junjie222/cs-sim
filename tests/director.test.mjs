@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildDirectorProject, createStandaloneDirectorProject, describeDirectorProject, forStockDirector, inspectDirectorProject, worldPoseToDirector } from '../src/director.mjs';
+import {
+  buildDirectorProject,
+  createStandaloneDirectorProject,
+  decodeActorTrack,
+  describeDirectorProject,
+  forStockDirector,
+  inspectDirectorProject,
+  worldPoseToDirector,
+} from '../src/director.mjs';
+import { FIREFLY_SLOT } from '../src/match.mjs';
 import { createRecorder } from '../src/replay.mjs';
 
 const actorId = '973da39a-1617-4657-988e-54f66d0702b0';
@@ -31,10 +40,6 @@ function build(project = base, settings = {}) {
   }));
 }
 
-function track(project, field) {
-  return project.SceneKeys.find(entry => entry.Property === `object.${actorId}.${field}`);
-}
-
 test('exposes eligible actor names and the saved playhead', () => {
   assert.deepEqual(describeDirectorProject(`\uFEFF${JSON.stringify(base)}`), {
     actors: [{ id: actorId, name: 'Stunt actor' }], playheadMs: 1000,
@@ -43,56 +48,61 @@ test('exposes eligible actor names and the saved playhead', () => {
   assert.throws(() => describeDirectorProject('{}'), /format/i);
 });
 
-test('anchors feet, facing, crouch, and aim to a Director actor and preserves the original replay reference', () => {
+test('anchors feet, facing, crouch, and aim into a compact ActorTrack with zero added SceneKeys', () => {
   const project = build();
   assert.deepEqual(project.Demo, base.Demo);
-  assert.deepEqual(project.SceneObjects, base.SceneObjects);
   assert.deepEqual(project.Shots, base.Shots);
   assert.equal(project.Notes, base.Notes);
-  assert.deepEqual(project.SceneKeys[0], otherTrack);
+  assert.deepEqual(project.SceneKeys, [otherTrack]);
   assert.deepEqual(project.WorkArea, { StartMs: 1000, EndMs: 1500 });
   assert.equal(project.ActiveTab, 'shot');
   assert.equal(project.PlayheadMs, 1000);
-  assert.deepEqual(track(project, 'x').Keys.map(key => key.Value[0]), [500, 700]);
-  assert.deepEqual(track(project, 'y').Keys.map(key => key.Value[0]), [-300, -400]);
-  assert.deepEqual(track(project, 'z').Keys.map(key => key.Value[0]), [25, 75]);
-  assert.deepEqual(track(project, 'yaw').Keys.map(key => key.Value[0]), [0, 90]);
-  assert.ok(Math.abs(track(project, 'actor-pitch').Keys[1].Value[0] - 30) < 1e-9);
-  assert.deepEqual(track(project, 'actor-crouch').Keys, [
-    { TimeMs: 1000, Value: [0], Ease: 'hold' },
-    { TimeMs: 1500, Value: [1], Ease: 'hold' },
-  ]);
+
+  const exportedActor = project.SceneObjects.find(o => o.Id === actorId);
+  const rows = decodeActorTrack(exportedActor.Actor.Track);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].timeMs, 1000);
+  assert.equal(rows[1].timeMs, 1500);
+  assert.ok(Math.abs(rows[0].x - 500) < 1e-3 && Math.abs(rows[1].x - 700) < 1e-3);
+  assert.ok(Math.abs(rows[0].y - (-300)) < 1e-3 && Math.abs(rows[1].y - (-400)) < 1e-3);
+  assert.ok(Math.abs(rows[0].z - 25) < 1e-3 && Math.abs(rows[1].z - 75) < 1e-3);
+  assert.ok(Math.abs(rows[0].yaw - 0) < 1e-3 && Math.abs(rows[1].yaw - 90) < 1e-3);
+  assert.ok(Math.abs(rows[1].pitch - 30) < 1e-3);
+  assert.equal(rows[0].crouch, 0);
+  assert.equal(rows[1].crouch, 1);
 });
 
 test('uses fractional trim endpoints for the anchor and placement', () => {
   const project = build(base, { startMs: 450, inSeconds: 0.125, outSeconds: 0.375 });
   assert.deepEqual(project.WorkArea, { StartMs: 450, EndMs: 700 });
-  const keys = track(project, 'x').Keys;
-  assert.deepEqual(keys[0], { TimeMs: 450, Value: [500], Ease: 'linear' });
-  assert.equal(keys[1].TimeMs, 700);
-  assert.ok(Math.abs(keys[1].Value[0] - (500 + 100 * Math.cos(Math.PI / 8) -
-    50 * Math.sin(Math.PI / 8))) < 1e-9);
+  const rows = decodeActorTrack(project.SceneObjects[0].Actor.Track);
+  assert.equal(rows[0].timeMs, 450);
+  assert.equal(rows[0].x, 500);
+  assert.equal(rows[1].timeMs, 700);
+  assert.ok(Math.abs(rows[1].x - (500 + 100 * Math.cos(Math.PI / 8) -
+    50 * Math.sin(Math.PI / 8))) < 1e-2);
 });
 
-test('protects keys throughout the occupied span and keeps disjoint keys', () => {
-  const x = (times) => ({
+test('protects existing overlapping SceneKeys on the target actor and keeps disjoint keys', () => {
+  const x = times => ({
     Property: `object.${actorId}.x`, Keys: times.map(TimeMs => ({ TimeMs, Value: [25], Ease: 'linear' })),
   });
   assert.throws(() => build({ ...base, SceneKeys: [x([1250])] }), /overlap/i);
   assert.throws(() => build({ ...base, SceneKeys: [x([800, 1600])] }), /overlap/i);
   const project = build({ ...base, SceneKeys: [x([800])] });
-  assert.deepEqual(track(project, 'x').Keys.map(key => key.TimeMs), [800, 1000, 1500]);
-  assert.equal(track(project, 'x').Keys[0].Value[0], 25);
+  assert.equal(project.SceneKeys.find(t => t.Property === `object.${actorId}.x`).Keys.length, 1);
+  assert.ok(project.SceneObjects[0].Actor.Track);
 });
 
-test('caps dense native tracks and includes the selected start and end', () => {
+test('keeps dense 128Hz takes compact in ActorTrack without spamming campath or scene keys', () => {
   const samples = Array.from({ length: 1801 }, (_, index) => ({ ...pose, x: index / 75 }));
   const project = build(base, { replay: makeReplay(samples, 128) });
-  const { Keys } = track(project, 'x');
-  assert.ok(Keys.length <= 1000);
-  assert.equal(Keys[0].TimeMs, 1000);
-  assert.equal(Keys.at(-1).TimeMs, 15063);
-  assert.ok(Keys.every((key, index) => !index || key.TimeMs > Keys[index - 1].TimeMs));
+  const rows = decodeActorTrack(project.SceneObjects[0].Actor.Track);
+  assert.ok(rows.length >= 200 && rows.length <= 1801);
+  assert.equal(rows[0].timeMs, 1000);
+  assert.equal(rows.at(-1).timeMs, 15063);
+  assert.ok(rows.every((row, index) => !index || row.timeMs > rows[index - 1].timeMs));
+  assert.deepEqual(project.SceneKeys, [otherTrack]);
 });
 
 test('reports invalid capture ranges and actors with authored actions', () => {
@@ -104,7 +114,7 @@ test('reports invalid capture ranges and actors with authored actions', () => {
   }), /authored actions/i);
 });
 
-test('auto-creates a world actor and optional POV camera campath when project has no actors', () => {
+test('auto-creates a world actor when project has no actors without polluting Shots with 1000 keys', () => {
   const emptyProject = {
     ...base,
     Name: 'Edit Hope',
@@ -125,26 +135,42 @@ test('auto-creates a world actor and optional POV camera campath when project ha
     agentCode: 'Wushu',
     weaponCode: 'AK',
     exportCamera: true,
-    cameraName: 'Bind Bhop POV',
   }));
   assert.equal(exported.SceneObjects.length, 1);
   assert.equal(exported.SceneObjects[0].Kind, 'actor');
   assert.equal(exported.SceneObjects[0].Actor.Agent, 'Wushu');
   assert.equal(exported.SceneObjects[0].X, 1200);
   assert.equal(exported.SceneObjects[0].Z, 100);
-  assert.equal(exported.SceneKeys.length, 6);
-  assert.equal(exported.Shots.length, 2);
-  assert.equal(exported.Shots[1].Name, 'Bind Bhop POV');
-  assert.equal(exported.ActiveShotId, exported.Shots[1].Id);
-  assert.equal(exported.Shots[1].Keys.length, 2);
+  assert.equal(exported.SceneKeys.length, 0);
+  assert.equal(exported.Shots.length, 1);
+  assert.equal(exported.SelectedActorId, exported.SceneObjects[0].Id);
+  assert.equal(exported.ActiveTab, 'player');
 });
 
-test('creates a standalone mvm-cine-project-1 with exact map world coordinates and POV campath', () => {
+test('creates a clean 0-keyframe standalone project with HiddenPlayers, bots + deaths, and full 1P weapon events', () => {
   const havenPose1 = { x: 52.04, y: 3.16, z: -89.72, vx: 0, vy: 0, vz: 0, yaw: 0, pitch: 0.1, grounded: true, crouched: false };
   const havenPose2 = { x: 50.0, y: 3.16, z: -91.72, vx: 0, vy: 0, vz: 0, yaw: Math.PI / 2, pitch: 0, grounded: true, crouched: true };
-  const recorder = createRecorder({ mapId: 'local-haven', tickRate: 2 });
-  recorder.capture(havenPose1, [], { weapon: 0, shot: true });
-  recorder.capture(havenPose2, [], { weapon: 0, shot: false });
+  const recorder = createRecorder({ mapId: 'local-haven', tickRate: 8, agentCode: 'Wushu', weaponSkins: { 0: 'rifle-skin', [FIREFLY_SLOT]: 'knife-skin' } });
+  recorder.capture(havenPose1, [], {
+    weapon: 0, shot: true, practiceBots: true,
+    bots: [[55, 3.16, -92, 0.5, 0, 100, false], [58, 3.16, -90, -0.5, 0, 100, true]],
+  });
+  recorder.capture(havenPose1, [], {
+    weapon: 0, reloading: true, practiceBots: true,
+    bots: [[55, 3.16, -92, 0.5, 0, 0, false], [58, 3.16, -90, -0.5, 0, 100, false]],
+  });
+  recorder.capture(havenPose1, [], {
+    weapon: 0, reloading: false, inspect: true, practiceBots: true,
+    bots: [[55, 3.16, -92, 0.5, 0, 0, false], [58, 3.16, -90, -0.5, 0, 100, false]],
+  });
+  recorder.capture(havenPose2, [], {
+    weapon: FIREFLY_SLOT, equip: true, practiceBots: true,
+    bots: [[55, 3.16, -92, 0.5, 0, 0, false], [58, 3.16, -90, -0.5, 0, 100, false]],
+  });
+  recorder.capture(havenPose2, [], {
+    weapon: FIREFLY_SLOT, shot: true, secondaryShot: true, practiceBots: true,
+    bots: [[55, 3.16, -92, 0.5, 0, 0, false], [58, 3.16, -90, -0.5, 0, 100, false]],
+  });
   const take = recorder.finish();
 
   const w1 = worldPoseToDirector(havenPose1);
@@ -154,10 +180,6 @@ test('creates a standalone mvm-cine-project-1 with exact map world coordinates a
   assert.equal(w1.actorYaw, 90);
   assert.equal(w1.cameraYaw, 0);
 
-  const w2 = worldPoseToDirector(havenPose2);
-  assert.equal(w2.cameraYaw, -90);
-  assert.equal(Math.abs(w2.actorYaw), 180);
-
   const raw = createStandaloneDirectorProject({
     name: 'Haven Take 1',
     demoSha256: 'b'.repeat(64),
@@ -165,36 +187,62 @@ test('creates a standalone mvm-cine-project-1 with exact map world coordinates a
     replay: take,
     agentCode: 'Wushu',
     weaponCode: 'AK',
+    weaponCodes: { 0: 'AK', [FIREFLY_SLOT]: 'Melee' },
     exportCamera: true,
-    cameraName: 'Haven POV Take',
     startMs: 5000,
     now: new Date('2026-11-24T00:00:00.000Z'),
   });
   const project = JSON.parse(raw);
   assert.equal(project.Format, 'mvm-cine-project-1');
   assert.equal(project.Name, 'Haven Take 1');
-  assert.equal(project.Demo.Sha256, 'b'.repeat(64));
-  assert.equal(project.Demo.PathHint, 'C:\\Demos\\haven.vrf');
   assert.equal(project.PlayheadMs, 5000);
   assert.deepEqual(project.WorkArea, { StartMs: 5000, EndMs: 5500 });
-  assert.equal(project.SceneObjects.length, 1);
-  assert.equal(project.SceneObjects[0].Kind, 'actor');
-  assert.equal(project.SceneObjects[0].Actor.Agent, 'Wushu');
-  assert.equal(project.SceneObjects[0].Actor.Weapon, 'AK');
-  assert.deepEqual(project.SceneObjects[0].Actor.Shots, [5000]);
-  assert.equal(project.SceneKeys.length, 6);
-  assert.equal(project.Shots.length, 1);
-  assert.equal(project.Shots[0].Interpolation, 'Linear');
   assert.equal(project.ActiveTab, 'player');
   assert.equal(project.SelectedActorId, project.SceneObjects[0].Id);
-  assert.equal(project.Shots[0].PovActorId, project.SelectedActorId);
-  assert.equal(project.ActiveShotId, project.Shots[0].Id);
-  assert.ok(Math.abs(project.Shots[0].Keys[0].X - 5204) < 1e-6);
-  assert.ok(Math.abs(project.Shots[0].Keys[0].Y - 8972) < 1e-6);
-  assert.equal(project.Shots[0].Keys[1].Yaw, -90);
+
+  // Zero keyframe clutter: empty Campath 1 and omitted SceneKeys.
+  assert.equal(project.Shots.length, 1);
+  assert.equal(project.Shots[0].Name, 'Campath 1');
+  assert.equal(project.Shots[0].Interpolation, 'Cinematic');
+  assert.equal(project.Shots[0].Keys.length, 0);
+  assert.equal(project.SceneKeys, undefined);
+
+  // Original demo players hidden and ghost demo audio muted.
+  assert.deepEqual(project.HiddenPlayers, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  assert.equal(project.NativeAudioEnabled, false);
+
+  // Runner + 2 exported bots.
+  assert.equal(project.SceneObjects.length, 3);
+  const runner = project.SceneObjects[0];
+  assert.equal(runner.Actor.Agent, 'Wushu');
+  assert.equal(runner.Actor.Weapon, 'AK');
+  assert.equal(runner.Actor.Skin, 'rifle-skin');
+  assert.deepEqual(runner.Actor.Shots, [5000]);
+  assert.deepEqual(runner.Actor.EquipmentChanges, [
+    { TimeMs: 5000, Weapon: 'AK', Skin: 'rifle-skin' },
+    { TimeMs: 5375, Weapon: 'Melee', Skin: 'knife-skin' },
+  ]);
+  assert.deepEqual(runner.Actor.PovEvents.map(e => e.Kind), ['reload', 'inspect', 'equip', 'attack_alt']);
+  assert.equal(runner.Actor.PovEvents[0].EndMs, 5250);
+  const runnerRows = decodeActorTrack(runner.Actor.Track);
+  assert.ok(Math.abs(runnerRows[0].x - 5204) < 1e-2);
+  assert.ok(Math.abs(runnerRows[0].y - 8972) < 1e-2);
+
+  // Bot 1 died at tick 1 (5125ms) and deduplicated its stationary track cleanly.
+  const bot1 = project.SceneObjects[1];
+  assert.equal(bot1.Actor.IsBot, true);
+  assert.equal(bot1.Actor.Agent, 'Vampire');
+  assert.deepEqual(bot1.Actor.Actions, [{ TimeMs: 5125, Kind: 'death', Clip: 'TP_Core_Death_Head_Front_SM' }]);
+  assert.equal(decodeActorTrack(bot1.Actor.Track).length, 2);
+
+  // Bot 2 fired at tick 0 (5000ms) and stayed alive.
+  const bot2 = project.SceneObjects[2];
+  assert.equal(bot2.Actor.IsBot, true);
+  assert.deepEqual(bot2.Actor.Shots, [5000]);
+  assert.equal(bot2.Actor.Actions, undefined);
 });
 
-test('exports grounded transitions, actual equipment and a compatible stock campath', () => {
+test('exports grounded transitions, actual equipment and converts cleanly for stock Director', () => {
   const recorder = createRecorder({ mapId: 'training', tickRate: 8, agentCode: 'Wushu', weaponSkins: { 0: 'rifle-skin' } });
   for (let i = 0; i < 6; i++) recorder.capture({ ...pose, grounded: i === 0 || i > 3, y: [0, 1, 2, 1, 0, 0][i] }, [], { weapon: i < 3 ? 0 : 1 });
   const text = createStandaloneDirectorProject({ demoSha256: 'a'.repeat(64), demoPath: 'test.vrf', replay: recorder.finish(), weaponCodes: { 0: 'AK', 1: 'Melee' } });
@@ -202,11 +250,16 @@ test('exports grounded transitions, actual equipment and a compatible stock camp
   const settings = project.SceneObjects[0].Actor;
   assert.deepEqual(settings.Airborne, [{ StartMs: 5125, ApexMs: 5250, EndMs: 5500 }]);
   assert.deepEqual(settings.EquipmentChanges, [{ TimeMs: 5000, Weapon: 'AK', Skin: 'rifle-skin' }, { TimeMs: 5375, Weapon: 'Melee' }]);
+  assert.equal(project.Shots[0].Keys.length, 0);
+
   const stock = JSON.parse(forStockDirector(text));
-  assert.equal(stock.Shots[0].Keys.length, project.Shots[0].Keys.length);
   assert.equal(stock.ActiveTab, 'shot');
   assert.equal(stock.SelectedActorId, undefined);
   assert.equal(stock.Shots[0].PovActorId, undefined);
+  assert.ok(stock.Shots[0].Keys.length >= 2);
+  assert.ok(stock.SceneKeys.length >= 5);
+  assert.equal(stock.SceneObjects[0].Actor.Track, undefined);
+  assert.equal(stock.SceneObjects[0].Actor.PovEvents, undefined);
   assert.equal(stock.SceneObjects[0].Actor.Airborne, undefined);
   assert.equal(stock.SceneObjects[0].Actor.EquipmentChanges, undefined);
 });

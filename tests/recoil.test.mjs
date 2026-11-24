@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import test from 'node:test';
 import { aimWithRecoil, compensateRecoil, createRecoil, stepRecoil } from '../src/recoil.mjs';
 import { TICK, TICK_RATE } from '../src/movement.mjs';
@@ -217,4 +218,16 @@ test('pulling mouse down during spray compensates climb without diving below aim
   stepRecoil(vandal, 0, true);
   assert.ok(classic.pitch < sheriff.pitch);
   assert.ok(phantom.pitch < vandal.pitch);
+});
+
+test('gameplay camera stays steady while combat shots apply real recoil in app.mjs', () => {
+  const source = fs.readFileSync(new URL('../src/app.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /\bcompensateRecoil\b/);
+  const poseMatch = source.match(/function gameplayPose\(\)\s*\{[\s\S]*?\n\}/);
+  assert.ok(poseMatch, 'expected gameplayPose() in src/app.mjs');
+  assert.doesNotMatch(poseMatch[0], /\baimWithRecoil\b/);
+  assert.match(source, /const shotPose = aimWithRecoil\(aim, recoil\);/);
+  assert.match(source, /stepMatch\(match, shotPose,/);
+  assert.match(source, /stepPracticeRange\(practiceLoadout, shotPose,/);
+  assert.match(source, /tracePracticeShot\(map, shotAim\(shotPose, loadout\)/);
 });

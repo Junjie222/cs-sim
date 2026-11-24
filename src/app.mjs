@@ -10,7 +10,7 @@ import { MOVEMENT_PRESETS, SOURCE_UNITS_PER_METER, STAND_HEIGHT, TICK, TICK_RATE
 import { loadMovementBindings, mouseButtonInput, movementActionForInput, movementKeyLabel, movementKeyPressed, rebindMovementKey, wheelInput } from './movement-bindings.mjs';
 import { createMatch, createPracticeRange, equipWeapon, FIREFLY_SLOT, KESTREL_SLOT, MAX_PRACTICE_BOTS, matchSnapshot, OPERATOR_SLOT, placePracticeBot, resetRound, shotAim, stepMatch, stepPracticeRange, tracePracticeShot, usesScope, WEAPONS, weaponReadySeconds } from './match.mjs';
 import { createRecorder, parseReplay, replayDuration, sampleReplay, TRACER_SECONDS } from './replay.mjs';
-import { aimWithRecoil, compensateRecoil, createRecoil, stepRecoil } from './recoil.mjs';
+import { aimWithRecoil, createRecoil, stepRecoil } from './recoil.mjs';
 import { createFrameLog } from './frame-log.mjs';
 import { createMouseLook, lockMouse } from './mouse-look.mjs';
 import { createCrouchView, stepCrouchView } from './crouch-view.mjs';
@@ -346,7 +346,7 @@ function spawnPlayer(point) {
   return state;
 }
 function gameplayPose() {
-  return { ...aimWithRecoil(player, recoil), eyeY: crouchView.eyeY, stanceBlend: crouchView.stanceBlend, scopeLevel };
+  return { ...player, eyeY: crouchView.eyeY, stanceBlend: crouchView.stanceBlend, scopeLevel };
 }
 const zoomSensitivity = () => 1 / (WEAPONS[(match ?? practiceLoadout).weapon].zoom?.[scopeLevel - 1] ?? 1);
 function clock(seconds) {
@@ -1401,9 +1401,10 @@ function advance(yawDelta = 0) {
   const input = { fire: drawn && (fire || firePulse), firePressed: drawn && firePulse, secondaryAttack: drawn && secondaryAttack,
     reload: drawn && reload, weapon: requestedWeapon, canAttack: drawn, reloadSeconds: reloadDuration };
   const aim = gameplayPose();
+  const shotPose = aimWithRecoil(aim, recoil);
   const wasReloading = loadout.reloading;
-  if (match) stepMatch(match, aim, input, { playerInvulnerable: true });
-  else stepPracticeRange(practiceLoadout, aim, input, Boolean(recorder) || $('live-bot-fire').checked, { playerInvulnerable: true });
+  if (match) stepMatch(match, shotPose, input, { playerInvulnerable: true });
+  else stepPracticeRange(practiceLoadout, shotPose, input, Boolean(recorder) || $('live-bot-fire').checked, { playerInvulnerable: true });
   if (!wasReloading && loadout.reloading) sfx.reload();
 
   // Render bot muzzle tracers during 5v5 & practice combat
@@ -1445,7 +1446,7 @@ function advance(yawDelta = 0) {
     const usedWeapon = WEAPONS[loadout.weapon];
     sfx.shot(usedWeapon, secondaryShot);
     if (!usedWeapon.melee) {
-      const shot = match?.shot ?? practiceLoadout?.shotTrace ?? tracePracticeShot(map, shotAim(aim, loadout), usedWeapon.range);
+      const shot = match?.shot ?? practiceLoadout?.shotTrace ?? tracePracticeShot(map, shotAim(shotPose, loadout), usedWeapon.range);
       tracer = shotTracer(shot, aim.yaw);
       recentTracers.push({ tracer, seconds: shotAt });
     }
@@ -2947,13 +2948,10 @@ function frame(now) {
       const { yaw, pitch } = player;
       if (!routePlayback.active) {
         mouseLook.apply(player, sensitivity * zoomSensitivity(), TICK, smoothMouse && !firePulse,
-          firePulse ? firePressedAt : now - accumulator * 1000, recoil.pitch);
+          firePulse ? firePressedAt : now - accumulator * 1000);
       }
       const yawDelta = Math.atan2(Math.sin(player.yaw - yaw), Math.cos(player.yaw - yaw));
       const pitchDelta = player.pitch - pitch;
-      if (!routePlayback.active) {
-        compensateRecoil(recoil, player, pitchDelta, yawDelta);
-      }
       stepViewmodelState(viewmodelState, player, yawDelta, pitchDelta, TICK, viewmodelMotion[2]);
       advance(yawDelta);
       ticks += 1;

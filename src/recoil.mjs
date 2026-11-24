@@ -2,10 +2,10 @@ import { TICK } from './movement.mjs';
 import { KESTREL_SLOT, OPERATOR_SLOT, WEAPONS } from './match.mjs';
 
 const profiles = {
-  // Vandal (slot 0): crisp tap, controllable vertical climb for first 6 bullets, gentle S-curve later.
+  // Vandal (slot 0): crisp tap, real vertical climb and lateral S-curve away from steady crosshair.
   0: {
-    climb: [0.009, 0.017, 0.021, 0.020, 0.017, 0.014, 0.010, 0.006, 0.004, 0.002],
-    kick: 0.008, kickDecay: 26, hold: 0.125, side: 0.028,
+    climb: [0.014, 0.020, 0.022, 0.021, 0.018, 0.015, 0.011, 0.007, 0.004, 0.002],
+    kick: 0.009, kickDecay: 26, hold: 0.125, side: 0.036,
   },
   // Sheriff (slot 1): crisp deagle kick that settles smoothly between taps.
   1: {
@@ -14,18 +14,18 @@ const profiles = {
   },
   // Phantom (slot 13): tighter, smoother rifle spray than Vandal.
   13: {
-    climb: [0.007, 0.013, 0.016, 0.015, 0.012, 0.009, 0.006, 0.004, 0.002],
-    kick: 0.006, kickDecay: 28, hold: 0.11, side: 0.020,
+    climb: [0.010, 0.015, 0.017, 0.016, 0.013, 0.010, 0.007, 0.004, 0.002],
+    kick: 0.007, kickDecay: 28, hold: 0.11, side: 0.026,
   },
   // Classic (slot 14): light, quick-recovering sidearm.
   14: {
     climb: [0.005, 0.005, 0.005, 0.004],
     kick: 0.010, kickDecay: 28, hold: 0.04, side: 0,
   },
-  // Spectre (slot 15): tight controllable SMG spray.
+  // Spectre (slot 15): controllable SMG spray that climbs and sways off-center.
   15: {
-    climb: [0.005, 0.008, 0.010, 0.009, 0.007, 0.005, 0.003],
-    kick: 0.006, kickDecay: 30, hold: 0.09, side: 0.014,
+    climb: [0.008, 0.011, 0.013, 0.011, 0.009, 0.006, 0.004],
+    kick: 0.007, kickDecay: 30, hold: 0.09, side: 0.020,
   },
 };
 const yawStartShot = 3;

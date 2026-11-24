@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { clone as cloneRig } from 'three/addons/utils/SkeletonUtils.js';
 import { directorArmBone, directorHandsAnchor } from './director-clips.mjs';
-import { applyTeamRimTint } from './director-players.mjs';
+import { applyTeamRimTint, setBotGlowActive } from './director-players.mjs';
 import { CROUCH_HEIGHT, STAND_HEIGHT } from './movement.mjs';
 import { BOT_FALL_SECONDS, KESTREL_SLOT, operatorSteady, usesScope, weaponEquipSeconds, WEAPONS } from './match.mjs';
 import { TRACER_SECONDS } from './replay.mjs';
@@ -292,16 +292,16 @@ function resolveLocalPlayer(localPlayers, preferredCode) {
   return (preferredCode && localPlayers.get(preferredCode)) ?? localPlayers.values().next().value;
 }
 
-function useLocalActor(actor, source, team) {
+function useLocalActor(actor, source, team, { outline = false } = {}) {
   const state = actor.userData;
   const previous = state.localActor;
-  if (previous?.source === source && previous?.team === team) return;
+  if (previous?.source === source && previous?.team === team && previous?.outline === outline) return;
 
   if (previous) {
     previous.mixer?.stopAllAction();
     previous.mixer?.uncacheRoot(previous.model);
     previous.model.traverse(object => {
-      if (object.isSkinnedMesh) object.skeleton?.dispose();
+      if (object.isSkinnedMesh && !object.userData.mvmBotOutline) object.skeleton?.dispose();
     });
     previous.model.removeFromParent();
     state.localActor = undefined;
@@ -311,7 +311,7 @@ function useLocalActor(actor, source, team) {
   if (!source) return;
 
   const model = cloneRig(source.scene);
-  applyTeamRimTint(model, team);
+  applyTeamRimTint(model, team, { outline });
   let mixer = null;
   let actions = null;
   if (source.skinned && source.animations?.idle) {
@@ -329,11 +329,11 @@ function useLocalActor(actor, source, team) {
       actions.death.clampWhenFinished = true;
     }
   }
-  state.localActor = { source, team, model, mixer, actions, weaponSocket: model.getObjectByName('ThirdPersonWeaponSocket') };
+  state.localActor = { source, team, outline, model, mixer, actions, weaponSocket: model.getObjectByName('ThirdPersonWeaponSocket') };
   actor.add(model);
 }
 
-function actorModel(color) {
+function actorModel(color, { botGlow = false } = {}) {
   const actor = new THREE.Group();
   const fallback = new THREE.Group();
   actor.add(fallback);
@@ -351,9 +351,51 @@ function actorModel(color) {
     box(leg, [0.19, 0.14, 0.27], [0, -0.63, -0.04], 0x232b2e);
     return leg;
   });
+  let fallbackGlow = null;
+  if (botGlow) {
+    fallback.traverse(node => {
+      if (!node.isMesh || !node.material) return;
+      node.material.stencilWrite = true;
+      node.material.stencilRef = 1;
+      node.material.stencilFunc = THREE.AlwaysStencilFunc;
+      node.material.stencilFail = THREE.KeepStencilOp;
+      node.material.stencilZFail = THREE.KeepStencilOp;
+      node.material.stencilZPass = THREE.ReplaceStencilOp;
+    });
+    fallbackGlow = new THREE.Group();
+    fallbackGlow.name = 'FallbackBotGlow';
+    const glowMat = new THREE.MeshBasicMaterial({
+      color: 0xff2b40, side: THREE.BackSide, transparent: true, opacity: 0.82, depthWrite: false,
+      stencilWrite: true, stencilRef: 1, stencilFunc: THREE.NotEqualStencilFunc,
+      stencilFail: THREE.KeepStencilOp, stencilZFail: THREE.KeepStencilOp, stencilZPass: THREE.KeepStencilOp,
+      toneMapped: false,
+    });
+    const xrayMat = new THREE.MeshBasicMaterial({
+      color: 0xff2b40, side: THREE.FrontSide, transparent: true, opacity: 0.42,
+      depthTest: true, depthFunc: THREE.GreaterDepth, depthWrite: false,
+      stencilWrite: true, stencilRef: 1, stencilFunc: THREE.NotEqualStencilFunc,
+      stencilFail: THREE.KeepStencilOp, stencilZFail: THREE.KeepStencilOp, stencilZPass: THREE.ReplaceStencilOp,
+      toneMapped: false,
+    });
+    const addHalo = (dims, pos) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(...dims), glowMat);
+      m.position.set(...pos);
+      m.renderOrder = 1;
+      fallbackGlow.add(m);
+      const x = new THREE.Mesh(new THREE.BoxGeometry(...dims), xrayMat);
+      x.position.set(...pos);
+      x.renderOrder = 20;
+      fallbackGlow.add(x);
+    };
+    addHalo([0.61, 0.70, 0.45], [0, 1.06, 0]);
+    addHalo([0.35, 0.38, 0.34], [0, 1.57, 0]);
+    fallbackGlow.userData.glowMaterial = glowMat;
+    fallbackGlow.userData.xrayMaterial = xrayMat;
+    fallback.add(fallbackGlow);
+  }
   const weapon = weaponModel(actor, WEAPONS[0]);
   weapon.position.set(0.23, 1.20, -0.22);
-  actor.userData = { fallback, legs, weapon, vest, prevX: null, prevZ: null, prevTime: null, smoothedSpeed: 0 };
+  actor.userData = { fallback, fallbackGlow, legs, weapon, vest, prevX: null, prevZ: null, prevTime: null, smoothedSpeed: 0 };
   return actor;
 }
 
@@ -625,12 +667,14 @@ function createMotionBlurPass() {
     width = w;
     height = h;
     const depthTexture = new THREE.DepthTexture(w, h);
-    depthTexture.type = THREE.UnsignedIntType;
+    depthTexture.format = THREE.DepthStencilFormat;
+    depthTexture.type = THREE.UnsignedInt248Type;
     target = new THREE.WebGLRenderTarget(w, h, {
       type: THREE.HalfFloatType,
       minFilter: THREE.LinearFilter,
       magFilter: THREE.LinearFilter,
       depthBuffer: true,
+      stencilBuffer: true,
       depthTexture,
     });
     material.uniforms.tColor.value = target.texture;
@@ -722,7 +766,7 @@ function createScopeView() {
 }
 
 export function createRenderer(canvas, pixelRatio = 1) {
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: 'high-performance' });
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, stencil: true, powerPreference: 'high-performance' });
   renderer.setPixelRatio(pixelRatio);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -754,7 +798,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
   let shadowRenderer;
   let shadowRenderInfo;
   const playerModel = actorModel(0xa1ad76);
-  const bots = Array.from({ length: 9 }, (_, index) => actorModel(index < 4 ? 0x578785 : 0xb26352));
+  const bots = Array.from({ length: 9 }, (_, index) => actorModel(index < 4 ? 0x578785 : 0xb26352, { botGlow: true }));
   scene.add(playerModel, ...bots);
   const blockers = map.nearbySolids ? null : map.solids.map(solid => setBox(new THREE.Box3(), solid));
   const scratchBox = new THREE.Box3();
@@ -831,9 +875,18 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
           ? ENEMY_AGENT_CODES[(pose.practiceBots ? index : index - 4) % ENEMY_AGENT_CODES.length]
           : ALLY_AGENT_CODES[index % ALLY_AGENT_CODES.length];
         const localBot = resolveLocalPlayer(localPlayers, preferred);
-        useLocalActor(model, localBot, isEnemy ? 'enemy' : 'ally');
+        useLocalActor(model, localBot, isEnemy ? 'enemy' : 'ally', { outline: true });
+        if (model.userData.localActor?.model) setBotGlowActive(model.userData.localActor.model, !defeated);
         model.userData.weapon.visible = !localBot && !defeated;
-        if (!localBot) model.userData.vest.material.color.setHex(isEnemy ? 0xb26352 : 0x578785);
+        if (!localBot) {
+          model.userData.vest.material.color.setHex(isEnemy ? 0xb26352 : 0x578785);
+          if (model.userData.fallbackGlow) {
+            model.userData.fallbackGlow.visible = !defeated;
+            const glowHex = isEnemy ? 0xff2b40 : 0x2de8ca;
+            model.userData.fallbackGlow.userData.glowMaterial.color.setHex(glowHex);
+            model.userData.fallbackGlow.userData.xrayMaterial.color.setHex(glowHex);
+          }
+        }
         // Compute real bot horizontal speed from position deltas so idle bots stand still instead of running in place.
         const ud = model.userData;
         let botSpeed = 0;

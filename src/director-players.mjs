@@ -297,56 +297,250 @@ export async function loadDirectorPlayerModel({ code, rigBytes, appearanceBytes,
   };
 }
 
+const outlineMaterialCache = new Map();
+const xrayFillMaterialCache = new Map();
+const xrayOutlineMaterialCache = new Map();
+
+function getBotOutlineMaterial(team) {
+  if (outlineMaterialCache.has(team)) return outlineMaterialCache.get(team);
+  const isEnemy = team === 'enemy';
+  const color = isEnemy ? 0xff2b40 : 0x2de8ca;
+  const width = isEnemy ? 0.022 : 0.015;
+  const mat = new THREE.MeshLambertMaterial({
+    color: 0x000000,
+    emissive: color,
+    emissiveIntensity: isEnemy ? 1.65 : 1.0,
+    side: THREE.BackSide,
+    transparent: true,
+    opacity: isEnemy ? 0.92 : 0.62,
+    depthWrite: false,
+    stencilWrite: true,
+    stencilRef: 1,
+    stencilFunc: THREE.NotEqualStencilFunc,
+    stencilFail: THREE.KeepStencilOp,
+    stencilZFail: THREE.KeepStencilOp,
+    stencilZPass: THREE.KeepStencilOp,
+    toneMapped: false,
+  });
+  mat.customProgramCacheKey = () => `mvm-bot-outline-${team}`;
+  mat.onBeforeCompile = shader => {
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <begin_vertex>',
+      `#include <begin_vertex>
+      transformed += normalize(objectNormal) * ${width.toFixed(4)};`,
+    );
+  };
+  mat.needsUpdate = true;
+  outlineMaterialCache.set(team, mat);
+  return mat;
+}
+
+function getBotXrayFillMaterial(team) {
+  if (xrayFillMaterialCache.has(team)) return xrayFillMaterialCache.get(team);
+  const isEnemy = team === 'enemy';
+  const mat = new THREE.MeshLambertMaterial({
+    color: 0x000000,
+    emissive: isEnemy ? 0xff243c : 0x2de8ca,
+    emissiveIntensity: isEnemy ? 1.35 : 0.85,
+    side: THREE.FrontSide,
+    transparent: true,
+    opacity: isEnemy ? 0.40 : 0.22,
+    depthTest: true,
+    depthFunc: THREE.GreaterDepth,
+    depthWrite: false,
+    stencilWrite: true,
+    stencilRef: 1,
+    stencilFunc: THREE.NotEqualStencilFunc,
+    stencilFail: THREE.KeepStencilOp,
+    stencilZFail: THREE.KeepStencilOp,
+    stencilZPass: THREE.ReplaceStencilOp,
+    toneMapped: false,
+  });
+  mat.needsUpdate = true;
+  xrayFillMaterialCache.set(team, mat);
+  return mat;
+}
+
+function getBotXrayOutlineMaterial(team) {
+  if (xrayOutlineMaterialCache.has(team)) return xrayOutlineMaterialCache.get(team);
+  const isEnemy = team === 'enemy';
+  const width = isEnemy ? 0.026 : 0.018;
+  const mat = new THREE.MeshLambertMaterial({
+    color: 0x000000,
+    emissive: isEnemy ? 0xff4054 : 0x42f5d8,
+    emissiveIntensity: isEnemy ? 1.85 : 1.15,
+    side: THREE.BackSide,
+    transparent: true,
+    opacity: isEnemy ? 0.90 : 0.58,
+    depthTest: true,
+    depthFunc: THREE.GreaterDepth,
+    depthWrite: false,
+    stencilWrite: true,
+    stencilRef: 1,
+    stencilFunc: THREE.NotEqualStencilFunc,
+    stencilFail: THREE.KeepStencilOp,
+    stencilZFail: THREE.KeepStencilOp,
+    stencilZPass: THREE.KeepStencilOp,
+    toneMapped: false,
+  });
+  mat.customProgramCacheKey = () => `mvm-bot-xray-outline-${team}`;
+  mat.onBeforeCompile = shader => {
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <begin_vertex>',
+      `#include <begin_vertex>
+      transformed += normalize(objectNormal) * ${width.toFixed(4)};`,
+    );
+  };
+  mat.needsUpdate = true;
+  xrayOutlineMaterialCache.set(team, mat);
+  return mat;
+}
+
+function insideWeaponSocket(node) {
+  for (let cur = node; cur; cur = cur.parent) {
+    if (cur.name === 'ThirdPersonWeaponSocket') return true;
+  }
+  return false;
+}
+
 /**
  * Share a cached team-tinted Fresnel rim material variant per (baseMaterial, team)
- * so multiple bot instances share compiled GPU shaders instead of duplicating them.
+ * and attach a Valorant-style back-face glow silhouette shell (Source-only; never exported).
  */
-export function applyTeamRimTint(root, team) {
+export function applyTeamRimTint(root, team, { outline = false } = {}) {
   const isGhost = team === 'ghost';
-  const rimRgb = team === 'enemy' ? [0.95, 0.24, 0.30] : [0.28, 0.88, 0.76];
-  const rimWeight = team === 'enemy' ? 0.28 : 0.18;
-  const cacheTag = `mvm-team-rim-${team}`;
+  const isEnemy = team === 'enemy';
+  const rimRgb = isEnemy ? [1.0, 0.20, 0.27] : [0.24, 0.92, 0.80];
+  const rimWeight = isEnemy ? 1.55 : 0.78;
+  const rimPower = isEnemy ? 1.85 : 2.15;
+  const baseLift = isEnemy ? 0.14 : 0.05;
 
-  const getTeamMaterial = material => {
+  const getTeamMaterial = (material, variant) => {
     if (!material) return material;
     let byTeam = teamMaterialCache.get(material);
     if (!byTeam) {
       byTeam = new Map();
       teamMaterialCache.set(material, byTeam);
     }
-    if (byTeam.has(team)) return byTeam.get(team);
+    if (byTeam.has(variant)) return byTeam.get(variant);
 
     const next = material.clone();
-    if (isGhost) {
+    if (variant === 'ghost') {
       next.transparent = true;
       next.opacity = /Glass/i.test(next.name) ? 0.2 : 0.42;
       next.depthWrite = false;
       next.emissive?.setHex(0x179680);
       next.emissiveIntensity = 0.45;
-    } else if (next.isMeshStandardMaterial && !/Glass|Eye/i.test(next.name)) {
-      const prevCompile = next.onBeforeCompile;
-      const prevKey = next.customProgramCacheKey?.bind(next);
-      next.customProgramCacheKey = () => `${prevKey ? prevKey() : ''}:${cacheTag}`;
-      next.onBeforeCompile = function (shader, renderer) {
-        if (prevCompile) prevCompile.call(this, shader, renderer);
-        shader.uniforms.mvmRimColor = { value: new THREE.Vector3(rimRgb[0] * rimWeight, rimRgb[1] * rimWeight, rimRgb[2] * rimWeight) };
-        shader.fragmentShader = 'uniform vec3 mvmRimColor;\n' + shader.fragmentShader.replace(
-          '#include <emissivemap_fragment>',
-          `#include <emissivemap_fragment>
-          float mvmRim = pow(1.0 - clamp(abs(dot(normalize(normal), normalize(vViewPosition))), 0.0, 1.0), 2.6);
-          totalEmissiveRadiance += mvmRimColor * mvmRim;`,
-        );
-      };
-      next.needsUpdate = true;
+    } else if (variant !== 'dead') {
+      // Mark visible bot pixels in stencil (= 1) so through-wall X-ray shells only draw where occluded behind walls.
+      next.stencilWrite = true;
+      next.stencilRef = 1;
+      next.stencilFunc = THREE.AlwaysStencilFunc;
+      next.stencilFail = THREE.KeepStencilOp;
+      next.stencilZFail = THREE.KeepStencilOp;
+      next.stencilZPass = THREE.ReplaceStencilOp;
+      if (next.isMeshStandardMaterial && !/Glass|Eye/i.test(next.name)) {
+        const prevCompile = next.onBeforeCompile;
+        const prevKey = next.customProgramCacheKey?.bind(next);
+        const cacheTag = `mvm-team-rim-${variant}-v2`;
+        next.customProgramCacheKey = () => `${prevKey ? prevKey() : ''}:${cacheTag}`;
+        next.onBeforeCompile = function (shader, renderer) {
+          if (prevCompile) prevCompile.call(this, shader, renderer);
+          shader.uniforms.mvmRimColor = { value: new THREE.Vector3(rimRgb[0] * rimWeight, rimRgb[1] * rimWeight, rimRgb[2] * rimWeight) };
+          shader.uniforms.mvmBaseLift = { value: new THREE.Vector3(rimRgb[0] * baseLift, rimRgb[1] * baseLift, rimRgb[2] * baseLift) };
+          shader.fragmentShader = 'uniform vec3 mvmRimColor;\nuniform vec3 mvmBaseLift;\n' + shader.fragmentShader.replace(
+            '#include <emissivemap_fragment>',
+            `#include <emissivemap_fragment>
+          float mvmNdotV = clamp(abs(dot(normalize(normal), normalize(vViewPosition))), 0.0, 1.0);
+          float mvmRim = pow(1.0 - mvmNdotV, ${rimPower.toFixed(2)});
+          totalEmissiveRadiance += mvmBaseLift + mvmRimColor * mvmRim;`,
+          );
+        };
+        next.needsUpdate = true;
+      }
     }
-    byTeam.set(team, next);
+    byTeam.set(variant, next);
     return next;
   };
 
+  const outlineTargets = [];
+  const outlines = [];
+  const glowingMeshes = [];
+
   root.traverse(node => {
-    if (!node.isMesh) return;
+    if (!node.isMesh || node.userData.mvmBotOutline) return;
     node.castShadow = false;
     if (isGhost) node.receiveShadow = false;
-    node.material = Array.isArray(node.material) ? node.material.map(getTeamMaterial) : getTeamMaterial(node.material);
+    const baseMaterial = node.material;
+    const activeMat = Array.isArray(baseMaterial)
+      ? baseMaterial.map(mat => getTeamMaterial(mat, team))
+      : getTeamMaterial(baseMaterial, team);
+    const deadMat = isGhost ? activeMat : (Array.isArray(baseMaterial)
+      ? baseMaterial.map(mat => getTeamMaterial(mat, 'dead'))
+      : getTeamMaterial(baseMaterial, 'dead'));
+    node.material = activeMat;
+    if (!isGhost) {
+      node.userData.mvmAliveMaterial = activeMat;
+      node.userData.mvmDeadMaterial = deadMat;
+      glowingMeshes.push(node);
+    }
+    if (outline && !isGhost && !insideWeaponSocket(node)) {
+      const matList = Array.isArray(baseMaterial) ? baseMaterial : [baseMaterial];
+      if (!matList.every(m => /Glass|Eye/i.test(m?.name ?? ''))) {
+        outlineTargets.push(node);
+      }
+    }
   });
+
+  if (outlineTargets.length) {
+    const outlineMat = getBotOutlineMaterial(team);
+    const xrayFillMat = getBotXrayFillMaterial(team);
+    const xrayOutlineMat = getBotXrayOutlineMaterial(team);
+    const addShell = (sourceMesh, mat, suffix, renderOrder) => {
+      let shell;
+      if (sourceMesh.isSkinnedMesh && sourceMesh.skeleton) {
+        shell = new THREE.SkinnedMesh(sourceMesh.geometry, mat);
+        shell.bind(sourceMesh.skeleton, sourceMesh.bindMatrix);
+        if (sourceMesh.boundingSphere) shell.boundingSphere = sourceMesh.boundingSphere.clone();
+      } else {
+        shell = new THREE.Mesh(sourceMesh.geometry, mat);
+      }
+      shell.name = `${sourceMesh.name || 'Bot'}_${suffix}`;
+      shell.position.copy(sourceMesh.position);
+      shell.quaternion.copy(sourceMesh.quaternion);
+      shell.scale.copy(sourceMesh.scale);
+      shell.castShadow = false;
+      shell.receiveShadow = false;
+      shell.frustumCulled = sourceMesh.frustumCulled;
+      shell.renderOrder = renderOrder;
+      shell.userData.mvmBotOutline = true;
+      sourceMesh.parent?.add(shell);
+      outlines.push(shell);
+    };
+    for (const sourceMesh of outlineTargets) {
+      addShell(sourceMesh, outlineMat, 'GlowOutline', 1);
+      addShell(sourceMesh, xrayFillMat, 'XrayFill', 20);
+      addShell(sourceMesh, xrayOutlineMat, 'XrayOutline', 21);
+    }
+  }
+
+  root.userData.mvmGlowOutlines = outlines;
+  root.userData.mvmGlowMeshes = glowingMeshes;
+  root.userData.mvmGlowActive = true;
+}
+
+/**
+ * Enable or disable the Source-only bot highlight glow (turns off automatically on death).
+ */
+export function setBotGlowActive(root, active) {
+  if (!root?.userData) return;
+  const next = Boolean(active);
+  if (root.userData.mvmGlowActive === next) return;
+  root.userData.mvmGlowActive = next;
+  for (const shell of root.userData.mvmGlowOutlines ?? []) shell.visible = next;
+  for (const mesh of root.userData.mvmGlowMeshes ?? []) {
+    if (mesh.userData.mvmAliveMaterial && mesh.userData.mvmDeadMaterial) {
+      mesh.material = next ? mesh.userData.mvmAliveMaterial : mesh.userData.mvmDeadMaterial;
+    }
+  }
 }
