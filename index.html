@@ -218,6 +218,17 @@
 
         <div id="match-hud" class="match-hud" hidden></div>
         <div id="rec-live" class="rec-live" hidden><i class="rec-dot"></i><span id="rec-label">REC</span> <span id="rec-time">00:00.00</span></div>
+        <div id="take-popup" class="take-popup" role="status" aria-live="polite" hidden>
+          <div class="take-popup-head">
+            <i class="take-popup-dot" aria-hidden="true"></i>
+            <span class="take-popup-title">Recording saved</span>
+            <span id="take-popup-duration" class="take-popup-duration">00:00.00</span>
+          </div>
+          <div class="take-popup-actions">
+            <button id="take-popup-open" type="button" class="take-popup-btn primary"><kbd>TAB</kbd> Open</button>
+            <button id="take-popup-discard" type="button" class="take-popup-btn"><kbd>⌫</kbd> Discard</button>
+          </div>
+        </div>
         <div id="toast-msg" class="toast-msg" hidden></div>
       </div>
 

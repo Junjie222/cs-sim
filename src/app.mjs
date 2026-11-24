@@ -240,6 +240,7 @@ let practicePrimary = savedSlot(stored.practicePrimary, USER_DEFAULT_SETTINGS.pr
 let practiceSidearm = savedSlot(stored.practiceSidearm, USER_DEFAULT_SETTINGS.practiceSidearm);
 let lastWeaponSlot = 1;
 let replay = null;
+let pendingTake = null;
 let recorder = null;
 let moveRecorder = null;
 let recordedTicks = 0;
@@ -717,6 +718,7 @@ function syncPhysicsReadouts() {
 function startSession(course, requestedMode = lobbyMode) {
   atMenu = false;
   reviewing = playing = false;
+  pendingTake = null;
   mode = requestedMode === 'match' && course.matchSpawns ? 'match' : 'practice';
   overlay = 'settings';
   simulated = 0;
@@ -734,12 +736,18 @@ function startSession(course, requestedMode = lobbyMode) {
 
 function goMenu() {
   if (busy) return;
-  if (recorder) { record(); return; }
+  if (recorder) {
+    const take = recorder.finish();
+    recorder = null;
+    stopRoutePlayback(routePlayback);
+    if (take && replayDuration(take) > 0) { openReplay(take); return; }
+  }
   if (moveRecorder) stopMoveRecorder(false);
   stopRoutePlayback(routePlayback);
   atMenu = true;
   reviewing = playing = false;
   replay = null;
+  pendingTake = null;
   overlay = null;
   unlock();
   tell();
@@ -1047,6 +1055,15 @@ function refresh() {
   const hideRec = hudStyle === 'valorant' && $('clean-rec-hud').checked;
   elements['rec-live'].hidden = (!recorder && !moveRecorder) || (hideRec && Boolean(recorder) && !moveRecorder);
   $('rec-label').textContent = recorder ? 'REC' : 'ROUTE';
+  const showTakePopup = Boolean(pendingTake) && !recorder && !moveRecorder && !reviewing && !atMenu;
+  const takePopup = $('take-popup');
+  takePopup.hidden = !showTakePopup;
+  takePopup.classList.toggle('interactive', showTakePopup && !active());
+  if (showTakePopup) {
+    $('take-popup-duration').textContent = clock(replayDuration(pendingTake));
+    $('take-popup-open').disabled = busy;
+    $('take-popup-discard').disabled = busy;
+  }
   elements.record.disabled = busy || reviewing || atMenu;
   elements.record.textContent = recorder ? 'Stop (F9)' : 'Record (F9)';
   $('discard-rec').hidden = !recorder || reviewing || atMenu;
@@ -1117,6 +1134,7 @@ function openReplay(take) {
   }
   atMenu = false;
   overlay = null;
+  pendingTake = null;
   replay = take;
   reviewing = true;
   reviewDetails = false;
@@ -1228,17 +1246,40 @@ function hasActiveInspect() {
   return Number.isFinite(inspectAt) && simulated >= inspectAt && (simulated - inspectAt) < 6.0;
 }
 
+function openPendingTake() {
+  if (!pendingTake || atMenu || reviewing || busy) return;
+  const take = pendingTake;
+  pendingTake = null;
+  tell();
+  openReplay(take);
+}
+
+function discardPendingTake() {
+  if (!pendingTake || busy) return;
+  pendingTake = null;
+  toast('Recording discarded', 1.4);
+  tell('Recording discarded.');
+  refresh();
+}
+
 function record() {
   if (atMenu || reviewing || busy) return;
   if (recorder) {
     const take = recorder.finish();
     recorder = null;
     stopRoutePlayback(routePlayback);
-    if (!take || replayDuration(take) <= 0) { tell('Enter the sandbox and move before stopping the take.'); refresh(); return; }
-    tell();
-    openReplay(take);
+    if (!take || replayDuration(take) <= 0) {
+      toast('Move before stopping recording', 1.6);
+      tell('Enter the sandbox and move before stopping the take.');
+      refresh();
+      return;
+    }
+    pendingTake = take;
+    tell('Recording ready — press Tab to open or Backspace to discard.');
+    refresh();
     return;
   }
+  pendingTake = null;
   recorder = startTakeRecorder();
   recordedTicks = 0;
   elements['rec-time'].textContent = clock(0);
@@ -1615,6 +1656,8 @@ $('return-menu').onclick = goMenu;
 $('review-menu').onclick = goMenu;
 elements.record.onclick = record;
 $('discard-rec').onclick = scrapActiveRecording;
+$('take-popup-open').onclick = openPendingTake;
+$('take-popup-discard').onclick = discardPendingTake;
 elements.practice.onclick = () => switchMode('practice');
 elements.match.onclick = () => switchMode('match');
 elements.reset.onclick = resetPosition;
@@ -1987,6 +2030,20 @@ document.addEventListener('keydown', event => {
     consumeInput(event);
     if (!event.repeat) captureBinding(event.code);
     return;
+  }
+  if (pendingTake && !recorder && !atMenu && !reviewing && !busy && !document.querySelector('dialog[open]')) {
+    const editable = event.target && /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName);
+    if (event.code === 'Tab' && !event.repeat && (active() || !editable)) {
+      event.preventDefault();
+      if (event.shiftKey) discardPendingTake();
+      else openPendingTake();
+      return;
+    }
+    if ((event.code === 'Backspace' || (event.code === 'F9' && event.shiftKey)) && !event.repeat && (active() || !editable)) {
+      event.preventDefault();
+      discardPendingTake();
+      return;
+    }
   }
   if (event.code === 'F9' && !event.repeat && !document.querySelector('dialog[open]')) {
     event.preventDefault();
