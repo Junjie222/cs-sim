@@ -1,26 +1,70 @@
 import { TICK } from './movement.mjs';
 import { KESTREL_SLOT, OPERATOR_SLOT, WEAPONS } from './match.mjs';
 
-const profiles = [
-  // Vandal and Sheriff use separate camera offsets in radians. The authored clips animate their rigs.
-  { climb: [0.010, 0.019, 0.024, 0.022, 0.019, 0.016, 0.011, 0.007, 0.005, 0.003],
-    kick: 0.012, kickDecay: 22, hold: 0.125, reset: 0.375, side: 0.032 },
-  { climb: [0.011, 0.011, 0.011, 0.011, 0.011, 0.011],
-    kick: 0.026, kickDecay: 19, hold: 0.045, reset: 0.30, side: 0 },
-];
+const profiles = {
+  // Vandal (slot 0): crisp tap, controllable vertical climb for first 6 bullets, gentle S-curve later.
+  0: {
+    climb: [0.009, 0.017, 0.021, 0.020, 0.017, 0.014, 0.010, 0.006, 0.004, 0.002],
+    kick: 0.008, kickDecay: 26, hold: 0.125, reset: 0.375, side: 0.028,
+  },
+  // Sheriff (slot 1): crisp deagle kick that settles smoothly between taps.
+  1: {
+    climb: [0.008, 0.008, 0.008, 0.008, 0.008, 0.008],
+    kick: 0.022, kickDecay: 22, hold: 0.045, reset: 0.30, side: 0,
+  },
+  // Phantom (slot 13): tighter, smoother rifle spray than Vandal.
+  13: {
+    climb: [0.007, 0.013, 0.016, 0.015, 0.012, 0.009, 0.006, 0.004, 0.002],
+    kick: 0.006, kickDecay: 28, hold: 0.11, reset: 0.34, side: 0.020,
+  },
+  // Classic (slot 14): light, quick-recovering sidearm.
+  14: {
+    climb: [0.005, 0.005, 0.005, 0.004],
+    kick: 0.010, kickDecay: 28, hold: 0.04, reset: 0.24, side: 0,
+  },
+  // Spectre (slot 15): tight controllable SMG spray.
+  15: {
+    climb: [0.005, 0.008, 0.010, 0.009, 0.007, 0.005, 0.003],
+    kick: 0.006, kickDecay: 30, hold: 0.09, reset: 0.28, side: 0.014,
+  },
+};
 const yawStartShot = 3;
 const protectedShots = 6;
 const yawSwitchSeconds = 0.6;
-const automaticClimb = [0.011, 0.016, 0.019, 0.015, 0.010, 0.006];
+const automaticRifleClimb = [0.008, 0.013, 0.016, 0.013, 0.009, 0.005];
+const automaticSmgClimb = [0.005, 0.008, 0.009, 0.007, 0.005, 0.003];
 const arsenalProfiles = Object.fromEntries(WEAPONS.flatMap((definition, slot) => {
-  if (slot < 13 || definition.melee || definition.category === 'Sniper') return [];
+  if (profiles[slot] || definition.melee || (definition.category === 'Sniper' && definition.zoom)) return [];
   const scatter = Boolean(definition.pellets);
   const heavy = definition.category === 'Heavy';
-  const kick = scatter ? 0.064 : heavy ? 0.022 : definition.automatic ? 0.014 : 0.028;
+  const smg = definition.category === 'SMG';
+  const pistol = definition.category === 'Pistol';
+  if (scatter) {
+    return [[slot, { climb: [0.012], kick: 0.048, kickDecay: 16, hold: 0.06, reset: 0.40, side: 0 }]];
+  }
+  if (pistol) {
+    return [[slot, {
+      climb: definition.automatic ? [0.005, 0.007, 0.008, 0.006] : [0.006, 0.005],
+      kick: definition.automatic ? 0.007 : 0.012,
+      kickDecay: 26, hold: 0.045, reset: 0.26, side: definition.automatic ? 0.010 : 0,
+    }]];
+  }
+  if (smg) {
+    return [[slot, {
+      climb: automaticSmgClimb, kick: 0.006, kickDecay: 28, hold: 0.09, reset: 0.28, side: 0.014,
+    }]];
+  }
+  if (heavy) {
+    return [[slot, {
+      climb: [0.007, 0.010, 0.011, 0.008, 0.005], kick: 0.010, kickDecay: 24, hold: 0.11, reset: 0.38, side: 0.016,
+    }]];
+  }
   return [[slot, {
-    climb: definition.automatic && !scatter ? automaticClimb : [0.009],
-    kick, kickDecay: scatter ? 14 : 21, hold: definition.automatic ? 0.1 : 0.05,
-    reset: scatter || heavy ? 0.45 : 0.34, side: definition.automatic && !scatter ? 0.02 : 0,
+    climb: definition.automatic ? automaticRifleClimb : [0.008, 0.008, 0.006],
+    kick: definition.automatic ? 0.008 : 0.016,
+    kickDecay: 25, hold: definition.automatic ? 0.11 : 0.05,
+    reset: definition.automatic ? 0.34 : 0.28,
+    side: definition.automatic ? 0.018 : 0,
   }]];
 }));
 
@@ -30,6 +74,28 @@ export function createRecoil(weapon = 0) {
 
 function recoveryRemaining(seconds, profile) {
   return Math.max(0, Math.min(1, (profile.reset - seconds) / (profile.reset - profile.hold)));
+}
+
+/**
+ * Lets the player pull down / counter-steer with the mouse to cancel active spray recoil
+ * instead of driving raw player.pitch into the ground and snapping down on release.
+ */
+export function compensateRecoil(state, player, pitchDelta, yawDelta = 0) {
+  if (pitchDelta < 0 && state.climb > 0) {
+    const absorbed = Math.min(state.climb, -pitchDelta);
+    state.climb -= absorbed;
+    player.pitch = Math.max(-1.53, Math.min(1.53, player.pitch + absorbed));
+  }
+  if (yawDelta !== 0 && state.yaw !== 0 && yawDelta * state.yaw < 0) {
+    const absorbedYaw = Math.min(Math.abs(state.yaw), Math.abs(yawDelta));
+    const sign = Math.sign(state.yaw);
+    state.yaw -= sign * absorbedYaw;
+    if (Math.sign(state.yawTarget) === sign) {
+      state.yawTarget -= sign * Math.min(Math.abs(state.yawTarget), absorbedYaw);
+    }
+    player.yaw = Math.atan2(Math.sin(player.yaw + sign * absorbedYaw), Math.cos(player.yaw + sign * absorbedYaw));
+  }
+  state.pitch = state.climb + state.kick;
 }
 
 export function stepRecoil(state, weapon, fired, seconds = TICK) {
@@ -76,7 +142,7 @@ export function stepRecoil(state, weapon, fired, seconds = TICK) {
     }
   }
   state.pitch = state.climb + state.kick;
-  state.yaw += (state.yawTarget - state.yaw) * (1 - Math.exp(-seconds * 18));
+  state.yaw += (state.yawTarget - state.yaw) * (1 - Math.exp(-seconds * 16));
 }
 
 export function aimWithRecoil(pose, state) {

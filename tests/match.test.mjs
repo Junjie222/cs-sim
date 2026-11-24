@@ -340,3 +340,28 @@ test('bots navigate multi-elevation ramps via spatial navgraph and emit combat t
   assert.ok(sawBotTracer, 'Expected active bots to emit visible shot tracers');
   assert.ok(botClimbed || match.phase === 'ended', 'Expected bots to traverse elevated floors');
 });
+
+test('playerInvulnerable prevents bots from damaging or killing the player in 5v5 and practice', () => {
+  const range = createPracticeRange(arena());
+  assert.equal(placePracticeBot(range, { x: 0, y: 0, z: 1, yaw: Math.PI }), true);
+  const exposed = { ...player, z: 3 };
+  for (let i = 0; i < 4 * TICK_RATE; i += 1) {
+    stepPracticeRange(range, exposed, {}, true, { playerInvulnerable: true });
+  }
+  assert.equal(range.health, 100);
+
+  const match = createMatch(arena());
+  for (let i = 0; i < 6 * TICK_RATE && match.phase === 'playing'; i += 1) {
+    stepMatch(match, { ...player, z: -2 }, {}, { playerInvulnerable: true });
+  }
+  assert.equal(match.health, 100);
+});
+
+test('standing first bullet of a rifle has zero random spread', () => {
+  const loadout = createPracticeLoadout();
+  stepPracticeLoadout(loadout, { fire: true });
+  const standing = { ...player, grounded: true, vx: 0, vz: 0 };
+  const aimed = shotAim(standing, loadout);
+  assert.equal(aimed.yaw, standing.yaw);
+  assert.equal(aimed.pitch, standing.pitch);
+});

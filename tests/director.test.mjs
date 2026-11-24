@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildDirectorProject, describeDirectorProject, inspectDirectorProject } from '../src/director.mjs';
+import { buildDirectorProject, createStandaloneDirectorProject, describeDirectorProject, inspectDirectorProject, worldPoseToDirector } from '../src/director.mjs';
 import { createRecorder } from '../src/replay.mjs';
 
 const actorId = '973da39a-1617-4657-988e-54f66d0702b0';
@@ -137,4 +137,56 @@ test('auto-creates a world actor and optional POV camera campath when project ha
   assert.equal(exported.Shots[1].Name, 'Bind Bhop POV');
   assert.equal(exported.ActiveShotId, exported.Shots[1].Id);
   assert.equal(exported.Shots[1].Keys.length, 2);
+});
+
+test('creates a standalone mvm-cine-project-1 with exact map world coordinates and POV campath', () => {
+  const havenPose1 = { x: 52.04, y: 3.16, z: -89.72, vx: 0, vy: 0, vz: 0, yaw: 0, pitch: 0.1, grounded: true, crouched: false };
+  const havenPose2 = { x: 50.0, y: 3.16, z: -91.72, vx: 0, vy: 0, vz: 0, yaw: Math.PI / 2, pitch: 0, grounded: true, crouched: true };
+  const recorder = createRecorder({ mapId: 'local-haven', tickRate: 2 });
+  recorder.capture(havenPose1, [], { weapon: 0, shot: true });
+  recorder.capture(havenPose2, [], { weapon: 0, shot: false });
+  const take = recorder.finish();
+
+  const w1 = worldPoseToDirector(havenPose1);
+  assert.ok(Math.abs(w1.x - 5204) < 1e-6);
+  assert.ok(Math.abs(w1.y - 8972) < 1e-6);
+  assert.ok(Math.abs(w1.z - 316) < 1e-6);
+  assert.equal(w1.actorYaw, 90);
+  assert.equal(w1.cameraYaw, 0);
+
+  const w2 = worldPoseToDirector(havenPose2);
+  assert.equal(w2.cameraYaw, -90);
+  assert.equal(Math.abs(w2.actorYaw), 180);
+
+  const raw = createStandaloneDirectorProject({
+    name: 'Haven Take 1',
+    demoSha256: 'b'.repeat(64),
+    demoPath: 'C:\\Demos\\haven.vrf',
+    replay: take,
+    agentCode: 'Wushu',
+    weaponCode: 'AK',
+    exportCamera: true,
+    cameraName: 'Haven POV Take',
+    startMs: 5000,
+    now: new Date('2026-11-24T00:00:00.000Z'),
+  });
+  const project = JSON.parse(raw);
+  assert.equal(project.Format, 'mvm-cine-project-1');
+  assert.equal(project.Name, 'Haven Take 1');
+  assert.equal(project.Demo.Sha256, 'b'.repeat(64));
+  assert.equal(project.Demo.PathHint, 'C:\\Demos\\haven.vrf');
+  assert.equal(project.PlayheadMs, 5000);
+  assert.deepEqual(project.WorkArea, { StartMs: 5000, EndMs: 5500 });
+  assert.equal(project.SceneObjects.length, 1);
+  assert.equal(project.SceneObjects[0].Kind, 'actor');
+  assert.equal(project.SceneObjects[0].Actor.Agent, 'Wushu');
+  assert.equal(project.SceneObjects[0].Actor.Weapon, 'AK');
+  assert.deepEqual(project.SceneObjects[0].Actor.Shots, [5000]);
+  assert.equal(project.SceneKeys.length, 6);
+  assert.equal(project.Shots.length, 1);
+  assert.equal(project.Shots[0].Interpolation, 'Spline');
+  assert.equal(project.ActiveShotId, project.Shots[0].Id);
+  assert.ok(Math.abs(project.Shots[0].Keys[0].X - 5204) < 1e-6);
+  assert.ok(Math.abs(project.Shots[0].Keys[0].Y - 8972) < 1e-6);
+  assert.equal(project.Shots[0].Keys[1].Yaw, -90);
 });

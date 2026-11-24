@@ -1,4 +1,4 @@
-const { constants } = require('node:fs');
+const { constants, createReadStream } = require('node:fs');
 const { open, readdir, realpath, stat } = require('node:fs/promises');
 const { createHash } = require('node:crypto');
 const path = require('node:path');
@@ -595,8 +595,121 @@ async function readDirectorPlayerShared(documents) {
   return { skeletonBones, clips, weapons };
 }
 
+const vrfHashCache = new Map();
+const MAX_VRF_BYTES = 256 * megabyte;
+
+async function detectVrfMapCode(filename) {
+  const handle = await open(filename, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const info = await handle.stat();
+    if (!info.isFile() || info.size < 64 || info.size > MAX_VRF_BYTES) return null;
+    const len = Math.min(65536, info.size);
+    const buf = Buffer.alloc(len);
+    const { bytesRead } = await handle.read(buf, 0, len, 0);
+    const header = buf.subarray(0, bytesRead).toString('latin1');
+    const pathMatch = header.match(/\/Game\/Maps\/([A-Za-z0-9_]+)\/[A-Za-z0-9_]+/i);
+    if (pathMatch) return pathMatch[1];
+    const codeMatch = header.match(/\b(Triad|Duality|Rook|Jam|Plummet|Ascent|Bonsai|Foxtrot|Canyon|Pitt|Huron|Infinity)\b/);
+    return codeMatch ? codeMatch[1] : null;
+  } finally {
+    await handle.close();
+  }
+}
+
+async function hashFileStreaming(filename, info) {
+  const key = `${filename.toLowerCase()}|${info.size}|${info.mtimeMs}`;
+  if (vrfHashCache.has(key)) return vrfHashCache.get(key);
+  const digest = await new Promise((resolve, reject) => {
+    const hash = createHash('sha256');
+    const stream = createReadStream(filename);
+    stream.on('data', chunk => hash.update(chunk));
+    stream.on('end', () => resolve(hash.digest('hex')));
+    stream.on('error', reject);
+  });
+  vrfHashCache.set(key, digest);
+  return digest;
+}
+
+async function collectVrfCandidates(dir, maxDepth, out = []) {
+  if (maxDepth < 0) return out;
+  const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isFile() && entry.name.toLowerCase().endsWith('.vrf')) {
+      out.push(full);
+    } else if (entry.isDirectory() && maxDepth > 0) {
+      await collectVrfCandidates(full, maxDepth - 1, out);
+    }
+  }
+  return out;
+}
+
+async function inspectLocalVrfDemo(filePath) {
+  if (typeof filePath !== 'string' || !filePath || filePath.length > 1024 ||
+      !path.isAbsolute(filePath) || filePath.startsWith('\\\\') ||
+      path.extname(filePath).toLowerCase() !== '.vrf') {
+    throw new Error('Choose a local Valorant .vrf replay file.');
+  }
+  const resolved = await exactPath(filePath);
+  const info = await stat(resolved);
+  if (!info.isFile() || info.size < 64 || info.size > MAX_VRF_BYTES) {
+    throw new Error('The selected .vrf replay file is empty or exceeds 256 MiB.');
+  }
+  const mapCode = await detectVrfMapCode(resolved);
+  const sha256 = await hashFileStreaming(resolved, info);
+  return { path: resolved, sha256, mapCode: mapCode ?? '', filename: path.basename(resolved) };
+}
+
+async function findDirectorMapDemo(documents, appData, mapCode) {
+  const target = typeof mapCode === 'string' ? mapCode.trim().toLowerCase() : '';
+  const roots = [];
+  const previewRoot = await directorAssetRoot(documents).catch(() => null);
+  if (previewRoot) roots.push({ dir: path.join(previewRoot, 'packs'), depth: 4, source: 'Director pack' });
+  if (typeof appData === 'string' && appData) {
+    roots.push({
+      dir: path.join(path.dirname(appData), 'Local', 'VALORANT', 'Saved', 'Demos'),
+      depth: 1,
+      source: 'VALORANT Saved Demos',
+    });
+  }
+
+  const seenPaths = new Set();
+  const available = [];
+  for (const root of roots) {
+    const files = await collectVrfCandidates(root.dir, root.depth);
+    for (const file of files) {
+      const key = path.normalize(file).toLowerCase();
+      if (seenPaths.has(key)) continue;
+      seenPaths.add(key);
+      try {
+        const resolved = await exactPath(file);
+        const info = await stat(resolved);
+        if (!info.isFile() || info.size < 64 || info.size > MAX_VRF_BYTES) continue;
+        const detected = await detectVrfMapCode(resolved);
+        if (!detected) continue;
+        if (target && detected.toLowerCase() === target) {
+          const sha256 = await hashFileStreaming(resolved, info);
+          return {
+            found: true,
+            mapCode: detected,
+            sha256,
+            path: resolved,
+            source: root.source,
+            filename: path.basename(resolved),
+          };
+        }
+        available.push({ mapCode: detected, path: resolved, source: root.source });
+      } catch {
+        // Skip unreadable or symlinked files
+      }
+    }
+  }
+  return { found: false, mapCode, availableMaps: [...new Set(available.map(row => row.mapCode))] };
+}
+
 module.exports = {
-  findDirectorExecutable, findDirectorPack, listDirectorCosmetics, listDirectorMaps, listDirectorPlayers,
+  findDirectorExecutable, findDirectorMapDemo, findDirectorPack, inspectLocalVrfDemo,
+  listDirectorCosmetics, listDirectorMaps, listDirectorPlayers,
   readDirectorAgentHands, readDirectorCosmetic, readDirectorMap, readDirectorPack,
   readDirectorPlayerAgent, readDirectorPlayerShared,
 };

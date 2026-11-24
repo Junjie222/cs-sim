@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { aimWithRecoil, createRecoil, stepRecoil } from '../src/recoil.mjs';
+import { aimWithRecoil, compensateRecoil, createRecoil, stepRecoil } from '../src/recoil.mjs';
 import { TICK, TICK_RATE } from '../src/movement.mjs';
 import { OPERATOR_SLOT } from '../src/match.mjs';
 
@@ -87,4 +87,31 @@ test('changing weapons clears recoil and a knife does not kick the camera', () =
   stepRecoil(state, 12, true);
   assert.equal(state.pitch, 0);
   assert.equal(state.yaw, 0);
+});
+
+test('pulling mouse down during spray compensates climb without diving below aim on release', () => {
+  const state = createRecoil(0);
+  const player = { yaw: 0, pitch: 0 };
+  for (let i = 0; i < 6; i += 1) {
+    stepRecoil(state, 0, true);
+    for (let t = 0; t < 15; t += 1) stepRecoil(state, 0, false);
+  }
+  const climbed = state.climb;
+  assert.ok(climbed > 0.05);
+  // Player pulls down exactly by climbed amount to hold crosshair on target.
+  player.pitch -= climbed;
+  compensateRecoil(state, player, -climbed, 0);
+  assert.ok(state.climb < 1e-9);
+  assert.ok(Math.abs(player.pitch) < 1e-9);
+  // Classic (14) and Phantom (13) kick strictly less than Sheriff (1) / Vandal (0).
+  const classic = createRecoil(14);
+  const sheriff = createRecoil(1);
+  const phantom = createRecoil(13);
+  const vandal = createRecoil(0);
+  stepRecoil(classic, 14, true);
+  stepRecoil(sheriff, 1, true);
+  stepRecoil(phantom, 13, true);
+  stepRecoil(vandal, 0, true);
+  assert.ok(classic.pitch < sheriff.pitch);
+  assert.ok(phantom.pitch < vandal.pitch);
 });

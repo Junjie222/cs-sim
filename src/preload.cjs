@@ -13,6 +13,8 @@ contextBridge.exposeInMainWorld('studio', {
   readDirectorPlayerAgent: code => ipcRenderer.invoke('read-director-player-agent', code),
   readDirectorPlayerShared: () => ipcRenderer.invoke('read-director-player-shared'),
   directorStatus: () => ipcRenderer.invoke('director-status'),
+  findDirectorMapDemo: mapCode => ipcRenderer.invoke('director-map-demo', mapCode),
+  inspectLocalVrfDemo: filePath => ipcRenderer.invoke('director-inspect-vrf', filePath),
   listDirectorProjects: () => ipcRenderer.invoke('director-projects'),
   readDirectorProject: id => ipcRenderer.invoke('read-director-project', id),
 });

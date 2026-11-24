@@ -297,10 +297,15 @@ function shoot(match, actor, team, yaw, pitch, damage, range = MAX_RANGE) {
 
   const hit = target !== null && target.team !== team;
   if (hit) {
-    target.health = Math.max(0, target.health - damage);
-    if (target === match.player) match.health = target.health;
-    else target.alive = target.health > 0;
-    if (actor === match.player && target.health === 0) match.playerKills += 1;
+    if (target === match.player && match.playerInvulnerable) {
+      target.health = 100;
+      match.health = 100;
+    } else {
+      target.health = Math.max(0, target.health - damage);
+      if (target === match.player) match.health = target.health;
+      else target.alive = target.health > 0;
+      if (actor === match.player && target.health === 0) match.playerKills += 1;
+    }
   }
   return { from, to: pointAt(from, vector, distance), hit, impact: distance < range };
 }
@@ -310,9 +315,18 @@ export function shotAim(pose, loadout) {
   const { shotCount, burst } = loadout.inventory[loadout.weapon];
   const scoped = Boolean(pose.scopeLevel || pose.scoped);
   const motion = Math.min(1, Math.hypot(pose.vx ?? 0, pose.vz ?? 0) / 6.25);
-  const spread = usesScope(loadout.weapon) && WEAPONS[loadout.weapon].category === 'Sniper'
-    ? scoped && operatorSteady(pose) ? 0 : (scoped ? 0.014 : 0.065) + motion * 0.033 + (pose.grounded === false ? 0.065 : 0)
-    : (scoped ? 0.001 : 0.002) + Math.min(0.022, Math.max(0, burst - 1) * 0.0025) + motion * 0.009;
+  const steadyStanding = pose.grounded !== false && motion < 0.15;
+  let spread;
+  if (usesScope(loadout.weapon) && WEAPONS[loadout.weapon].category === 'Sniper') {
+    spread = scoped && operatorSteady(pose)
+      ? 0
+      : (scoped ? 0.014 : 0.065) + motion * 0.033 + (pose.grounded === false ? 0.065 : 0);
+  } else {
+    const burstSpread = Math.min(0.022, Math.max(0, burst - 1) * 0.0024);
+    const moveSpread = motion * 0.009 + (pose.grounded === false ? 0.028 : 0);
+    // Standing first shot is dead-center accurate (0 random error); spray and movement add spread cleanly.
+    spread = steadyStanding && burst <= 1 ? 0 : (scoped ? 0.0005 : 0.0012) + burstSpread + moveSpread;
+  }
   if (spread === 0) return pose;
   const phase = shotCount * 2.399963229728653;
   return { ...pose, yaw: pose.yaw + Math.cos(phase) * spread,
@@ -621,8 +635,12 @@ export function placePracticeBot(range, point) {
   return true;
 }
 
-export function stepPracticeRange(range, player, input, enemyFire) {
+export function stepPracticeRange(range, player, input, enemyFire, options = {}) {
   range.botTracers = [];
+  if (options?.playerInvulnerable) {
+    range.playerInvulnerable = true;
+    range.health = 100;
+  }
   Object.assign(range.player, player, { health: range.health, team: 0 });
   stepPracticeLoadout(range, { ...input, canAttack: input.canAttack !== false && range.health > 0 });
   range.shotTrace = range.shot && range.bots.length ? shootWeapon(range, WEAPONS[range.weapon], range.shotSecondary) : null;
@@ -888,12 +906,16 @@ function botStep(match, bot, enemies) {
   }
 }
 
-export function stepMatch(match, player, input = {}) {
+export function stepMatch(match, player, input = {}, options = {}) {
   match.shot = null;
   match.shotSecondary = false;
   match.botTracers = [];
   for (const bot of match.bots) bot.shot = false;
   if (match.phase !== 'playing') return;
+  if (options?.playerInvulnerable) {
+    match.playerInvulnerable = true;
+    match.health = 100;
+  }
 
   Object.assign(match.player, player, { health: match.health, team: 0 });
   match.tick += 1;

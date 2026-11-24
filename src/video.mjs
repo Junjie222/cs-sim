@@ -14,8 +14,15 @@ const codecs = [
   { codec: 'vp9', extension: 'webm' },
   { codec: 'vp8', extension: 'webm' },
 ];
+export const VIDEO_FPS_OPTIONS = Object.freeze([30, 60, 120, 240]);
+const BITRATE_BY_FPS = Object.freeze({
+  30: 10_000_000,
+  60: 16_000_000,
+  120: 28_000_000,
+  240: 42_000_000,
+});
 const maxDuration = 180;
-const maxBytes = 320 * 1024 ** 2;
+const maxBytes = 512 * 1024 ** 2;
 
 function outputFormat(extension) {
   return extension === 'mp4' ? new Mp4OutputFormat({ fastStart: 'reserve' }) : new WebMOutputFormat();
@@ -66,14 +73,14 @@ export async function renderVideo({ canvas, duration, fps, draw, onProgress, sig
   if (!Number.isFinite(duration) || duration <= 0 || duration > maxDuration) {
     throw new RangeError(`Select a positive video duration of at most ${maxDuration} seconds.`);
   }
-  if (fps !== 30 && fps !== 60) throw new RangeError('Choose 30 or 60 frames per second.');
+  if (!VIDEO_FPS_OPTIONS.includes(fps)) throw new RangeError('Choose 30, 60, 120, or 240 frames per second.');
   if (!globalThis.VideoEncoder || !globalThis.OffscreenCanvas) {
     throw new Error('Video export requires a desktop runtime with WebCodecs support.');
   }
   signal?.throwIfAborted();
   onProgress?.(0);
 
-  const quality = new Quality({ bitrate: fps === 60 ? 12_000_000 : 8_000_000 });
+  const quality = new Quality({ bitrate: BITRATE_BY_FPS[fps] ?? 16_000_000 });
   const { codec, extension } = await selectEncoder(canvas, fps, quality, signal);
   const frameCount = Math.max(1, Math.ceil(duration * fps));
   const target = new BufferTarget();

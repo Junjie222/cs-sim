@@ -94,7 +94,7 @@
       <div class="take-ready-actions">
         <button id="review-take" type="button" disabled>Timeline &amp; Render</button>
         <button id="save" type="button" disabled>Save Take</button>
-        <button id="resume-take" type="button" disabled>Back</button>
+        <button id="resume-take" type="button" disabled>Scrap &amp; Return</button>
       </div>
       <p id="take-status" role="status" class="status-note"></p>
     </div>
@@ -117,6 +117,7 @@
       <div class="stage-bar"><span id="stage-map"></span><span id="stage-mode">Practice</span></div>
       <div id="stage" class="stage">
         <canvas id="arena" aria-label="First-person sandbox"></canvas>
+        <canvas id="blur-preview" class="blur-preview" aria-hidden="true" hidden></canvas>
         <output id="fps-readout" class="fps-readout" aria-label="Frames per second" hidden></output>
 
         <!-- Crosshair -->
@@ -164,7 +165,7 @@
           <!-- Top-Right Slanted Killfeed -->
           <div id="val-killfeed" class="val-killfeed"></div>
 
-          <!-- Bottom-Center Unified Combat Bar: Armor+HP | Abilities | Mag/Reserve -->
+          <!-- Bottom-Center Combat Bar: Armor+HP | Mag/Reserve -->
           <div class="val-center-dock">
             <div class="val-vitals-block">
               <div class="val-vitals-nums">
@@ -177,45 +178,6 @@
                 <strong id="val-hp" class="val-hp">100</strong>
               </div>
               <div class="val-hp-track"><i id="val-hp-fill" class="val-hp-fill"></i></div>
-            </div>
-
-            <div id="val-abilities" class="val-abilities">
-              <div class="val-ab-slot" data-ab="c">
-                <div class="val-ab-pips"><i class="on"></i><i class="on"></i></div>
-                <div class="val-ab-box">
-                  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8">
-                    <circle cx="12" cy="12" r="5.5"/><path d="M6.5 15.5C4.5 14 4.5 10 7 8.5M17.5 15.5C19.5 14 19.5 10 17 8.5"/>
-                  </svg>
-                </div>
-                <span class="val-ab-key">C</span>
-              </div>
-              <div class="val-ab-slot" data-ab="q">
-                <div class="val-ab-pips"><i class="on"></i></div>
-                <div class="val-ab-box">
-                  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8">
-                    <path d="M12 19V5M7 10L12 5L17 10"/><path d="M7 15L12 10L17 15" opacity="0.6"/>
-                  </svg>
-                </div>
-                <span class="val-ab-key">Q</span>
-              </div>
-              <div class="val-ab-slot sig" data-ab="e">
-                <div class="val-ab-pips"><i class="on"></i></div>
-                <div class="val-ab-box">
-                  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8">
-                    <path d="M4 12H18M13 7L19 12L13 17"/><path d="M4 8H10M4 16H10" opacity="0.65"/>
-                  </svg>
-                </div>
-                <span class="val-ab-key">E</span>
-              </div>
-              <div class="val-ab-slot ult" data-ab="x">
-                <div class="val-ab-ult-pips"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
-                <div class="val-ab-box">
-                  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7">
-                    <path d="M12 3L14.5 12L12 21L9.5 12L12 3Z"/><path d="M6 6L9 13L7 18M18 6L15 13L17 18" opacity="0.7"/>
-                  </svg>
-                </div>
-                <span class="val-ab-key">X</span>
-              </div>
             </div>
 
             <div class="val-ammo-block">
@@ -277,12 +239,18 @@
         <h2>Export</h2>
         <button id="review-director" class="primary full-width" type="button" disabled>Open in Director</button>
         <div class="row"><button id="review-save" type="button" disabled>Save take</button><button id="video" type="button" disabled>Render video</button></div>
-        <label class="look video-settings" for="video-fps"><span>1080p frame rate</span><select id="video-fps"><option value="60">60 fps</option><option value="30">30 fps</option></select></label>
+        <label class="look video-settings" for="video-fps"><span>1080p frame rate</span><select id="video-fps">
+          <option value="240">240 fps</option>
+          <option value="120">120 fps</option>
+          <option value="60" selected>60 fps</option>
+          <option value="30">30 fps</option>
+        </select></label>
         <label class="look video-settings" for="video-subframe-blur"><span>Export blur</span><select id="video-subframe-blur">
           <option value="1">Post-process only</option>
           <option value="4" selected>4x Subframe</option>
           <option value="8">8x Subframe</option>
         </select></label>
+        <label class="look video-settings" for="export-blur-strength"><span>Blur strength</span><input id="export-blur-strength" type="range" min="0" max="1.5" step="0.05" value="1.05"><output id="export-blur-strength-val">1.05</output></label>
         <div id="progress-box" class="row" hidden><progress id="progress" value="0" max="1"></progress><button id="cancel" type="button">Cancel</button></div>
         <p id="status" role="status" class="fine-print"></p>
       </section>
@@ -297,6 +265,7 @@
         <div class="row">
           <button id="settings-buy" type="button">Armory (B)</button>
           <button id="record" type="button">Record (F9)</button>
+          <button id="discard-rec" type="button" hidden>Scrap Rec</button>
           <button id="engage" type="button" class="primary">Resume</button>
         </div>
       </div>
@@ -434,6 +403,12 @@
             <label class="check"><input id="ind-show-tech" type="checkbox" checked> Show hold eb / jb / px indicators</label>
             <label class="check"><input id="ind-show-speed" type="checkbox" checked> Show speed</label>
             <label class="check"><input id="ind-show-takeoff" type="checkbox" checked> Show takeoff speed</label>
+            <label class="look setting-select" for="ind-font"><span>Indicator font</span><select id="ind-font">
+              <option value="Verdana" selected>Verdana</option>
+              <option value="Tahoma">Tahoma</option>
+              <option value="Segoe UI">Segoe UI</option>
+              <option value="Consolas">Consolas</option>
+            </select></label>
             <label class="check"><input id="val-show-minimap" type="checkbox" checked> Show minimap</label>
           </div>
 
@@ -546,7 +521,7 @@
     </section>
   </div>
 
-  <!-- Side-Docked Armory & Skins Drawer (keeps live viewmodel visible while picking skins & CS:GO knives) -->
+  <!-- Side-Docked Armory & Skins Drawer (keeps live viewmodel visible while picking weapons & skins) -->
   <div id="buy" class="overlay side-overlay" hidden>
     <section class="drawer-panel armory-drawer" aria-label="Armory and Skins">
       <div class="drawer-head">
@@ -582,6 +557,7 @@
   </div>
 
   <input id="director-file" type="file" accept=".mvmcine" hidden>
+  <input id="director-vrf-file" type="file" accept=".vrf" hidden>
   <input id="take-file" type="file" accept=".json" hidden>
   <input id="route-file" type="file" accept=".json" hidden>
 
@@ -589,18 +565,37 @@
   <dialog id="director-dialog">
     <form id="director-form">
       <h2>Open in Director</h2>
-      <p id="director-map-help" class="fine-print director-note">Choose a Director .mvmcine project.</p>
-      <label for="director-project">Director project</label>
-      <div class="director-project-row"><select id="director-project"></select><button id="director-browse" type="button">Browse…</button></div>
-      <p id="director-status" role="status" class="fine-print"></p>
-      <div id="director-placement" hidden>
+      <p id="director-map-help" class="fine-print director-note">Create a brand-new Director project for this map.</p>
+      <div class="segment-2 compact-top">
+        <button id="director-mode-new" type="button" aria-pressed="true">New Project</button>
+        <button id="director-mode-existing" type="button" aria-pressed="false">Existing Project</button>
+      </div>
+
+      <div id="director-new-section">
+        <label for="director-new-name">Project name</label>
+        <input type="text" id="director-new-name" maxlength="80" placeholder="Haven Take 1">
+        <label for="director-demo-label">Map replay (.vrf)</label>
+        <div class="director-project-row">
+          <input type="text" id="director-demo-label" readonly placeholder="Looking for map demo…">
+          <button id="director-vrf-browse" type="button">Browse .vrf…</button>
+        </div>
+      </div>
+
+      <div id="director-existing-section" hidden>
+        <label for="director-project">Director project</label>
+        <div class="director-project-row"><select id="director-project"></select><button id="director-browse" type="button">Browse…</button></div>
         <label for="director-actor">Target actor</label>
         <select id="director-actor"></select>
+      </div>
+
+      <p id="director-status" role="status" class="fine-print"></p>
+
+      <div id="director-placement" hidden>
         <label for="director-start">Start time (seconds)</label>
-        <input type="number" id="director-start" min="0" step="0.001" required>
+        <input type="number" id="director-start" min="0" step="0.001" value="5" required>
         <label class="check"><input id="director-export-camera" type="checkbox" checked> Export POV camera campath</label>
       </div>
-      <div class="row"><button id="director-cancel" type="button">Cancel</button><button id="director-submit" class="primary" type="submit" disabled>Save &amp; Open</button></div>
+      <div class="row"><button id="director-cancel" type="button">Cancel</button><button id="director-submit" class="primary" type="submit" disabled>Create &amp; Open</button></div>
     </form>
   </dialog>
 </body>

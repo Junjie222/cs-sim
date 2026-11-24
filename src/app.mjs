@@ -3,21 +3,20 @@ import { openLocalLibrary } from './local-library.mjs';
 import { loadLocalWeapon } from './local-weapon.mjs';
 import { resolveHavenPack } from './haven-pack.mjs';
 import { deriveMeshCollision } from './mesh-collision.mjs';
-import { loadDirectorCosmeticWeapon, loadDirectorWeapon, mountCustomDirectorMelee, resolveDirectorWeaponFiles } from './director-weapons.mjs';
+import { loadDirectorCosmeticWeapon, loadDirectorWeapon, resolveDirectorWeaponFiles } from './director-weapons.mjs';
 import { selectDirectorClipSlices } from './director-clips.mjs';
 import { loadDirectorPlayerModel } from './director-players.mjs';
-import { buildCsgoKnifeScene, CSGO_KNIFE_ROUTES, CSGO_KNIVES, isCsgoKnifeKey } from './csgo-knives.mjs';
 import { MOVEMENT_PRESETS, SOURCE_UNITS_PER_METER, STAND_HEIGHT, TICK, TICK_RATE, createPlayer, standingPosition, stepPlayer, toggleNoclip } from './movement.mjs';
 import { loadMovementBindings, mouseButtonInput, movementActionForInput, movementKeyLabel, movementKeyPressed, rebindMovementKey, wheelInput } from './movement-bindings.mjs';
 import { createMatch, createPracticeRange, equipWeapon, FIREFLY_SLOT, KESTREL_SLOT, MAX_PRACTICE_BOTS, matchSnapshot, OPERATOR_SLOT, placePracticeBot, resetRound, shotAim, stepMatch, stepPracticeRange, tracePracticeShot, usesScope, WEAPONS, weaponReadySeconds } from './match.mjs';
 import { createRecorder, parseReplay, replayDuration, sampleReplay, TRACER_SECONDS } from './replay.mjs';
-import { aimWithRecoil, createRecoil, stepRecoil } from './recoil.mjs';
+import { aimWithRecoil, compensateRecoil, createRecoil, stepRecoil } from './recoil.mjs';
 import { createFrameLog } from './frame-log.mjs';
 import { createMouseLook, lockMouse } from './mouse-look.mjs';
 import { createCrouchView, stepCrouchView } from './crouch-view.mjs';
 import { createRenderer, createView, findWeaponClip } from './view.mjs';
 import { renderVideo } from './video.mjs';
-import { buildDirectorProject, inspectDirectorProject } from './director.mjs';
+import { buildDirectorProject, createStandaloneDirectorProject, inspectDirectorProject } from './director.mjs';
 import { createViewmodelState, DEFAULT_VIEWMODEL_MOTION, resetViewmodelState, stepViewmodelState, VIEWMODEL_PRESETS } from './viewmodel-motion.mjs';
 import {
   clearCheckpoints, createCheckpointStack, createRoutePlayback, createRouteStore, createStrafeTracker,
@@ -107,6 +106,7 @@ const USER_DEFAULT_SETTINGS = Object.freeze({
   indShowTech: true,
   indShowSpeed: true,
   indShowTakeoff: true,
+  indFont: 'Verdana',
   valShowMinimap: true,
 });
 
@@ -146,7 +146,28 @@ let hudStyle = stored.hudStyle ? migrateHudStyle(stored.hudStyle) : USER_DEFAULT
 let lobbyMode = ['practice', 'match'].includes(stored.lobbyMode) ? stored.lobbyMode : USER_DEFAULT_SETTINGS.lobbyMode;
 let crosshairConfig = { ...CROSSHAIR_PRESETS['val-pro'], ...(stored.crosshair ?? {}) };
 selectedAgentCode = typeof stored.agentCode === 'string' ? stored.agentCode : USER_DEFAULT_SETTINGS.agentCode;
-let savedKnifeSkinKey = typeof stored.selectedKnifeSkin === 'string' ? stored.selectedKnifeSkin : null;
+let savedKnifeSkinKey = typeof stored.selectedKnifeSkin === 'string' && !stored.selectedKnifeSkin.startsWith('csgo:')
+  ? stored.selectedKnifeSkin : null;
+const ALLOWED_IND_FONTS = ['Verdana', 'Tahoma', 'Segoe UI', 'Consolas'];
+const IND_FONT_STACKS = {
+  Verdana: "Verdana, Tahoma, 'Segoe UI', sans-serif",
+  Tahoma: "Tahoma, Verdana, 'Segoe UI', sans-serif",
+  'Segoe UI': "'Segoe UI', Tahoma, Verdana, sans-serif",
+  Consolas: "Consolas, 'Cascadia Mono', monospace",
+};
+function applyIndicatorFont(name) {
+  const safe = ALLOWED_IND_FONTS.includes(name) ? name : USER_DEFAULT_SETTINGS.indFont;
+  $('ind-font').value = safe;
+  document.documentElement.style.setProperty('--font-ind', IND_FONT_STACKS[safe]);
+}
+const YORU_BUTTERFLY_KEY = '3b8e5479cb7c8814bb69';
+const blurPreviewCanvas = $('blur-preview');
+const blurPreviewCtx = blurPreviewCanvas?.getContext?.('2d', { alpha: false }) ?? null;
+function exportShutterSeconds(fps, blurStrength) {
+  if (!Number.isFinite(blurStrength) || blurStrength <= 0.01) return 0;
+  // Scale shutter cleanly so 180-360 deg motion blur is clearly visible at 30/60/120/240 fps.
+  return (1 / Math.max(24, fps)) * Math.min(1.5, Math.max(0.35, blurStrength));
+}
 
 $('auto-hop').checked = stored.autoHop ?? USER_DEFAULT_SETTINGS.autoHop;
 elements.sensitivity.value = stored.sensitivity ?? USER_DEFAULT_SETTINGS.sensitivity;
@@ -161,6 +182,8 @@ $('live-bot-fire').checked = stored.liveBotFire ?? USER_DEFAULT_SETTINGS.liveBot
 $('left-hand').checked = stored.leftHand ?? USER_DEFAULT_SETTINGS.leftHand;
 $('strafe-tilt').value = Number.isFinite(stored.strafeTilt) ? stored.strafeTilt : USER_DEFAULT_SETTINGS.strafeTilt;
 $('motion-blur').value = Number.isFinite(stored.motionBlur) ? stored.motionBlur : USER_DEFAULT_SETTINGS.motionBlur;
+$('export-blur-strength').value = $('motion-blur').value;
+$('export-blur-strength-val').textContent = Number($('motion-blur').value).toFixed(2);
 $('sfx-enabled').checked = stored.sfxEnabled ?? USER_DEFAULT_SETTINGS.sfxEnabled;
 $('sfx-volume').value = Number.isFinite(stored.sfxVolume) ? stored.sfxVolume : USER_DEFAULT_SETTINGS.sfxVolume;
 $('fake-score-ally').value = Number.isFinite(stored.fakeScoreAlly) ? stored.fakeScoreAlly : USER_DEFAULT_SETTINGS.fakeScoreAlly;
@@ -173,6 +196,7 @@ $('cp-keep-vel').checked = stored.cpKeepVel ?? USER_DEFAULT_SETTINGS.cpKeepVel;
 $('ind-show-tech').checked = stored.indShowTech ?? USER_DEFAULT_SETTINGS.indShowTech;
 $('ind-show-speed').checked = stored.indShowSpeed ?? USER_DEFAULT_SETTINGS.indShowSpeed;
 $('ind-show-takeoff').checked = stored.indShowTakeoff ?? USER_DEFAULT_SETTINGS.indShowTakeoff;
+applyIndicatorFont(stored.indFont ?? USER_DEFAULT_SETTINGS.indFont);
 $('val-show-minimap').checked = stored.valShowMinimap ?? USER_DEFAULT_SETTINGS.valShowMinimap;
 $('hud-style').value = hudStyle;
 $('lobby-hud-style').value = hudStyle;
@@ -256,6 +280,9 @@ let inspectAt = -Infinity;
 let inspectQueuedUntil = -Infinity;
 let recoil = createRecoil();
 let directorBase = null;
+let directorMode = 'new';
+let directorDemoInfo = null;
+let liveReturnSnapshot = null;
 let resized = true;
 let needsDraw = true;
 let motionBlurReset = false;
@@ -371,6 +398,7 @@ function saveSettings() {
       indShowTech: $('ind-show-tech').checked,
       indShowSpeed: $('ind-show-speed').checked,
       indShowTakeoff: $('ind-show-takeoff').checked,
+      indFont: $('ind-font').value,
       valShowMinimap: $('val-show-minimap').checked,
     }));
   } catch { /* Settings work for this session. */ }
@@ -536,45 +564,6 @@ async function applyCosmeticSkin(slot, skinKey) {
     needsDraw = true;
     refresh();
     return true;
-  }
-
-  // Custom CS:GO-style procedural knives mounted directly onto the first-person hands + native melee clips!
-  if (slot === FIREFLY_SLOT && isCsgoKnifeKey(skinKey)) {
-    if (statusEl) statusEl.textContent = 'Building knife & native animations…';
-    try {
-      const { def, scene: knifeScene } = buildCsgoKnifeScene(skinKey);
-      const routeVariant = CSGO_KNIFE_ROUTES[def.routeKey] ?? CSGO_KNIFE_ROUTES.classic;
-      const routeEntry = povManifestData?.native_clip_routes?.find(
-        r => r?.weapon_code === 'Melee' && r?.variant_key === routeVariant,
-      );
-      const directorClips = povManifestData && povAnimationsBlob
-        ? await selectDirectorClipSlices(povManifestData, povAnimationsBlob, 'Melee', routeEntry?.states).catch(() => undefined)
-        : undefined;
-      const baseRec = stockWeaponRecords.get(FIREFLY_SLOT) ?? stockWeaponRecords.get(0);
-      const handsModel = activeAgentHands?.model ?? baseRec?.handsModel;
-      const handsTexture = activeAgentHands ? undefined : baseRec?.handsTexture;
-      const handsMaterials = activeAgentHands?.materials;
-      const asset = await mountCustomDirectorMelee({
-        name: def.name,
-        modelScene: knifeScene,
-        directorClips,
-        handsModel,
-        handsTexture,
-        handsMaterials,
-      });
-      localWeapons.set(FIREFLY_SLOT, asset);
-      selectedSkinBySlot.set(FIREFLY_SLOT, skinKey);
-      activeSkinNames.set(FIREFLY_SLOT, def.name);
-      savedKnifeSkinKey = skinKey;
-      saveSettings();
-      if (statusEl) statusEl.textContent = `Equipped ${def.name}.`;
-      needsDraw = true;
-      refresh();
-      return true;
-    } catch (error) {
-      if (statusEl) statusEl.textContent = error.message;
-      return false;
-    }
   }
 
   if (statusEl) statusEl.textContent = 'Loading skin model & animations…';
@@ -879,11 +868,10 @@ function renderArmory() {
     const button = document.createElement('button');
     button.type = 'button';
     const title = document.createElement('strong');
-    title.textContent = index === FIREFLY_SLOT ? 'Knives & Melee' : item.name;
+    title.textContent = index === FIREFLY_SLOT ? 'Melee' : item.name;
     const category = document.createElement('small');
     const riotSkinCount = cosmeticCatalog.skins.filter(s => s.slot === index).length;
-    const totalSkins = riotSkinCount + (index === FIREFLY_SLOT ? CSGO_KNIVES.length : 0);
-    category.textContent = index === KESTREL_SLOT ? 'Sniper · Bolt-action' : `${item.category}${totalSkins ? ` · ${totalSkins} skins` : ''}`;
+    category.textContent = index === KESTREL_SLOT ? 'Sniper · Bolt-action' : `${item.category}${riotSkinCount ? ` · ${riotSkinCount} skins` : ''}`;
     button.append(title, category);
     const activeSkin = activeSkinNames.get(index);
     if (activeSkin) {
@@ -915,7 +903,9 @@ function renderArmory() {
 
   const focused = WEAPONS[armoryFocusedSlot] ? armoryFocusedSlot : loadout.weapon;
   $('skin-weapon-title').textContent = focused === FIREFLY_SLOT ? 'KNIVES' : weaponBaseName(focused).toUpperCase();
-  const riotSkins = cosmeticCatalog.skins.filter(s => s.slot === focused);
+  const riotSkins = cosmeticCatalog.skins
+    .filter(s => s.slot === focused)
+    .sort((a, b) => Number(b.key === YORU_BUTTERFLY_KEY) - Number(a.key === YORU_BUTTERFLY_KEY));
   const activeKey = selectedSkinBySlot.get(focused) ?? 'stock';
   const skinButtons = [];
 
@@ -923,35 +913,12 @@ function renderArmory() {
   stockBtn.type = 'button';
   stockBtn.setAttribute('aria-pressed', String(activeKey === 'stock'));
   const stName = document.createElement('span');
-  stName.textContent = focused === FIREFLY_SLOT ? 'Default Prepared Melee' : `Standard ${weaponBaseName(focused)}`;
+  stName.textContent = focused === FIREFLY_SLOT ? (stockWeapons.get(FIREFLY_SLOT)?.displayName ?? 'Default Prepared Melee') : `Standard ${weaponBaseName(focused)}`;
   const stTag = document.createElement('small');
   stTag.textContent = 'STOCK';
   stockBtn.append(stName, stTag);
   stockBtn.onclick = () => { void applyCosmeticSkin(focused, 'stock'); };
   skinButtons.push(stockBtn);
-
-  // Present CS:GO-inspired knives right at the top when Knives slot is focused
-  if (focused === FIREFLY_SLOT) {
-    for (const knife of CSGO_KNIVES) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.setAttribute('aria-pressed', String(activeKey === knife.key));
-      const nm = document.createElement('span');
-      nm.textContent = knife.name;
-      const tag = document.createElement('small');
-      tag.className = 'csgo-tag';
-      tag.textContent = knife.tag;
-      btn.append(nm, tag);
-      btn.onclick = () => {
-        equipWeapon(loadout, FIREFLY_SLOT);
-        rememberPracticeWeapon(FIREFLY_SLOT);
-        equipAt = simulated;
-        weaponReadyAt = simulated + weaponReadySeconds(FIREFLY_SLOT);
-        void applyCosmeticSkin(FIREFLY_SLOT, knife.key);
-      };
-      skinButtons.push(btn);
-    }
-  }
 
   for (const skin of riotSkins) {
     const btn = document.createElement('button');
@@ -1047,6 +1014,8 @@ function refresh() {
   $('rec-label').textContent = recorder ? 'REC' : 'ROUTE';
   elements.record.disabled = busy || reviewing || atMenu;
   elements.record.textContent = recorder ? 'Stop (F9)' : 'Record (F9)';
+  $('discard-rec').hidden = !recorder || reviewing || atMenu;
+  $('discard-rec').disabled = busy;
   for (const id of ['seek', 'play', 'camera', 'rate', 'mark-in', 'mark-out', 'live', 'save', 'director',
     'video', 'review-save', 'review-director', 'review-take', 'resume-take']) $(id).disabled = !available;
   $('review-menu').disabled = $('return-menu').disabled = busy;
@@ -1100,6 +1069,17 @@ function refresh() {
 }
 
 function openReplay(take) {
+  if (!reviewing && !atMenu && map && player) {
+    liveReturnSnapshot = {
+      map,
+      checkpoint,
+      mode,
+      player: { ...player },
+      crouchView: crouchView ? { ...crouchView } : null,
+      practiceLoadout,
+      match,
+    };
+  }
   atMenu = false;
   overlay = null;
   replay = take;
@@ -1133,6 +1113,47 @@ function openReplay(take) {
   }));
   refresh();
   elements.director.focus();
+}
+
+function scrapActiveRecording() {
+  if (!recorder || busy) return;
+  recorder = null;
+  recordedTicks = 0;
+  stopRoutePlayback(routePlayback);
+  toast('Recording scrapped — stayed in place', 1.4);
+  tell('Recording scrapped.');
+  refresh();
+}
+
+function returnToSandbox() {
+  reviewing = playing = false;
+  overlay = 'settings';
+  replay = null;
+  elements.markers.replaceChildren();
+  time = 0;
+  if (blurPreviewCanvas) blurPreviewCanvas.hidden = true;
+  if (liveReturnSnapshot?.map && liveReturnSnapshot.player) {
+    const saved = liveReturnSnapshot;
+    liveReturnSnapshot = null;
+    map = saved.map;
+    checkpoint = saved.checkpoint;
+    mode = saved.mode;
+    player = { ...saved.player };
+    crouchView = saved.crouchView ? { ...saved.crouchView } : createCrouchView(player);
+    practiceLoadout = saved.practiceLoadout;
+    match = saved.match;
+    recoil = createRecoil((match ?? practiceLoadout)?.weapon ?? 0);
+    resetViewmodelState(viewmodelState, player.grounded);
+    previousPose = null;
+    motionBlurReset = true;
+    needsDraw = true;
+    resized = true;
+    tell();
+    refresh();
+    return;
+  }
+  selectMap(map, checkpoint, practiceLoadout?.bots);
+  tell();
 }
 
 function combatSnapshot(equip = false, inspect = false, tracer) {
@@ -1366,8 +1387,8 @@ function advance(yawDelta = 0) {
   const aim = gameplayPose();
   if (input.firePressed) mouseLook.preview(aim, elements.sensitivity.valueAsNumber * zoomSensitivity(), false);
   const wasReloading = loadout.reloading;
-  if (match) stepMatch(match, aim, input);
-  else stepPracticeRange(practiceLoadout, aim, input, Boolean(recorder) || $('live-bot-fire').checked);
+  if (match) stepMatch(match, aim, input, { playerInvulnerable: true });
+  else stepPracticeRange(practiceLoadout, aim, input, Boolean(recorder) || $('live-bot-fire').checked, { playerInvulnerable: true });
   if (!wasReloading && loadout.reloading) sfx.reload();
 
   // Render bot muzzle tracers during 5v5 & practice combat
@@ -1545,6 +1566,7 @@ $('settings-buy').onclick = openBuy;
 $('return-menu').onclick = goMenu;
 $('review-menu').onclick = goMenu;
 elements.record.onclick = record;
+$('discard-rec').onclick = scrapActiveRecording;
 elements.practice.onclick = () => switchMode('practice');
 elements.match.onclick = () => switchMode('match');
 elements.reset.onclick = resetPosition;
@@ -1556,17 +1578,28 @@ $('mouse-smoothing').onchange = saveSettings;
 $('raw-mouse').onchange = saveSettings;
 $('left-hand').onchange = () => { needsDraw = true; saveSettings(); refresh(); };
 $('strafe-tilt').oninput = () => { $('strafe-tilt-val').textContent = Number($('strafe-tilt').value).toFixed(2); needsDraw = true; saveSettings(); };
-$('motion-blur').oninput = () => {
-  $('motion-blur-val').textContent = Number($('motion-blur').value).toFixed(2);
+function setMotionBlurValue(rawValue) {
+  const clamped = Math.max(0, Math.min(1.5, Number(rawValue) || 0));
+  const formatted = clamped.toFixed(2);
+  $('motion-blur').value = String(clamped);
+  $('motion-blur-val').textContent = formatted;
+  $('export-blur-strength').value = String(clamped);
+  $('export-blur-strength-val').textContent = formatted;
   needsDraw = true;
   saveSettings();
+}
+$('motion-blur').oninput = () => {
+  setMotionBlurValue($('motion-blur').value);
   refresh();
 };
+$('export-blur-strength').oninput = () => {
+  setMotionBlurValue($('export-blur-strength').value);
+};
+$('video-subframe-blur').onchange = () => { needsDraw = true; };
+$('video-fps').onchange = () => { needsDraw = true; };
 for (const btn of document.querySelectorAll('[data-blur-preset]')) {
   btn.onclick = () => {
-    $('motion-blur').value = btn.dataset.blurPreset;
-    needsDraw = true;
-    saveSettings();
+    setMotionBlurValue(btn.dataset.blurPreset);
     refresh();
   };
 }
@@ -1650,6 +1683,10 @@ for (const id of ['fake-score-ally', 'fake-score-enemy', 'fake-armor', 'fake-pla
   'clean-rec-hud', 'ind-show-tech', 'ind-show-speed', 'ind-show-takeoff', 'val-show-minimap']) {
   $(id).onchange = () => { saveSettings(); refresh(); };
 }
+$('ind-font').onchange = () => {
+  applyIndicatorFont($('ind-font').value);
+  saveSettings();
+};
 $('trigger-fake-kill').onclick = () => {
   const loadout = match ?? practiceLoadout;
   pushKillfeed({
@@ -1901,7 +1938,11 @@ document.addEventListener('keydown', event => {
     if (!event.repeat) captureBinding(event.code);
     return;
   }
-  if (event.code === 'F9' && !event.repeat && !document.querySelector('dialog[open]')) { event.preventDefault(); record(); }
+  if (event.code === 'F9' && !event.repeat && !document.querySelector('dialog[open]')) {
+    event.preventDefault();
+    if (event.shiftKey && recorder) scrapActiveRecording();
+    else record();
+  }
   if (!active() && event.code === 'Escape' && overlay === 'buy') { overlay = 'settings'; refresh(); return; }
   if (!active()) return;
   if (event.code !== 'Escape') event.preventDefault();
@@ -1968,18 +2009,11 @@ $('take-file').onchange = async () => {
   }
 };
 
-elements.live.onclick = elements['resume-take'].onclick = () => {
-  reviewing = playing = false;
-  overlay = 'settings';
-  replay = null;
-  elements.markers.replaceChildren();
-  time = 0;
-  selectMap(map, checkpoint, practiceLoadout?.bots);
-  tell();
-};
+elements.live.onclick = elements['resume-take'].onclick = returnToSandbox;
 elements['review-take'].onclick = () => {
   reviewDetails = true;
   resized = true;
+  needsDraw = true;
   refresh();
   elements.play.focus();
 };
@@ -2035,7 +2069,7 @@ elements.video.onclick = async () => {
       outCtx = outCanvas.getContext('2d', { alpha: false });
     }
     const view = viewFor(map);
-    const shutter = (1 / fps) * Math.min(1.0, Math.max(0.25, blurStrength * 0.75));
+    const shutter = exportShutterSeconds(fps, blurStrength);
     const leftHand = $('left-hand').checked;
     const viewmodelFov = Number($('viewmodel-fov').value);
     const result = await renderVideo({
@@ -2084,12 +2118,41 @@ elements.video.onclick = async () => {
 };
 elements.cancel.onclick = () => videoJob?.abort();
 
-// ── Director Bridge Dialog ──
+// ── Director Bridge Dialog (New Standalone Project per Map + Optional Existing Project) ──
 const directorDialog = $('director-dialog');
 const directorProject = $('director-project');
 const directorStatus = $('director-status');
 let directorSelection = 0;
 let browsedProject;
+
+function currentMapDefinition() {
+  return prepared.maps.find(row => row.id === map?.id) ?? haven;
+}
+
+function defaultDirectorProjectName() {
+  const def = currentMapDefinition();
+  const stamp = new Date().toISOString().slice(11, 16).replace(':', '');
+  return `${def.name} Movement ${stamp}`;
+}
+
+function syncDirectorDialogMode() {
+  const isNew = directorMode === 'new';
+  $('director-mode-new').setAttribute('aria-pressed', String(isNew));
+  $('director-mode-existing').setAttribute('aria-pressed', String(!isNew));
+  $('director-new-section').hidden = !isNew;
+  $('director-existing-section').hidden = isNew;
+  $('director-submit').textContent = isNew ? 'Create & Open' : 'Save Copy & Open';
+  if (isNew) {
+    const ready = Boolean(directorDemoInfo?.sha256 && directorDemoInfo?.path);
+    $('director-placement').hidden = !ready;
+    $('director-submit').disabled = !ready;
+  } else {
+    const ready = Boolean(directorBase);
+    $('director-placement').hidden = !ready;
+    $('director-submit').disabled = !ready;
+  }
+}
+
 function setDirectorProject(base, request) {
   if (request !== directorSelection || !directorDialog.open) return;
   try {
@@ -2103,45 +2166,143 @@ function setDirectorProject(base, request) {
     actorSelect.replaceChildren(...options);
     actorSelect.value = info.actors.length ? info.actors[0].id : '__new__';
     $('director-start').value = info.playheadMs / 1000;
-    $('director-placement').hidden = false;
-    $('director-submit').disabled = false;
-    directorStatus.textContent = info.actors.length
-      ? `${info.name} · ${info.actors.length} actor(s), ${info.shots} shot(s) ready.`
-      : `${info.name} has no actors yet — a fresh world-attached actor will be added automatically.`;
+    if (directorMode === 'existing') {
+      directorStatus.textContent = info.actors.length
+        ? `${info.name} · ${info.actors.length} actor(s), ${info.shots} shot(s) ready.`
+        : `${info.name} has no actors yet — a fresh world-attached actor will be added automatically.`;
+    }
+    syncDirectorDialogMode();
   } catch (error) { directorStatus.textContent = error.message; }
 }
+
 function clearDirectorProject() {
   directorBase = null;
-  $('director-placement').hidden = true;
-  $('director-submit').disabled = true;
-  directorStatus.textContent = '';
+  if (directorMode === 'existing') {
+    $('director-placement').hidden = true;
+    $('director-submit').disabled = true;
+    directorStatus.textContent = '';
+  }
   return ++directorSelection;
 }
-elements.director.onclick = elements['review-director'].onclick = async () => {
-  playing = false;
-  updateTimeline();
-  const request = clearDirectorProject();
-  browsedProject = undefined;
+
+async function loadDirectorMapDemo(request) {
+  const def = currentMapDefinition();
+  directorDemoInfo = null;
+  $('director-demo-label').value = '';
+  $('director-demo-label').placeholder = `Searching for ${def.name} (.vrf) demo…`;
+  directorStatus.textContent = `Matching ${def.name} replay demo for Director…`;
+  syncDirectorDialogMode();
+  try {
+    const info = await window.studio.findDirectorMapDemo(def.code);
+    if (request !== directorSelection || !directorDialog.open) return;
+    if (info?.found && info.sha256 && info.path) {
+      directorDemoInfo = info;
+      $('director-demo-label').value = `${def.name} · ${info.filename} (${info.source})`;
+      $('director-start').value = '5';
+      directorStatus.textContent = `Ready to create a brand-new ${def.name} project in the projects folder.`;
+    } else {
+      $('director-demo-label').value = '';
+      $('director-demo-label').placeholder = `No local ${def.name} .vrf demo found`;
+      directorStatus.textContent = `No local ${def.name} (.vrf) replay was found on disk. Click Browse .vrf… to pick a ${def.name} demo, or switch to Existing Project.`;
+    }
+    syncDirectorDialogMode();
+  } catch (error) {
+    if (request === directorSelection) directorStatus.textContent = error.message;
+  }
+}
+
+async function loadExistingProjectsList(request) {
   directorProject.replaceChildren(new Option('Choose a Director project', ''));
   directorProject.disabled = true;
-  directorStatus.textContent = 'Looking for Director projects…';
-  $('director-map-help').textContent = `Place your ${map.name} movement take into a Director .mvmcine project.`;
-  directorDialog.showModal();
   try {
     const projects = await window.studio.listDirectorProjects();
     if (request !== directorSelection || !directorDialog.open) return;
     directorProject.append(...projects.map(({ id, name }) => new Option(name, id)));
     directorProject.disabled = projects.length === 0;
-    if (projects.length === 1) {
-      directorProject.value = String(projects[0].id);
-      setDirectorProject(await window.studio.readDirectorProject(Number(projects[0].id)), request);
-    } else {
-      directorStatus.textContent = projects.length ? `Found ${projects.length} Director projects.` : 'Use Browse to choose a saved .mvmcine project.';
+    if (directorMode === 'existing') {
+      if (projects.length === 1) {
+        directorProject.value = String(projects[0].id);
+        setDirectorProject(await window.studio.readDirectorProject(Number(projects[0].id)), request);
+      } else {
+        directorStatus.textContent = projects.length
+          ? `Found ${projects.length} existing Director project(s).`
+          : 'Use Browse to choose a saved .mvmcine project.';
+      }
     }
   } catch {
-    if (request === directorSelection) directorStatus.textContent = 'Use Browse to choose a saved .mvmcine project.';
+    if (request === directorSelection && directorMode === 'existing') {
+      directorStatus.textContent = 'Use Browse to choose a saved .mvmcine project.';
+    }
+  }
+}
+
+$('director-mode-new').onclick = () => {
+  if (directorMode === 'new') return;
+  directorMode = 'new';
+  syncDirectorDialogMode();
+  const def = currentMapDefinition();
+  if (directorDemoInfo?.found) {
+    directorStatus.textContent = `Ready to create a brand-new ${def.name} project in the projects folder.`;
+  } else {
+    void loadDirectorMapDemo(++directorSelection);
   }
 };
+$('director-mode-existing').onclick = () => {
+  if (directorMode === 'existing') return;
+  directorMode = 'existing';
+  syncDirectorDialogMode();
+  if (!directorBase) {
+    directorStatus.textContent = 'Choose an existing Director project to save a copy beside.';
+    void loadExistingProjectsList(++directorSelection);
+  }
+};
+
+elements.director.onclick = elements['review-director'].onclick = async () => {
+  playing = false;
+  updateTimeline();
+  directorMode = 'new';
+  directorBase = null;
+  directorDemoInfo = null;
+  browsedProject = undefined;
+  const request = ++directorSelection;
+  const def = currentMapDefinition();
+  $('director-map-help').textContent = `Export your ${def.name} take as a brand-new Director project (exact ${def.name} coordinates + POV camera).`;
+  $('director-new-name').value = defaultDirectorProjectName();
+  $('director-start').value = '5';
+  syncDirectorDialogMode();
+  directorDialog.showModal();
+  void loadDirectorMapDemo(request);
+};
+
+$('director-vrf-browse').onclick = () => $('director-vrf-file').click();
+$('director-vrf-file').onchange = async () => {
+  const input = $('director-vrf-file');
+  const file = input.files[0];
+  input.value = '';
+  if (!file || busy) return;
+  const request = ++directorSelection;
+  directorDemoInfo = null;
+  $('director-demo-label').value = '';
+  syncDirectorDialogMode();
+  directorStatus.textContent = 'Reading and hashing .vrf replay…';
+  try {
+    const filePath = window.studio.pathForFile(file);
+    const info = await window.studio.inspectLocalVrfDemo(filePath);
+    if (request !== directorSelection || !directorDialog.open) return;
+    $('director-demo-label').value = `${info.mapCode || 'Demo'} · ${info.filename}`;
+    const def = currentMapDefinition();
+    if (info.mapCode?.toLowerCase() !== def.code.toLowerCase()) {
+      directorStatus.textContent = `Choose a ${def.name} replay. The selected file's map is ${info.mapCode || 'unrecognized'}.`;
+      return;
+    }
+    directorDemoInfo = { found: true, ...info, source: 'Selected .vrf' };
+    directorStatus.textContent = `Ready to create a new ${def.name} Director project using ${info.filename}.`;
+    syncDirectorDialogMode();
+  } catch (error) {
+    if (request === directorSelection) directorStatus.textContent = error.message;
+  }
+};
+
 $('director-browse').onclick = () => elements['director-file'].click();
 directorProject.onchange = async () => {
   const request = clearDirectorProject();
@@ -2176,13 +2337,55 @@ $('director-file').onchange = async () => {
 $('director-cancel').onclick = () => directorDialog.close();
 $('director-form').onsubmit = async event => {
   event.preventDefault();
-  if (!directorBase || busy) return;
+  if (busy) return;
+  const startMs = Math.round(Number($('director-start').value) * 1000);
+  const heldSlot = replay?.frames?.[0]?.weapon ?? 0;
+  const resolvedWeaponCode = heldSlot === KESTREL_SLOT ? 'Boltsniper' : (WEAPON_SLOT_CODES[heldSlot] ?? 'AK');
+  const exportCamera = $('director-export-camera').checked;
+
+  if (directorMode === 'new') {
+    if (!directorDemoInfo?.sha256 || !directorDemoInfo?.path) return;
+    const projectName = $('director-new-name').value.trim() || defaultDirectorProjectName();
+    directorDialog.close();
+    busy = true;
+    refresh();
+    try {
+      const text = createStandaloneDirectorProject({
+        name: projectName,
+        demoSha256: directorDemoInfo.sha256,
+        demoPath: directorDemoInfo.path,
+        replay,
+        actorName: `${map.name} Runner`,
+        agentCode: selectedAgentCode,
+        weaponCode: resolvedWeaponCode,
+        exportCamera,
+        cameraName: `${map.name} POV Take`,
+        cameraFov: 103,
+        startMs,
+        inSeconds: trimIn,
+        outSeconds: trimOut,
+      });
+      const result = await window.studio.save({
+        extension: 'mvmcine',
+        data: text,
+        name: projectName,
+        createNewProject: true,
+        openDirector: true,
+      });
+      if (!result) tell('Save canceled.');
+      else if (result.launchError) tell(`Created ${result.filename}. ${result.launchError}`);
+      else tell(`Created & opened ${result.filename} in Director.`);
+    } catch (error) { tell(error.message); }
+    finally { busy = false; refresh(); }
+    return;
+  }
+
+  if (!directorBase) return;
   directorDialog.close();
   busy = true;
   refresh();
   try {
     const actorValue = $('director-actor').value;
-    const heldSlot = replay?.frames?.[0]?.weapon ?? 0;
     const text = buildDirectorProject({
       ...directorBase,
       replay,
@@ -2190,10 +2393,10 @@ $('director-form').onsubmit = async event => {
       createActor: actorValue === '__new__',
       actorName: `${map.name} Movement Runner`,
       agentCode: selectedAgentCode,
-      weaponCode: WEAPON_SLOT_CODES[heldSlot] ?? 'AK',
-      exportCamera: $('director-export-camera').checked,
+      weaponCode: resolvedWeaponCode,
+      exportCamera,
       cameraName: `${map.name} POV Take`,
-      startMs: Math.round(Number($('director-start').value) * 1000),
+      startMs,
       inSeconds: trimIn,
       outSeconds: trimOut,
     });
@@ -2718,7 +2921,11 @@ function frame(now) {
           now - accumulator * 1000);
       }
       const yawDelta = Math.atan2(Math.sin(player.yaw - yaw), Math.cos(player.yaw - yaw));
-      stepViewmodelState(viewmodelState, player, yawDelta, player.pitch - pitch, TICK, viewmodelMotion[2]);
+      const pitchDelta = player.pitch - pitch;
+      if (!routePlayback.active) {
+        compensateRecoil(recoil, player, pitchDelta, yawDelta);
+      }
+      stepViewmodelState(viewmodelState, player, yawDelta, pitchDelta, TICK, viewmodelMotion[2]);
       advance(yawDelta);
       ticks += 1;
       // Time-budget guard: prevents any 128Hz spiral-of-death lock on slow frames
@@ -2789,7 +2996,46 @@ function frame(now) {
   if (redraw) {
     const renderStart = performance.now();
     renderer.info.reset();
-    viewFor(map).draw(renderer, pose, camera, viewTime);
+    const view = viewFor(map);
+    const subframes = reviewing && reviewDetails ? Math.max(1, Number($('video-subframe-blur').value) || 1) : 1;
+    const blurStrength = pose.motionBlur;
+    const useSubframePreview = reviewing && reviewDetails && blurPreviewCanvas && blurPreviewCtx && subframes > 1 && blurStrength > 0.01;
+    if (useSubframePreview) {
+      const previewFps = Math.max(24, Number($('video-fps').value) || 60);
+      const shutter = exportShutterSeconds(previewFps, blurStrength);
+      const w = renderer.domElement.width;
+      const h = renderer.domElement.height;
+      if (blurPreviewCanvas.width !== w || blurPreviewCanvas.height !== h) {
+        blurPreviewCanvas.width = w;
+        blurPreviewCanvas.height = h;
+      }
+      blurPreviewCanvas.hidden = false;
+      blurPreviewCtx.globalAlpha = 1;
+      blurPreviewCtx.fillStyle = '#000';
+      blurPreviewCtx.fillRect(0, 0, w, h);
+      for (let i = 0; i < subframes; i += 1) {
+        const frac = (i / (subframes - 1)) - 0.5;
+        const sampleTime = Math.max(trimIn, Math.min(trimOut, time + frac * shutter));
+        const subPose = {
+          ...sampleReplay(replay, sampleTime),
+          agentCode: selectedAgentCode,
+          viewmodelFov: pose.viewmodelFov,
+          viewmodelOffset,
+          viewmodelMotion,
+          leftHand: pose.leftHand,
+          motionBlur: 0,
+          motionBlurReset: true,
+          reducedDistance: pose.reducedDistance,
+        };
+        view.draw(renderer, subPose, camera, sampleTime);
+        blurPreviewCtx.globalAlpha = 1 / (i + 1);
+        blurPreviewCtx.drawImage(renderer.domElement, 0, 0);
+      }
+      blurPreviewCtx.globalAlpha = 1;
+    } else {
+      if (blurPreviewCanvas) blurPreviewCanvas.hidden = true;
+      view.draw(renderer, pose, camera, viewTime);
+    }
     if (consecutiveFrame) {
       const { calls, triangles } = renderer.info.render;
       frameLog.addFrame({ nowMs: now, frameMs, simulationMs, renderMs: performance.now() - renderStart, ticks,

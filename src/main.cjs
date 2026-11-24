@@ -1,5 +1,5 @@
 const { app, BrowserWindow, dialog, net, protocol, session } = require('electron');
-const { copyFile, open, readdir, rename, rm, writeFile } = require('node:fs/promises');
+const { access, copyFile, mkdir, open, readdir, rename, rm, writeFile } = require('node:fs/promises');
 const { COPYFILE_EXCL } = require('node:fs').constants;
 const { randomUUID } = require('node:crypto');
 const { spawn } = require('node:child_process');
@@ -7,7 +7,8 @@ const { once } = require('node:events');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const {
-  findDirectorExecutable, listDirectorCosmetics, listDirectorMaps, listDirectorPlayers,
+  findDirectorExecutable, findDirectorMapDemo, inspectLocalVrfDemo,
+  listDirectorCosmetics, listDirectorMaps, listDirectorPlayers,
   readDirectorAgentHands, readDirectorCosmetic, readDirectorMap, readDirectorPack,
   readDirectorPlayerAgent, readDirectorPlayerShared,
 } = require('./located-pack.cjs');
@@ -154,48 +155,94 @@ app.whenReady().then(() => {
     ]);
     return { installed: Boolean(exe), projectCount: choices.length };
   });
+  ipcMain.handle('director-map-demo', async (event, mapCode) => {
+    if (!fromStudio(event)) throw new Error('Director demos are unavailable.');
+    return findDirectorMapDemo(app.getPath('documents'), app.getPath('appData'), mapCode);
+  });
+  ipcMain.handle('director-inspect-vrf', async (event, filePath) => {
+    if (!fromStudio(event)) throw new Error('Director demos are unavailable.');
+    return inspectLocalVrfDemo(filePath);
+  });
+  const windowsReserved = new Set([
+    'CON', 'PRN', 'AUX', 'NUL',
+    'COM1', 'COM2', 'COM3', 'COM4', 'COM5', 'COM6', 'COM7', 'COM8', 'COM9',
+    'LPT1', 'LPT2', 'LPT3', 'LPT4', 'LPT5', 'LPT6', 'LPT7', 'LPT8', 'LPT9',
+  ]);
+  function sanitizeProjectFileStem(raw) {
+    const cleaned = String(raw ?? '')
+      .replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/\.+$/, '')
+      .slice(0, 80)
+      .trim();
+    if (!cleaned || windowsReserved.has(cleaned.split('.')[0].trim().toUpperCase())) return null;
+    return cleaned;
+  }
+  async function uniqueProjectPath(folder, stem) {
+    for (let i = 1; i < 1000; i += 1) {
+      const candidateName = i === 1 ? stem : `${stem} ${i}`;
+      const candidatePath = path.join(folder, `${candidateName}.mvmcine`);
+      const exists = await access(candidatePath).then(() => true).catch(() => false);
+      if (!exists) return candidatePath;
+    }
+    return path.join(folder, `${stem} ${randomUUID().slice(0, 6)}.mvmcine`);
+  }
   let saving = false;
   ipcMain.handle('save-export', async (event, exportFile) => {
     if (event.senderFrame !== event.sender.mainFrame || event.senderFrame.url !== entry || saving) {
       throw new Error('Save is unavailable.');
     }
-    const { extension, name, data, basePath, openDirector } = exportFile;
+    const { extension, name, data, basePath, openDirector, createNewProject } = exportFile;
     const label = formats.get(extension);
     const bytes = (extension === 'json' || extension === 'mvmcine' || extension === 'csv') && typeof data === 'string' ? Buffer.from(data)
       : (extension === 'mp4' || extension === 'webm') && data instanceof ArrayBuffer ? Buffer.from(data) : null;
-    if (!label || typeof name !== 'string' || !/^[a-z0-9-]{1,115}$/.test(name) || !bytes?.length || bytes.length > 350 * 1024 ** 2) {
+    const forDirector = extension === 'mvmcine';
+    const isNewDirector = forDirector && createNewProject === true;
+    const projectStem = isNewDirector ? sanitizeProjectFileStem(name) : null;
+    const validName = isNewDirector ? Boolean(projectStem) : (typeof name === 'string' && /^[a-z0-9-]{1,115}$/.test(name));
+    if (!label || !validName || !bytes?.length || bytes.length > 550 * 1024 ** 2) {
       throw new Error('Invalid export data.');
     }
-    const forDirector = extension === 'mvmcine';
-    if (openDirector === true && !forDirector) throw new Error('Only Director project copies can be opened in Director.');
-    if (forDirector && (typeof basePath !== 'string' || !path.isAbsolute(basePath) || path.extname(basePath).toLowerCase() !== '.mvmcine')) {
+    if (openDirector === true && !forDirector) throw new Error('Only Director projects can be opened in Director.');
+    if (forDirector && !isNewDirector && (typeof basePath !== 'string' || !path.isAbsolute(basePath) || path.extname(basePath).toLowerCase() !== '.mvmcine')) {
       throw new Error('Choose a saved Director project first.');
     }
 
     saving = true;
     let temporary;
     try {
-      const { canceled, filePath } = forDirector && openDirector === true
-        ? { filePath: path.join(path.dirname(basePath), `${name}.${extension}`) }
-        : await dialog.showSaveDialog(BrowserWindow.fromWebContents(event.sender), {
-        title: `Save ${label.toLowerCase()}`,
-        defaultPath: forDirector ? path.join(path.dirname(basePath), `${name}.${extension}`) : `${name}.${extension}`,
-        filters: [{ name: label, extensions: [extension] }],
-        properties: ['showOverwriteConfirmation'],
-      });
-      if (canceled) return null;
-      if (path.extname(filePath).toLowerCase() !== `.${extension}`) {
-        throw new Error(`Use the .${extension} extension for this export.`);
-      }
-      if (forDirector && (path.dirname(filePath).toLowerCase() !== path.dirname(basePath).toLowerCase() || filePath.toLowerCase() === basePath.toLowerCase())) {
-        throw new Error('Save the copy beside the original project under a new name.');
+      let filePath;
+      if (isNewDirector) {
+        const projectsFolder = path.join(app.getPath('documents'), directorFolder, 'Projects');
+        await mkdir(projectsFolder, { recursive: true });
+        filePath = await uniqueProjectPath(projectsFolder, projectStem);
+      } else {
+        const result = forDirector && openDirector === true
+          ? { canceled: false, filePath: path.join(path.dirname(basePath), `${name}.${extension}`) }
+          : await dialog.showSaveDialog(BrowserWindow.fromWebContents(event.sender), {
+            title: `Save ${label.toLowerCase()}`,
+            defaultPath: forDirector ? path.join(path.dirname(basePath), `${name}.${extension}`) : `${name}.${extension}`,
+            filters: [{ name: label, extensions: [extension] }],
+            properties: ['showOverwriteConfirmation'],
+          });
+        if (result.canceled) return null;
+        filePath = result.filePath;
+        if (path.extname(filePath).toLowerCase() !== `.${extension}`) {
+          throw new Error(`Use the .${extension} extension for this export.`);
+        }
+        if (forDirector && (path.dirname(filePath).toLowerCase() !== path.dirname(basePath).toLowerCase() || filePath.toLowerCase() === basePath.toLowerCase())) {
+          throw new Error('Save the copy beside the original project under a new name.');
+        }
       }
       temporary = path.join(path.dirname(filePath), `.cs-sim-${randomUUID()}.tmp`);
       await writeFile(temporary, bytes, { flag: 'wx' });
-      if (forDirector && openDirector === true) await copyFile(temporary, filePath, COPYFILE_EXCL);
+      if (forDirector && (openDirector === true || isNewDirector)) await copyFile(temporary, filePath, COPYFILE_EXCL);
       else await rename(temporary, filePath);
       const filename = path.basename(filePath);
-      if (forDirector && openDirector === true) return { filename, launchError: await openInDirector(filePath) };
+      if (forDirector && (openDirector === true || isNewDirector)) {
+        return { filename, filePath, launchError: await openInDirector(filePath) };
+      }
       return filename;
     } finally {
       saving = false;

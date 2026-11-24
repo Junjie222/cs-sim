@@ -114,8 +114,10 @@ function motionSamples(samples, limit) {
 }
 
 function angle(degrees) {
-  if (degrees >= -180 && degrees <= 180) return degrees;
-  return ((degrees + 180) % 360 + 360) % 360 - 180;
+  const normalized = degrees >= -180 && degrees <= 180
+    ? degrees
+    : ((degrees + 180) % 360 + 360) % 360 - 180;
+  return normalized === 0 ? 0 : normalized;
 }
 
 function valuesAt(pose, origin, actor) {
@@ -138,6 +140,232 @@ function valuesAt(pose, origin, actor) {
     throw new Error('The captured route exceeds Director’s scene coordinates. Move the anchor or trim the take.');
   }
   return [x, y, z, yaw, pitch];
+}
+
+/**
+ * Direct glTF-metres -> Director native UE centimetres transform (matches GltfScene.cs ScenePoint
+ * (X*100, -Z*100, Y*100), NativeStage.cs CameraBasis, and SceneObjects.cs / SceneActors.cs Yaw).
+ */
+export function worldPoseToDirector(pose) {
+  const x = pose.x * 100;
+  const y = -pose.z * 100;
+  const z = pose.y * 100;
+  const actorYaw = angle(pose.yaw * DEG + 90);
+  const cameraYaw = angle(-pose.yaw * DEG);
+  const pitch = Math.max(-89, Math.min(89, pose.pitch * DEG));
+  const eyeZ = (pose.eyeY ?? (pose.y + (pose.crouched ? 1.02 : 1.62))) * 100;
+  if (![x, y, z, eyeZ].every(value => Number.isFinite(value) && Math.abs(value) <= POSITION_LIMIT) ||
+      !Number.isFinite(actorYaw) || !Number.isFinite(cameraYaw) || !Number.isFinite(pitch)) {
+    throw new Error('The captured route exceeds Director’s world coordinates. Trim the take and try again.');
+  }
+  return { x, y, z, eyeZ, actorYaw, cameraYaw, pitch };
+}
+
+function sanitizeDirectorName(raw, fallback = 'cs-sim Take') {
+  const cleaned = String(raw ?? '')
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/\.+$/, '')
+    .slice(0, 80)
+    .trim();
+  return cleaned || fallback;
+}
+
+function collectShotTimesMs(replay, inSeconds, outSeconds, startMs) {
+  const times = [];
+  const startTick = Math.max(0, Math.floor(inSeconds * replay.tickRate));
+  const endTick = Math.min(replay.frames.length - 1, Math.ceil(outSeconds * replay.tickRate));
+  let prevShot = false;
+  let lastMs = -1;
+  for (let tick = startTick; tick <= endTick; tick += 1) {
+    const frame = replay.frames[tick];
+    const fired = Boolean(frame?.shot);
+    if (fired && !prevShot) {
+      const ms = startMs + Math.round((tick / replay.tickRate - inSeconds) * 1000);
+      if (ms > lastMs && ms <= MAX_TIME_MS && times.length < 4000) {
+        times.push(ms);
+        lastMs = ms;
+      }
+    }
+    prevShot = fired;
+  }
+  return times;
+}
+
+/**
+ * Create a brand-new standalone Director .mvmcine project bound to the current map's .vrf demo,
+ * placing the recorded actor and optional POV camera campath at their exact world coordinates on that map.
+ */
+export function createStandaloneDirectorProject({
+  name,
+  demoSha256,
+  demoPath,
+  replay,
+  actorName = 'cs-sim Runner',
+  agentCode = 'Wushu',
+  weaponCode = 'AK',
+  exportCamera = true,
+  cameraName = 'cs-sim POV',
+  cameraFov = 103,
+  startMs = 5000,
+  inSeconds = 0,
+  outSeconds,
+  now = new Date(),
+}) {
+  if (typeof demoSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(demoSha256)) {
+    throw new Error('A valid local .vrf demo is required to create a Director project.');
+  }
+  if (typeof demoPath !== 'string' || !demoPath.trim() || demoPath.length > 1024 || /[\u0000-\u001f]/.test(demoPath)) {
+    throw new Error('Choose a valid local .vrf demo path.');
+  }
+  if (!Array.isArray(replay?.frames) || replay.frames.length < 2 ||
+      !Number.isInteger(replay.tickRate) || replay.tickRate < 1 || replay.tickRate > 256) {
+    throw new Error('Record at least two movement samples before exporting to Director.');
+  }
+  const duration = replayDuration(replay);
+  if (duration > 180) throw new Error('Choose a movement replay up to 180 seconds.');
+  outSeconds ??= duration;
+  const durationMs = Math.round((outSeconds - inSeconds) * 1000);
+  if (!Number.isFinite(inSeconds) || !Number.isFinite(outSeconds) || inSeconds < 0 ||
+      outSeconds > duration || durationMs < 1) {
+    throw new Error('Choose a valid range inside the movement replay.');
+  }
+  const endMs = startMs + durationMs;
+  if (!Number.isSafeInteger(startMs) || startMs < 0 || endMs > MAX_TIME_MS) {
+    throw new Error('Choose a valid Director timeline start for this clip.');
+  }
+
+  const timestamp = (now instanceof Date ? now : new Date(now)).toISOString();
+  const projectName = sanitizeDirectorName(name, 'cs-sim Take');
+  const safeActorName = sanitizeDirectorName(actorName, 'cs-sim Runner').slice(0, 80);
+  const safeCameraName = sanitizeDirectorName(cameraName, 'cs-sim POV').slice(0, 128);
+  const safeAgent = typeof agentCode === 'string' && /^[A-Za-z0-9_]{1,64}$/.test(agentCode) ? agentCode : 'Wushu';
+  const safeWeapon = typeof weaponCode === 'string' && /^[A-Za-z0-9_]{1,64}$/.test(weaponCode) ? weaponCode : 'AK';
+  const fov = Number.isFinite(cameraFov) ? Math.max(20, Math.min(150, cameraFov)) : 103;
+
+  const samples = samplesInRange(replay, inSeconds, outSeconds);
+  const firstSample = samples[0].pose;
+  const firstWorld = worldPoseToDirector(firstSample);
+  const actorId = makeGuid();
+  const shotTimes = safeWeapon === 'Melee' ? [] : collectShotTimesMs(replay, inSeconds, outSeconds, startMs);
+
+  const actor = {
+    Id: actorId,
+    Name: safeActorName,
+    Kind: 'actor',
+    X: firstWorld.x,
+    Y: firstWorld.y,
+    Z: firstWorld.z,
+    Yaw: firstWorld.actorYaw,
+    Actor: {
+      Agent: safeAgent,
+      Weapon: safeWeapon,
+      AimPitch: firstWorld.pitch,
+      Crouch: Number(Boolean(firstSample.crouched)),
+      Ads: 0,
+      ShotEffects: true,
+      ...(shotTimes.length > 0 && { Shots: shotTimes }),
+    },
+  };
+
+  const propertyNames = MOTION_FIELDS.map(field => `object.${actorId}.${field}`);
+  const tracks = propertyNames.map(Property => ({ Property, Keys: [] }));
+  const chosenSamples = motionSamples(samples, MAX_KEYS);
+  for (const { ms, pose } of chosenSamples) {
+    const w = worldPoseToDirector(pose);
+    const values = [w.x, w.y, w.z, w.actorYaw, w.pitch];
+    for (let i = 0; i < values.length; i += 1) {
+      tracks[i].Keys.push({ TimeMs: startMs + ms, Value: [values[i]], Ease: 'linear' });
+    }
+  }
+  const crouchTrack = tracks.at(-1);
+  let lastCrouched;
+  for (const { ms, pose } of samples) {
+    if (pose.crouched === lastCrouched && ms !== durationMs) continue;
+    lastCrouched = pose.crouched;
+    crouchTrack.Keys.push({ TimeMs: startMs + ms, Value: [Number(Boolean(pose.crouched))], Ease: 'hold' });
+  }
+  if (crouchTrack.Keys.length > MAX_KEYS) {
+    const trimmed = motionSamples(
+      crouchTrack.Keys.map(k => ({ ms: k.TimeMs - startMs, key: k, priority: false })),
+      MAX_KEYS,
+    ).map(item => item.key);
+    crouchTrack.Keys = trimmed;
+  }
+
+  const shots = [];
+  let activeShotId = null;
+  if (exportCamera) {
+    const shotId = makeGuid();
+    const cameraSamples = motionSamples(samples, Math.min(240, MAX_KEYS));
+    const keys = cameraSamples.map(({ ms, pose }) => {
+      const w = worldPoseToDirector(pose);
+      return {
+        Id: makeGuid(),
+        TimeMs: startMs + ms,
+        X: w.x,
+        Y: w.y,
+        Z: w.eyeZ,
+        Yaw: w.cameraYaw,
+        Pitch: w.pitch,
+        Roll: 0,
+        Fov: fov,
+        Cut: false,
+      };
+    });
+    shots.push({
+      Id: shotId,
+      Name: safeCameraName,
+      DemoId: demoSha256,
+      Keys: keys,
+      Interpolation: 'Spline',
+    });
+    activeShotId = shotId;
+  }
+
+  const project = {
+    Format: FORMAT,
+    Name: projectName,
+    CreatedUtc: timestamp,
+    ModifiedUtc: timestamp,
+    Demo: {
+      Sha256: demoSha256,
+      PathHint: demoPath,
+    },
+    Shots: shots,
+    ActiveShotId: activeShotId,
+    PlayheadMs: startMs,
+    ActiveTab: 'shot',
+    SelectedPlayer: -1,
+    PlayerCameraFov: 103,
+    ShotCameraFov: fov,
+    WorkArea: { StartMs: startMs, EndMs: endMs },
+    ViewportMode: 0,
+    Audio: null,
+    Render: {
+      Quality: 0,
+      Size: 1,
+      Rate: 0,
+      Look: 0,
+      Focus: 0,
+      OutputFolder: null,
+      FrameRate: '60',
+      Video: true,
+    },
+    Crosshair: { Enabled: true },
+    Composition: null,
+    Weather: null,
+    SceneKeys: tracks,
+    SceneObjects: [actor],
+    Notes: '',
+  };
+
+  const output = JSON.stringify(project, null, 2);
+  if (utf8.encode(output).length > MAX_BYTES) {
+    throw new Error('The Director project exceeds 4 MiB. Trim the take and try again.');
+  }
+  return output;
 }
 
 function occupiedTracks(project, propertyNames, startMs, endMs) {
