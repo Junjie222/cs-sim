@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { aimWithRecoil, compensateRecoil, createRecoil, stepRecoil } from '../src/recoil.mjs';
 import { TICK, TICK_RATE } from '../src/movement.mjs';
-import { OPERATOR_SLOT } from '../src/match.mjs';
+import { createMouseLook } from '../src/mouse-look.mjs';
+import { createPracticeRange, equipWeapon, OPERATOR_SLOT, placePracticeBot, shotAim, stepPracticeRange, WEAPONS } from '../src/match.mjs';
 
 test('shots kick the camera and change the aim without editing raw mouse angles', () => {
   const pose = { yaw: 0.4, pitch: 0.1 };
@@ -36,6 +37,108 @@ test('Operator recoil rises through the 25 ms pop and settles during the bolt cy
   assert.ok(state.pitch > 0 && state.pitch < 3.75 * Math.PI / 180);
   stepRecoil(state, OPERATOR_SLOT, false, 0.3);
   assert.equal(state.pitch, 0);
+});
+
+test('a second steady scoped Outlaw shot follows the visible recovering camera angle', () => {
+  const weapon = WEAPONS.findIndex(({ name }) => name === 'Outlaw');
+  const state = createRecoil(weapon);
+  const range = createPracticeRange({ solids: [] });
+  equipWeapon(range, weapon);
+  placePracticeBot(range, { x: 10, y: 0, z: -10, yaw: 0 });
+  const player = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, grounded: true, scopeLevel: 1 };
+  let shots = 0;
+  for (let tick = 0; tick < TICK_RATE; tick += 1) {
+    const visiblePitch = aimWithRecoil(player, state).pitch;
+    compensateRecoil(state, player, 0, 0);
+    const fire = tick === 0 || tick === Math.ceil(WEAPONS[weapon].interval * TICK_RATE);
+    stepPracticeRange(range, aimWithRecoil(player, state), { fire }, false);
+    if (range.shot) {
+      const { from, to } = range.shotTrace;
+      const rayPitch = Math.atan2(to[1] - from[1], Math.hypot(to[0] - from[0], to[2] - from[2]));
+      if (shots === 1) assert.ok(visiblePitch > 0.001);
+      assert.ok(Math.abs(rayPitch - visiblePitch) < 1e-9);
+      shots += 1;
+    }
+    stepRecoil(state, weapon, range.shot);
+  }
+  assert.equal(shots, 2);
+});
+
+test('countering all visible recoil only moves resting aim by the excess mouse travel', () => {
+  for (const weapon of [0, 1, OPERATOR_SLOT]) {
+    const state = createRecoil(weapon);
+    const player = { yaw: 0, pitch: 0.1 };
+    stepRecoil(state, weapon, true, 0.025);
+    const pull = -(state.pitch + 0.02);
+    player.pitch += pull;
+    compensateRecoil(state, player, pull);
+    for (let tick = 0; tick < TICK_RATE; tick++) {
+      assert.ok(Math.abs(aimWithRecoil(player, state).pitch - 0.08) < 1e-9, WEAPONS[weapon].name);
+      stepRecoil(state, weapon, false);
+    }
+  }
+});
+
+test('mouse input can lower the visible kick when the resting aim is at its lower limit', () => {
+  const state = createRecoil(0);
+  const player = { yaw: 0, pitch: -1.53 };
+  stepRecoil(state, 0, true);
+  const look = createMouseLook();
+  look.add(0, 100);
+  const before = player.pitch;
+  look.apply(player, 1, TICK, false, Infinity, state.pitch);
+  compensateRecoil(state, player, player.pitch - before);
+  assert.equal(aimWithRecoil(player, state).pitch, -1.53);
+  assert.equal(player.pitch, -1.53);
+});
+
+test('counter-steering across the yaw wrap preserves the resting direction', () => {
+  const state = createRecoil(0);
+  const player = { yaw: Math.PI - 0.001, pitch: 0 };
+  const turn = angle => Math.atan2(Math.sin(angle), Math.cos(angle));
+  for (let tick = 0; tick <= 80; tick++) stepRecoil(state, 0, tick % 16 === 0);
+  assert.ok(aimWithRecoil(player, state).yaw < 0);
+  const desiredYaw = turn(player.yaw - 0.01);
+  const input = -state.yaw - 0.01;
+  player.yaw = turn(player.yaw + input);
+  compensateRecoil(state, player, 0, input);
+  assert.ok(Math.abs(turn(aimWithRecoil(player, state).yaw - desiredYaw)) < 1e-9);
+  for (let tick = 0; tick < TICK_RATE; tick++) stepRecoil(state, 0, false);
+  assert.ok(Math.abs(turn(aimWithRecoil(player, state).yaw - desiredYaw)) < 1e-9);
+});
+
+test('the first stationary tap after pistol recovery regains center accuracy', () => {
+  const weapon = 14;
+  const state = createRecoil(weapon);
+  const range = createPracticeRange({ solids: [] });
+  equipWeapon(range, weapon);
+  const player = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, grounded: true };
+  for (let tick = 0; tick < 36; tick++) {
+    stepPracticeRange(range, player, { fire: tick === 0 }, false);
+    stepRecoil(state, weapon, range.shot);
+  }
+  assert.equal(state.pitch, 0);
+  stepPracticeRange(range, player, { fire: true }, false);
+  assert.ok(range.shot);
+  assert.equal(shotAim(player, range).pitch, 0);
+  assert.equal(shotAim(player, range).yaw, 0);
+});
+
+test('an uninterrupted automatic spray holds its climb through the last round', () => {
+  for (const name of ['Stave', 'Warden', 'Frenzy']) {
+    const weapon = WEAPONS.findIndex(definition => definition.name === name);
+    const state = createRecoil(weapon);
+    const range = createPracticeRange({ solids: [] });
+    equipWeapon(range, weapon);
+    const player = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, grounded: true };
+    let highest = 0;
+    while (range.ammo > 0) {
+      stepPracticeRange(range, player, { fire: true }, false);
+      stepRecoil(state, weapon, range.shot);
+      if (range.shot) highest = Math.max(highest, state.pitch);
+    }
+    assert.ok(state.pitch >= highest - 1e-9, name);
+  }
 });
 
 test('Vandal recoil tapers through a spray and keeps its initial lateral direction for six shots', () => {

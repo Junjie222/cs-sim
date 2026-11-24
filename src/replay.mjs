@@ -1,5 +1,5 @@
 import { defaultEyeY } from './crouch-view.mjs';
-import { FIREFLY_SLOT, WEAPONS } from './match.mjs';
+import { BOT_FALL_SECONDS, FIREFLY_SLOT, WEAPONS } from './match.mjs';
 
 const FORMAT = 'valorant-source-replay';
 const VERSION = 1;
@@ -80,6 +80,14 @@ function checkedCombat(combat, tick) {
         ![combat.sway[0], combat.sway[1]].every(value => bounded(value, 0.18))) throw invalid();
     fields.sway = combat.sway.map(compact);
   }
+  if (combat.recoilPitch !== undefined) {
+    if (!bounded(combat.recoilPitch, 0.35) || combat.recoilPitch < 0) throw invalid();
+    fields.recoilPitch = compact(combat.recoilPitch);
+  }
+  if (combat.recoilYaw !== undefined) {
+    if (!bounded(combat.recoilYaw, 0.15)) throw invalid();
+    fields.recoilYaw = compact(combat.recoilYaw);
+  }
   if (combat.tracer !== undefined) {
     const { start, end, impact } = combat.tracer ?? {};
     const checkedPoint = point => {
@@ -111,6 +119,16 @@ function checkedCombat(combat, tick) {
         compactAngle(normalizeYaw(yaw), BOT_YAW_LIMIT), compactAngle(pitch, BOT_PITCH_LIMIT),
         compact(hp), fired,
       ];
+    });
+  }
+  // A take can start midway through a fall. Subsequent deaths are visible in the health samples.
+  if (tick === 0 && combat.botDeathAges !== undefined) {
+    const ages = combat.botDeathAges;
+    if (!Array.isArray(ages) || ages.length !== bots?.length) throw invalid();
+    fields.botDeathAges = Array.from(ages, (age, i) => {
+      if (age === null && bots[i][5] > 0) return null;
+      if (bots[i][5] !== 0 || !Number.isFinite(age) || age < 0 || age > BOT_FALL_SECONDS) throw invalid();
+      return compact(age);
     });
   }
   return fields;
@@ -167,8 +185,25 @@ function validateIdentifiers(mapId, checkpointId) {
  * Weapon index changes always count as equip ticks.
  * New takes may set quickEquip to use the shorter draw timing.
  */
-export function createRecorder({ mapId, checkpointId = null, tickRate, quickEquip = false }) {
+function recordedLoadout(agentCode, weaponSkins) {
+  const loadout = {};
+  if (agentCode !== undefined) {
+    if (typeof agentCode !== 'string' || !/^[a-zA-Z0-9_]{1,64}$/.test(agentCode)) throw new Error('Invalid recorded agent.');
+    loadout.agentCode = agentCode;
+  }
+  if (weaponSkins !== undefined) {
+    if (!weaponSkins || typeof weaponSkins !== 'object' || Array.isArray(weaponSkins)) throw new Error('Invalid recorded skins.');
+    const entries = Object.entries(weaponSkins);
+    if (entries.some(([slot, key]) => !/^(?:[0-9]|[12][0-9]|3[01])$/.test(slot) || typeof key !== 'string' ||
+      !key.length || key.length > 300 || /[\u0000-\u001f]/.test(key))) throw new Error('Invalid recorded skin.');
+    if (entries.length) loadout.weaponSkins = Object.fromEntries(entries);
+  }
+  return loadout;
+}
+
+export function createRecorder({ mapId, checkpointId = null, tickRate, quickEquip = false, agentCode, weaponSkins }) {
   validateIdentifiers(mapId, checkpointId);
+  const loadout = recordedLoadout(agentCode, weaponSkins);
   const limit = frameLimit(tickRate);
   const frames = [];
   const events = [];
@@ -207,7 +242,7 @@ export function createRecorder({ mapId, checkpointId = null, tickRate, quickEqui
       if (!finished) {
         finished = true;
         if (frames.length > 0) {
-          replay = { format: FORMAT, version: VERSION, mapId, checkpointId, tickRate, frames, events,
+          replay = { format: FORMAT, version: VERSION, mapId, checkpointId, tickRate, frames, events, ...loadout,
             ...(quickEquip && { quickEquip: true }) };
         }
       }
@@ -266,12 +301,24 @@ export function parseReplay(text, mapIds) {
     return { tick, type };
   });
 
-  return { format: FORMAT, version: VERSION, mapId, checkpointId, tickRate, frames, events,
+  return { format: FORMAT, version: VERSION, mapId, checkpointId, tickRate, frames, events, ...recordedLoadout(data.agentCode, data.weaponSkins),
     ...(quickEquip && { quickEquip: true }) };
 }
 
 export function replayDuration(replay) {
   return (replay.frames.length - 1) / replay.tickRate;
+}
+
+function botDeathAgeAt(replay, index, tick, bot) {
+  const first = Math.max(0, index - Math.ceil(BOT_FALL_SECONDS * replay.tickRate));
+  for (let frame = index; frame > first; frame--) {
+    if (replay.frames[frame - 1].bots?.[bot]?.[5] !== 0) {
+      return Math.min(BOT_FALL_SECONDS, (tick - frame) / replay.tickRate);
+    }
+  }
+  if (first > 0) return BOT_FALL_SECONDS;
+  const initialAge = replay.frames[0].botDeathAges?.[bot] ?? BOT_FALL_SECONDS;
+  return Math.min(BOT_FALL_SECONDS, initialAge + tick / replay.tickRate);
 }
 
 function weaponTimingFor(replay) {
@@ -350,6 +397,9 @@ export function sampleReplay(replay, seconds) {
       sample.stanceBlend = lerp(a.stanceBlend ?? Number(a.crouched), b.stanceBlend ?? Number(b.crouched));
     }
     if (a.sway || b.sway) sample.sway = [0, 1].map(axis => lerp(a.sway?.[axis] ?? 0, b.sway?.[axis] ?? 0));
+    for (const axis of ['recoilPitch', 'recoilYaw']) {
+      if (a[axis] !== undefined || b[axis] !== undefined) sample[axis] = lerp(a[axis] ?? 0, b[axis] ?? 0);
+    }
   }
 
   const { shotTicks, reloadTicks, equipTicks, inspectTicks, deathTicks, drawCuts } = weaponTimingFor(replay);
@@ -380,6 +430,9 @@ export function sampleReplay(replay, seconds) {
   }
 
   if (a.bots) {
+    if (a.bots.some(row => row[5] === 0)) {
+      sample.botDeathAges = a.bots.map((row, i) => row[5] === 0 ? botDeathAgeAt(replay, index, tick, i) : null);
+    }
     // The project keeps raw one-tick pulses. Rendering needs a short flash window.
     const start = Math.max(0, Math.ceil(tick - SHOT_FLASH_SECONDS * replay.tickRate));
     const recent = replay.frames.slice(start, index + 1);

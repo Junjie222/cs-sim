@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  createMatch, createPracticeLoadout, createPracticeRange, equipWeapon, FIREFLY_SLOT, matchSnapshot, OPERATOR_SLOT,
+  BOT_FALL_SECONDS, createMatch, createPracticeLoadout, createPracticeRange, equipWeapon, FIREFLY_SLOT, matchSnapshot, OPERATOR_SLOT,
   placePracticeBot, resetRound, shotAim, stepMatch, stepPracticeLoadout, stepPracticeRange, tracePracticeShot, WEAPONS, weaponReadySeconds,
 } from '../src/match.mjs';
 import { TICK_RATE } from '../src/movement.mjs';
@@ -43,6 +43,33 @@ test('player weapon shots drain the magazine, hit enemies, and stop at cover', (
   assert.equal(blocked.bots[4].health, 100);
   assert.equal(blocked.shot.hit, false);
   assert.equal(blocked.shot.to[2], 0.5);
+});
+
+test('defeated bots stay at the hit location and finish falling even after the winning shot', () => {
+  const match = createMatch(arena());
+  const practice = createPracticeRange(arena());
+  placePracticeBot(practice, { x: 0, y: 0, z: -9, yaw: Math.PI });
+  for (const other of match.bots.slice(5)) Object.assign(other, { alive: false, health: 0 });
+  for (const [world, target, advance] of [
+    [match, match.bots[4], input => stepMatch(match, player, input)],
+    [practice, practice.bots[0], input => stepPracticeRange(practice, player, input, false)],
+  ]) {
+    target.health = 1;
+    advance({ fire: true });
+    assert.equal(target.alive, false);
+    assert.equal(target.deathAge, 0);
+    assert.equal(world.playerKills, 1);
+    const position = [target.x, target.y, target.z];
+    advance({});
+    assert.equal(target.deathAge, 1 / TICK_RATE);
+    for (let i = 0; i < 2 * TICK_RATE; i++) advance({ fire: true });
+    assert.equal(target.deathAge, BOT_FALL_SECONDS);
+    assert.deepEqual([target.x, target.y, target.z], position);
+    assert.equal(world.playerKills, 1);
+  }
+  assert.equal(match.phase, 'ended');
+  resetRound(match);
+  assert.ok(match.bots.every(bot => bot.alive && bot.deathAge === undefined));
 });
 
 test('the sidearm uses a fresh click and weapons preserve their own magazine state', () => {

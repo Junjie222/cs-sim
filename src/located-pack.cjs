@@ -2,7 +2,7 @@ const { constants, createReadStream } = require('node:fs');
 const { open, readdir, realpath, stat } = require('node:fs/promises');
 const { createHash } = require('node:crypto');
 const path = require('node:path');
-const { maps, addedFirearms, weaponCodeToSlot, agentCatalog, skinDisplayNames } = require('./prepared-catalog.cjs');
+const { maps, addedFirearms, weaponCodeToSlot, agentCatalog, skinDisplayNames, meleeDisplayNames } = require('./prepared-catalog.cjs');
 
 const directorProject = ['Director'];
 const directorPreview = ['.local', 'preview', 'app'];
@@ -192,6 +192,16 @@ function sameFile(expected, current) {
     && expected.size === current.size && expected.mtimeNs === current.mtimeNs;
 }
 
+async function directorHasActorPov(executable) {
+  if (!executable) return false;
+  try {
+    const dll = await inspectFile(path.dirname(executable), 'Director.dll', 64 * megabyte);
+    const { bytes } = await readBoundedFile(dll);
+    const metadata = Buffer.from(bytes);
+    return metadata.includes('ActorPovAt\0') && metadata.includes('ActorAirborne\0');
+  } catch { return false; }
+}
+
 async function readBoundedFile({ filename, relativePath, info }) {
   const handle = await open(filename, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   try {
@@ -338,7 +348,8 @@ function skinLabelFromTuple(tuple, weaponCode) {
   const prefix = new RegExp(`^(?:SubMachineGun_|SawedOffShotgun_|RevolverPistol_|LeverSniper_|BoltSniper_|${weaponCode}_)`, 'i');
   const themeKey = skinAsset.replace(prefix, '').replace(/^_/, '');
   const chromaSuffix = chromaAsset.match(/_(v\d+)$/i)?.[1]?.toUpperCase() ?? '';
-  const friendly = skinDisplayNames[themeKey] ?? themeKey.replace(/_/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').trim();
+  const friendly = (weaponCode === 'Melee' && meleeDisplayNames[themeKey]) || skinDisplayNames[themeKey] ||
+    themeKey.replace(/_/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').trim();
   return chromaSuffix ? `${friendly} (${chromaSuffix})` : friendly || skinAsset;
 }
 
@@ -346,12 +357,22 @@ function safeCosmeticPath(relPath, extension) {
   return typeof relPath === 'string' && /^library\/[a-f0-9]{64}\.(?:glb|png)$/i.test(relPath) && relPath.toLowerCase().endsWith(extension);
 }
 
+async function meleeLibraryRoot(documents) {
+  return exactPath(path.join(await realpath(documents), 'cs-sim', 'melee'));
+}
+
 async function listDirectorCosmetics(documents) {
-  const root = await directorAssetRoot(documents).catch(() => null);
-  if (!root) return { skins: [], agents: [] };
+  const [base, melee] = await Promise.all([
+    directorAssetRoot(documents).then(root => listCosmeticsAt(root, false)).catch(() => ({ skins: [], agents: [] })),
+    meleeLibraryRoot(documents).then(root => listCosmeticsAt(root, true)).catch(() => ({ skins: [] })),
+  ]);
+  return { skins: [...base.skins, ...melee.skins], agents: base.agents };
+}
+
+async function listCosmeticsAt(root, supplemental) {
   const [cosManifest, povManifest] = await Promise.all([
     inspectFile(root, 'source-cosmetics/cosmetic-manifest.json', 32 * megabyte).then(readBoundedFile).then(parseLocalJson).catch(() => null),
-    inspectFile(root, 'source-pov/pov-manifest.json', 16 * megabyte).then(readBoundedFile).then(parseLocalJson).catch(() => null),
+    supplemental ? null : inspectFile(root, 'source-pov/pov-manifest.json', 16 * megabyte).then(readBoundedFile).then(parseLocalJson).catch(() => null),
   ]);
 
   const skins = [];
@@ -361,18 +382,26 @@ async function listDirectorCosmetics(documents) {
     for (const variant of cosManifest.variants) {
       const slot = weaponCodeToSlot[variant?.weapon_code];
       if (!Number.isInteger(slot) || typeof variant.key !== 'string' || !/^[a-f0-9]{16,32}$/.test(variant.key)) continue;
+      if (supplemental && variant.weapon_code !== 'Melee') continue;
       if (!safeCosmeticPath(variant.rig?.file, '.glb')) continue;
       const matFiles = (variant.materials ?? [])
         .map(mat => ({ name: mat?.name, file: pickCosmeticDiffuse(mat?.textures) }))
         .filter(row => typeof row.name === 'string' && safeCosmeticPath(row.file, '.png'));
       if (!matFiles.length) continue;
+      if (variant.weapon_code === 'Melee') {
+        const files = [[`source-cosmetics/${variant.rig.file}`, 64 * megabyte],
+          ...matFiles.map(row => [`source-cosmetics/${row.file}`, 16 * megabyte])];
+        if (supplemental) files.push([`source-pov/${variant.key}/pov-manifest.json`, megabyte], [`source-pov/${variant.key}/pov-animations.bin`, 32 * megabyte]);
+        const available = await Promise.all(files.map(([file, limit]) => inspectFile(root, file, limit))).catch(() => null);
+        if (!available) continue;
+      }
       const name = skinLabelFromTuple(variant.source_tuple, variant.weapon_code);
       const dedupeKey = `${slot}:${name}`;
       if (seenLabels.has(dedupeKey)) continue;
       seenLabels.add(dedupeKey);
-      const hasRoute = routes.has(`${variant.weapon_code}:${variant.key}`);
+      const hasRoute = supplemental || routes.has(`${variant.weapon_code}:${variant.key}`);
       skins.push({
-        key: variant.key,
+        key: supplemental ? `melee:${variant.key}` : variant.key,
         slot,
         weaponCode: variant.weapon_code,
         name,
@@ -395,16 +424,19 @@ async function listDirectorCosmetics(documents) {
   return { skins, agents };
 }
 
-async function readDirectorCosmetic(documents, key) {
-  if (typeof key !== 'string' || !/^[a-f0-9]{16,32}$/.test(key)) throw new Error('Choose a supported weapon skin.');
-  const root = await directorAssetRoot(documents);
+async function readDirectorCosmetic(documents, selection) {
+  if (typeof selection !== 'string' || !/^(?:melee:)?[a-f0-9]{16,32}$/.test(selection)) throw new Error('Choose a supported weapon skin.');
+  const supplemental = selection.startsWith('melee:');
+  const key = supplemental ? selection.slice(6) : selection;
+  const root = await (supplemental ? meleeLibraryRoot(documents) : directorAssetRoot(documents));
+  const povDirectory = supplemental ? `source-pov/${key}` : 'source-pov';
   const [cosManifest, povManifest] = await Promise.all([
     inspectFile(root, 'source-cosmetics/cosmetic-manifest.json', 32 * megabyte).then(readBoundedFile).then(parseLocalJson),
-    inspectFile(root, 'source-pov/pov-manifest.json', 16 * megabyte).then(readBoundedFile).then(parseLocalJson),
+    inspectFile(root, `${povDirectory}/pov-manifest.json`, supplemental ? megabyte : 16 * megabyte).then(readBoundedFile).then(parseLocalJson),
   ]);
   const variant = cosManifest?.variants?.find(entry => entry?.key === key);
   const slot = weaponCodeToSlot[variant?.weapon_code];
-  if (!variant || !Number.isInteger(slot) || !safeCosmeticPath(variant.rig?.file, '.glb')) {
+  if (!variant || !Number.isInteger(slot) || (supplemental && variant.weapon_code !== 'Melee') || !safeCosmeticPath(variant.rig?.file, '.glb')) {
     throw new Error('The selected weapon skin could not be found.');
   }
   const rigInfo = await inspectFile(root, `source-cosmetics/${variant.rig.file}`, 64 * megabyte);
@@ -446,7 +478,7 @@ async function readDirectorCosmetic(documents, key) {
 
   const route = (povManifest?.native_clip_routes ?? []).find(r => r?.weapon_code === variant.weapon_code && r?.variant_key === key)?.states ?? null;
   return {
-    key,
+    key: selection,
     slot,
     weaponCode: variant.weapon_code,
     name: skinLabelFromTuple(variant.source_tuple, variant.weapon_code),
@@ -454,6 +486,8 @@ async function readDirectorCosmetic(documents, key) {
     materials,
     attachments,
     route,
+    ...(supplemental && { animationManifest: povManifest,
+      animationBytes: (await readBoundedFile(await inspectFile(root, `${povDirectory}/pov-animations.bin`, 32 * megabyte))).bytes }),
   };
 }
 
@@ -553,6 +587,7 @@ async function readDirectorPlayerShared(documents) {
         ['idle', 'TP_Core_AK_S0_IdlePose'],
         ['run', 'TP_Core_RunN_LB'],
         ['crouch', 'TP_Core_CrouchPose'],
+        ['death', 'TP_Core_Death_Body_Front_SM'],
       ];
       const handle = await open(binInfo.filename, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
       try {
@@ -708,7 +743,7 @@ async function findDirectorMapDemo(documents, appData, mapCode) {
 }
 
 module.exports = {
-  findDirectorExecutable, findDirectorMapDemo, findDirectorPack, inspectLocalVrfDemo,
+  directorHasActorPov, findDirectorExecutable, findDirectorMapDemo, findDirectorPack, inspectLocalVrfDemo,
   listDirectorCosmetics, listDirectorMaps, listDirectorPlayers,
   readDirectorAgentHands, readDirectorCosmetic, readDirectorMap, readDirectorPack,
   readDirectorPlayerAgent, readDirectorPlayerShared,

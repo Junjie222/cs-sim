@@ -38,6 +38,19 @@ function isActor(object) {
     (object.Attachment == null || object.Attachment === 'world') && !object.Hidden;
 }
 
+export function forStockDirector(text) {
+  const project = projectFrom(text);
+  if (project.SelectedActorId && project.ActiveTab === 'player') project.ActiveTab = 'shot';
+  delete project.SelectedActorId;
+  for (const shot of project.Shots ?? []) delete shot.PovActorId;
+  for (const object of project.SceneObjects ?? []) {
+    if (!object.Actor) continue;
+    delete object.Actor.Airborne;
+    delete object.Actor.EquipmentChanges;
+  }
+  return JSON.stringify(project, null, 2);
+}
+
 export function describeDirectorProject(text) {
   const project = projectFrom(text);
   const actors = (project.SceneObjects ?? []).filter(isActor)
@@ -94,9 +107,19 @@ function samplesInRange(replay, start, end) {
     }
   }
   selected.set(durationMs, { seconds: end, priority: true });
-  return Array.from(selected, ([ms, { seconds, priority }]) => ({
+  const samples = Array.from(selected, ([ms, { seconds, priority }]) => ({
     ms, pose: sampleReplay(replay, seconds), priority,
   }));
+  for (let i = 1; i < samples.length; i++) {
+    const previous = samples[i - 1];
+    const current = samples[i];
+    if (previous.pose.grounded !== current.pose.grounded ||
+        (!current.pose.grounded && previous.pose.vy > 0 && current.pose.vy <= 0)) {
+      previous.priority = true;
+      current.priority = true;
+    }
+  }
+  return samples;
 }
 
 function spread(samples, count) {
@@ -172,23 +195,63 @@ function sanitizeDirectorName(raw, fallback = 'cs-sim Take') {
   return cleaned || fallback;
 }
 
+function captureAirborne(samples, startMs) {
+  const spans = [];
+  let start;
+  let apex;
+  let peak;
+  for (const { ms, pose } of samples) {
+    if (pose.grounded) {
+      if (start !== undefined) spans.push({ StartMs: start, ApexMs: apex, EndMs: startMs + ms });
+      start = undefined;
+    } else {
+      if (start === undefined) {
+        start = startMs + ms;
+        apex = start;
+        peak = pose.y;
+      } else if (pose.y > peak) {
+        apex = startMs + ms;
+        peak = pose.y;
+      }
+    }
+  }
+  if (start !== undefined) {
+    spans.push({ StartMs: start, ApexMs: apex, EndMs: startMs + samples.at(-1).ms + 1 });
+  }
+  return spans;
+}
+
+function capturedEquipment(samples, startMs, replay, weaponCodes, fallback) {
+  if (!weaponCodes) return [];
+  const changes = [];
+  for (const { ms, pose } of samples) {
+    if (!Number.isInteger(pose.weapon)) continue;
+    const code = weaponCodes[pose.weapon] ?? fallback;
+    if (typeof code !== 'string' || !/^[A-Za-z0-9_]{1,64}$/.test(code)) continue;
+    const skin = replay.weaponSkins?.[pose.weapon];
+    const last = changes.at(-1);
+    if (last?.Weapon !== code || last.Skin !== skin) {
+      changes.push({ TimeMs: startMs + ms, Weapon: code, ...(skin && { Skin: skin }) });
+    }
+  }
+  return changes;
+}
+
 function collectShotTimesMs(replay, inSeconds, outSeconds, startMs) {
   const times = [];
-  const startTick = Math.max(0, Math.floor(inSeconds * replay.tickRate));
-  const endTick = Math.min(replay.frames.length - 1, Math.ceil(outSeconds * replay.tickRate));
-  let prevShot = false;
+  const startTick = Math.max(0, Math.ceil(inSeconds * replay.tickRate));
+  const endTick = Math.min(replay.frames.length - 1, Math.floor(outSeconds * replay.tickRate));
   let lastMs = -1;
   for (let tick = startTick; tick <= endTick; tick += 1) {
     const frame = replay.frames[tick];
     const fired = Boolean(frame?.shot);
-    if (fired && !prevShot) {
+    if (fired) {
       const ms = startMs + Math.round((tick / replay.tickRate - inSeconds) * 1000);
       if (ms > lastMs && ms <= MAX_TIME_MS && times.length < 4000) {
         times.push(ms);
         lastMs = ms;
       }
     }
-    prevShot = fired;
   }
   return times;
 }
@@ -205,6 +268,7 @@ export function createStandaloneDirectorProject({
   actorName = 'cs-sim Runner',
   agentCode = 'Wushu',
   weaponCode = 'AK',
+  weaponCodes,
   exportCamera = true,
   cameraName = 'cs-sim POV',
   cameraFov = 103,
@@ -248,7 +312,9 @@ export function createStandaloneDirectorProject({
   const firstSample = samples[0].pose;
   const firstWorld = worldPoseToDirector(firstSample);
   const actorId = makeGuid();
-  const shotTimes = safeWeapon === 'Melee' ? [] : collectShotTimesMs(replay, inSeconds, outSeconds, startMs);
+  const airborne = captureAirborne(samples, startMs);
+  const equipment = capturedEquipment(samples, startMs, replay, weaponCodes, safeWeapon);
+  const shotTimes = collectShotTimesMs(replay, inSeconds, outSeconds, startMs);
 
   const actor = {
     Id: actorId,
@@ -260,10 +326,13 @@ export function createStandaloneDirectorProject({
     Yaw: firstWorld.actorYaw,
     Actor: {
       Agent: safeAgent,
-      Weapon: safeWeapon,
+      Weapon: equipment[0]?.Weapon ?? safeWeapon,
+      ...(equipment[0]?.Skin && { Skin: equipment[0].Skin }),
+      ...(equipment.length > 1 && { EquipmentChanges: equipment }),
       AimPitch: firstWorld.pitch,
       Crouch: Number(Boolean(firstSample.crouched)),
       Ads: 0,
+      ...(airborne.length && { Airborne: airborne }),
       ShotEffects: true,
       ...(shotTimes.length > 0 && { Shots: shotTimes }),
     },
@@ -298,7 +367,7 @@ export function createStandaloneDirectorProject({
   let activeShotId = null;
   if (exportCamera) {
     const shotId = makeGuid();
-    const cameraSamples = motionSamples(samples, Math.min(240, MAX_KEYS));
+    const cameraSamples = chosenSamples;
     const keys = cameraSamples.map(({ ms, pose }) => {
       const w = worldPoseToDirector(pose);
       return {
@@ -317,9 +386,10 @@ export function createStandaloneDirectorProject({
     shots.push({
       Id: shotId,
       Name: safeCameraName,
+      PovActorId: actorId,
       DemoId: demoSha256,
       Keys: keys,
-      Interpolation: 'Spline',
+      Interpolation: 'Linear',
     });
     activeShotId = shotId;
   }
@@ -336,7 +406,8 @@ export function createStandaloneDirectorProject({
     Shots: shots,
     ActiveShotId: activeShotId,
     PlayheadMs: startMs,
-    ActiveTab: 'shot',
+    ActiveTab: exportCamera ? 'player' : 'shot',
+    ...(exportCamera && { SelectedActorId: actorId }),
     SelectedPlayer: -1,
     PlayerCameraFov: 103,
     ShotCameraFov: fov,
@@ -388,7 +459,7 @@ function occupiedTracks(project, propertyNames, startMs, endMs) {
 
 export function buildDirectorProject({
   text, replay, actorId, startMs, inSeconds = 0, outSeconds,
-  createActor = false, actorName = 'cs-sim Runner', agentCode = 'Wushu', weaponCode = 'AK',
+  createActor = false, actorName = 'cs-sim Runner', agentCode = 'Wushu', weaponCode = 'AK', weaponCodes,
   exportCamera = false, cameraName = 'cs-sim POV', cameraFov = 78,
 }) {
   const project = projectFrom(text);
@@ -444,6 +515,27 @@ export function buildDirectorProject({
 
   const samples = samplesInRange(replay, inSeconds, outSeconds);
   const origin = samples[0].pose;
+  const airborne = captureAirborne(samples, startMs);
+  const previousAir = actor.Actor.Airborne ?? [];
+  if (previousAir.some(span => span.StartMs <= endMs && span.EndMs > startMs)) {
+    throw new Error('The selected actor already has captured jumps within this take.');
+  }
+  if (airborne.length) actor.Actor.Airborne = [...previousAir, ...airborne].sort((a, b) => a.StartMs - b.StartMs);
+  const equipment = capturedEquipment(samples, startMs, replay, weaponCodes, actor.Actor.Weapon);
+  if (equipment.length) {
+    const original = actor.Actor.EquipmentChanges ?? [];
+    if (original.some(key => key.TimeMs >= startMs && key.TimeMs <= endMs)) throw new Error('The selected actor already changes weapons during this take.');
+    const prior = original.filter(key => key.TimeMs < startMs).at(-1) ?? actor.Actor;
+    const restore = endMs < MAX_TIME_MS && !original.some(key => key.TimeMs === endMs + 1)
+      ? [{ TimeMs: endMs + 1, Weapon: prior.Weapon, ...(prior.Skin && { Skin: prior.Skin }) }] : [];
+    actor.Actor.EquipmentChanges = [...original, ...equipment, ...restore].sort((a, b) => a.TimeMs - b.TimeMs);
+  }
+  const shotTimes = collectShotTimesMs(replay, inSeconds, outSeconds, startMs);
+  if (shotTimes.length) {
+    const shots = [...new Set([...(actor.Actor.Shots ?? []), ...shotTimes])].sort((a, b) => a - b);
+    if (shots.length > 4000) throw new Error('This actor has too many shots. Trim the take or choose a fresh actor.');
+    actor.Actor.Shots = shots;
+  }
   const tracks = propertyNames.map(Property => ({ Property, Keys: [] }));
   const chosenSamples = motionSamples(samples, poseLimit);
   for (const { ms, pose } of chosenSamples) {
@@ -474,7 +566,7 @@ export function buildDirectorProject({
   if (exportCamera) {
     const shotId = makeGuid();
     const fov = Number.isFinite(cameraFov) ? Math.max(40, Math.min(120, cameraFov)) : 78;
-    const cameraSamples = motionSamples(samples, Math.min(240, poseLimit));
+    const cameraSamples = chosenSamples;
     const keys = cameraSamples.map(({ ms, pose }) => {
       const [x, y, z, yaw, pitch] = valuesAt(pose, origin, actor);
       const eyeOffsetCm = ((pose.eyeY ?? (pose.y + (pose.crouched ? 1.02 : 1.65))) - pose.y) * 100;
@@ -484,7 +576,7 @@ export function buildDirectorProject({
         X: x,
         Y: y,
         Z: z + eyeOffsetCm,
-        Yaw: yaw,
+        Yaw: angle(90 - yaw),
         Pitch: pitch,
         Roll: 0,
         Fov: fov,
@@ -495,15 +587,17 @@ export function buildDirectorProject({
       Id: shotId,
       Name: typeof cameraName === 'string' && cameraName.trim() ? cameraName.trim().slice(0, 64) : 'cs-sim POV',
       DemoId: project.Demo.Sha256,
+      PovActorId: targetActorId,
       Keys: keys,
-      Interpolation: 'Cinematic',
+      Interpolation: 'Linear',
     };
     project.Shots = [...(Array.isArray(project.Shots) ? project.Shots : []), shot];
     project.ActiveShotId = shotId;
+    project.SelectedActorId = targetActorId;
   }
 
   project.PlayheadMs = startMs;
-  project.ActiveTab = 'shot';
+  project.ActiveTab = exportCamera ? 'player' : 'shot';
   project.WorkArea = { StartMs: startMs, EndMs: endMs };
   const output = JSON.stringify(project, null, 2);
   if (utf8.encode(output).length > MAX_BYTES) {

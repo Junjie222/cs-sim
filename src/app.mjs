@@ -16,7 +16,7 @@ import { createMouseLook, lockMouse } from './mouse-look.mjs';
 import { createCrouchView, stepCrouchView } from './crouch-view.mjs';
 import { createRenderer, createView, findWeaponClip } from './view.mjs';
 import { renderVideo } from './video.mjs';
-import { buildDirectorProject, createStandaloneDirectorProject, inspectDirectorProject } from './director.mjs';
+import { buildDirectorProject, createStandaloneDirectorProject, forStockDirector, inspectDirectorProject } from './director.mjs';
 import { createViewmodelState, DEFAULT_VIEWMODEL_MOTION, resetViewmodelState, stepViewmodelState, VIEWMODEL_PRESETS } from './viewmodel-motion.mjs';
 import {
   clearCheckpoints, createCheckpointStack, createRoutePlayback, createRouteStore, createStrafeTracker,
@@ -45,6 +45,7 @@ const localPlayers = new Map();
 const stockWeapons = new Map();
 const stockWeaponRecords = new Map();
 const selectedSkinBySlot = new Map();
+const skinRequests = new Map();
 const activeSkinNames = new Map();
 const requiredSlots = [0, 1];
 const frameLog = createFrameLog();
@@ -160,7 +161,6 @@ function applyIndicatorFont(name) {
   $('ind-font').value = safe;
   document.documentElement.style.setProperty('--font-ind', IND_FONT_STACKS[safe]);
 }
-const YORU_BUTTERFLY_KEY = '3b8e5479cb7c8814bb69';
 const blurPreviewCanvas = $('blur-preview');
 const blurPreviewCtx = blurPreviewCanvas?.getContext?.('2d', { alpha: false }) ?? null;
 function exportShutterSeconds(fps, blurStrength) {
@@ -256,6 +256,7 @@ let jumpPulse = false;
 let noclipPulse = false;
 let fire = false;
 let firePulse = false;
+let firePressedAt = 0;
 let secondaryAttack = false;
 let scopeRequested = false;
 let scopeLevel = 0;
@@ -545,7 +546,7 @@ async function loadWeaponRecord(entry) {
   const asset = entry.kind === 'director' ? await loadDirectorWeapon(payload) : await loadLocalWeapon(await entry.model.arrayBuffer());
   const animations = asset.firstPerson?.animations ?? asset.animations;
   asset.reloadSeconds = findWeaponClip(animations, 'reload')?.duration;
-  if (entry.slot === FIREFLY_SLOT && entry.kind === 'director') asset.displayName = entry.filename;
+  if (entry.slot === FIREFLY_SLOT) asset.displayName = entry.kind === 'director' ? entry.filename : WEAPONS[FIREFLY_SLOT].name;
   return asset;
 }
 
@@ -553,6 +554,8 @@ const weaponName = slot => localWeapons.get(slot)?.displayName ?? WEAPONS[slot].
 const weaponBaseName = slot => WEAPONS[slot]?.name ?? 'Weapon';
 
 async function applyCosmeticSkin(slot, skinKey) {
+  const request = Symbol();
+  skinRequests.set(slot, request);
   const statusEl = $('skin-status');
   if (!skinKey || skinKey === 'stock') {
     selectedSkinBySlot.delete(slot);
@@ -560,7 +563,7 @@ async function applyCosmeticSkin(slot, skinKey) {
     if (slot === FIREFLY_SLOT) { savedKnifeSkinKey = null; saveSettings(); }
     const stock = stockWeapons.get(slot);
     if (stock) localWeapons.set(slot, stock);
-    if (statusEl) statusEl.textContent = `Equipped standard ${weaponBaseName(slot)}.`;
+    if (statusEl) statusEl.textContent = `Equipped ${stock?.displayName ?? weaponBaseName(slot)}.`;
     needsDraw = true;
     refresh();
     return true;
@@ -577,10 +580,12 @@ async function applyCosmeticSkin(slot, skinKey) {
       model: new Blob([att.bytes]),
       materials: att.materials.map(m => ({ name: m.name, texture: new Blob([m.bytes], { type: 'image/png' }) })),
     }));
-    const directorClips = povManifestData && povAnimationsBlob
-      ? await selectDirectorClipSlices(povManifestData, povAnimationsBlob, data.weaponCode, data.route).catch(() => undefined)
-      : undefined;
-    const baseRec = stockWeaponRecords.get(slot);
+    if (skinRequests.get(slot) !== request) return false;
+    const manifest = data.animationManifest ?? povManifestData;
+    const bank = data.animationBytes ? new Blob([data.animationBytes]) : povAnimationsBlob;
+    const selection = manifest && bank && selectDirectorClipSlices(manifest, bank, data.weaponCode, data.route);
+    const directorClips = data.animationBytes ? await selection : await selection?.catch(() => undefined);
+    const baseRec = stockWeaponRecords.get(slot) ?? stockWeaponRecords.get(0);
     const handsModel = activeAgentHands?.model ?? baseRec?.handsModel;
     const handsTexture = activeAgentHands ? undefined : baseRec?.handsTexture;
     const handsMaterials = activeAgentHands?.materials;
@@ -598,6 +603,7 @@ async function applyCosmeticSkin(slot, skinKey) {
     });
     const animations = asset.firstPerson?.animations ?? asset.animations;
     asset.reloadSeconds = findWeaponClip(animations, 'reload')?.duration;
+    if (skinRequests.get(slot) !== request) return false;
     localWeapons.set(slot, asset);
     selectedSkinBySlot.set(slot, skinKey);
     activeSkinNames.set(slot, data.name);
@@ -607,7 +613,7 @@ async function applyCosmeticSkin(slot, skinKey) {
     refresh();
     return true;
   } catch (error) {
-    if (statusEl) statusEl.textContent = error.message;
+    if (statusEl && skinRequests.get(slot) === request) statusEl.textContent = error.message;
     return false;
   }
 }
@@ -893,6 +899,7 @@ function renderArmory() {
           equipAt = simulated;
           weaponReadyAt = simulated + weaponReadySeconds(loadout.weapon);
           inspectAt = -Infinity;
+          scopeLevel = 0;
           recoil = createRecoil(loadout.weapon);
         }
         refresh();
@@ -904,21 +911,22 @@ function renderArmory() {
   const focused = WEAPONS[armoryFocusedSlot] ? armoryFocusedSlot : loadout.weapon;
   $('skin-weapon-title').textContent = focused === FIREFLY_SLOT ? 'KNIVES' : weaponBaseName(focused).toUpperCase();
   const riotSkins = cosmeticCatalog.skins
-    .filter(s => s.slot === focused)
-    .sort((a, b) => Number(b.key === YORU_BUTTERFLY_KEY) - Number(a.key === YORU_BUTTERFLY_KEY));
+    .filter(s => s.slot === focused && (focused !== FIREFLY_SLOT || s.name !== stockWeapons.get(focused)?.displayName))
+    .sort((a, b) => a.name.localeCompare(b.name));
   const activeKey = selectedSkinBySlot.get(focused) ?? 'stock';
   const skinButtons = [];
 
   const stockBtn = document.createElement('button');
   stockBtn.type = 'button';
-  stockBtn.setAttribute('aria-pressed', String(activeKey === 'stock'));
+  const stockName = stockWeapons.get(focused)?.displayName;
+  stockBtn.setAttribute('aria-pressed', String(activeKey === 'stock' || Boolean(stockName && stockName === activeSkinNames.get(focused))));
   const stName = document.createElement('span');
   stName.textContent = focused === FIREFLY_SLOT ? (stockWeapons.get(FIREFLY_SLOT)?.displayName ?? 'Default Prepared Melee') : `Standard ${weaponBaseName(focused)}`;
   const stTag = document.createElement('small');
   stTag.textContent = 'STOCK';
   stockBtn.append(stName, stTag);
   stockBtn.onclick = () => { void applyCosmeticSkin(focused, 'stock'); };
-  skinButtons.push(stockBtn);
+  if (focused !== FIREFLY_SLOT || stockWeapons.has(focused)) skinButtons.push(stockBtn);
 
   for (const skin of riotSkins) {
     const btn = document.createElement('button');
@@ -1021,7 +1029,7 @@ function refresh() {
   $('review-menu').disabled = $('return-menu').disabled = busy;
   const missing = missingHavenAssets();
   $('play-haven').disabled = busy || restoringLibrary || missing.length > 0;
-  $('play-sub').textContent = restoringLibrary ? 'LOADING…' : busy ? 'PREPARING…' : 'PLAY';
+  $('play-sub').textContent = restoringLibrary ? 'Loading…' : busy ? 'Preparing…' : 'Play ' + chosenMap().name;
   $('map-choice').disabled = busy || restoringLibrary;
   $('haven-status').textContent = restoringLibrary ? 'Loading prepared assets…' : startupError;
   $('haven-status').hidden = !restoringLibrary && !startupError;
@@ -1093,6 +1101,7 @@ function openReplay(take) {
   if (trimOut <= 0) throw new Error('The take needs at least two frames.');
   const targetMap = maps.get(take.mapId);
   if (!targetMap) throw new Error(`Load map "${take.mapId}" before opening this take.`);
+  if (take.frames.some(frame => frame.bots?.length)) void ensureDirectorPlayerModels();
   map = targetMap;
   checkpoint = map.checkpoints.find(point => point.id === take.checkpointId) ?? map.checkpoints[0];
   const bhopCount = replay.events.filter(e => e.type === 'bhop').length;
@@ -1160,8 +1169,10 @@ function combatSnapshot(equip = false, inspect = false, tracer) {
   const loadout = match ?? practiceLoadout;
   return {
     ...(loadout.bots.length > 0 && { bots: matchSnapshot(loadout) }),
+    ...(loadout.bots.some(bot => !bot.alive) && { botDeathAges: loadout.bots.map(bot => bot.deathAge ?? null) }),
     ...(practiceLoadout?.bots.length > 0 && { practiceBots: true }),
     ...(sway.some(Boolean) && { sway }), health: loadout.health,
+    ...(recoil.pitch && { recoilPitch: recoil.pitch }), ...(recoil.yaw && { recoilYaw: recoil.yaw }),
     weapon: loadout.weapon, shot: Boolean(loadout.shot), reloading: loadout.reloading,
     ...(equip && { equip }), ...(inspect && { inspect }), ...(scopeLevel > 0 && { scoped: true }),
     ...(scopeLevel === 2 && { scopeLevel }),
@@ -1181,6 +1192,11 @@ function shotTracer({ from, to, impact }, yaw) {
   };
 }
 
+function startTakeRecorder() {
+  return createRecorder({ mapId: map.id, checkpointId: checkpoint.id, tickRate: TICK_RATE, quickEquip: true,
+    agentCode: selectedAgentCode, weaponSkins: Object.fromEntries(selectedSkinBySlot) });
+}
+
 function record() {
   if (atMenu || reviewing || busy) return;
   if (recorder) {
@@ -1192,7 +1208,7 @@ function record() {
     openReplay(take);
     return;
   }
-  recorder = createRecorder({ mapId: map.id, checkpointId: checkpoint.id, tickRate: TICK_RATE, quickEquip: true });
+  recorder = startTakeRecorder();
   recordedTicks = 0;
   elements['rec-time'].textContent = clock(0);
   recorder.capture(gameplayPose(), [], combatSnapshot());
@@ -1208,7 +1224,7 @@ function toggleMoveRecorder() {
     return;
   }
   stopRoutePlayback(routePlayback);
-  moveRecorder = createRecorder({ mapId: map.id, checkpointId: checkpoint.id, tickRate: TICK_RATE, quickEquip: true });
+  moveRecorder = startTakeRecorder();
   moveRecordedTicks = 0;
   moveRecorder.capture(gameplayPose(), [], combatSnapshot());
   toast('Recording movement route… (F6 to save)');
@@ -1246,7 +1262,7 @@ function toggleRoutePlayback({ recordToTake = false } = {}) {
   applyTeleportPose(first);
   startRoutePlayback(routePlayback, route, { recordToTake });
   if (recordToTake && !recorder) {
-    recorder = createRecorder({ mapId: map.id, checkpointId: checkpoint.id, tickRate: TICK_RATE, quickEquip: true });
+    recorder = startTakeRecorder();
     recordedTicks = 0;
     elements['rec-time'].textContent = clock(0);
     recorder.capture(gameplayPose(), [], combatSnapshot());
@@ -1385,7 +1401,6 @@ function advance(yawDelta = 0) {
   const input = { fire: drawn && (fire || firePulse), firePressed: drawn && firePulse, secondaryAttack: drawn && secondaryAttack,
     reload: drawn && reload, weapon: requestedWeapon, canAttack: drawn, reloadSeconds: reloadDuration };
   const aim = gameplayPose();
-  if (input.firePressed) mouseLook.preview(aim, elements.sensitivity.valueAsNumber * zoomSensitivity(), false);
   const wasReloading = loadout.reloading;
   if (match) stepMatch(match, aim, input, { playerInvulnerable: true });
   else stepPracticeRange(practiceLoadout, aim, input, Boolean(recorder) || $('live-bot-fire').checked, { playerInvulnerable: true });
@@ -1910,8 +1925,10 @@ document.addEventListener('mousedown', event => {
     scopeRequested = true;
   } else if (event.button === 0 || (event.button === 2 && WEAPONS[weapon ?? (match ?? practiceLoadout).weapon].melee)) {
     if (weapon === undefined) attackBeforeSwitch = true;
-    if (event.button === 0) fire = firePulse = true;
-    else secondaryAttack = true;
+    if (event.button === 0) {
+      fire = firePulse = true;
+      firePressedAt = event.timeStamp;
+    } else secondaryAttack = true;
   }
 }, true);
 
@@ -2057,6 +2074,7 @@ elements.video.onclick = async () => {
   refresh();
   let encoderView;
   try {
+    if (replay.frames.some(frame => frame.bots?.length)) await ensureDirectorPlayerModels();
     const glCanvas = document.createElement('canvas');
     encoderView = createRenderer(glCanvas);
     encoderView.setSize(1920, 1080, false);
@@ -2131,8 +2149,11 @@ function currentMapDefinition() {
 
 function defaultDirectorProjectName() {
   const def = currentMapDefinition();
-  const stamp = new Date().toISOString().slice(11, 16).replace(':', '');
-  return `${def.name} Movement ${stamp}`;
+  const now = new Date();
+  const two = value => String(value).padStart(2, '0');
+  const date = [now.getFullYear(), two(now.getMonth() + 1), two(now.getDate())].join('-');
+  const time = [now.getHours(), now.getMinutes(), now.getSeconds()].map(two).join('-');
+  return `${def.name} Movement ${date} ${time}`;
 }
 
 function syncDirectorDialogMode() {
@@ -2266,7 +2287,7 @@ elements.director.onclick = elements['review-director'].onclick = async () => {
   browsedProject = undefined;
   const request = ++directorSelection;
   const def = currentMapDefinition();
-  $('director-map-help').textContent = `Export your ${def.name} take as a brand-new Director project (exact ${def.name} coordinates + POV camera).`;
+  $('director-map-help').textContent = `Save your ${def.name} project and its Source take together. Source closes when Director launches.`;
   $('director-new-name').value = defaultDirectorProjectName();
   $('director-start').value = '5';
   syncDirectorDialogMode();
@@ -2339,7 +2360,8 @@ $('director-form').onsubmit = async event => {
   event.preventDefault();
   if (busy) return;
   const startMs = Math.round(Number($('director-start').value) * 1000);
-  const heldSlot = replay?.frames?.[0]?.weapon ?? 0;
+  const weaponCodes = { ...WEAPON_SLOT_CODES, [KESTREL_SLOT]: 'Boltsniper' };
+  const heldSlot = replay?.frames?.[Math.floor(trimIn * replay.tickRate)]?.weapon ?? 0;
   const resolvedWeaponCode = heldSlot === KESTREL_SLOT ? 'Boltsniper' : (WEAPON_SLOT_CODES[heldSlot] ?? 'AK');
   const exportCamera = $('director-export-camera').checked;
 
@@ -2356,8 +2378,9 @@ $('director-form').onsubmit = async event => {
         demoPath: directorDemoInfo.path,
         replay,
         actorName: `${map.name} Runner`,
-        agentCode: selectedAgentCode,
+        agentCode: replay.agentCode ?? selectedAgentCode,
         weaponCode: resolvedWeaponCode,
+        weaponCodes,
         exportCamera,
         cameraName: `${map.name} POV Take`,
         cameraFov: 103,
@@ -2367,14 +2390,15 @@ $('director-form').onsubmit = async event => {
       });
       const result = await window.studio.save({
         extension: 'mvmcine',
-        data: text,
+        data: (await window.studio.directorStatus()).actorPov ? text : forStockDirector(text),
         name: projectName,
         createNewProject: true,
         openDirector: true,
+        take: JSON.stringify(replay),
       });
       if (!result) tell('Save canceled.');
       else if (result.launchError) tell(`Created ${result.filename}. ${result.launchError}`);
-      else tell(`Created & opened ${result.filename} in Director.`);
+      else window.close();
     } catch (error) { tell(error.message); }
     finally { busy = false; refresh(); }
     return;
@@ -2392,8 +2416,9 @@ $('director-form').onsubmit = async event => {
       actorId: actorValue,
       createActor: actorValue === '__new__',
       actorName: `${map.name} Movement Runner`,
-      agentCode: selectedAgentCode,
+      agentCode: replay.agentCode ?? selectedAgentCode,
       weaponCode: resolvedWeaponCode,
+      weaponCodes,
       exportCamera,
       cameraName: `${map.name} POV Take`,
       startMs,
@@ -2401,11 +2426,12 @@ $('director-form').onsubmit = async event => {
       outSeconds: trimOut,
     });
     const result = await window.studio.save({
-      extension: 'mvmcine', data: text, name: takeName('director'), basePath: directorBase.basePath, openDirector: true,
+      extension: 'mvmcine', data: (await window.studio.directorStatus()).actorPov ? text : forStockDirector(text), name: takeName('director'), basePath: directorBase.basePath, openDirector: true,
+      take: JSON.stringify(replay),
     });
     if (!result) tell('Save canceled.');
     else if (result.launchError) tell(`Saved ${result.filename}. ${result.launchError}`);
-    else tell(`Opened ${result.filename} in Director.`);
+    else window.close();
   } catch (error) { tell(error.message); }
   finally { busy = false; refresh(); }
 };
@@ -2646,14 +2672,17 @@ async function bootstrapAssets() {
     if (selectedAgentCode !== 'AggroBot' && cosmeticCatalog.agents.some(a => a.code === selectedAgentCode)) {
       await switchAgentHands(selectedAgentCode, true);
     }
-    if (savedKnifeSkinKey && localWeapons.has(FIREFLY_SLOT)) {
-      await applyCosmeticSkin(FIREFLY_SLOT, savedKnifeSkinKey).catch(() => {});
+    const knives = cosmeticCatalog.skins.filter(skin => skin.melee);
+    const savedKnife = knives.find(skin => skin.key === savedKnifeSkinKey);
+    if (savedKnife || (!localWeapons.has(FIREFLY_SLOT) && knives.length)) {
+      const preferred = savedKnife ?? knives.find(skin => skin.name === 'Tactical Knife') ?? knives[0];
+      await applyCosmeticSkin(FIREFLY_SLOT, preferred.key);
     }
 
     const dirStatus = await directorStatusPromise;
     $('director-pill-text').textContent = dirStatus.installed
-      ? `Director linked (${dirStatus.projectCount})`
-      : 'Director ready';
+      ? (dirStatus.actorPov ? 'Director linked · Runner POV' : 'Director linked')
+      : 'Director unavailable';
 
     if (!missingHavenAssets().length) {
       const course = maps.get(HAVEN_ID);
@@ -2914,11 +2943,11 @@ function frame(now) {
       previousPose = { x: player.x, y: player.y, z: player.z, vx: player.vx, vz: player.vz,
         eyeY: crouchView.eyeY, stanceBlend: crouchView.stanceBlend,
         bobBlend: viewmodelState.bobBlend, bobPhase: viewmodelState.bobPhase, airY: viewmodelState.airY,
-        swayX: sway[0], swayY: sway[1], recoilPitch: recoil.pitch, recoilYaw: recoil.yaw };
+        swayX: sway[0], swayY: sway[1] };
       const { yaw, pitch } = player;
       if (!routePlayback.active) {
         mouseLook.apply(player, sensitivity * zoomSensitivity(), TICK, smoothMouse && !firePulse,
-          now - accumulator * 1000);
+          firePulse ? firePressedAt : now - accumulator * 1000, recoil.pitch);
       }
       const yawDelta = Math.atan2(Math.sin(player.yaw - yaw), Math.cos(player.yaw - yaw));
       const pitchDelta = player.pitch - pitch;
@@ -2969,8 +2998,6 @@ function frame(now) {
     bobBlend: previousPose && alpha < 1 ? lerp(previousPose.bobBlend, viewmodelState.bobBlend) : viewmodelState.bobBlend,
     bobPhase: previousPose && alpha < 1 ? previousPose.bobPhase + ((viewmodelState.bobPhase - previousPose.bobPhase + Math.PI * 3) % (Math.PI * 2) - Math.PI) * alpha : viewmodelState.bobPhase,
     airY: previousPose && alpha < 1 ? lerp(previousPose.airY, viewmodelState.airY) : viewmodelState.airY,
-    recoilPitch: previousPose && alpha < 1 ? lerp(previousPose.recoilPitch, recoil.pitch) : recoil.pitch,
-    recoilYaw: previousPose && alpha < 1 ? lerp(previousPose.recoilYaw, recoil.yaw) : recoil.yaw,
     strafeTilt: currentStrafeRoll,
   };
   if (running && !routePlayback.active) {

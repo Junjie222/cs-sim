@@ -3,7 +3,7 @@ import test from 'node:test';
 import * as THREE from 'three';
 import { directorArmBone, directorHandsAnchor } from '../src/director-clips.mjs';
 import { createView } from '../src/view.mjs';
-import { FIREFLY_SLOT, OPERATOR_SLOT } from '../src/match.mjs';
+import { BOT_FALL_SECONDS, FIREFLY_SLOT, OPERATOR_SLOT } from '../src/match.mjs';
 
 const map = { solids: [] };
 const pose = { x: 0, y: 0, z: 0, vx: 0, vz: 0, yaw: 0, pitch: 0, grounded: true, health: 100, weapon: 0 };
@@ -413,4 +413,39 @@ test('mounts real 3P player models on bots and third-person player while hiding 
     if (obj.name === 'DirectorPlayer_Wushu' && obj !== agentRoot) clonedActors++;
   });
   assert.equal(clonedActors, 2);
+});
+
+test('bot death poses stay visible, scrub backward, and reset when the bot returns', () => {
+  const native = new THREE.Group();
+  const head = new THREE.Bone();
+  head.name = 'Head';
+  native.add(head);
+  const clip = (name, heights) => new THREE.AnimationClip(name, 1, [
+    new THREE.NumberKeyframeTrack('Head.position[y]', [0, 1], heights),
+  ]);
+  const asset = { scene: native, skinned: true, animations: { idle: clip('idle', [1.6, 1.6]), death: clip('death', [1.6, 0.15]) } };
+  for (const localPlayers of [new Map(), new Map([['Wushu', asset]])]) {
+    const world = new THREE.Scene();
+    const view = createView(world, map, { localPlayers });
+    const draw = (hp, age, time) => view.draw(renderer, {
+      ...pose, bots: [[2, 1, -4, 0.5, 0, hp, true]], botDeathAges: [age],
+    }, 'pov', time);
+    draw(100, null, 0);
+    const bot = world.children.find(child => child.visible && child.userData.vest);
+    const height = () => localPlayers.size ? bot.getObjectByName('Head').getWorldPosition(new THREE.Vector3()).y :
+      bot.userData.vest.getWorldPosition(new THREE.Vector3()).y;
+    const standing = height();
+    draw(0, BOT_FALL_SECONDS, 50);
+    assert.equal(bot.visible, true);
+    const fallen = height();
+    assert.ok(fallen >= 1 && fallen < 1.3);
+    draw(0, 0.2, 0.3);
+    assert.ok(height() > fallen && height() < standing);
+    draw(0, BOT_FALL_SECONDS, 90);
+    assert.equal(height(), fallen);
+    draw(100, null, 0);
+    assert.equal(height(), standing);
+    view.draw(renderer, pose, 'pov', 0);
+    assert.equal(bot.visible, false);
+  }
 });

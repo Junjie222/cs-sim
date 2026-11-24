@@ -5,12 +5,15 @@ export const FIREFLY_SLOT = 12;
 export const OPERATOR_SLOT = 16;
 export const KESTREL_SLOT = 17;
 export const MAX_PRACTICE_BOTS = 9;
+export const BOT_FALL_SECONDS = 1.2;
+
+const categoryRecovery = { Shotgun: 0.40, Pistol: 0.26, SMG: 0.28, Heavy: 0.38 };
 
 export const WEAPONS = Object.freeze([
   { name: 'Vandal', category: 'Rifle', magazine: 25, reserve: 75,
-    damage: 28, range: 80, interval: 0.125, reload: 1.65, equip: 0.65, ready: 1, automatic: true },
+    damage: 28, range: 80, interval: 0.125, reload: 1.65, equip: 0.65, ready: 1, automatic: true, recoilRecovery: 0.375 },
   { name: 'Sheriff', category: 'Pistol', magazine: 6, reserve: 24,
-    damage: 34, range: 45, interval: 0.23, reload: 1.2, equip: 0.5, automatic: false },
+    damage: 34, range: 45, interval: 0.23, reload: 1.2, equip: 0.5, automatic: false, recoilRecovery: 0.30 },
   { name: 'Marrow', category: 'Pistol', magazine: 6, reserve: 24,
     damage: 55, range: 57, interval: 0.43, reload: 1.55, automatic: false },
   { name: 'Matchlight', category: 'Pistol', magazine: 16, reserve: 48,
@@ -37,7 +40,7 @@ export const WEAPONS = Object.freeze([
   { name: 'Phantom', category: 'Rifle', magazine: 30, reserve: 90,
     damage: 29, range: 75, interval: 0.091, reload: 2.2, automatic: true },
   { name: 'Classic', category: 'Pistol', magazine: 12, reserve: 36,
-    damage: 23, range: 40, interval: 0.15, reload: 1.5, automatic: false },
+    damage: 23, range: 40, interval: 0.15, reload: 1.5, automatic: false, recoilRecovery: 0.24 },
   { name: 'Spectre', category: 'SMG', magazine: 30, reserve: 90,
     damage: 20, range: 37, interval: 0.075, reload: 2.2, automatic: true },
   { name: 'Operator', category: 'Sniper', magazine: 5, reserve: 10,
@@ -47,7 +50,12 @@ export const WEAPONS = Object.freeze([
   ...prepared.addedFirearms.map(({ name, category, magazine, reserve, damage, rate, reload, ready, automatic = false,
     pellets, spread, zoom, unzoomOnShot }) => ({ name, category, magazine, reserve, damage, interval: 1 / rate, reload, ready,
     automatic, pellets, spread, zoom, unzoomOnShot, range: pellets ? 18 : category === 'Pistol' ? 45 : 140 })),
-].map(Object.freeze));
+].map(weapon => {
+  const category = weapon.pellets ? 'Shotgun' : weapon.category;
+  const recoilRecovery = weapon.recoilRecovery ?? categoryRecovery[category] ??
+    (category === 'Sniper' && weapon.zoom ? 0.45 : weapon.automatic ? 0.34 : 0.28);
+  return Object.freeze({ ...weapon, recoilRecovery });
+}));
 
 export const usesScope = slot => Boolean(WEAPONS[slot]?.zoom?.length);
 
@@ -303,7 +311,10 @@ function shoot(match, actor, team, yaw, pitch, damage, range = MAX_RANGE) {
     } else {
       target.health = Math.max(0, target.health - damage);
       if (target === match.player) match.health = target.health;
-      else target.alive = target.health > 0;
+      else if (target.health === 0) {
+        target.alive = false;
+        target.deathAge = 0;
+      }
       if (actor === match.player && target.health === 0) match.playerKills += 1;
     }
   }
@@ -636,7 +647,7 @@ export function placePracticeBot(range, point) {
 }
 
 export function stepPracticeRange(range, player, input, enemyFire, options = {}) {
-  range.botTracers = [];
+  advanceBotEffects(range);
   if (options?.playerInvulnerable) {
     range.playerInvulnerable = true;
     range.health = 100;
@@ -645,7 +656,6 @@ export function stepPracticeRange(range, player, input, enemyFire, options = {})
   stepPracticeLoadout(range, { ...input, canAttack: input.canAttack !== false && range.health > 0 });
   range.shotTrace = range.shot && range.bots.length ? shootWeapon(range, WEAPONS[range.weapon], range.shotSecondary) : null;
   for (const bot of range.bots) {
-    bot.shot = false;
     if (!bot.alive || range.health <= 0) continue;
     const distance = horizontalDistance(bot, range.player);
     if (distance > BOT_VIEW) continue;
@@ -730,7 +740,7 @@ function updateWeapon(loadout, input, canAttack) {
       state.reloadUntil = loadout.tick + Math.ceil(duration * TICK_RATE);
     } else if ((secondary || primary) && loadout.tick >= state.ready) {
       if (!weapon.melee) state.ammo -= 1;
-      state.burst = loadout.tick - state.lastShot < 0.30 * TICK_RATE ? state.burst + 1 : 1;
+      state.burst = loadout.tick - state.lastShot < weapon.recoilRecovery * TICK_RATE ? state.burst + 1 : 1;
       state.lastShot = loadout.tick;
       state.shotCount++;
       state.ready = loadout.tick + Math.ceil(attack.interval * TICK_RATE);
@@ -906,11 +916,18 @@ function botStep(match, bot, enemies) {
   }
 }
 
+function advanceBotEffects(match) {
+  match.botTracers = [];
+  for (const bot of match.bots) {
+    bot.shot = false;
+    if (!bot.alive) bot.deathAge = Math.min(BOT_FALL_SECONDS, (bot.deathAge ?? BOT_FALL_SECONDS) + TICK);
+  }
+}
+
 export function stepMatch(match, player, input = {}, options = {}) {
   match.shot = null;
   match.shotSecondary = false;
-  match.botTracers = [];
-  for (const bot of match.bots) bot.shot = false;
+  advanceBotEffects(match);
   if (match.phase !== 'playing') return;
   if (options?.playerInvulnerable) {
     match.playerInvulnerable = true;

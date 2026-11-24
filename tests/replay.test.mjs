@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { OPERATOR_SLOT } from '../src/match.mjs';
+import { BOT_FALL_SECONDS, OPERATOR_SLOT } from '../src/match.mjs';
 import {
   createRecorder, MAX_REPLAY_TEXT_LENGTH, parseReplay, replayDuration, sampleReplay,
 } from '../src/replay.mjs';
@@ -88,6 +88,26 @@ test('keeps placed enemy fire and interpolates sway while the death camera start
 
 test('returns null if no starting pose was captured', () => {
   assert.equal(recorder().finish(), null);
+});
+
+test('scrubbing bot falls preserves mid-fall starts, older takes, final poses, and round resets', () => {
+  const take = createRecorder({ mapId: 'harbor', tickRate: 10 });
+  const live = [0, 0, 0, 0, 0, 100, false];
+  const dead = [0, 0, 0, 0, 0, 0, false];
+  take.capture(pose, [], { bots: [dead, live], botDeathAges: [0.375, null] });
+  take.capture(pose, [], { bots: [dead, live] });
+  for (let i = 0; i < 20; i++) take.capture(pose, [], { bots: [dead, dead] });
+  take.capture(pose, [], { bots: [live, live] });
+  take.capture(pose, [], { bots: [dead, live] });
+  const replay = parseReplay(JSON.stringify(take.finish()), ['harbor']);
+  assert.deepEqual(sampleReplay(replay, 1.9).botDeathAges, [BOT_FALL_SECONDS, BOT_FALL_SECONDS]);
+  assert.deepEqual(sampleReplay(replay, 0.25).botDeathAges, [0.625, 0.05]);
+  assert.equal(sampleReplay(replay, 0.2).botDeathAges[1], 0);
+  assert.equal(sampleReplay(replay, 0.15).botDeathAges[1], null);
+  assert.equal(sampleReplay(replay, 2.2).botDeathAges, undefined);
+  assert.deepEqual(sampleReplay(replay, 2.3).botDeathAges, [0, null]);
+  delete replay.frames[0].botDeathAges;
+  assert.deepEqual(sampleReplay(replay, 0).botDeathAges, [BOT_FALL_SECONDS, null]);
 });
 
 test('keeps recording at the same tick if malformed markers are submitted', () => {
@@ -375,6 +395,17 @@ test('scrubs inspect pulses and cancels them on shots, reloads, or equips', () =
   assert.equal(sample(0).inspectAge, 0);
 });
 
+test('recorded sustained viewmodel recoil survives saving and scrubbing through recovery', () => {
+  const take = recorder();
+  take.capture(pose, [], { weapon: 0, recoilPitch: 0.1, recoilYaw: -0.02 });
+  take.capture(pose, [], { weapon: 0 });
+  const saved = parseReplay(JSON.stringify(take.finish()), ['harbor']);
+  const halfway = sampleReplay(saved, 0.5 / 128);
+  assert.equal(halfway.recoilPitch, 0.05);
+  assert.equal(halfway.recoilYaw, -0.01);
+  assert.equal(halfway.pitch, pose.pitch);
+});
+
 test('rejects malformed optional combat fields during import', () => {
   for (const fields of [
     { bots: Array(10).fill([0, 0, 0, 0, 0, 100, false]) },
@@ -389,6 +420,8 @@ test('rejects malformed optional combat fields during import', () => {
     { equip: 1 },
     { inspect: 1 },
     { secondaryShot: 1 },
+    { recoilPitch: -1 },
+    { recoilYaw: 'left' },
     { tracer: { start: [0, 0], end: [1, 1, 1] } },
     { tracer: { start: [0, 0, 0], end: [1, 1, null] } },
     { tracer: { start: [0, 0, 0], end: [1, 1, 1], impact: 1 } },

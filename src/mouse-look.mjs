@@ -8,12 +8,17 @@ function carry(delta, remainder) {
   return tail < subCount ? 0 : Math.sign(delta) * tail;
 }
 
-function rotate(pose, x, y, sensitivity) {
+function rotate(pose, x, y, sensitivity, recoilPitch = 0) {
   if (x === 0 && y === 0) return;
   const scale = sensitivity * sensitivityScale;
   const yaw = pose.yaw - x * scale;
   pose.yaw = Math.atan2(Math.sin(yaw), Math.cos(yaw));
-  pose.pitch = Math.max(-1.53, Math.min(1.53, pose.pitch - y * scale));
+  if (y !== 0) {
+    // Limit the visible camera. The simulation consumes the part of this turn that counters recoil.
+    const visiblePitch = Math.max(-1.53, Math.min(1.53, pose.pitch + recoilPitch));
+    const nextPitch = Math.max(-1.53, Math.min(1.53, visiblePitch - y * scale));
+    if (nextPitch !== visiblePitch) pose.pitch = nextPitch - recoilPitch;
+  }
 }
 
 export function createMouseLook() {
@@ -34,7 +39,7 @@ export function createMouseLook() {
       queuedY += y;
     },
 
-    apply(pose, sensitivity, seconds, smooth = true, until = Infinity) {
+    apply(pose, sensitivity, seconds, smooth = true, until = Infinity, recoilPitch = 0) {
       while (next < events.length && events[next].time <= until) {
         const { x, y } = events[next++];
         queuedX -= x;
@@ -53,7 +58,7 @@ export function createMouseLook() {
       const remainder = smooth && seconds > 0 ? Math.exp(-seconds / smoothingSeconds) : 0;
       const nextX = carry(pendingX, remainder);
       const nextY = carry(pendingY, remainder);
-      rotate(pose, pendingX - nextX, pendingY - nextY, sensitivity);
+      rotate(pose, pendingX - nextX, pendingY - nextY, sensitivity, recoilPitch);
       pendingX = nextX;
       pendingY = nextY;
     },

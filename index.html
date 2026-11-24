@@ -22,8 +22,8 @@
         <h1>cs-sim</h1>
       </div>
       <nav class="lobby-tabs" aria-label="Primary navigation">
-        <button type="button" class="nav-tab active" aria-current="page">PLAY</button>
-        <button id="lobby-open-take" type="button" class="nav-tab">LOAD TAKE</button>
+        <button type="button" class="nav-tab active" aria-current="page">Play</button>
+        <button id="lobby-open-take" type="button" class="nav-tab">Load take</button>
       </nav>
       <div class="lobby-status-right">
         <span id="director-pill"><span id="director-pill-text">Checking Director…</span></span>
@@ -33,11 +33,13 @@
     <div class="lobby-body">
       <div class="lobby-card">
         <section class="lobby-maps-wrap" aria-label="Map">
-          <div id="map-cards" class="map-strip" role="radiogroup" aria-label="Maps"></div>
+          <h2>Maps</h2>
+          <div id="map-cards" class="map-strip" role="group" aria-label="Maps"></div>
           <select id="map-choice" hidden disabled><option value="local-haven">Haven</option></select>
         </section>
 
         <section class="lobby-rows" aria-label="Match settings">
+          <h2>Match settings</h2>
           <div class="lobby-row">
             <label for="lobby-mode">Mode</label>
             <select id="lobby-mode">
@@ -79,7 +81,7 @@
           </button>
         </div>
 
-        <p class="legal-note">Offline sandbox. Uses local prepared assets only.</p>
+        <p class="legal-note">Unofficial offline movement sandbox.</p>
       </div>
     </div>
   </main>
@@ -87,10 +89,10 @@
   <!-- Capture Ready / Director Export -->
   <main id="take-ready" class="take-ready" hidden aria-labelledby="take-ready-heading">
     <div class="take-ready-panel">
-      <h1 id="take-ready-heading">CLIP RECORDED</h1>
+      <h1 id="take-ready-heading">Recorded take</h1>
       <p id="take-summary" class="take-meta"></p>
       <p class="fine-print">Export 128 Hz player motion and optional POV camera directly to a Director project.</p>
-      <button id="director" class="btn-play compact" type="button" disabled>OPEN IN DIRECTOR</button>
+      <button id="director" class="btn-play compact" type="button" disabled>Open in Director</button>
       <div class="take-ready-actions">
         <button id="review-take" type="button" disabled>Timeline &amp; Render</button>
         <button id="save" type="button" disabled>Save Take</button>
@@ -103,7 +105,7 @@
   <!-- Replay Studio Topbar -->
   <header class="topbar">
     <div class="brand-lockup compact">
-      <h1>REPLAY</h1>
+      <h1>Replay editor</h1>
     </div>
     <div class="head-actions">
       <button id="review-open-take" type="button">Load Take</button>
@@ -574,6 +576,7 @@
       <div id="director-new-section">
         <label for="director-new-name">Project name</label>
         <input type="text" id="director-new-name" maxlength="80" placeholder="Haven Take 1">
+        <p class="director-destination">Documents / Director / Projects</p>
         <label for="director-demo-label">Map replay (.vrf)</label>
         <div class="director-project-row">
           <input type="text" id="director-demo-label" readonly placeholder="Looking for map demo…">

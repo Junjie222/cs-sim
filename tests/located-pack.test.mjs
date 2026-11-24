@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, symlink, truncate, writeFile } from 'node:fs/promis
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { findDirectorExecutable, findDirectorPack, listDirectorMaps, readDirectorMap, readDirectorPack } from '../src/located-pack.cjs';
+import { findDirectorExecutable, findDirectorPack, listDirectorMaps, listDirectorCosmetics, readDirectorCosmetic, readDirectorMap, readDirectorPack } from '../src/located-pack.cjs';
 
 const parts = ['Director', '.local', 'preview', 'app'];
 const weaponPaths = [
@@ -29,6 +29,34 @@ async function put(root, relativePath, data = relativePath) {
   await mkdir(path.dirname(filename), { recursive: true });
   await writeFile(filename, data);
 }
+
+test('keeps Director and supplemental melee keys distinct and requires the supplemental animation bank', async t => {
+  const { documents, root } = await fixture(t);
+  const supplemental = path.join(documents, 'Valorant-Source', 'melee');
+  const key = '1234567890abcdef1234';
+  const model = `library/${'a'.repeat(64)}.glb`, image = `library/${'b'.repeat(64)}.png`;
+  const cosmetic = theme => ({ schema: 'mvm-cosmetic-rigs-1', variants: [{ key, weapon_code: 'Melee',
+    rig: { file: model }, source_tuple: { skin: `/Game/Melee_${theme}_PrimaryAsset` },
+    materials: [{ name: 'Knife', textures: { Albedo: { file: image } } }] }] });
+  const pov = { schema: 'mvm-pov-rigs-1', native_clip_routes: [{ weapon_code: 'Melee', variant_key: key, states: { equip: { arms: 'Equip' } } }] };
+  for (const [location, theme] of [[root, 'HypeBeast2'], [supplemental, 'SpecOps']]) {
+    await put(location, 'source-cosmetics/cosmetic-manifest.json', JSON.stringify(cosmetic(theme)));
+    await put(location, `source-cosmetics/${model}`, theme);
+    await put(location, `source-cosmetics/${image}`);
+  }
+  await put(root, 'source-pov/pov-manifest.json', JSON.stringify(pov));
+  await put(supplemental, `source-pov/${key}/pov-manifest.json`, JSON.stringify(pov));
+  const options = async () => (await listDirectorCosmetics(documents)).skins.map(s => [s.key, s.name]);
+  assert.deepEqual(await options(), [[key, 'Prime//2.0 Karambit']]);
+  await put(supplemental, `source-pov/${key}/pov-animations.bin`, 'fixture');
+  assert.deepEqual(await options(), [[key, 'Prime//2.0 Karambit'], [`melee:${key}`, 'Recon Balisong']]);
+  const loaded = await readDirectorCosmetic(documents, `melee:${key}`);
+  assert.equal(Buffer.from(loaded.model).toString(), 'SpecOps');
+  assert.equal(Buffer.from(loaded.animationBytes).toString(), 'fixture');
+  assert.deepEqual(loaded.route, { equip: { arms: 'Equip' } });
+  assert.equal((await readDirectorCosmetic(documents, key)).animationBytes, undefined);
+  await assert.rejects(readDirectorCosmetic(documents, 'melee:../example'), /supported/);
+});
 
 test('finds the newest prepared Haven and reads only the expected files', async t => {
   const { documents, root } = await fixture(t);

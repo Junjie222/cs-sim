@@ -94,4 +94,13 @@ const skinDisplayNames = Object.freeze({
   Cyberpunk2: 'RGX / Cyberpunk 2.0',
 });
 
-module.exports = { maps, addedFirearms, weaponCodeToSlot, agentCatalog, skinDisplayNames };
+// Melee themes can have a different storefront name from the guns in the same collection.
+const meleeDisplayNames = Object.freeze({
+  S0: 'Tactical Knife', Afterglow2: 'RGX 11z Pro Firefly', SpecOps: 'Recon Balisong',
+  Soulstealer2: 'Reaver Karambit', Champions2: 'Champions 2022 Butterfly Knife', Infantry2: 'Black.Market Butterfly Knife',
+  Anime2: "Yoru's Stylish Butterfly Comb", HypeBeast2: 'Prime//2.0 Karambit', CozyCafe: "Verdant Cafe Chef's Knife",
+  Galaxis: 'Interhelm Sword', Dynasty: 'Blades of Imperium', AirSquad: 'Sky Reaper Sword',
+  VCT26Season: 'VCT 2026 Sigil', Champions2026: 'Champions 2026 Fan', Oni2: 'Onimaru Kunitsuna', Coven: 'Nocturnum Scythe',
+});
+
+module.exports = { maps, addedFirearms, weaponCodeToSlot, agentCatalog, skinDisplayNames, meleeDisplayNames };

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildDirectorProject, createStandaloneDirectorProject, describeDirectorProject, inspectDirectorProject, worldPoseToDirector } from '../src/director.mjs';
+import { buildDirectorProject, createStandaloneDirectorProject, describeDirectorProject, forStockDirector, inspectDirectorProject, worldPoseToDirector } from '../src/director.mjs';
 import { createRecorder } from '../src/replay.mjs';
 
 const actorId = '973da39a-1617-4657-988e-54f66d0702b0';
@@ -184,9 +184,29 @@ test('creates a standalone mvm-cine-project-1 with exact map world coordinates a
   assert.deepEqual(project.SceneObjects[0].Actor.Shots, [5000]);
   assert.equal(project.SceneKeys.length, 6);
   assert.equal(project.Shots.length, 1);
-  assert.equal(project.Shots[0].Interpolation, 'Spline');
+  assert.equal(project.Shots[0].Interpolation, 'Linear');
+  assert.equal(project.ActiveTab, 'player');
+  assert.equal(project.SelectedActorId, project.SceneObjects[0].Id);
+  assert.equal(project.Shots[0].PovActorId, project.SelectedActorId);
   assert.equal(project.ActiveShotId, project.Shots[0].Id);
   assert.ok(Math.abs(project.Shots[0].Keys[0].X - 5204) < 1e-6);
   assert.ok(Math.abs(project.Shots[0].Keys[0].Y - 8972) < 1e-6);
   assert.equal(project.Shots[0].Keys[1].Yaw, -90);
+});
+
+test('exports grounded transitions, actual equipment and a compatible stock campath', () => {
+  const recorder = createRecorder({ mapId: 'training', tickRate: 8, agentCode: 'Wushu', weaponSkins: { 0: 'rifle-skin' } });
+  for (let i = 0; i < 6; i++) recorder.capture({ ...pose, grounded: i === 0 || i > 3, y: [0, 1, 2, 1, 0, 0][i] }, [], { weapon: i < 3 ? 0 : 1 });
+  const text = createStandaloneDirectorProject({ demoSha256: 'a'.repeat(64), demoPath: 'test.vrf', replay: recorder.finish(), weaponCodes: { 0: 'AK', 1: 'Melee' } });
+  const project = JSON.parse(text);
+  const settings = project.SceneObjects[0].Actor;
+  assert.deepEqual(settings.Airborne, [{ StartMs: 5125, ApexMs: 5250, EndMs: 5500 }]);
+  assert.deepEqual(settings.EquipmentChanges, [{ TimeMs: 5000, Weapon: 'AK', Skin: 'rifle-skin' }, { TimeMs: 5375, Weapon: 'Melee' }]);
+  const stock = JSON.parse(forStockDirector(text));
+  assert.equal(stock.Shots[0].Keys.length, project.Shots[0].Keys.length);
+  assert.equal(stock.ActiveTab, 'shot');
+  assert.equal(stock.SelectedActorId, undefined);
+  assert.equal(stock.Shots[0].PovActorId, undefined);
+  assert.equal(stock.SceneObjects[0].Actor.Airborne, undefined);
+  assert.equal(stock.SceneObjects[0].Actor.EquipmentChanges, undefined);
 });

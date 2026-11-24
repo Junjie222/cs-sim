@@ -245,8 +245,18 @@ export async function loadDirectorPlayerModel({ code, rigBytes, appearanceBytes,
       const idle = decodePlayerClip(clipsByKey.get('idle'), shared.skeletonBones, rigScene);
       const run = decodePlayerClip(clipsByKey.get('run'), shared.skeletonBones, rigScene, LOWER_BODY_BONE);
       const crouch = decodePlayerClip(clipsByKey.get('crouch'), shared.skeletonBones, rigScene);
+      const death = decodePlayerClip(clipsByKey.get('death'), shared.skeletonBones, rigScene);
 
       if (idle && verifyRigPosture(rigScene, idle)) {
+        if (death) {
+          // The prepared fall carries the head over two metres behind its standing bounds.
+          // Each skinned part needs to stay drawable when only the fallen body enters the frame.
+          rigScene.traverse(node => {
+            if (!node.isSkinnedMesh || !node.geometry.boundingSphere) return;
+            node.boundingSphere = node.geometry.boundingSphere.clone();
+            node.boundingSphere.radius += 3.5;
+          });
+        }
         // Free the temporary appearance mesh buffers now that materials are transferred to the skinned rig.
         disposeSceneGeometryOnly(appearanceScene);
         if (shared.weapons?.AK) {
@@ -263,7 +273,7 @@ export async function loadDirectorPlayerModel({ code, rigBytes, appearanceBytes,
           code,
           scene: pivot,
           skinned: true,
-          animations: { idle, run, crouch },
+          animations: { idle, run, crouch, death },
         };
       }
     } catch {

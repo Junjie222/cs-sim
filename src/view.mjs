@@ -3,7 +3,7 @@ import { clone as cloneRig } from 'three/addons/utils/SkeletonUtils.js';
 import { directorArmBone, directorHandsAnchor } from './director-clips.mjs';
 import { applyTeamRimTint } from './director-players.mjs';
 import { CROUCH_HEIGHT, STAND_HEIGHT } from './movement.mjs';
-import { KESTREL_SLOT, operatorSteady, usesScope, weaponEquipSeconds, WEAPONS } from './match.mjs';
+import { BOT_FALL_SECONDS, KESTREL_SLOT, operatorSteady, usesScope, weaponEquipSeconds, WEAPONS } from './match.mjs';
 import { TRACER_SECONDS } from './replay.mjs';
 import { viewmodelMotion, weaponFireKick } from './viewmodel-motion.mjs';
 
@@ -320,11 +320,16 @@ function useLocalActor(actor, source, team) {
       idle: mixer.clipAction(source.animations.idle).play(),
       run: source.animations.run ? mixer.clipAction(source.animations.run).play() : null,
       crouch: source.animations.crouch ? mixer.clipAction(source.animations.crouch) : null,
+      death: source.animations.death ? mixer.clipAction(source.animations.death).setLoop(THREE.LoopOnce, 1) : null,
     };
     actions.idle.paused = true;
     if (actions.run) actions.run.paused = true;
+    if (actions.death) {
+      actions.death.paused = true;
+      actions.death.clampWhenFinished = true;
+    }
   }
-  state.localActor = { source, team, model, mixer, actions };
+  state.localActor = { source, team, model, mixer, actions, weaponSocket: model.getObjectByName('ThirdPersonWeaponSocket') };
   actor.add(model);
 }
 
@@ -360,10 +365,23 @@ function poseActor(actor, pose, swing, speed) {
   const local = actor.userData.localActor;
   if (local) {
     actor.scale.y = 1 - stance * 0.24;
+    if (pose.botDeathAge != null && local.deathAge === pose.botDeathAge) return;
+    local.deathAge = pose.botDeathAge;
+    if (local.weaponSocket) local.weaponSocket.visible = pose.botDeathAge == null;
     if (local.actions?.idle && local.mixer) {
-      const { idle, run } = local.actions;
+      const { idle, run, death } = local.actions;
+      const falling = death && pose.botDeathAge != null;
+      const deathWeight = falling ? THREE.MathUtils.smoothstep(pose.botDeathAge, 0, 0.09) : 0;
+      if (falling) {
+        death.play();
+        death.time = Math.min(1, pose.botDeathAge / BOT_FALL_SECONDS) * death.getClip().duration;
+        death.setEffectiveWeight(deathWeight);
+      } else if (death?.isScheduled()) {
+        death.stop();
+        death.paused = true;
+      }
       idle.time = swing % Math.max(0.01, idle.getClip().duration);
-      idle.setEffectiveWeight(1);
+      idle.setEffectiveWeight(1 - deathWeight);
       if (run) {
         const moveWeight = THREE.MathUtils.clamp(speed / 3.4, 0, 1);
         run.time = (swing * 1.15) % Math.max(0.01, run.getClip().duration);
@@ -804,20 +822,22 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     }
     for (const [index, model] of bots.entries()) {
       const row = pose.bots?.[index];
-      model.visible = Boolean(row && row[5] > 0);
+      model.visible = Boolean(row);
       if (model.visible) {
+        const defeated = row[5] === 0;
+        const deathAge = defeated ? pose.botDeathAges?.[index] ?? BOT_FALL_SECONDS : null;
         const isEnemy = Boolean(pose.practiceBots || index >= 4);
         const preferred = isEnemy
           ? ENEMY_AGENT_CODES[(pose.practiceBots ? index : index - 4) % ENEMY_AGENT_CODES.length]
           : ALLY_AGENT_CODES[index % ALLY_AGENT_CODES.length];
         const localBot = resolveLocalPlayer(localPlayers, preferred);
         useLocalActor(model, localBot, isEnemy ? 'enemy' : 'ally');
-        model.userData.weapon.visible = !localBot;
+        model.userData.weapon.visible = !localBot && !defeated;
         if (!localBot) model.userData.vest.material.color.setHex(isEnemy ? 0xb26352 : 0x578785);
         // Compute real bot horizontal speed from position deltas so idle bots stand still instead of running in place.
         const ud = model.userData;
         let botSpeed = 0;
-        if (!pose.practiceBots && ud.prevX !== null && ud.prevTime !== null) {
+        if (!defeated && !pose.practiceBots && ud.prevX !== null && ud.prevTime !== null) {
           const dt = Math.abs(time - ud.prevTime);
           if (dt > 1e-4 && dt < 0.5) {
             const inst = Math.hypot(row[0] - ud.prevX, row[2] - ud.prevZ) / dt;
@@ -829,11 +849,15 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
         } else {
           ud.smoothedSpeed = 0;
         }
-        ud.prevX = row[0];
+        ud.prevX = defeated ? null : row[0];
         ud.prevZ = row[2];
         ud.prevTime = time;
-        poseActor(model, { x: row[0], y: row[1], z: row[2], yaw: row[3], pitch: row[4], shot: row[6] },
-          time + index * 0.23, botSpeed);
+        poseActor(model, { x: row[0], y: row[1], z: row[2], yaw: row[3], pitch: row[4],
+          shot: !defeated && row[6], botDeathAge: deathAge }, defeated ? 0 : time + index * 0.23, botSpeed);
+        // Static appearances and box actors lack a skeletal death clip. Tip them onto their back.
+        const fall = defeated && !ud.localActor?.actions?.death ? THREE.MathUtils.smoothstep(deathAge, 0, 0.55) : 0;
+        model.rotation.set(fall * Math.PI / 2, row[3], 0, 'YXZ');
+        model.position.y += fall * 0.19;
       } else {
         model.userData.prevX = null;
         model.userData.smoothedSpeed = 0;

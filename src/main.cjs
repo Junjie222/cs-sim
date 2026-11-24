@@ -7,7 +7,7 @@ const { once } = require('node:events');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const {
-  findDirectorExecutable, findDirectorMapDemo, inspectLocalVrfDemo,
+  directorHasActorPov, findDirectorExecutable, findDirectorMapDemo, inspectLocalVrfDemo,
   listDirectorCosmetics, listDirectorMaps, listDirectorPlayers,
   readDirectorAgentHands, readDirectorCosmetic, readDirectorMap, readDirectorPack,
   readDirectorPlayerAgent, readDirectorPlayerShared,
@@ -153,7 +153,7 @@ app.whenReady().then(() => {
       findDirectorExecutable(app.getPath('documents')).catch(() => null),
       directorProjectChoices().catch(() => []),
     ]);
-    return { installed: Boolean(exe), projectCount: choices.length };
+    return { installed: Boolean(exe), actorPov: await directorHasActorPov(exe), projectCount: choices.length };
   });
   ipcMain.handle('director-map-demo', async (event, mapCode) => {
     if (!fromStudio(event)) throw new Error('Director demos are unavailable.');
@@ -183,8 +183,12 @@ app.whenReady().then(() => {
     for (let i = 1; i < 1000; i += 1) {
       const candidateName = i === 1 ? stem : `${stem} ${i}`;
       const candidatePath = path.join(folder, `${candidateName}.mvmcine`);
-      const exists = await access(candidatePath).then(() => true).catch(() => false);
-      if (!exists) return candidatePath;
+      const takePath = path.join(folder, `${candidateName}.take.json`);
+      const occupied = await Promise.all([candidatePath, takePath].map(async file => {
+        try { await access(file); return true; }
+        catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+      }));
+      if (!occupied.some(Boolean)) return candidatePath;
     }
     return path.join(folder, `${stem} ${randomUUID().slice(0, 6)}.mvmcine`);
   }
@@ -205,6 +209,8 @@ app.whenReady().then(() => {
       throw new Error('Invalid export data.');
     }
     if (openDirector === true && !forDirector) throw new Error('Only Director projects can be opened in Director.');
+    if (openDirector === true && (typeof exportFile.take !== 'string' || !exportFile.take.length ||
+        Buffer.byteLength(exportFile.take) > 32 * 1024 ** 2)) throw new Error('The movement take could not be saved for handoff.');
     if (forDirector && !isNewDirector && (typeof basePath !== 'string' || !path.isAbsolute(basePath) || path.extname(basePath).toLowerCase() !== '.mvmcine')) {
       throw new Error('Choose a saved Director project first.');
     }
@@ -241,6 +247,15 @@ app.whenReady().then(() => {
       else await rename(temporary, filePath);
       const filename = path.basename(filePath);
       if (forDirector && (openDirector === true || isNewDirector)) {
+        if (openDirector === true) {
+          const takePath = filePath.slice(0, -path.extname(filePath).length) + '.take.json';
+          try {
+            await writeFile(temporary, exportFile.take);
+            await copyFile(temporary, takePath, COPYFILE_EXCL);
+          } catch {
+            return { filename, filePath, launchError: 'The take could not be saved beside the project. Source is still open.' };
+          }
+        }
         return { filename, filePath, launchError: await openInDirector(filePath) };
       }
       return filename;
