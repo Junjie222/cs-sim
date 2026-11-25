@@ -347,7 +347,7 @@ const HP_BAR_HEIGHT = 0.048;
 function createBotHealthBar() {
   const group = new THREE.Group();
   group.name = 'BotHealthBar';
-  group.position.set(0, 2.04, 0);
+  group.position.set(0, 2.18, 0);
   const bgMat = new THREE.MeshBasicMaterial({
     color: 0x0b1219, transparent: true, opacity: 0.84, depthTest: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false,
   });
@@ -951,9 +951,11 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       if (model.visible) {
         const defeated = row[5] === 0;
         const deathAge = defeated ? pose.botDeathAges?.[index] ?? BOT_FALL_SECONDS : null;
-        const isEnemy = Boolean(pose.practiceBots || index >= 4);
+        const enemyOnly = Boolean(pose.practiceBots || (pose.bots?.length ?? 0) <= 5);
+        const isEnemy = Boolean(enemyOnly || index >= 4);
         const preferred = botAgentCodeForSlot(index, {
           practiceBots: Boolean(pose.practiceBots),
+          enemyOnly,
           playerAgent: pose.agentCode ?? 'Wushu',
         });
         const localBot = resolveLocalPlayer(localPlayers, preferred);

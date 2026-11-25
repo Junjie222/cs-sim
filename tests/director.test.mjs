@@ -414,3 +414,34 @@ test('splits chained bhops into distinct airborne spans with touchdown gaps and 
   assert.equal(project.PovFeel['Viewmodel.Rifle.Right'], 6);
   assert.equal(project.PovFeel['Viewmodel.Rifle.Forward'], 8);
 });
+
+test('exports 1v5 solo takes with 5 unique enemy bots and zero allied bots', () => {
+  const mkEnemies = () => Array.from({ length: 5 }, (_, i) => [i * 2 - 4, 0, -8, Math.PI, 0, 100, false]);
+  const replay = {
+    format: 'cs-sim-replay',
+    version: 1,
+    mapId: 'local-haven',
+    checkpointId: 'haven-mid',
+    tickRate: 8,
+    agentCode: 'Wushu',
+    frames: [
+      { x: 0, y: 0, z: 6, vx: 0, vy: 0, vz: 0, yaw: 0, pitch: 0, grounded: true, crouched: false, weapon: 0, bots: mkEnemies() },
+      { x: 0, y: 0, z: 6, vx: 0, vy: 0, vz: 0, yaw: 0, pitch: 0, grounded: true, crouched: false, weapon: 0, bots: mkEnemies() },
+    ],
+    events: [],
+  };
+  const project = JSON.parse(createStandaloneDirectorProject({
+    name: '1v5 Solo Clutch',
+    demoSha256: 'd'.repeat(64),
+    demoPath: 'C:/demos/haven.vrf',
+    replay,
+    agentCode: 'Wushu',
+    weaponCodes: { 0: 'AK' },
+    startMs: 5000,
+  }));
+  const botObjects = project.SceneObjects.slice(1);
+  assert.equal(botObjects.length, 5);
+  assert.ok(botObjects.every((o, i) => o.Name.startsWith(`Enemy Bot ${i + 1} (`)),
+    `Expected Enemy Bot 1..5 names, got ${botObjects.map(o => o.Name).join(', ')}`);
+  assert.equal(new Set(botObjects.map(o => o.Actor.Agent)).size, 5);
+});

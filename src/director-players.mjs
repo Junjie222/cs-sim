@@ -4,6 +4,7 @@ import { loadEmbeddedGlb } from './local-scene.mjs';
 const SAMPLE_FLOATS = 10;
 const SAMPLE_BYTES = SAMPLE_FLOATS * 4;
 const LOWER_BODY_BONE = /^(?:Pelvis|[LR]_(?:Hip|Knee|Foot|Toe|IK_Foot)|IK_Root)/i;
+const UPPER_BODY_BONE = /^(?:Spine|Neck|Head|[LR]_(?:Clavicle|Shoulder|UpperArm|Elbow|LowerArm|ForeArm|Hand|Weapon|Thumb|Index|Middle|Ring|Pinky))/i;
 const MAX_GLTF_BONE_DISTANCE = 10000;
 
 const WEAPON_POINT_BASIS = new THREE.Matrix4().makeBasis(
@@ -45,7 +46,7 @@ export function decodePlayerClip(clipMeta, skeletonBones, rig, boneFilter = null
     const boneName = skeletonBones[bi];
     if (!boneName || !nodesByName.has(boneName)) continue;
     if (keyedBits && keyedBits[bi] !== '1') continue;
-    if (boneFilter && !boneFilter.test(boneName)) continue;
+    if (boneFilter && (typeof boneFilter === 'function' ? !boneFilter(boneName) : !boneFilter.test(boneName))) continue;
 
     const positions = new Float32Array(frameCount * 3);
     const quaternions = new Float32Array(frameCount * 4);
@@ -242,7 +243,21 @@ export async function loadDirectorPlayerModel({ code, rigBytes, appearanceBytes,
       applyMaterialLibrary(rigScene, materialLib);
 
       const clipsByKey = new Map(shared.clips.map(c => [c.key, c]));
-      const idle = decodePlayerClip(clipsByKey.get('idle'), shared.skeletonBones, rigScene);
+      const idleBaseClip = clipsByKey.get('idle');
+      const idleUpperClip = clipsByKey.get('idleUpper');
+      let idle;
+      if (idleBaseClip && idleUpperClip) {
+        const lowerIdle = decodePlayerClip(idleBaseClip, shared.skeletonBones, rigScene, name => !UPPER_BODY_BONE.test(name));
+        const upperIdle = decodePlayerClip(idleUpperClip, shared.skeletonBones, rigScene, UPPER_BODY_BONE);
+        if (lowerIdle && upperIdle) {
+          idle = new THREE.AnimationClip('idle', -1, [...lowerIdle.tracks, ...upperIdle.tracks]);
+          idle.resetDuration();
+        } else {
+          idle = decodePlayerClip(idleBaseClip, shared.skeletonBones, rigScene);
+        }
+      } else {
+        idle = decodePlayerClip(idleBaseClip, shared.skeletonBones, rigScene);
+      }
       const run = decodePlayerClip(clipsByKey.get('run'), shared.skeletonBones, rigScene, LOWER_BODY_BONE);
       const crouch = decodePlayerClip(clipsByKey.get('crouch'), shared.skeletonBones, rigScene);
       const death = decodePlayerClip(clipsByKey.get('death'), shared.skeletonBones, rigScene);
@@ -269,7 +284,8 @@ export async function loadDirectorPlayerModel({ code, rigBytes, appearanceBytes,
         pivot.name = `DirectorPlayer_${code}`;
         const inner = new THREE.Group();
         inner.rotation.y = Math.PI / 2;
-        inner.scale.setScalar(0.95);
+        // Keep the model at its own height so headshots line up on export.
+        inner.scale.setScalar(1.0);
         inner.add(rigScene);
         pivot.add(inner);
         return {

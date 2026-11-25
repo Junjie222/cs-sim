@@ -668,13 +668,14 @@ async function readDirectorPlayerShared(documents) {
     if (meta?.schema === 'mvm-clip-library/1' && Array.isArray(meta.skeleton?.bones) && Array.isArray(meta.clips)) {
       skeletonBones = meta.skeleton.bones.map(b => (typeof b === 'string' ? b : b?.name)).filter(Boolean);
       const wanted = [
-        ['idle', 'TP_Core_AK_S0_IdlePose'],
-        ['run', 'TP_Core_RunN_LB'],
-        ['crouch', 'TP_Core_CrouchPose'],
-        ['death', 'TP_Core_Death_Body_Front_SM'],
-        ['deathHead', 'TP_Core_Death_Head_Front_SM'],
-        ['deathHeadAlt', 'TP_Core_Death_Headshot01'],
-        ['deathLeg', 'TP_Core_Death_Leg_Front_LG'],
+        ['idle', ['TP_Core_IdlePose', 'TP_Core_AK_S0_IdlePose']],
+        ['idleUpper', ['TP_Core_AK_S0_IdlePose_UB']],
+        ['run', ['TP_Core_RunN_LB']],
+        ['crouch', ['TP_Core_CrouchIdle_LB', 'TP_Core_CrouchPose']],
+        ['death', ['TP_Core_Death_Body_Front_SM']],
+        ['deathHead', ['TP_Core_Death_Head_Front_SM']],
+        ['deathHeadAlt', ['TP_Core_Death_Headshot01']],
+        ['deathLeg', ['TP_Core_Death_Leg_Front_LG']],
       ];
       const handle = await open(binInfo.filename, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
       try {
@@ -682,13 +683,17 @@ async function readDirectorPlayerShared(documents) {
         await handle.read(header, 0, 32, 0);
         if (header.subarray(0, 8).toString('ascii') === 'MVMCLIPS') {
           let totalBytes = 0;
-          for (const [key, name] of wanted) {
-            const clip = meta.clips.find(entry => entry?.name === name);
+          for (const [key, names] of wanted) {
+            let clip = null;
+            for (const candidate of names) {
+              clip = meta.clips.find(entry => entry?.name === candidate);
+              if (clip) break;
+            }
             if (!clip || !Number.isSafeInteger(clip.byteOffset) || !Number.isSafeInteger(clip.byteLength) ||
                 clip.byteOffset < 32 || clip.byteLength <= 0 || clip.byteLength > 1024 ** 2 ||
                 clip.byteOffset + clip.byteLength > Number(binInfo.info.size)) continue;
             totalBytes += clip.byteLength;
-            if (totalBytes > 3 * megabyte) break;
+            if (totalBytes > 4 * megabyte) break;
             const buf = new Uint8Array(clip.byteLength);
             let readOff = 0;
             while (readOff < buf.length) {
@@ -699,7 +704,7 @@ async function readDirectorPlayerShared(documents) {
             if (readOff === buf.length) {
               clips.push({
                 key,
-                name,
+                name: clip.name,
                 frameCount: clip.frameCount,
                 duration: clip.sequenceLengthSeconds > 0 ? clip.sequenceLengthSeconds : (clip.frameCount - 1) / (clip.keyRateHz || 30),
                 rate: clip.keyRateHz || 30,

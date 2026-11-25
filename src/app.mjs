@@ -565,7 +565,8 @@ const AGENT_NAME_BY_CODE = Object.freeze(
 function victimDisplayName(victimId, isPractice) {
   const custom = $('fake-enemy-name')?.value.trim();
   if (Number.isInteger(victimId) && victimId >= 0) {
-    const code = botAgentCodeForSlot(victimId, { practiceBots: isPractice, playerAgent: selectedAgentCode });
+    const enemyOnly = Boolean(isPractice || (match && match.bots.every(b => b.team === 1)));
+    const code = botAgentCodeForSlot(victimId, { practiceBots: isPractice, enemyOnly, playerAgent: selectedAgentCode });
     const name = AGENT_NAME_BY_CODE[code];
     if (name) return name;
   }
@@ -891,7 +892,7 @@ function goMenu() {
 }
 
 function openBuy() {
-  if (match && (match.health <= 0 || match.phase !== 'playing')) return;
+  if (match && match.health <= 0) return;
   overlay = 'buy';
   armoryFocusedSlot = (match ?? practiceLoadout)?.weapon ?? 0;
   unlock();
@@ -951,7 +952,7 @@ function selectMap(course, waypoint = course.checkpoints[0], placed) {
   motionBlurReset = true;
   stopRoutePlayback(routePlayback);
   practiceLoadout = mode === 'practice' ? restorePracticeLoadout(placed) : null;
-  match = mode === 'match' ? createMatch(map) : null;
+  match = mode === 'match' ? createMatch(map, { includeAllies: false }) : null;
   if (mode === 'match' || placed?.length) void ensureDirectorPlayerModels();
   shotAt = reloadAt = -Infinity;
   secondaryShot = false;
@@ -1211,7 +1212,7 @@ function refresh() {
   elements.buy.classList.toggle('dock-right', dockRight);
   elements['take-ready'].hidden = !reviewing || reviewDetails;
   elements['stage-map'].textContent = map?.name ?? 'Haven';
-  elements['stage-mode'].textContent = reviewing ? 'Replay' : mode === 'match' ? '5v5 Bots' : 'Practice';
+  elements['stage-mode'].textContent = reviewing ? 'Replay' : mode === 'match' ? '1v5 Bots' : 'Practice';
   $('pause-heading').textContent = map?.name ?? 'Haven';
   elements.pause.hidden = !settingsOpen;
   elements.buy.hidden = atMenu || reviewing || overlay !== 'buy';
@@ -1256,7 +1257,7 @@ function refresh() {
   $('place-bot').disabled = !practiceLoadout || practiceLoadout.health <= 0 || Boolean(recorder) || botCount >= MAX_PRACTICE_BOTS;
   $('clear-bots').disabled = !botCount || Boolean(recorder);
   elements.checkpoints.disabled = busy || reviewing || Boolean(recorder);
-  elements['settings-buy'].disabled = !map || Boolean(match && (match.health <= 0 || match.phase !== 'playing'));
+  elements['settings-buy'].disabled = !map || Boolean(match && match.health <= 0);
   if (overlay === 'buy') renderArmory();
   elements.checkpoints.replaceChildren(...(map?.checkpoints ?? []).map(point => new Option(point.name, point.id)));
   elements.checkpoints.value = checkpoint?.id ?? '';
@@ -1537,7 +1538,8 @@ function resetPosition() {
 
 function advance(yawDelta = 0) {
   const loadout = match ?? practiceLoadout;
-  const canMove = loadout.health > 0 && (!match || match.phase === 'playing');
+  // Never freeze the player after a round ends so bhopping, knife spins, and clip endings stay smooth!
+  const canMove = loadout.health > 0;
   let events = [];
 
   if (routePlayback.active && canMove) {
@@ -1755,7 +1757,7 @@ function switchMode(next) {
   mode = next;
   overlay = next === 'match' ? 'buy' : 'settings';
   selectMap(map);
-  tell(next === 'match' ? '5v5 Bots: 1/2/3 weapons, R reload.' : '');
+  tell(next === 'match' ? '1v5 Bots: 1/2/3 weapons, R reload.' : '');
 }
 
 // ── KZ Checkpoint & Teleport Actions ──
@@ -3180,19 +3182,21 @@ function renderValorantHud(loadout, pose) {
   clockEl.textContent = roundClockLabel(timerSec);
   clockEl.classList.toggle('low', timerSec <= 20);
 
+  const allyBots = isMatch ? match.bots.filter(b => b.team === 0) : [];
+  const enemyBots = isMatch ? match.bots.filter(b => b.team === 1) : [];
   const allyAliveList = isMatch
-    ? [match.health > 0, ...match.bots.slice(0, 4).map(b => b.alive)]
+    ? [match.health > 0, ...allyBots.map(b => b.alive)]
     : [true, true, true, true, true];
   const enemyAliveList = isMatch
-    ? match.bots.slice(4).map(b => b.alive)
+    ? enemyBots.map(b => b.alive)
     : Array.from({ length: 5 }, (_, i) => i < Math.max(1, 5 - (practiceLoadout?.bots?.filter(b => !b.alive)?.length ?? 0)));
 
   const buildRoster = (container, states, letters) => {
-    if (container.childElementCount !== 5) {
-      container.replaceChildren(...letters.map(ch => {
+    if (container.childElementCount !== states.length) {
+      container.replaceChildren(...states.map((_, idx) => {
         const el = document.createElement('span');
         el.className = 'val-agent-tile';
-        el.textContent = ch;
+        el.textContent = letters[idx % letters.length];
         return el;
       }));
     }

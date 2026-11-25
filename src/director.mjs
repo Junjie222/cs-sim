@@ -807,12 +807,15 @@ function collectBotActors(replay, inSeconds, outSeconds, startMs, transformPose 
     }
     const compactSamples = deduplicateBotTrackSamples(rawSamples);
     const first = compactSamples[0];
-    const isEnemy = isPractice || b >= 4;
-    const agentCode = botAgentCodeForSlot(b, { practiceBots: isPractice, playerAgent });
+    const enemyOnly = isPractice || maxBots <= 5;
+    const isEnemy = enemyOnly || b >= 4;
+    const agentCode = botAgentCodeForSlot(b, { practiceBots: isPractice, enemyOnly, playerAgent });
     const label = AGENT_LABELS[agentCode] ?? agentCode;
     const botName = isPractice
       ? `Practice Bot ${b + 1} (${label})`
-      : (isEnemy ? `Enemy Bot ${b - 3} (${label})` : `Ally Bot ${b + 1} (${label})`);
+      : enemyOnly
+        ? `Enemy Bot ${b + 1} (${label})`
+        : (isEnemy ? `Enemy Bot ${b - 3} (${label})` : `Ally Bot ${b + 1} (${label})`);
 
     const deathClip = deathZone === 'body'
       ? 'TP_Core_Death_Body_Front_SM'

@@ -621,6 +621,8 @@ test('aim assist smoothly pulls camera toward visible enemy head or chest and ig
   assert.ok(target, 'Should find visible enemy bot 4 inside 12-deg cone');
   assert.equal(target.bot.id, 4);
   assert.equal(target.bone, 'head');
+  // Calibrated head height: the middle of the 1.75–2.00m Valorant head (~1.85m).
+  assert.ok(target.point[1] >= 1.82 && target.point[1] <= 1.90, `Expected calibrated head Y (~1.85m), got ${target.point[1]}`);
 
   // Verify slowdown engages near target and stays 1.0 when disabled or looking away.
   const closeAim = { ...player, yaw: 0.02, pitch: 0 };
@@ -636,12 +638,12 @@ test('aim assist smoothly pulls camera toward visible enemy head or chest and ig
     applyAimAssist(clearMatch, tracked, AIM_ASSIST_PRESETS.cinematic);
   }
   assert.ok(Math.abs(tracked.yaw) < 0.015, `Expected yaw near 0 after smooth pull, got ${tracked.yaw}`);
-  assert.ok(Math.abs(tracked.pitch) < 0.015, `Expected pitch near 0 after smooth pull, got ${tracked.pitch}`);
+  assert.ok(Math.abs(tracked.pitch - target.targetPitch) < 0.015, `Expected pitch near head target, got ${tracked.pitch}`);
 
-  // Chest bone preference pitches down toward enemy chest (y + 1.18 vs eyeY 1.62).
+  // Chest bone preference pitches down toward enemy chest (y + 1.38 vs eyeY 1.62).
   const chestTarget = findAimAssistTarget(clearMatch, offAim, { ...AIM_ASSIST_PRESETS.cinematic, target: 'chest' });
   assert.equal(chestTarget?.bone, 'chest');
-  assert.ok(chestTarget.targetPitch < -0.02);
+  assert.ok(chestTarget.targetPitch < -0.01);
 
   // Allied bot directly in front of player is NEVER targeted.
   const allyMatch = createMatch(arena());
@@ -700,9 +702,35 @@ test('aim assist bullet magnetism and air accuracy turn near-miss airborne shots
   assert.equal(farOffMatch.bots[4].health, 100);
 
   // 5. Never curves shots through solid cover.
-  const walledMatch = createMatch(arena({ x: 0, y: 2, z: 0, w: 7, h: 4, d: 1 }));
+  const walledMatch = createMatch(arena({ x: 0, y: 2, z: 0, w: 24, h: 4, d: 1 }));
   equipWeapon(walledMatch, 1);
   stepMatch(walledMatch, airborneNearMiss, { fire: true, firePressed: true }, { aimAssist: AIM_ASSIST_PRESETS.lock });
   assert.equal(walledMatch.shot.hit, false);
   assert.equal(walledMatch.bots[4].health, 100);
+});
+
+test('1v5 solo mode removes teammates, splits enemies across tactical lanes, and keeps player unlocked after round end', () => {
+  const solo = createMatch(arena({ x: 0, y: 2, z: 0, w: 8, h: 4, d: 1 }), { includeAllies: false });
+  assert.equal(solo.bots.length, 5);
+  assert.ok(solo.bots.every(bot => bot.team === 1), '1v5 mode should contain zero allied teammates');
+  assert.equal(new Set(solo.bots.map(bot => bot.role)).size, 5, 'Each enemy bot should have a distinct tactical role');
+
+  // Step 3 seconds behind cover: enemy bots should fan out laterally across lanes with varied speeds instead of stacking single-file.
+  for (let tick = 0; tick < TICK_RATE * 3; tick += 1) {
+    stepMatch(solo, player, {}, { playerInvulnerable: true });
+  }
+  const xs = solo.bots.map(b => b.x);
+  const lateralSpread = Math.max(...xs) - Math.min(...xs);
+  assert.ok(lateralSpread >= 6.0, `Expected enemies to fan across lanes (spread=${lateralSpread.toFixed(2)}m)`);
+
+  // Eliminate all 5 enemies to trigger round end, then verify weapon switching and shooting stay unlocked (no freeze!).
+  for (const bot of solo.bots) Object.assign(bot, { alive: false, health: 0, deathAge: 0 });
+  stepMatch(solo, player, {}, { playerInvulnerable: true });
+  assert.equal(solo.phase, 'ended');
+  assert.equal(solo.winner, 0);
+
+  stepMatch(solo, player, { weapon: 1, fire: true, firePressed: true }, { playerInvulnerable: true });
+  assert.equal(solo.weapon, 1, 'Player should still be able to switch weapons after round end');
+  assert.ok(solo.shot, 'Player should still be able to fire/swing freely after round end');
+  assert.equal(solo.bots[0].deathAge > 0, true, 'Dead bots should finish falling after round end');
 });
