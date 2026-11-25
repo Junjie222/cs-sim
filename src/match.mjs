@@ -144,10 +144,32 @@ const BOT_MAX_DROP = 1.65;
 const WALK_SUBSTEP = 0.36;
 const FLAT_NAV_STEP = 1.6;
 const MULTI_NAV_STEP = 1.25;
-const NAV_MAX_NODES = 9000;
+const NAV_MAX_NODES = 12000;
 const SPATIAL_CELL = 4;
 const LOS_SCAN_STRIDE = 8; // 16 Hz bot LOS checks instead of 128 Hz — 8× faster with smooth per-tick movement
 const NEIGHBORS = [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [-1, 1], [1, -1], [1, 1]];
+
+// Real Valorant bomb site anchors in glTF meters (extracted directly from observed map spike_plants).
+export const MAP_SITES = Object.freeze({
+  'local-haven': Object.freeze([
+    Object.freeze({ id: 'a', name: 'A Site', x: 65.27, y: 3.0, z: -93.17 }),
+    Object.freeze({ id: 'b', name: 'B Site', x: 22.95, y: 2.99, z: -94.41 }),
+    Object.freeze({ id: 'c', name: 'C Site', x: -23.48, y: 2.0, z: -91.12 }),
+  ]),
+  'local-bind': Object.freeze([
+    Object.freeze({ id: 'a', name: 'A Site', x: 74.39, y: 3.0, z: 47.3 }),
+    Object.freeze({ id: 'b', name: 'B Site', x: 58.09, y: 2.5, z: -39.68 }),
+  ]),
+  'local-corrode': Object.freeze([
+    Object.freeze({ id: 'a', name: 'A Site', x: 45.42, y: 6.0, z: -19.27 }),
+    Object.freeze({ id: 'b', name: 'B Site', x: -42.94, y: 6.0, z: -15.5 }),
+  ]),
+  'local-lotus': Object.freeze([
+    Object.freeze({ id: 'a', name: 'A Site', x: 60.0, y: 2.0, z: 54.0 }),
+    Object.freeze({ id: 'b', name: 'B Site', x: 65.27, y: 1.51, z: 0.96 }),
+    Object.freeze({ id: 'c', name: 'C Site', x: 60.03, y: 2.0, z: -53.89 }),
+  ]),
+});
 
 const angleDelta = (target, angle) => Math.atan2(Math.sin(target - angle), Math.cos(target - angle));
 const horizontalDistance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
@@ -1397,6 +1419,10 @@ function newBot(spawn, id, team = id < 4 ? 0 : 1, roleIndex = id) {
     scanPhase: id * 1.37,
     lastSeenPos: null,
     lastSeenTick: -Infinity,
+    siteSpot: null,
+    siteArrived: false,
+    siteWatchYaw: spawn.yaw ?? (team === 0 ? 0 : Math.PI),
+    siteShiftAt: 0,
   };
 }
 
@@ -1446,7 +1472,304 @@ export function stepPracticeRange(range, player, input, enemyFire, options = {})
   }
 }
 
-export function createMatch(map, { includeAllies = true } = {}) {
+const SITE_SETUP_DELAY = Object.freeze({
+  entry: 6,
+  'flank-left': 24,
+  'flank-right': 44,
+  anchor: 68,
+  lurker: 94,
+});
+const SITE_SETUP_SPEED = Object.freeze({
+  entry: 5.15,
+  'flank-left': 4.85,
+  'flank-right': 4.75,
+  anchor: 4.5,
+  lurker: 4.25,
+});
+
+function resolveMatchSites(map, nav, mainComp) {
+  const mainPool = mainComp !== -1 ? (nav.components?.get(mainComp) ?? []) : nav.nodes;
+  if (!mainPool.length) return [];
+
+  const snapSite = (raw, maxSnapDist = 22) => {
+    const node = nearestWalkableNode(nav, raw, { requireTravel: false, component: mainComp });
+    if (!node) return null;
+    if (horizontalDistance(raw, node) > maxSnapDist) return null;
+    return { id: raw.id, name: raw.name, x: node.x, y: node.y, z: node.z };
+  };
+
+  // 1. Authored map.sites (custom maps / tests) or verified real Valorant map bomb sites.
+  const explicit = Array.isArray(map.sites) && map.sites.length ? map.sites : MAP_SITES[map.id];
+  if (explicit?.length) {
+    const resolved = explicit.map(s => snapSite(s, 22)).filter(Boolean);
+    if (resolved.length >= 2) return resolved;
+  }
+
+  // 2. Derived map checkpoints (excluding spawn) that live inside mainComp and are well separated.
+  const cpCandidates = (map.checkpoints ?? []).filter(cp => cp && cp.id !== 'spawn');
+  if (cpCandidates.length >= 2) {
+    const picked = [];
+    for (const cp of cpCandidates) {
+      const snapped = snapSite({ id: cp.id, name: cp.name, x: cp.x, y: cp.y, z: cp.z }, 10);
+      if (!snapped) continue;
+      if (horizontalDistance(snapped, map.spawn) < 12) continue;
+      if (picked.some(other => horizontalDistance(other, snapped) < 14)) continue;
+      picked.push(snapped);
+      if (picked.length >= 2) break;
+    }
+    if (picked.length >= 2) {
+      return [
+        { id: 'a', name: 'A Site', x: picked[0].x, y: picked[0].y, z: picked[0].z },
+        { id: 'b', name: 'B Site', x: picked[1].x, y: picked[1].y, z: picked[1].z },
+      ];
+    }
+  }
+
+  // 3. Procedural lateral site anchors for Abyss / custom arenas without authored sites.
+  const enemies = map.matchSpawns?.[1] ?? [];
+  const enemyCenter = enemies.length
+    ? {
+        x: enemies.reduce((s, p) => s + p.x, 0) / enemies.length,
+        z: enemies.reduce((s, p) => s + p.z, 0) / enemies.length,
+      }
+    : { x: map.spawn.x, z: map.spawn.z - 16 };
+  const ax = enemyCenter.x - map.spawn.x;
+  const az = enemyCenter.z - map.spawn.z;
+  const axisLen = Math.max(1e-4, Math.hypot(ax, az));
+  const fwdX = ax / axisLen;
+  const fwdZ = az / axisLen;
+  const rightX = -fwdZ;
+  const rightZ = fwdX;
+  const midX = map.spawn.x + fwdX * axisLen * 0.55;
+  const midZ = map.spawn.z + fwdZ * axisLen * 0.55;
+
+  const pickSide = sign => {
+    let best = null;
+    let bestScore = -Infinity;
+    for (let i = 0; i < mainPool.length; i += 1) {
+      const node = mainPool[i];
+      if (node.edges.length < 3) continue;
+      const dx = node.x - midX;
+      const dz = node.z - midZ;
+      const lat = (dx * rightX + dz * rightZ) * sign;
+      const fwd = dx * fwdX + dz * fwdZ;
+      if (lat < 1.5) continue;
+      const score = Math.min(24, lat) * 1.3 - Math.abs(fwd) * 0.45 + Math.min(4, node.edges.length * 0.4);
+      if (score > bestScore) {
+        bestScore = score;
+        best = node;
+      }
+    }
+    return best;
+  };
+  const leftSite = pickSide(-1);
+  const rightSite = pickSide(1);
+  const fallbackSites = [];
+  if (leftSite) fallbackSites.push({ id: 'a', name: 'A Site', x: leftSite.x, y: leftSite.y, z: leftSite.z });
+  if (rightSite) fallbackSites.push({ id: 'b', name: 'B Site', x: rightSite.x, y: rightSite.y, z: rightSite.z });
+  return fallbackSites;
+}
+
+function selectActiveSite(match) {
+  if (!match.sites?.length || match.targetSite === 'roam') return null;
+  if (!match.targetSite || match.targetSite === 'auto') {
+    return match.sites[(Math.max(1, match.round) - 1) % match.sites.length];
+  }
+  return match.sites.find(site => site.id === match.targetSite) ?? match.sites[0];
+}
+
+function collectSiteNodes(nav, siteNode, site, maxPathDist = 13.5, maxHeightDelta = 3.6) {
+  if (!siteNode) return [];
+  const distByIdx = new Map([[siteNode.index, 0]]);
+  const queue = [siteNode];
+  const results = [];
+  for (let cursor = 0; cursor < queue.length; cursor += 1) {
+    const cur = queue[cursor];
+    const curDist = distByIdx.get(cur.index);
+    const euclid = horizontalDistance(cur, site);
+    if (cur.edges.length >= 2) results.push({ node: cur, dist: euclid, pathDist: curDist });
+    for (let e = 0; e < cur.edges.length; e += 1) {
+      const next = cur.edges[e];
+      if (Math.abs(next.y - site.y) > maxHeightDelta) continue;
+      const stepDist = horizontalDistance(cur, next);
+      const nextDist = curDist + stepDist;
+      if (nextDist > maxPathDist) continue;
+      const prev = distByIdx.get(next.index);
+      if (prev !== undefined && prev <= nextDist) continue;
+      distByIdx.set(next.index, nextDist);
+      queue.push(next);
+    }
+  }
+  return results;
+}
+
+/**
+ * Assigns each living enemy bot a distinct, well-spaced defensive setup position around
+ * `match.activeSite` (front choke, left crossfire, right crossfire, back-site anchor, off-angle)
+ * using walkable-edge BFS from the site center so spots stay strictly inside the actual bomb site
+ * rather than leaking through walls into unrelated rooms.
+ */
+function assignSiteSetupSpots(match, { resetPaths = false } = {}) {
+  const enemies = match.bots.filter(bot => bot.team === 1 && bot.alive);
+  const site = match.activeSite;
+  if (!site) {
+    for (const bot of enemies) {
+      bot.siteSpot = null;
+      bot.siteArrived = false;
+      bot.siteShiftAt = 0;
+      if (resetPaths) {
+        bot.path = [];
+        bot.planAt = match.tick;
+        bot.holdUntil = 0;
+      }
+    }
+    return;
+  }
+
+  const siteNode = nearestWalkableNode(match.nav, site, { requireTravel: false, component: match.mainComp ?? -1 });
+  let localNodes = collectSiteNodes(match.nav, siteNode, site, 13.5, 3.6);
+  if (localNodes.length < 10) {
+    localNodes = collectSiteNodes(match.nav, siteNode, site, 18.0, 4.5);
+  }
+  if (!localNodes.length && siteNode) localNodes.push({ node: siteNode, dist: 0, pathDist: 0 });
+  match.activeSiteNodes = localNodes;
+
+  // Approach axis points from the bomb site toward the attacker spawn (where the player enters from).
+  const appDx = match.player.x - site.x;
+  const appDz = match.player.z - site.z;
+  const appLen = Math.max(1e-4, Math.hypot(appDx, appDz));
+  const appX = appDx / appLen;
+  const appZ = appDz / appLen;
+  const rightX = -appZ;
+  const rightZ = appX;
+
+  const chosen = [];
+  const roundSpin = ((match.round ?? 1) % 2 === 0 ? -1 : 1);
+
+  for (let idx = 0; idx < enemies.length; idx += 1) {
+    const bot = enemies[idx];
+    const role = bot.role ?? BOT_ROLES[idx % BOT_ROLES.length];
+    let picked = null;
+
+    for (const minGap of [3.4, 2.4, 1.5, 0]) {
+      let best = null;
+      let bestScore = -Infinity;
+      for (let i = 0; i < localNodes.length; i += 1) {
+        const { node, dist } = localNodes[i];
+        if (minGap > 0 && chosen.some(other => horizontalDistance(other, node) < minGap)) continue;
+        const dx = node.x - site.x;
+        const dz = node.z - site.z;
+        const fwd = dx * appX + dz * appZ;     // positive = toward attacker entrance
+        const lat = (dx * rightX + dz * rightZ) * roundSpin;
+        const elevated = node.y - site.y;
+
+        let score = (node.edges.length >= 4 ? 2.4 : node.edges.length >= 3 ? 1.2 : -1.5);
+        if (role === 'entry') {
+          // Front site / entrance contact holder
+          score += fwd * 1.15 - Math.abs(lat) * 0.45 - Math.abs(dist - 5.5) * 0.7;
+        } else if (role === 'flank-left') {
+          // Left crossfire angle
+          score += Math.min(11, -lat * 1.25) - Math.abs(fwd - 1.0) * 0.55 - Math.abs(dist - 7.5) * 0.55;
+        } else if (role === 'flank-right') {
+          // Right crossfire angle
+          score += Math.min(11, lat * 1.25) - Math.abs(fwd - 1.0) * 0.55 - Math.abs(dist - 7.5) * 0.55;
+        } else if (role === 'anchor') {
+          // Deep back-site anchor
+          score += (-fwd) * 1.25 - Math.abs(lat) * 0.35 - Math.abs(dist - 6.8) * 0.6;
+        } else {
+          // Off-angle / heaven / cubby lurker on edge of site
+          score += Math.min(10, Math.abs(lat) * 0.9) + (elevated > 0.5 ? 4.5 : 0) - Math.abs(dist - 10.5) * 0.55;
+        }
+        // Slight spacing bonus so all 5 hold natural crossfires instead of clustering.
+        for (const other of chosen) {
+          const d = horizontalDistance(node, other);
+          if (d < 6.0) score -= (6.0 - d) * 1.1;
+        }
+        if (score > bestScore) {
+          bestScore = score;
+          best = node;
+        }
+      }
+      if (best) { picked = best; break; }
+    }
+
+    const spot = picked
+      ? { x: picked.x, y: picked.y, z: picked.z }
+      : { x: site.x, y: site.y, z: site.z };
+    chosen.push(spot);
+    bot.siteSpot = spot;
+    bot.siteArrived = horizontalDistance(bot, spot) <= 1.25 && Math.abs((spot.y ?? bot.y) - bot.y) <= 1.15;
+    // Watch toward the incoming attacker lane from the site spot (blended slightly toward site choke).
+    const watchTargetX = site.x + appX * 14;
+    const watchTargetZ = site.z + appZ * 14;
+    bot.siteWatchYaw = Math.atan2(spot.x - watchTargetX, spot.z - watchTargetZ);
+    bot.scanBaseYaw = bot.siteWatchYaw;
+    bot.siteShiftAt = match.tick + Math.round((7.0 + idx * 1.4) * TICK_RATE);
+    bot.moveSpeed = SITE_SETUP_SPEED[role] ?? 4.75;
+    if (resetPaths) {
+      bot.startDelayTicks = Math.min(bot.startDelayTicks ?? 0, match.tick);
+      bot.path = [];
+      bot.planAt = match.tick;
+      bot.holdUntil = 0;
+      bot.patrolGoal = null;
+      bot.tacticalGoal = null;
+      bot.stuckTicks = 0;
+    } else {
+      bot.startDelayTicks = SITE_SETUP_DELAY[role] ?? 24;
+    }
+  }
+}
+
+export function setMatchSite(match, targetSite = 'auto') {
+  if (!match) return null;
+  match.targetSite = targetSite || 'auto';
+  match.activeSite = selectActiveSite(match);
+  assignSiteSetupSpots(match, { resetPaths: true });
+  return match.activeSite;
+}
+
+function pickSiteMicroShift(match, bot) {
+  const site = match.activeSite;
+  const siteNodes = match.activeSiteNodes;
+  if (!site || !siteNodes?.length) return null;
+  const seed = bot.id * 41 + match.round * 19 + Math.floor(match.tick / 128) * 13;
+  const stride = Math.max(1, Math.floor(siteNodes.length / 40));
+  let best = null;
+  let bestScore = -Infinity;
+
+  for (let i = seed % stride; i < siteNodes.length; i += stride) {
+    const { node: n, dist: dSite } = siteNodes[i];
+    if (n.edges.length < 3) continue;
+    const dBot = horizontalDistance(n, bot);
+    if (dBot < 2.2 || dBot > 6.5) continue;
+    let crowded = false;
+    for (const mate of match.bots) {
+      if (mate === bot || !mate.alive || mate.team !== bot.team) continue;
+      if (horizontalDistance(n, mate) < 3.0) { crowded = true; break; }
+      if (mate.siteSpot && horizontalDistance(n, mate.siteSpot) < 3.0) { crowded = true; break; }
+    }
+    if (crowded) continue;
+    const score = 10 - Math.abs(dBot - 4.0) - Math.abs(dSite - 6.0) * 0.4 + Math.min(3, n.edges.length * 0.35);
+    if (score > bestScore) {
+      bestScore = score;
+      best = { x: n.x, y: n.y, z: n.z };
+    }
+  }
+  return best;
+}
+
+function alertSiteSquad(match, sourceActor, threatPos) {
+  if (!threatPos) return;
+  for (const mate of match.bots) {
+    if (mate === sourceActor || !mate.alive || mate.team !== 1) continue;
+    const nearThreat = horizontalDistance(mate, sourceActor) <= 22 || mate.siteArrived;
+    if (!nearThreat) continue;
+    mate.lastSeenPos = { x: threatPos.x, y: threatPos.y, z: threatPos.z };
+    mate.lastSeenTick = match.tick;
+  }
+}
+
+export function createMatch(map, { includeAllies = true, targetSite } = {}) {
   const alliesOk = !includeAllies || map.matchSpawns?.[0]?.length === 4;
   if (!alliesOk || map.matchSpawns?.[1]?.length !== 5) {
     throw new Error('A bot arena needs four allied and five enemy spawn points.');
@@ -1454,9 +1777,15 @@ export function createMatch(map, { includeAllies = true } = {}) {
   // Reuse the map's pre-built spatial grid when present instead of duplicating 500k+ solids!
   const world = map.nearbySolids ? null : map.solids.map(boundsOf);
   const worldIndex = map.nearbySolids ? createNearbyIndex(map) : createSpatialIndex(world, map.solids);
+  const resolvedTargetSite = targetSite ?? (includeAllies ? 'roam' : 'auto');
   const match = {
     map, world, worldIndex, nav: createNavigation(map, world ?? [], worldIndex),
-    includeAllies: Boolean(includeAllies), round: 0, score: [0, 0],
+    includeAllies: Boolean(includeAllies),
+    targetSite: resolvedTargetSite,
+    sites: [],
+    activeSite: null,
+    mainComp: -1,
+    round: 0, score: [0, 0],
   };
   resetRound(match);
   return match;
@@ -1472,8 +1801,14 @@ export function resetRound(match) {
   match.player = { ...match.map.spawn, health: match.health, team: 0 };
   const playerNode = nearestWalkableNode(match.nav, match.player, { requireTravel: false });
   const mainComp = playerNode ? playerNode.component : -1;
+  match.mainComp = mainComp;
   const mainPool = mainComp !== -1 ? (match.nav.components?.get(mainComp) ?? []) : [];
   const placed = [match.player];
+
+  if (!match.sites.length) {
+    match.sites = resolveMatchSites(match.map, match.nav, mainComp);
+  }
+  match.activeSite = selectActiveSite(match);
 
   const spawnEntries = match.includeAllies
     ? [
@@ -1522,6 +1857,7 @@ export function resetRound(match) {
   Object.assign(match, createPracticeLoadout());
   match.shot = null;
   match.botTracers = [];
+  assignSiteSetupSpots(match);
 }
 
 function publishWeapon(loadout) {
@@ -1838,18 +2174,65 @@ function resolveBotOverlaps(match) {
 function botMove(match, bot, target) {
   const prevX = bot.x;
   const prevZ = bot.z;
+  const siteSpot = bot.team === 1 ? bot.siteSpot : null;
 
   // Staggered opening beat so bots don't all sprint out of spawn in lockstep on tick 1.
   if (match.tick < (bot.startDelayTicks ?? 0)) {
-    const idleLookYaw = Math.atan2(bot.x - target.x, bot.z - target.z);
+    const lookGoal = siteSpot ?? target;
+    const idleLookYaw = Math.atan2(bot.x - lookGoal.x, bot.z - lookGoal.z);
     const sweep = Math.sin(match.tick * 0.025 + bot.scanPhase) * 0.22;
     bot.yaw += Math.max(-0.035, Math.min(0.035, angleDelta(idleLookYaw + sweep, bot.yaw)));
     bot.yaw = angleDelta(bot.yaw, 0);
     return;
   }
 
-  // Tactical angle hold: pause briefly at a lane position and check corners smoothly before rotating.
-  if (match.tick < (bot.holdUntil ?? 0)) {
+  // Site setup hold: once arrived on the chosen bomb site, hold crossfire angles and make
+  // subtle periodic micro-repositions on site instead of wandering across the map.
+  if (siteSpot) {
+    const distToSpot = horizontalDistance(bot, siteSpot);
+    const dyToSpot = Math.abs((siteSpot.y ?? bot.y) - bot.y);
+    if (!bot.siteArrived && distToSpot <= 1.25 && dyToSpot <= 1.15) {
+      bot.siteArrived = true;
+      bot.path = [];
+      bot.patrolGoal = null;
+      bot.stuckTicks = 0;
+      bot.siteShiftAt = match.tick + Math.round((7.0 + (bot.id % 5) * 1.4) * TICK_RATE);
+    } else if (bot.siteArrived && distToSpot > 2.4) {
+      // Combat strafing pushed us off our hold spot; walk back cleanly when clear.
+      bot.siteArrived = false;
+    }
+
+    if (bot.siteArrived) {
+      const recentAlert = bot.lastSeenPos && (match.tick - bot.lastSeenTick < TICK_RATE * 5.5);
+      const baseYaw = recentAlert
+        ? Math.atan2(bot.x - bot.lastSeenPos.x, bot.z - bot.lastSeenPos.z)
+        : (bot.siteWatchYaw ?? Math.atan2(bot.x - target.x, bot.z - target.z));
+      const sweepAmp = recentAlert ? 0.16 : 0.34;
+      const sweep = Math.sin((match.tick * 0.024) + bot.scanPhase) * sweepAmp;
+      bot.yaw += Math.max(-0.042, Math.min(0.042, angleDelta(baseYaw + sweep, bot.yaw)));
+      bot.yaw = angleDelta(bot.yaw, 0);
+      bot.pitch += Math.max(-0.02, Math.min(0.02, -bot.pitch));
+      bot.progressX = bot.x;
+      bot.progressZ = bot.z;
+      bot.progressTick = match.tick;
+      bot.stuckTicks = 0;
+
+      if (!recentAlert && match.tick >= (bot.siteShiftAt ?? 0)) {
+        const shifted = pickSiteMicroShift(match, bot);
+        bot.siteShiftAt = match.tick + Math.round((8.0 + ((bot.id * 3 + match.round) % 5) * 1.5) * TICK_RATE);
+        if (shifted) {
+          bot.siteSpot = shifted;
+          bot.siteArrived = false;
+          bot.path = [];
+          bot.planAt = match.tick;
+        }
+      }
+      return;
+    }
+  }
+
+  // Tactical angle hold (roam mode): pause briefly at a lane position and check corners smoothly before rotating.
+  if (!siteSpot && match.tick < (bot.holdUntil ?? 0)) {
     const threat = bot.lastSeenPos ?? target;
     const baseYaw = threat ? Math.atan2(bot.x - threat.x, bot.z - threat.z) : bot.scanBaseYaw;
     const sweep = Math.sin((match.tick * 0.028) + bot.scanPhase) * 0.34;
@@ -1880,7 +2263,7 @@ function botMove(match, bot, target) {
   if (bot.stuckTicks >= 30) {
     pickPatrolTarget(match, bot, null);
     bot.tacticalGoal = null;
-    bot.patrolUntil = match.tick + 280;
+    bot.patrolUntil = match.tick + (siteSpot ? 192 : 280);
     bot.path = [];
     bot.planAt = match.tick;
   }
@@ -1889,8 +2272,8 @@ function botMove(match, bot, target) {
     bot.patrolGoal = null;
   }
 
-  // Expire or complete current tactical lane waypoint -> brief natural angle hold before pushing/repositioning.
-  if (bot.tacticalGoal) {
+  // Expire or complete current tactical lane waypoint (roam mode) -> brief natural angle hold.
+  if (!siteSpot && bot.tacticalGoal) {
     const arrived = horizontalDistance(bot, bot.tacticalGoal) <= 1.35 && Math.abs((bot.tacticalGoal.y ?? bot.y) - bot.y) < 1.1;
     if (arrived || match.tick >= (bot.tacticalUntil ?? 0)) {
       bot.tacticalGoal = null;
@@ -1906,23 +2289,28 @@ function botMove(match, bot, target) {
   }
 
   if (match.tick >= bot.planAt || !bot.path.length) {
-    // Choose a spread tactical lane waypoint when far from the enemy so bots naturally fan out across lanes.
-    const recentSight = bot.lastSeenPos && (match.tick - bot.lastSeenTick < TICK_RATE * 4);
-    if (!bot.patrolGoal && !bot.tacticalGoal && !recentSight && horizontalDistance(bot, target) > 8.5 &&
-        match.tick >= (bot.tacticalUntil ?? 0)) {
-      const laneWp = pickTacticalWaypoint(match, bot, target);
-      if (laneWp) {
-        bot.tacticalGoal = laneWp;
-        const roamSec = bot.role === 'anchor' ? 4.5 : bot.role === 'lurker' ? 5.2 : 3.6;
-        bot.tacticalUntil = match.tick + Math.round(roamSec * TICK_RATE);
+    let goal;
+    if (siteSpot) {
+      goal = bot.patrolGoal ?? siteSpot;
+    } else {
+      // Choose a spread tactical lane waypoint when far from the enemy so bots naturally fan out across lanes.
+      const recentSight = bot.lastSeenPos && (match.tick - bot.lastSeenTick < TICK_RATE * 4);
+      if (!bot.patrolGoal && !bot.tacticalGoal && !recentSight && horizontalDistance(bot, target) > 8.5 &&
+          match.tick >= (bot.tacticalUntil ?? 0)) {
+        const laneWp = pickTacticalWaypoint(match, bot, target);
+        if (laneWp) {
+          bot.tacticalGoal = laneWp;
+          const roamSec = bot.role === 'anchor' ? 4.5 : bot.role === 'lurker' ? 5.2 : 3.6;
+          bot.tacticalUntil = match.tick + Math.round(roamSec * TICK_RATE);
+        }
       }
+      goal = bot.patrolGoal ?? bot.tacticalGoal ?? (recentSight ? bot.lastSeenPos : target);
     }
-    const goal = bot.patrolGoal ?? bot.tacticalGoal ?? (recentSight ? bot.lastSeenPos : target);
     const avoid = squadAvoidPoints(match, bot);
     bot.path = goal ? route(match.nav, bot, goal, avoid) : [];
     if (!bot.path.length && match.nav.nodes.length) {
       const patrol = pickPatrolTarget(match, bot, null);
-      bot.patrolUntil = match.tick + 280;
+      bot.patrolUntil = match.tick + 220;
       if (patrol) bot.path = route(match.nav, bot, patrol, avoid);
     }
     bot.planAt = match.tick + 78 + bot.id * 9;
@@ -2095,6 +2483,7 @@ function botStep(match, bot, enemies) {
   bot.tacticalGoal = null;
   bot.lastSeenPos = { x: enemy.x, y: enemy.y, z: enemy.z };
   bot.lastSeenTick = match.tick;
+  if (bot.team === 1 && bot.siteSpot) alertSiteSquad(match, bot, enemy);
   bot.stuckTicks = 0;
   bot.progressX = bot.x;
   bot.progressZ = bot.z;
@@ -2139,7 +2528,13 @@ export function stepMatch(match, player, input = {}, options = {}) {
   Object.assign(match.player, player, { health: match.health, team: 0 });
   match.tick += 1;
   const weapon = updateWeapon(match, input, match.health > 0 && input.canAttack !== false);
-  if (weapon) match.shot = shootWeapon(match, weapon, match.shotSecondary, options?.aimAssist);
+  if (weapon) {
+    match.shot = shootWeapon(match, weapon, match.shotSecondary, options?.aimAssist);
+    if (match.shot.hit && match.activeSite) {
+      const victim = match.bots.find(b => b.id === match.shot.victimId);
+      if (victim) alertSiteSquad(match, victim, match.player);
+    }
+  }
   if (match.phase !== 'playing') return;
 
   const allies = [];

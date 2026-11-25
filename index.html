@@ -47,6 +47,16 @@
               <option value="match">1v5 Bots</option>
             </select>
           </div>
+          <div class="lobby-row" id="lobby-site-row">
+            <label for="lobby-bot-site">Enemy site</label>
+            <select id="lobby-bot-site">
+              <option value="auto">Auto (Rotate Sites)</option>
+              <option value="a">A Site</option>
+              <option value="b">B Site</option>
+              <option value="c">C Site</option>
+              <option value="roam">Roam (Full Map)</option>
+            </select>
+          </div>
           <div class="lobby-row">
             <label for="lobby-physics">Movement</label>
             <select id="lobby-physics">
@@ -328,6 +338,7 @@
               <button id="match" aria-pressed="false" type="button">1v5 Bots</button>
             </div>
             <label class="look setting-select" for="live-map-switch"><span>Map</span><select id="live-map-switch"></select></label>
+            <label class="look setting-select" id="bot-site-row" for="bot-site" hidden><span>Enemy site</span><select id="bot-site"></select></label>
             <div id="routes">
               <label class="look setting-select" for="checkpoints"><span>Start point</span><select id="checkpoints"></select></label>
               <p id="route-info" class="fine-print"></p>

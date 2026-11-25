@@ -8,7 +8,7 @@ import { selectDirectorClipSlices } from './director-clips.mjs';
 import { loadDirectorPlayerModel } from './director-players.mjs';
 import { MOVEMENT_PRESETS, SOURCE_UNITS_PER_METER, STAND_HEIGHT, TICK, TICK_RATE, createPlayer, standingPosition, stepPlayer, toggleNoclip } from './movement.mjs';
 import { loadMovementBindings, mouseButtonInput, movementActionForInput, movementKeyLabel, movementKeyPressed, rebindMovementKey, wheelInput } from './movement-bindings.mjs';
-import { AIM_ASSIST_PRESETS, aimAssistSlowdown, applyAimAssist, botAgentCodeForSlot, createMatch, createPracticeRange, equipWeapon, FIREFLY_SLOT, KESTREL_SLOT, MAX_PRACTICE_BOTS, matchSnapshot, OPERATOR_SLOT, placePracticeBot, resetRound, shotAim, stepMatch, stepPracticeRange, tracePracticeShot, usesScope, WEAPONS, weaponReadySeconds } from './match.mjs';
+import { AIM_ASSIST_PRESETS, aimAssistSlowdown, applyAimAssist, botAgentCodeForSlot, createMatch, createPracticeRange, equipWeapon, FIREFLY_SLOT, KESTREL_SLOT, MAX_PRACTICE_BOTS, matchSnapshot, OPERATOR_SLOT, placePracticeBot, resetRound, setMatchSite, shotAim, stepMatch, stepPracticeRange, tracePracticeShot, usesScope, WEAPONS, weaponReadySeconds } from './match.mjs';
 import { createRecorder, parseReplay, replayDuration, sampleReplay, TRACER_SECONDS } from './replay.mjs';
 import { aimWithRecoil, cameraRecoilPitch, cameraWithRecoil, createRecoil, stepRecoil } from './recoil.mjs';
 import { createFrameLog } from './frame-log.mjs';
@@ -91,6 +91,7 @@ const USER_DEFAULT_SETTINGS = Object.freeze({
   physicsPreset: 'csgo-kz',
   hudStyle: 'indicators',
   lobbyMode: 'match',
+  botSite: 'auto',
   agentCode: 'Wushu',
   leftHand: false,
   strafeTilt: 0,
@@ -150,6 +151,7 @@ const migrateHudStyle = value => {
 };
 let hudStyle = stored.hudStyle ? migrateHudStyle(stored.hudStyle) : USER_DEFAULT_SETTINGS.hudStyle;
 let lobbyMode = ['practice', 'match'].includes(stored.lobbyMode) ? stored.lobbyMode : USER_DEFAULT_SETTINGS.lobbyMode;
+let botSite = ['auto', 'a', 'b', 'c', 'roam'].includes(stored.botSite) ? stored.botSite : USER_DEFAULT_SETTINGS.botSite;
 let crosshairConfig = { ...CROSSHAIR_PRESETS['val-pro'], ...(stored.crosshair ?? {}) };
 let aimAssistConfig = {
   enabled: stored.aimAssist ?? USER_DEFAULT_SETTINGS.aimAssist,
@@ -404,6 +406,7 @@ function saveSettings() {
       customPhysics,
       hudStyle,
       lobbyMode,
+      botSite,
       crosshair: crosshairConfig,
       agentCode: selectedAgentCode,
       selectedKnifeSkin: savedKnifeSkinKey,
@@ -952,7 +955,7 @@ function selectMap(course, waypoint = course.checkpoints[0], placed) {
   motionBlurReset = true;
   stopRoutePlayback(routePlayback);
   practiceLoadout = mode === 'practice' ? restorePracticeLoadout(placed) : null;
-  match = mode === 'match' ? createMatch(map, { includeAllies: false }) : null;
+  match = mode === 'match' ? createMatch(map, { includeAllies: false, targetSite: botSite }) : null;
   if (mode === 'match' || placed?.length) void ensureDirectorPlayerModels();
   shotAt = reloadAt = -Infinity;
   secondaryShot = false;
@@ -967,6 +970,11 @@ function selectMap(course, waypoint = course.checkpoints[0], placed) {
   recoil = createRecoil();
   fakeRoundClock = 96;
   refresh();
+  if (match && !atMenu) {
+    toast(match.activeSite
+      ? `Round ${match.round} · Enemies setting up on ${match.activeSite.name}`
+      : `Round ${match.round} · Enemies roaming full map`, 2.4);
+  }
 }
 
 function markerLimit(events) {
@@ -1212,7 +1220,11 @@ function refresh() {
   elements.buy.classList.toggle('dock-right', dockRight);
   elements['take-ready'].hidden = !reviewing || reviewDetails;
   elements['stage-map'].textContent = map?.name ?? 'Haven';
-  elements['stage-mode'].textContent = reviewing ? 'Replay' : mode === 'match' ? '1v5 Bots' : 'Practice';
+  elements['stage-mode'].textContent = reviewing
+    ? 'Replay'
+    : mode === 'match'
+      ? (match?.activeSite ? `1v5 Bots · ${match.activeSite.name}` : '1v5 Bots')
+      : 'Practice';
   $('pause-heading').textContent = map?.name ?? 'Haven';
   elements.pause.hidden = !settingsOpen;
   elements.buy.hidden = atMenu || reviewing || overlay !== 'buy';
@@ -1280,6 +1292,7 @@ function refresh() {
   syncPhysicsReadouts();
   syncCrosshairControls();
   syncAimAssistControls();
+  syncBotSiteControls();
   refreshCheckpointsUi();
   refreshRoutesUi();
   renderMapCards();
@@ -1534,6 +1547,12 @@ function resetPosition() {
   motionBlurReset = true;
   fakeRoundClock = 96;
   needsDraw = true;
+  if (match) {
+    refresh();
+    toast(match.activeSite
+      ? `Round ${match.round} · Enemies setting up on ${match.activeSite.name}`
+      : `Round ${match.round} · Enemies roaming full map`, 2.2);
+  }
 }
 
 function advance(yawDelta = 0) {
@@ -1917,9 +1936,58 @@ $('sfx-volume').oninput = () => {
 };
 $('hud-style').onchange = () => applyHudStyle($('hud-style').value);
 $('lobby-hud-style').onchange = () => applyHudStyle($('lobby-hud-style').value);
+function syncBotSiteControls() {
+  const lobbyRow = $('lobby-site-row');
+  const lobbySelect = $('lobby-bot-site');
+  const def = chosenMap();
+  const hasThirdSite = /\bC\b/.test(def?.sites ?? '');
+  if (lobbyRow && lobbySelect) {
+    lobbyRow.hidden = lobbyMode !== 'match';
+    const lobbyOptions = [
+      new Option('Auto (Rotate Sites)', 'auto'),
+      new Option('A Site', 'a'),
+      new Option('B Site', 'b'),
+      ...(hasThirdSite ? [new Option('C Site', 'c')] : []),
+      new Option('Roam (Full Map)', 'roam'),
+    ];
+    lobbySelect.replaceChildren(...lobbyOptions);
+    lobbySelect.value = lobbyOptions.some(o => o.value === botSite) ? botSite : 'auto';
+  }
+  const row = $('bot-site-row');
+  const select = $('bot-site');
+  if (!row || !select) return;
+  const showMatchSites = mode === 'match' && Boolean(match);
+  row.hidden = !showMatchSites;
+  if (!showMatchSites) return;
+  const activeLabel = match.activeSite ? ` (${match.activeSite.name})` : '';
+  const options = [
+    new Option(`Auto (Rotate)${match.targetSite === 'auto' ? activeLabel : ''}`, 'auto'),
+    ...(match.sites ?? []).map(site => new Option(site.name, site.id)),
+    new Option('Roam (Full Map)', 'roam'),
+  ];
+  select.replaceChildren(...options);
+  select.value = options.some(o => o.value === botSite) ? botSite : 'auto';
+  select.disabled = busy || reviewing || Boolean(recorder);
+}
+
 $('lobby-mode').onchange = () => {
   lobbyMode = $('lobby-mode').value === 'match' ? 'match' : 'practice';
+  syncBotSiteControls();
   saveSettings();
+};
+$('lobby-bot-site').onchange = () => {
+  botSite = $('lobby-bot-site').value;
+  syncBotSiteControls();
+  saveSettings();
+};
+$('bot-site').onchange = () => {
+  botSite = $('bot-site').value;
+  if (match) {
+    const active = setMatchSite(match, botSite);
+    toast(active ? `Enemies setting up on ${active.name}` : 'Enemies roaming full map', 2.2);
+  }
+  saveSettings();
+  refresh();
 };
 $('lobby-physics').onchange = () => applyPhysicsPreset($('lobby-physics').value);
 for (const btn of document.querySelectorAll('[data-physics-preset]')) {

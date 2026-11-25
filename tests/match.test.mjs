@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  AIM_ASSIST_PRESETS, aimAssistSlowdown, applyAimAssist, BOT_FALL_SECONDS, createMatch, createPracticeLoadout, createPracticeRange, equipWeapon, findAimAssistTarget, FIREFLY_SLOT, matchSnapshot, OPERATOR_SLOT,
-  placePracticeBot, resetRound, shotAim, stepMatch, stepPracticeLoadout, stepPracticeRange, tracePracticeShot, WEAPONS, weaponReadySeconds,
+  AIM_ASSIST_PRESETS, aimAssistSlowdown, applyAimAssist, BOT_FALL_SECONDS, createMatch, createPracticeLoadout, createPracticeRange, equipWeapon, findAimAssistTarget, FIREFLY_SLOT, MAP_SITES, matchSnapshot, OPERATOR_SLOT,
+  placePracticeBot, resetRound, setMatchSite, shotAim, stepMatch, stepPracticeLoadout, stepPracticeRange, tracePracticeShot, WEAPONS, weaponReadySeconds,
 } from '../src/match.mjs';
 import { TICK_RATE } from '../src/movement.mjs';
 
@@ -733,4 +733,78 @@ test('1v5 solo mode removes teammates, splits enemies across tactical lanes, and
   assert.equal(solo.weapon, 1, 'Player should still be able to switch weapons after round end');
   assert.ok(solo.shot, 'Player should still be able to fire/swing freely after round end');
   assert.equal(solo.bots[0].deathAge > 0, true, 'Dead bots should finish falling after round end');
+});
+
+test('1v5 bots walk to one chosen site, spread across distinct defensive angles, and rotate on site switch', () => {
+  const wideFloor = { x: 0, y: -0.5, z: 0, w: 48, h: 1, d: 36 };
+  // Mid wall separating player spawn (z = +14) from the two sites (z = -6) so bots set up undisturbed.
+  const midWall = { x: 0, y: 2, z: 4, w: 44, h: 4, d: 1 };
+  const twoSiteMap = {
+    spawn: { x: 0, y: 0, z: 14, yaw: 0, pitch: 0 },
+    solids: [wideFloor, midWall],
+    sites: [
+      { id: 'a', name: 'A Site', x: -14, y: 0, z: -6 },
+      { id: 'b', name: 'B Site', x: 14, y: 0, z: -6 },
+    ],
+    matchSpawns: [
+      [-6, -2, 2, 6].map(x => ({ x, y: 0, z: 13 })),
+      [-4, -2, 0, 2, 4].map(x => ({ x, y: 0, z: -15, yaw: Math.PI })),
+    ],
+  };
+
+  const match = createMatch(twoSiteMap, { includeAllies: false, targetSite: 'a' });
+  assert.equal(match.sites.length, 2);
+  assert.equal(match.activeSite?.id, 'a');
+  assert.ok(match.bots.every(bot => bot.siteSpot !== null), 'Every enemy bot should have a site setup spot');
+
+  // Verify the 5 assigned defensive setup spots are well spaced around Site A (no stacking!).
+  for (let i = 0; i < match.bots.length; i += 1) {
+    const spotA = match.bots[i].siteSpot;
+    assert.ok(Math.hypot(spotA.x - match.activeSite.x, spotA.z - match.activeSite.z) <= 15.5,
+      `Bot ${i} siteSpot should be inside Site A zone`);
+    for (let j = i + 1; j < match.bots.length; j += 1) {
+      const spotB = match.bots[j].siteSpot;
+      assert.ok(Math.hypot(spotA.x - spotB.x, spotA.z - spotB.z) >= 2.8,
+        `Setup spots ${i} and ${j} should not stack on top of each other`);
+    }
+  }
+
+  // Step 10 seconds: all 5 enemy agents should walk from spawn onto A Site and hold there (not wander to B Site!).
+  for (let tick = 0; tick < TICK_RATE * 10; tick += 1) {
+    stepMatch(match, twoSiteMap.spawn, {}, { playerInvulnerable: true });
+  }
+  const siteA = match.sites[0];
+  const siteB = match.sites[1];
+  for (const bot of match.bots) {
+    const distA = Math.hypot(bot.x - siteA.x, bot.z - siteA.z);
+    const distB = Math.hypot(bot.x - siteB.x, bot.z - siteB.z);
+    assert.ok(distA <= 15.5 && distA < distB,
+      `Expected bot ${bot.id} to set up on A Site (distA=${distA.toFixed(1)}m, distB=${distB.toFixed(1)}m)`);
+  }
+
+  // Switch target site live mid-round to B Site: all 5 should rotate across to B Site!
+  const nextActive = setMatchSite(match, 'b');
+  assert.equal(nextActive?.id, 'b');
+  for (let tick = 0; tick < TICK_RATE * 14; tick += 1) {
+    stepMatch(match, twoSiteMap.spawn, {}, { playerInvulnerable: true });
+  }
+  for (const bot of match.bots) {
+    const distA = Math.hypot(bot.x - siteA.x, bot.z - siteA.z);
+    const distB = Math.hypot(bot.x - siteB.x, bot.z - siteB.z);
+    assert.ok(distB <= 14.0 && distB < distA,
+      `Expected bot ${bot.id} to rotate onto B Site (distA=${distA.toFixed(1)}m, distB=${distB.toFixed(1)}m)`);
+  }
+
+  // Auto mode rotates sites cleanly each round, and Roam disables site locking.
+  const autoMatch = createMatch(twoSiteMap, { includeAllies: false, targetSite: 'auto' });
+  assert.equal(autoMatch.activeSite?.id, 'a');
+  resetRound(autoMatch);
+  assert.equal(autoMatch.activeSite?.id, 'b');
+  resetRound(autoMatch);
+  assert.equal(autoMatch.activeSite?.id, 'a');
+
+  setMatchSite(autoMatch, 'roam');
+  assert.equal(autoMatch.activeSite, null);
+  assert.ok(autoMatch.bots.every(bot => bot.siteSpot === null));
+  assert.equal(MAP_SITES['local-haven'].length, 3);
 });
