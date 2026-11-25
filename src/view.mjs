@@ -3,7 +3,7 @@ import { clone as cloneRig } from 'three/addons/utils/SkeletonUtils.js';
 import { directorArmBone, directorHandsAnchor } from './director-clips.mjs';
 import { applyTeamRimTint, setBotGlowActive } from './director-players.mjs';
 import { CROUCH_HEIGHT, STAND_HEIGHT } from './movement.mjs';
-import { BOT_FALL_SECONDS, botAgentCodeForSlot, KESTREL_SLOT, operatorSteady, usesScope, weaponEquipSeconds, WEAPONS } from './match.mjs';
+import { BOT_FALL_SECONDS, botAgentCodeForSlot, KESTREL_SLOT, OPERATOR_SLOT, operatorSteady, usesScope, weaponEquipSeconds, WEAPONS } from './match.mjs';
 import { TRACER_SECONDS } from './replay.mjs';
 import { viewmodelMotion, weaponFireKick } from './viewmodel-motion.mjs';
 
@@ -1046,7 +1046,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
         drawStillView(renderer, scene, camera, stillWorld);
       } else renderer.render(scene, camera);
     }
-    if (scopeLevel) drawScope(renderer, camera.aspect, operatorSteady(pose));
+    if (scopeLevel) drawScope(renderer, camera.aspect, pose.weapon === OPERATOR_SLOT || operatorSteady(pose));
     if (!held) return;
 
     const { autoClear } = renderer;

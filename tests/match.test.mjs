@@ -132,13 +132,25 @@ test('weapon readiness uses gameplay timing even when draw footage has a longer 
   assert.equal(weaponReadySeconds(0), 1);
 });
 
-test('Operator spread is zero when scoped and steady, and increases in the air', () => {
+test('Operator has zero spread when scoped, unscoped, moving, and airborne', () => {
   const loadout = createPracticeLoadout();
   equipWeapon(loadout, OPERATOR_SLOT);
   const aim = { ...player, grounded: true, scopeLevel: 2 };
   assert.equal(shotAim(aim, loadout).yaw, aim.yaw);
-  assert.notEqual(shotAim({ ...aim, grounded: false }, loadout).yaw, aim.yaw);
-  assert.notEqual(shotAim({ ...aim, scopeLevel: 0 }, loadout).yaw, aim.yaw);
+  assert.equal(shotAim(aim, loadout).pitch, aim.pitch);
+  const airborne = { ...aim, grounded: false, vx: 7.5, vz: -4.0 };
+  assert.equal(shotAim(airborne, loadout).yaw, airborne.yaw);
+  assert.equal(shotAim(airborne, loadout).pitch, airborne.pitch);
+  const noscopeAir = { ...airborne, scopeLevel: 0 };
+  assert.equal(shotAim(noscopeAir, loadout).yaw, noscopeAir.yaw);
+  assert.equal(shotAim(noscopeAir, loadout).pitch, noscopeAir.pitch);
+
+  // Mid-air Operator shot lands dead-center on target even with aim assist off.
+  const match = createMatch(arena());
+  equipWeapon(match, OPERATOR_SLOT);
+  stepMatch(match, noscopeAir, { fire: true, firePressed: true }, { aimAssist: AIM_ASSIST_PRESETS.off });
+  assert.equal(match.shot.hit, true);
+  assert.equal(match.shot.killed, true);
 });
 
 test('equipping a sidearm or knife keeps the selected primary and its magazine', () => {

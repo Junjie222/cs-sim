@@ -617,7 +617,7 @@ export function applyAimAssist(world, pose, options = {}, dt = TICK, eyeY) {
 }
 
 export function shotAim(pose, loadout, aimAssist = null) {
-  if (WEAPONS[loadout.weapon].melee) return pose;
+  if (WEAPONS[loadout.weapon].melee || loadout.weapon === OPERATOR_SLOT) return pose;
   if (aimAssist?.enabled && aimAssist.magnet) return pose;
   const { shotCount, burst } = loadout.inventory[loadout.weapon];
   const scoped = Boolean(pose.scopeLevel || pose.scoped);
