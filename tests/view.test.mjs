@@ -237,6 +237,23 @@ test('firearm shots blend smoothly into and out of idle and apply physical kickb
   assert.ok(bolt.position.x > 0.2 && bolt.position.x < 2);
 });
 
+test('reloading followed by rapid overlapping shots cleanly replays every shot animation', () => {
+  const asset = localWeapon('fixture-rapid-fire');
+  const view = createView(new THREE.Scene(), map, { localWeapons: new Map([[1, asset]]) });
+  const sheriffPose = { ...pose, weapon: 1 };
+  // Finish reload through its settle tail, then fire 6 overlapping shots (including inside fire tailWindow).
+  view.draw(renderer, { ...sheriffPose, reloadAge: 0.97 }, 'pov', 1.0);
+  const bolt = renderer.viewmodels.getObjectByName('fixture-bolt');
+  assert.ok(bolt.position.x > 0.5);
+  for (let shot = 0; shot < 6; shot += 1) {
+    const baseT = 2 + shot * 0.35;
+    view.draw(renderer, { ...sheriffPose, fireAge: 0.004 }, 'pov', baseT);
+    view.draw(renderer, { ...sheriffPose, fireAge: 0.1 }, 'pov', baseT + 0.096);
+    assert.equal(bolt.position.x, 3.1);
+    view.draw(renderer, { ...sheriffPose, fireAge: 0.96 }, 'pov', baseT + 0.3);
+  }
+});
+
 test('reuses the displayed static world across weapon swaps and invalidates it for moving shots or cameras', () => {
   const world = new THREE.Scene();
   world.userData.staticScenery = true;

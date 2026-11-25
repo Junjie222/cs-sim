@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  BOT_FALL_SECONDS, createMatch, createPracticeLoadout, createPracticeRange, equipWeapon, FIREFLY_SLOT, matchSnapshot, OPERATOR_SLOT,
+  AIM_ASSIST_PRESETS, aimAssistSlowdown, applyAimAssist, BOT_FALL_SECONDS, createMatch, createPracticeLoadout, createPracticeRange, equipWeapon, findAimAssistTarget, FIREFLY_SLOT, matchSnapshot, OPERATOR_SLOT,
   placePracticeBot, resetRound, shotAim, stepMatch, stepPracticeLoadout, stepPracticeRange, tracePracticeShot, WEAPONS, weaponReadySeconds,
 } from '../src/match.mjs';
 import { TICK_RATE } from '../src/movement.mjs';
@@ -192,6 +192,32 @@ test('practice reuses weapon switching, shot pulses and magazine reload', () => 
   assert.equal(loadout.reloading, false);
   assert.equal(loadout.ammo, WEAPONS[1].magazine);
   assert.equal(loadout.reserve, WEAPONS[1].reserve - 1);
+});
+
+test('emptying a magazine lets the last shot animate before empty-click reload and switching cancels reload', () => {
+  const loadout = createPracticeLoadout();
+  stepPracticeLoadout(loadout, { weapon: 1 });
+  for (let shot = 0; shot < WEAPONS[1].magazine; shot += 1) {
+    stepPracticeLoadout(loadout, { fire: true, firePressed: true });
+    assert.equal(loadout.shot, true);
+    if (shot < WEAPONS[1].magazine - 1) {
+      for (let t = 0; t < 35; t += 1) stepPracticeLoadout(loadout, { fire: false });
+    }
+  }
+  assert.equal(loadout.ammo, 0);
+  // Holding fire right after the final round must not cancel its fire animation into reload.
+  for (let t = 0; t < 15; t += 1) {
+    stepPracticeLoadout(loadout, { fire: true });
+    assert.equal(loadout.reloading, false);
+  }
+  for (let t = 0; t < 25; t += 1) stepPracticeLoadout(loadout, { fire: false });
+  stepPracticeLoadout(loadout, { fire: true, firePressed: true });
+  assert.equal(loadout.reloading, true);
+  // Switching away cancels the active reload cleanly.
+  stepPracticeLoadout(loadout, { weapon: 0 });
+  assert.equal(loadout.reloading, false);
+  stepPracticeLoadout(loadout, { weapon: 1 });
+  assert.equal(loadout.reloading, false);
 });
 
 test('a compatible clip can set reload duration within sandbox limits', () => {
@@ -585,4 +611,98 @@ test('resetRound relocates any bot spawn trapped inside a sealed hollow wall poc
   const stillInsideCavity = trapped.x > 7.7 && trapped.x < 12.3 && trapped.z > -12.3 && trapped.z < -7.7;
   assert.equal(stillInsideCavity, false,
     `Enemy bot should have been relocated out of sealed wall cavity, got (${trapped.x.toFixed(2)}, ${trapped.z.toFixed(2)})`);
+});
+
+test('aim assist smoothly pulls camera toward visible enemy head or chest and ignores walls and allies', () => {
+  const clearMatch = createMatch(arena());
+  // Player at (0, 0, 9), enemy bot 4 at (0, 0, -9). Offset yaw by ~6 degrees (0.105 rad).
+  const offAim = { ...player, yaw: 0.105, pitch: 0.04 };
+  const target = findAimAssistTarget(clearMatch, offAim, AIM_ASSIST_PRESETS.cinematic);
+  assert.ok(target, 'Should find visible enemy bot 4 inside 12-deg cone');
+  assert.equal(target.bot.id, 4);
+  assert.equal(target.bone, 'head');
+
+  // Verify slowdown engages near target and stays 1.0 when disabled or looking away.
+  const closeAim = { ...player, yaw: 0.02, pitch: 0 };
+  assert.ok(aimAssistSlowdown(clearMatch, closeAim, AIM_ASSIST_PRESETS.cinematic) < 0.9);
+  assert.equal(aimAssistSlowdown(clearMatch, closeAim, AIM_ASSIST_PRESETS.off), 1);
+  assert.equal(aimAssistSlowdown(clearMatch, { ...player, yaw: Math.PI }, AIM_ASSIST_PRESETS.cinematic), 1);
+
+  // Smooth pull moves incrementally over ticks (not an instant 1-tick snap) and converges cleanly onto head.
+  const tracked = { ...offAim };
+  applyAimAssist(clearMatch, tracked, AIM_ASSIST_PRESETS.cinematic);
+  assert.ok(tracked.yaw < offAim.yaw && tracked.yaw > 0.01, 'Single tick should pull smoothly without snapping');
+  for (let i = 0; i < Math.round(TICK_RATE * 0.45); i += 1) {
+    applyAimAssist(clearMatch, tracked, AIM_ASSIST_PRESETS.cinematic);
+  }
+  assert.ok(Math.abs(tracked.yaw) < 0.015, `Expected yaw near 0 after smooth pull, got ${tracked.yaw}`);
+  assert.ok(Math.abs(tracked.pitch) < 0.015, `Expected pitch near 0 after smooth pull, got ${tracked.pitch}`);
+
+  // Chest bone preference pitches down toward enemy chest (y + 1.18 vs eyeY 1.62).
+  const chestTarget = findAimAssistTarget(clearMatch, offAim, { ...AIM_ASSIST_PRESETS.cinematic, target: 'chest' });
+  assert.equal(chestTarget?.bone, 'chest');
+  assert.ok(chestTarget.targetPitch < -0.02);
+
+  // Allied bot directly in front of player is NEVER targeted.
+  const allyMatch = createMatch(arena());
+  for (const bot of allyMatch.bots.filter(b => b.team === 1)) Object.assign(bot, { alive: false, health: 0 });
+  Object.assign(allyMatch.bots[0], { x: 0, y: 0, z: 3 });
+  assert.equal(findAimAssistTarget(allyMatch, player, AIM_ASSIST_PRESETS.lock), null);
+
+  // Solid wall completely blocks aim assist pull and slowdown.
+  const blockedMatch = createMatch(arena({ x: 0, y: 2, z: 0, w: 7, h: 4, d: 1 }));
+  assert.equal(findAimAssistTarget(blockedMatch, offAim, AIM_ASSIST_PRESETS.lock), null);
+  assert.equal(aimAssistSlowdown(blockedMatch, closeAim, AIM_ASSIST_PRESETS.lock), 1);
+  const blockedPose = { ...offAim };
+  applyAimAssist(blockedMatch, blockedPose, AIM_ASSIST_PRESETS.lock);
+  assert.equal(blockedPose.yaw, offAim.yaw);
+  assert.equal(blockedPose.pitch, offAim.pitch);
+});
+
+test('aim assist bullet magnetism and air accuracy turn near-miss airborne shots into headshots without shooting through walls', () => {
+  // Airborne, fast-moving player aiming ~6.5 degrees off center (completely misses without assist).
+  const airborneNearMiss = { ...player, grounded: false, vx: 6.5, vz: 2.0, yaw: 0.115, pitch: 0.03 };
+
+  // 1. Off mode preserves vanilla airborne spread and misses.
+  const vanillaMatch = createMatch(arena());
+  equipWeapon(vanillaMatch, 1); // Sheriff
+  assert.notEqual(shotAim(airborneNearMiss, vanillaMatch, AIM_ASSIST_PRESETS.off).yaw, airborneNearMiss.yaw);
+  stepMatch(vanillaMatch, airborneNearMiss, { fire: true, firePressed: true }, { aimAssist: AIM_ASSIST_PRESETS.off });
+  assert.equal(vanillaMatch.shot.hit, false);
+  assert.equal(vanillaMatch.bots[4].health, 100);
+
+  // 2. Cinematic preset removes air/move spread and curves near-miss shot onto bot 4's head (1-tap kill!).
+  const assistedMatch = createMatch(arena());
+  equipWeapon(assistedMatch, 1); // Sheriff
+  assert.equal(shotAim(airborneNearMiss, assistedMatch, AIM_ASSIST_PRESETS.cinematic).yaw, airborneNearMiss.yaw);
+  stepMatch(assistedMatch, airborneNearMiss, { fire: true, firePressed: true }, { aimAssist: AIM_ASSIST_PRESETS.cinematic });
+  assert.equal(assistedMatch.shot.hit, true);
+  assert.equal(assistedMatch.shot.headshot, true);
+  assert.equal(assistedMatch.shot.killed, true);
+  assert.equal(assistedMatch.bots[4].health, 0);
+  assert.equal(assistedMatch.bots[4].deathZone, 'head');
+
+  // 3. Works identically on placed Practice range bots!
+  const range = createPracticeRange(arena());
+  placePracticeBot(range, { x: 0, y: 0, z: -9, yaw: Math.PI });
+  equipWeapon(range, 1);
+  stepPracticeRange(range, airborneNearMiss, { fire: true, firePressed: true }, false, { aimAssist: AIM_ASSIST_PRESETS.cinematic });
+  assert.equal(range.shotTrace?.hit, true);
+  assert.equal(range.shotTrace?.headshot, true);
+  assert.equal(range.bots[0].health, 0);
+
+  // 4. Never curves shots outside the assist FOV cone.
+  const farOffMatch = createMatch(arena());
+  for (const bot of farOffMatch.bots.slice(5)) Object.assign(bot, { alive: false, health: 0 });
+  equipWeapon(farOffMatch, 1);
+  stepMatch(farOffMatch, { ...airborneNearMiss, yaw: 0.45 }, { fire: true, firePressed: true }, { aimAssist: AIM_ASSIST_PRESETS.cinematic });
+  assert.equal(farOffMatch.shot.hit, false);
+  assert.equal(farOffMatch.bots[4].health, 100);
+
+  // 5. Never curves shots through solid cover.
+  const walledMatch = createMatch(arena({ x: 0, y: 2, z: 0, w: 7, h: 4, d: 1 }));
+  equipWeapon(walledMatch, 1);
+  stepMatch(walledMatch, airborneNearMiss, { fire: true, firePressed: true }, { aimAssist: AIM_ASSIST_PRESETS.lock });
+  assert.equal(walledMatch.shot.hit, false);
+  assert.equal(walledMatch.bots[4].health, 100);
 });

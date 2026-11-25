@@ -52,18 +52,23 @@ export async function selectDirectorClipSlices(manifest, binary, weaponCode, rou
     ['reload', ['reload']],
     ['inspect', ['inspect']],
   ];
-  const selected = route ? [
-    ...routeMap.flatMap(([state, sourceStates]) =>
-      ['arms', 'gun'].flatMap(target => {
-        for (const sourceState of sourceStates) {
-          const name = route[sourceState]?.[target];
-          const entry = typeof name === 'string' && available.find(clip => clip?.target === target && clip.weapon === weaponCode && clip.name === name);
-          if (entry) return [{ ...entry, state }];
+  const routeEntries = route ? routeMap.flatMap(([state, sourceStates]) =>
+    ['arms', 'gun'].flatMap(target => {
+      const targetPrefs = target === 'gun' ? ['gun', 'gun_core'] : ['arms'];
+      for (const sourceState of sourceStates) {
+        for (const routeTarget of targetPrefs) {
+          const name = route[sourceState]?.[routeTarget];
+          if (typeof name !== 'string') continue;
+          const entry = available.find(clip => clip?.target === routeTarget && clip.weapon === weaponCode && clip.name === name);
+          if (entry) return [{ ...entry, state, target }];
         }
-        return [];
-      })),
-    ...(stockInspect ? [{ ...stockInspect, state: 'inspect' }] : []),
-  ] : [...available, ...(stockInspect ? [{ ...stockInspect, state: 'inspect' }] : [])];
+      }
+      return [];
+    })) : [];
+  // Fall back to the firearm's stock clips for any state or target omitted by a skin route; keep custom melee rigs on their own route.
+  const selected = route
+    ? [...routeEntries, ...(weaponCode === 'Melee' ? [] : available), ...(stockInspect ? [{ ...stockInspect, state: 'inspect' }] : [])]
+    : [...available, ...(stockInspect ? [{ ...stockInspect, state: 'inspect' }] : [])];
   for (const entry of selected) {
     if (!entry || entry.weapon !== weaponCode) continue;
     const { target, state, frames, rate, length, bones, keyed, reliable, byte_offset: start } = entry;
@@ -106,32 +111,49 @@ function trackComponents(name, times, positions, rotations, scales) {
   return result;
 }
 
-function hasAdditiveScaleBias(clip) {
-  if (clip.state !== 'fire') return false;
-  const skeletonIndex = clip.bones.indexOf('Skeleton');
-  if (skeletonIndex < 0 || clip.keyed[skeletonIndex] !== '1' || clip.reliable[skeletonIndex] !== '1') return false;
-  const [, , scale] = sourceSample(clip, 0, skeletonIndex);
-  return Math.abs(scale.x - 2) < 0.05 && Math.abs(scale.y - 2) < 0.05 && Math.abs(scale.z - 2) < 0.05;
+function hasDoubleScaleFault(clip, index, refScale) {
+  if (Math.abs(refScale.x) < 1e-6 || Math.abs(refScale.y) < 1e-6 || Math.abs(refScale.z) < 1e-6) return false;
+  for (let frame = 0; frame < clip.frames; frame += 1) {
+    const [, , scale] = sourceSample(clip, frame, index);
+    if (Math.abs(scale.x - refScale.x * 2) > 0.05 * Math.max(1, Math.abs(refScale.x)) ||
+        Math.abs(scale.y - refScale.y * 2) > 0.05 * Math.max(1, Math.abs(refScale.y)) ||
+        Math.abs(scale.z - refScale.z * 2) > 0.05 * Math.max(1, Math.abs(refScale.z))) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function boneTracks(clip, rig, idle) {
   const times = timesFor(clip);
   const tracks = [];
   const names = idle?.bones ?? clip.bones;
-  const additiveScaleBias = hasAdditiveScaleBias(clip);
   for (const [neutralIndex, name] of names.entries()) {
+    // Gun GLBs keep a glTF axis-conversion transform on Skeleton that prepareFirstPerson
+    // cancels via Root. Overwriting Skeleton with UE-space clip samples flips cosmetic guns 90 deg.
+    if (!idle && name === 'Skeleton') continue;
     const index = idle ? clip.bones.indexOf(name) : neutralIndex;
     const target = idle ? directorArmBone(name) : name;
-    if (!rig.getObjectByName(target)?.isBone) continue;
+    const bone = rig.getObjectByName(target);
+    if (!bone?.isBone) continue;
     const animated = index >= 0 && clip.keyed[index] === '1' && clip.reliable[index] === '1';
     if (!animated && !idle) continue;
+    const refScale = idle ? sourceSample(idle, 0, neutralIndex)[2] : bone.scale;
+    const doubleScale = animated && hasDoubleScaleFault(clip, index, refScale);
+    let rootPos0 = null;
+    let rootQuatOffset = null;
+    if (!idle && name === 'Root' && animated) {
+      const [p0, q0] = sourceSample(clip, 0, index);
+      rootPos0 = p0;
+      rootQuatOffset = q0.clone().invert().premultiply(bone.quaternion);
+    }
     const positions = [], rotations = [], scales = [];
     for (let frame = 0; frame < clip.frames; frame += 1) {
       const [position, rotation, scale] = animated ? sourceSample(clip, frame, index) : sourceSample(idle, 0, neutralIndex);
-      if (animated && additiveScaleBias) {
-        if (scale.x > 1.5) scale.x = Math.max(0.01, scale.x - 1);
-        if (scale.y > 1.5) scale.y = Math.max(0.01, scale.y - 1);
-        if (scale.z > 1.5) scale.z = Math.max(0.01, scale.z - 1);
+      if (doubleScale) scale.multiplyScalar(0.5);
+      if (rootPos0 && rootQuatOffset) {
+        position.sub(rootPos0).applyQuaternion(rootQuatOffset).add(bone.position);
+        rotation.premultiply(rootQuatOffset).normalize();
       }
       positions.push(...position.toArray());
       rotations.push(...rotation.toArray());

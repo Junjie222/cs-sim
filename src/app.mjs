@@ -8,7 +8,7 @@ import { selectDirectorClipSlices } from './director-clips.mjs';
 import { loadDirectorPlayerModel } from './director-players.mjs';
 import { MOVEMENT_PRESETS, SOURCE_UNITS_PER_METER, STAND_HEIGHT, TICK, TICK_RATE, createPlayer, standingPosition, stepPlayer, toggleNoclip } from './movement.mjs';
 import { loadMovementBindings, mouseButtonInput, movementActionForInput, movementKeyLabel, movementKeyPressed, rebindMovementKey, wheelInput } from './movement-bindings.mjs';
-import { botAgentCodeForSlot, createMatch, createPracticeRange, equipWeapon, FIREFLY_SLOT, KESTREL_SLOT, MAX_PRACTICE_BOTS, matchSnapshot, OPERATOR_SLOT, placePracticeBot, resetRound, shotAim, stepMatch, stepPracticeRange, tracePracticeShot, usesScope, WEAPONS, weaponReadySeconds } from './match.mjs';
+import { AIM_ASSIST_PRESETS, aimAssistSlowdown, applyAimAssist, botAgentCodeForSlot, createMatch, createPracticeRange, equipWeapon, FIREFLY_SLOT, KESTREL_SLOT, MAX_PRACTICE_BOTS, matchSnapshot, OPERATOR_SLOT, placePracticeBot, resetRound, shotAim, stepMatch, stepPracticeRange, tracePracticeShot, usesScope, WEAPONS, weaponReadySeconds } from './match.mjs';
 import { createRecorder, parseReplay, replayDuration, sampleReplay, TRACER_SECONDS } from './replay.mjs';
 import { aimWithRecoil, cameraRecoilPitch, cameraWithRecoil, createRecoil, stepRecoil } from './recoil.mjs';
 import { createFrameLog } from './frame-log.mjs';
@@ -109,6 +109,11 @@ const USER_DEFAULT_SETTINGS = Object.freeze({
   indShowTakeoff: true,
   indFont: 'Verdana',
   valShowMinimap: true,
+  aimAssist: true,
+  aimAssistStrength: 0.65,
+  aimAssistFov: 12,
+  aimAssistTarget: 'head',
+  aimAssistMagnet: true,
 });
 
 // Director cosmetic/armory state
@@ -146,6 +151,13 @@ const migrateHudStyle = value => {
 let hudStyle = stored.hudStyle ? migrateHudStyle(stored.hudStyle) : USER_DEFAULT_SETTINGS.hudStyle;
 let lobbyMode = ['practice', 'match'].includes(stored.lobbyMode) ? stored.lobbyMode : USER_DEFAULT_SETTINGS.lobbyMode;
 let crosshairConfig = { ...CROSSHAIR_PRESETS['val-pro'], ...(stored.crosshair ?? {}) };
+let aimAssistConfig = {
+  enabled: stored.aimAssist ?? USER_DEFAULT_SETTINGS.aimAssist,
+  strength: Number.isFinite(stored.aimAssistStrength) ? Math.max(0, Math.min(1, stored.aimAssistStrength)) : USER_DEFAULT_SETTINGS.aimAssistStrength,
+  fov: Number.isFinite(stored.aimAssistFov) ? Math.max(2, Math.min(25, stored.aimAssistFov)) : USER_DEFAULT_SETTINGS.aimAssistFov,
+  target: stored.aimAssistTarget === 'chest' ? 'chest' : USER_DEFAULT_SETTINGS.aimAssistTarget,
+  magnet: stored.aimAssistMagnet ?? USER_DEFAULT_SETTINGS.aimAssistMagnet,
+};
 selectedAgentCode = typeof stored.agentCode === 'string' ? stored.agentCode : USER_DEFAULT_SETTINGS.agentCode;
 let savedKnifeSkinKey = typeof stored.selectedKnifeSkin === 'string' && !stored.selectedKnifeSkin.startsWith('csgo:')
   ? stored.selectedKnifeSkin : null;
@@ -257,6 +269,7 @@ let jumpPulse = false;
 let noclipPulse = false;
 let fire = false;
 let firePulse = false;
+let fireBufferUntil = -Infinity;
 let firePressedAt = 0;
 let secondaryAttack = false;
 let scopeRequested = false;
@@ -411,6 +424,11 @@ function saveSettings() {
       indShowTakeoff: $('ind-show-takeoff').checked,
       indFont: $('ind-font').value,
       valShowMinimap: $('val-show-minimap').checked,
+      aimAssist: aimAssistConfig.enabled,
+      aimAssistStrength: aimAssistConfig.strength,
+      aimAssistFov: aimAssistConfig.fov,
+      aimAssistTarget: aimAssistConfig.target,
+      aimAssistMagnet: aimAssistConfig.magnet,
     }));
   } catch { /* Settings work for this session. */ }
 }
@@ -468,14 +486,86 @@ function syncCrosshairControls() {
   applyCrosshairStyle($('ch-preview'), crosshairConfig, 0);
 }
 
+const AIM_ASSIST_PRESET_LABELS = Object.freeze({
+  off: 'Off',
+  subtle: 'Subtle',
+  cinematic: 'Cinematic',
+  lock: 'Lock-On',
+});
+
+function matchingAimAssistPreset(cfg = aimAssistConfig) {
+  if (!cfg.enabled) return 'off';
+  for (const [key, preset] of Object.entries(AIM_ASSIST_PRESETS)) {
+    if (key === 'off') continue;
+    if (preset.enabled === cfg.enabled &&
+      Math.abs(preset.strength - cfg.strength) < 0.01 &&
+      Math.abs(preset.fov - cfg.fov) < 0.5 &&
+      preset.target === cfg.target &&
+      preset.magnet === cfg.magnet) {
+      return key;
+    }
+  }
+  return 'custom';
+}
+
+function syncAimAssistControls() {
+  $('aim-assist').checked = Boolean(aimAssistConfig.enabled);
+  $('aim-assist-strength').value = String(aimAssistConfig.strength);
+  $('aim-assist-strength-val').textContent = `${Math.round(aimAssistConfig.strength * 100)}%`;
+  $('aim-assist-fov').value = String(aimAssistConfig.fov);
+  $('aim-assist-fov-val').textContent = `${Math.round(aimAssistConfig.fov)}°`;
+  $('aim-assist-target').value = aimAssistConfig.target;
+  $('aim-assist-magnet').checked = Boolean(aimAssistConfig.magnet);
+  const activePreset = matchingAimAssistPreset(aimAssistConfig);
+  for (const btn of document.querySelectorAll('[data-aim-preset]')) {
+    btn.setAttribute('aria-pressed', String(btn.dataset.aimPreset === activePreset));
+  }
+}
+
+function applyAimAssistPreset(name) {
+  const preset = AIM_ASSIST_PRESETS[name];
+  if (!preset) return;
+  aimAssistConfig = { ...preset };
+  syncAimAssistControls();
+  saveSettings();
+}
+
+function toggleAimAssist() {
+  if (aimAssistConfig.enabled) {
+    aimAssistConfig.enabled = false;
+    syncAimAssistControls();
+    saveSettings();
+    toast('Aim Assist: OFF', 1.3);
+    return;
+  }
+  if (aimAssistConfig.strength <= 0 && !aimAssistConfig.magnet) {
+    aimAssistConfig = { ...AIM_ASSIST_PRESETS.cinematic };
+  } else {
+    aimAssistConfig.enabled = true;
+  }
+  syncAimAssistControls();
+  saveSettings();
+  const preset = matchingAimAssistPreset(aimAssistConfig);
+  const label = AIM_ASSIST_PRESET_LABELS[preset] ?? 'Custom';
+  toast(`Aim Assist: ON (${label} · ${Math.round(aimAssistConfig.strength * 100)}% / ${Math.round(aimAssistConfig.fov)}°)`, 1.5);
+}
+
+function activeAimAssistWorld() {
+  const loadout = match ?? practiceLoadout;
+  if (!loadout || loadout.health <= 0) return null;
+  if (match && match.phase !== 'playing') return null;
+  if (WEAPONS[loadout.weapon]?.melee || loadout.reloading) return null;
+  return loadout;
+}
+
 const AGENT_NAME_BY_CODE = Object.freeze(
   Object.fromEntries(prepared.agentCatalog.map(agent => [agent.code, agent.name])),
 );
 
 function victimDisplayName(victimId, isPractice) {
-  const custom = $('fake-enemy-name').value.trim();
+  const custom = $('fake-enemy-name')?.value.trim();
   if (Number.isInteger(victimId) && victimId >= 0) {
-    const code = botAgentCodeForSlot(victimId, { practiceBots: isPractice, playerAgent: activeAgentCode });
+    const code = botAgentCodeForSlot(victimId, { practiceBots: isPractice, playerAgent: selectedAgentCode });
     const name = AGENT_NAME_BY_CODE[code];
     if (name) return name;
   }
@@ -614,11 +704,27 @@ async function applyCosmeticSkin(slot, skinKey) {
       materials: att.materials.map(m => ({ name: m.name, texture: new Blob([m.bytes], { type: 'image/png' }) })),
     }));
     if (skinRequests.get(slot) !== request) return false;
-    const manifest = data.animationManifest ?? povManifestData;
-    const bank = data.animationBytes ? new Blob([data.animationBytes]) : povAnimationsBlob;
-    const selection = manifest && bank && selectDirectorClipSlices(manifest, bank, data.weaponCode, data.route);
-    const directorClips = data.animationBytes ? await selection : await selection?.catch(() => undefined);
+    let directorClips;
+    if (Array.isArray(data.clipSlices) && data.clipSlices.length) {
+      directorClips = data.clipSlices.map(({ bytes, ...meta }) => ({ ...meta, data: new Blob([bytes]) }));
+    } else {
+      const manifest = data.animationManifest ?? povManifestData;
+      const bank = data.animationBytes ? new Blob([data.animationBytes]) : povAnimationsBlob;
+      const selection = manifest && bank && selectDirectorClipSlices(manifest, bank, data.weaponCode, data.route);
+      directorClips = (data.animationBytes ? await selection : await selection?.catch(() => undefined))
+        ?? stockWeaponRecords.get(slot)?.directorClips;
+    }
     const baseRec = stockWeaponRecords.get(slot) ?? stockWeaponRecords.get(0);
+    if (!activeAgentHands && !baseRec?.handsModel && window.studio.readDirectorAgentHands) {
+      const fallbackHands = await window.studio.readDirectorAgentHands(selectedAgentCode || 'AggroBot').catch(() => null);
+      if (fallbackHands) {
+        activeAgentHands = {
+          code: fallbackHands.code,
+          model: new Blob([fallbackHands.model]),
+          materials: fallbackHands.materials.map(m => ({ name: m.name, texture: new Blob([m.bytes], { type: 'image/png' }) })),
+        };
+      }
+    }
     const handsModel = activeAgentHands?.model ?? baseRec?.handsModel;
     const handsTexture = activeAgentHands ? undefined : baseRec?.handsTexture;
     const handsMaterials = activeAgentHands?.materials;
@@ -665,7 +771,7 @@ async function switchAgentHands(code, quiet = false) {
       materials: data.materials.map(m => ({ name: m.name, texture: new Blob([m.bytes], { type: 'image/png' }) })),
     };
     const activeSlot = (match ?? practiceLoadout)?.weapon;
-    const slotsToRefresh = new Set([activeSlot, 0, 1, FIREFLY_SLOT].filter(s => Number.isInteger(s)));
+    const slotsToRefresh = new Set([activeSlot, 0, 1, FIREFLY_SLOT, ...stockWeaponRecords.keys()].filter(s => Number.isInteger(s)));
     for (const slot of slotsToRefresh) {
       const skinKey = selectedSkinBySlot.get(slot);
       if (skinKey) {
@@ -697,6 +803,7 @@ function resetInputs() {
   weapon = undefined;
   accumulator = 0;
   inspectQueuedUntil = -Infinity;
+  fireBufferUntil = -Infinity;
 }
 
 function lock() {
@@ -855,6 +962,7 @@ function selectMap(course, waypoint = course.checkpoints[0], placed) {
   weaponReadyAt = simulated + weaponReadySeconds((match ?? practiceLoadout).weapon);
   inspectAt = -Infinity;
   inspectQueuedUntil = -Infinity;
+  fireBufferUntil = -Infinity;
   recoil = createRecoil();
   fakeRoundClock = 96;
   refresh();
@@ -959,9 +1067,10 @@ function renderArmory() {
           lastWeaponSlot = priorWeapon;
           rememberPracticeWeapon(loadout.weapon);
           shotAt = reloadAt = -Infinity;
+          fireBufferUntil = -Infinity;
           secondaryShot = false;
-          equipAt = simulated;
-          weaponReadyAt = simulated + weaponReadySeconds(loadout.weapon);
+          equipAt = -Infinity;
+          weaponReadyAt = simulated;
           inspectAt = -Infinity;
           scopeLevel = 0;
           recoil = createRecoil(loadout.weapon);
@@ -989,7 +1098,23 @@ function renderArmory() {
   const stTag = document.createElement('small');
   stTag.textContent = 'STOCK';
   stockBtn.append(stName, stTag);
-  stockBtn.onclick = () => { void applyCosmeticSkin(focused, 'stock'); };
+  stockBtn.onclick = () => {
+    const priorWeapon = loadout.weapon;
+    equipWeapon(loadout, focused);
+    rememberPracticeWeapon(focused);
+    if (focused !== priorWeapon) {
+      lastWeaponSlot = priorWeapon;
+      shotAt = reloadAt = -Infinity;
+      fireBufferUntil = -Infinity;
+      secondaryShot = false;
+      inspectAt = -Infinity;
+      scopeLevel = 0;
+      recoil = createRecoil(focused);
+    }
+    equipAt = -Infinity;
+    weaponReadyAt = simulated;
+    void applyCosmeticSkin(focused, 'stock');
+  };
   if (focused !== FIREFLY_SLOT || stockWeapons.has(focused)) skinButtons.push(stockBtn);
 
   for (const skin of riotSkins) {
@@ -1002,10 +1127,20 @@ function renderArmory() {
     tag.textContent = skin.hasRoute ? 'NATIVE ANIMS' : 'SKIN';
     btn.append(nm, tag);
     btn.onclick = () => {
+      const priorWeapon = loadout.weapon;
       equipWeapon(loadout, focused);
       rememberPracticeWeapon(focused);
-      equipAt = simulated;
-      weaponReadyAt = simulated + weaponReadySeconds(focused);
+      if (focused !== priorWeapon) {
+        lastWeaponSlot = priorWeapon;
+        shotAt = reloadAt = -Infinity;
+        fireBufferUntil = -Infinity;
+        secondaryShot = false;
+        inspectAt = -Infinity;
+        scopeLevel = 0;
+        recoil = createRecoil(focused);
+      }
+      equipAt = -Infinity;
+      weaponReadyAt = simulated;
       void applyCosmeticSkin(focused, skin.key);
     };
     skinButtons.push(btn);
@@ -1143,6 +1278,7 @@ function refresh() {
   }
   syncPhysicsReadouts();
   syncCrosshairControls();
+  syncAimAssistControls();
   refreshCheckpointsUi();
   refreshRoutesUi();
   renderMapCards();
@@ -1269,7 +1405,7 @@ function shotTracer({ from, to, impact }, yaw) {
 }
 
 function startTakeRecorder() {
-  return createRecorder({ mapId: map.id, checkpointId: checkpoint.id, tickRate: TICK_RATE, quickEquip: true,
+  return createRecorder({ mapId: map.id, checkpointId: checkpoint.id, tickRate: TICK_RATE,
     agentCode: selectedAgentCode, weaponSkins: Object.fromEntries(selectedSkinBySlot) });
 }
 
@@ -1388,6 +1524,7 @@ function resetPosition() {
   weaponReadyAt = simulated + weaponReadySeconds((match ?? practiceLoadout).weapon);
   inspectAt = -Infinity;
   inspectQueuedUntil = -Infinity;
+  fireBufferUntil = -Infinity;
   recoil = createRecoil();
   crouchView = createCrouchView(player);
   resetViewmodelState(viewmodelState, player.grounded);
@@ -1501,14 +1638,16 @@ function advance(yawDelta = 0) {
     scopeLevel = (scopeLevel + 1) % (WEAPONS[target].zoom.length + 1);
     sfx.scope(scopeLevel);
   }
-  const input = { fire: drawn && (fire || firePulse), firePressed: drawn && firePulse, secondaryAttack: drawn && secondaryAttack,
+  const bufferedPress = firePulse || simulated <= fireBufferUntil;
+  const input = { fire: drawn && (fire || bufferedPress), firePressed: drawn && bufferedPress, secondaryAttack: drawn && secondaryAttack,
     reload: drawn && reload, weapon: requestedWeapon, canAttack: drawn, reloadSeconds: reloadDuration };
   const rawAim = basePose();
   const aim = gameplayPose();
   const shotPose = aimWithRecoil(rawAim, recoil);
   const wasReloading = loadout.reloading;
-  if (match) stepMatch(match, shotPose, input, { playerInvulnerable: true });
-  else stepPracticeRange(practiceLoadout, shotPose, input, Boolean(recorder) || $('live-bot-fire').checked, { playerInvulnerable: true });
+  const stepOptions = { playerInvulnerable: true, aimAssist: aimAssistConfig };
+  if (match) stepMatch(match, shotPose, input, stepOptions);
+  else stepPracticeRange(practiceLoadout, shotPose, input, Boolean(recorder) || $('live-bot-fire').checked, stepOptions);
   if (!wasReloading && loadout.reloading) sfx.reload();
 
   // Render bot muzzle tracers during 5v5 & practice combat
@@ -1538,6 +1677,7 @@ function advance(yawDelta = 0) {
     lastWeaponSlot = priorWeapon;
     rememberPracticeWeapon(loadout.weapon);
     shotAt = reloadAt = -Infinity;
+    fireBufferUntil = -Infinity;
     secondaryShot = false;
     scopeLevel = 0;
     equipAt = simulated + TICK;
@@ -1546,6 +1686,7 @@ function advance(yawDelta = 0) {
   let tracer;
   if (loadout.shot) {
     shotAt = simulated + TICK;
+    fireBufferUntil = -Infinity;
     equipAt = -Infinity;
     secondaryShot = Boolean(loadout.shotSecondary);
     const usedWeapon = WEAPONS[loadout.weapon];
@@ -1556,7 +1697,7 @@ function advance(yawDelta = 0) {
       triggerHitmarker(Boolean(shotResult.headshot || shotResult.killed));
     }
     if (!usedWeapon.melee) {
-      const shot = shotResult ?? tracePracticeShot(map, shotAim(shotPose, loadout), usedWeapon.range);
+      const shot = shotResult ?? tracePracticeShot(map, shotAim(shotPose, loadout, aimAssistConfig), usedWeapon.range);
       tracer = shotTracer(shot, aim.yaw);
       if (shot.headshot) tracer.headshot = true;
       recentTracers.push({ tracer, seconds: shotAt });
@@ -1579,7 +1720,7 @@ function advance(yawDelta = 0) {
     inspectQueuedUntil = -Infinity;
   }
   if (!loadout.reloading) reloadAt = -Infinity;
-  else if (!Number.isFinite(reloadAt)) reloadAt = simulated + TICK;
+  else { fireBufferUntil = -Infinity; if (!Number.isFinite(reloadAt)) reloadAt = simulated + TICK; }
   scopeRequested = noclipPulse = jumpPulse = firePulse = secondaryAttack = attackBeforeSwitch = reload = inspectRequested = false;
   inputPulses.clear();
   if (!deferSwitch) weapon = undefined;
@@ -1732,6 +1873,40 @@ for (const btn of document.querySelectorAll('[data-blur-preset]')) {
     refresh();
   };
 }
+// Aim Assist controls
+for (const btn of document.querySelectorAll('[data-aim-preset]')) {
+  btn.onclick = () => applyAimAssistPreset(btn.dataset.aimPreset);
+}
+$('aim-assist').onchange = () => {
+  if ($('aim-assist').checked && aimAssistConfig.strength <= 0 && !aimAssistConfig.magnet) {
+    aimAssistConfig = { ...AIM_ASSIST_PRESETS.cinematic };
+  } else {
+    aimAssistConfig.enabled = $('aim-assist').checked;
+  }
+  syncAimAssistControls();
+  saveSettings();
+};
+$('aim-assist-strength').oninput = () => {
+  aimAssistConfig.strength = Math.max(0, Math.min(1, $('aim-assist-strength').valueAsNumber));
+  syncAimAssistControls();
+  saveSettings();
+};
+$('aim-assist-fov').oninput = () => {
+  aimAssistConfig.fov = Math.max(2, Math.min(25, $('aim-assist-fov').valueAsNumber));
+  syncAimAssistControls();
+  saveSettings();
+};
+$('aim-assist-target').onchange = () => {
+  aimAssistConfig.target = $('aim-assist-target').value === 'chest' ? 'chest' : 'head';
+  syncAimAssistControls();
+  saveSettings();
+};
+$('aim-assist-magnet').onchange = () => {
+  aimAssistConfig.magnet = $('aim-assist-magnet').checked;
+  syncAimAssistControls();
+  saveSettings();
+};
+
 $('sfx-enabled').onchange = () => { sfx.setConfig({ enabled: $('sfx-enabled').checked }); saveSettings(); };
 $('sfx-volume').oninput = () => {
   sfx.setConfig({ volume: $('sfx-volume').valueAsNumber });
@@ -2041,6 +2216,7 @@ document.addEventListener('mousedown', event => {
     if (weapon === undefined) attackBeforeSwitch = true;
     if (event.button === 0) {
       fire = firePulse = true;
+      fireBufferUntil = simulated + 0.14;
       firePressedAt = event.timeStamp;
     } else secondaryAttack = true;
   }
@@ -2109,6 +2285,7 @@ document.addEventListener('keydown', event => {
   else if (event.code === 'BracketLeft') handleStepCp(-1);
   else if (event.code === 'BracketRight') handleStepCp(1);
   else if (event.code === 'KeyG') handleAimTeleport();
+  else if (event.code === 'KeyV') toggleAimAssist();
   else if (event.code === 'F6') toggleMoveRecorder();
   else if (event.code === 'F7') toggleRoutePlayback({ recordToTake: false });
   else if (event.code === 'KeyH') {
@@ -3133,9 +3310,14 @@ function frame(now) {
         bobBlend: viewmodelState.bobBlend, bobPhase: viewmodelState.bobPhase, airY: viewmodelState.airY,
         swayX: sway[0], swayY: sway[1] };
       const { yaw, pitch } = player;
+      const assistWorld = !routePlayback.active ? activeAimAssistWorld() : null;
+      const assistSlowdown = assistWorld ? aimAssistSlowdown(assistWorld, basePose(), aimAssistConfig, crouchView.eyeY) : 1;
       if (!routePlayback.active) {
-        mouseLook.apply(player, sensitivity * zoomSensitivity(), TICK, smoothMouse && !firePulse,
+        mouseLook.apply(player, sensitivity * zoomSensitivity() * assistSlowdown, TICK, smoothMouse && !firePulse,
           firePulse ? firePressedAt : now - accumulator * 1000, cameraRecoilPitch(recoil));
+        if (assistWorld) {
+          applyAimAssist(assistWorld, player, aimAssistConfig, TICK, crouchView.eyeY);
+        }
       }
       const yawDelta = Math.atan2(Math.sin(player.yaw - yaw), Math.cos(player.yaw - yaw));
       const pitchDelta = player.pitch - pitch;
@@ -3186,7 +3368,9 @@ function frame(now) {
     strafeTilt: currentStrafeRoll,
   };
   if (running && !routePlayback.active) {
-    mouseLook.preview(sampled, elements.sensitivity.valueAsNumber * zoomSensitivity(), $('mouse-smoothing').checked);
+    const assistWorld = activeAimAssistWorld();
+    const previewSlowdown = assistWorld ? aimAssistSlowdown(assistWorld, basePose(), aimAssistConfig, crouchView.eyeY) : 1;
+    mouseLook.preview(sampled, elements.sensitivity.valueAsNumber * zoomSensitivity() * previewSlowdown, $('mouse-smoothing').checked);
   }
   const pose = {
     ...sampled,

@@ -12,9 +12,9 @@ const maps = [
 
 // Slots 0–17 are also used by older takes. Keep those IDs stable.
 const addedFirearms = [
-  { code: 'Compact', name: 'Frenzy', category: 'Pistol', magazine: 13, reserve: 39, damage: 26, rate: 10, reload: 1.5, automatic: true },
-  { code: 'Luger', name: 'Ghost', category: 'Pistol', magazine: 15, reserve: 45, damage: 30, rate: 6.75, reload: 1.5, suppressed: true },
-  { code: 'Slim', name: 'Shorty', category: 'Pistol', magazine: 2, reserve: 6, damage: 11, rate: 3.33, reload: 1.75, pellets: 15, spread: 0.09 },
+  { code: 'Compact', name: 'Frenzy', category: 'Pistol', magazine: 13, reserve: 39, damage: 26, rate: 10, reload: 1.5, ready: 0.75, automatic: true },
+  { code: 'Luger', name: 'Ghost', category: 'Pistol', magazine: 15, reserve: 45, damage: 30, rate: 6.75, reload: 1.5, ready: 0.75, suppressed: true },
+  { code: 'Slim', name: 'Shorty', category: 'Pistol', magazine: 2, reserve: 6, damage: 11, rate: 3.33, reload: 1.75, ready: 0.75, pellets: 15, spread: 0.09 },
   { code: 'Burst', name: 'Bulldog', category: 'Rifle', magazine: 24, reserve: 72, damage: 35, rate: 10, reload: 2.5, automatic: true },
   { code: 'DMR', name: 'Guardian', category: 'Rifle', magazine: 12, reserve: 36, damage: 65, rate: 5.25, reload: 2.5 },
   { code: 'Leversniper', name: 'Marshal', category: 'Sniper', magazine: 5, reserve: 15, damage: 101, rate: 1.5, reload: 2.5,

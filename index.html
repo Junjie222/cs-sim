@@ -349,6 +349,24 @@
           </div>
 
           <div class="drawer-group">
+            <h3>Aim Assist (V)</h3>
+            <div class="preset-strip" id="aim-assist-presets">
+              <button type="button" data-aim-preset="off" aria-pressed="false">Off</button>
+              <button type="button" data-aim-preset="subtle" aria-pressed="false">Subtle</button>
+              <button type="button" data-aim-preset="cinematic" aria-pressed="true">Cinematic</button>
+              <button type="button" data-aim-preset="lock" aria-pressed="false">Lock-On</button>
+            </div>
+            <label class="check"><input id="aim-assist" type="checkbox" checked> Enable aim assist (V)</label>
+            <label class="look" for="aim-assist-strength"><span>Pull strength</span><input id="aim-assist-strength" type="range" min="0" max="1" step="0.05" value="0.65"><output id="aim-assist-strength-val">65%</output></label>
+            <label class="look" for="aim-assist-fov"><span>Assist FOV</span><input id="aim-assist-fov" type="range" min="2" max="25" step="1" value="12"><output id="aim-assist-fov-val">12°</output></label>
+            <label class="look setting-select" for="aim-assist-target"><span>Target bone</span><select id="aim-assist-target">
+              <option value="head" selected>Head (1-Tap)</option>
+              <option value="chest">Body / Chest</option>
+            </select></label>
+            <label class="check"><input id="aim-assist-magnet" type="checkbox" checked> Bullet magnetism &amp; air accuracy</label>
+          </div>
+
+          <div class="drawer-group">
             <h3>Video &amp; Audio</h3>
             <div class="preset-strip" id="blur-presets">
               <button type="button" data-blur-preset="0">Blur Off</button>
@@ -553,7 +571,7 @@
               <div class="bind-row"><span id="pixelSurf-bind-label">Pixel surf</span><button id="pixelSurf-bind" aria-labelledby="pixelSurf-bind-label pixelSurf-bind" type="button"></button></div>
             </div>
             <p id="binding-status" class="fine-print" role="status">Select a binding to change it.</p>
-            <p id="control-info" class="fine-print">Scroll wheel jump works on unassigned wheel directions.</p>
+            <p id="control-info" class="fine-print">Scroll wheel jump works on unassigned wheel directions. Press V in-game to toggle Aim Assist.</p>
           </div>
         </section>
       </div>

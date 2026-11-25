@@ -129,3 +129,62 @@ test('normalizes baked additive [2,2,2] scale bias on fire clips so weapons keep
   assert.ok(Math.abs(skeleton.scale.x - 1) < 1e-6);
   assert.ok(Math.abs(root.scale.y - 1) < 1e-6);
 });
+
+test('resolves gun_core cosmetic routes and falls back to stock firearm clips for omitted states', async () => {
+  const { animation, manifest } = fixture();
+  manifest.clips[0].name = 'FP_Core_AK_S0_IdlePose';
+  manifest.clips[1].name = 'FP_Core_AK_S0_Equip';
+  manifest.clips[2].name = 'GN_Core_AK_S0_Equip_Montage';
+  manifest.clips[2].state = 'native_cosmetic_source';
+  manifest.clips[2].target = 'gun_core';
+  manifest.clips[3].name = 'GN_Core_AK_S0_Fire';
+  manifest.clips[4].name = 'GN_Core_AK_S0_Reload_Montage';
+  manifest.clips[4].state = 'native_cosmetic_source';
+  manifest.clips[4].target = 'gun_core';
+  const route = {
+    idle: { arms: 'FP_Core_AK_S0_IdlePose' },
+    equip: { arms: 'FP_Core_AK_S0_Equip', gun_core: 'GN_Core_AK_S0_Equip_Montage' },
+    reload: { gun_core: 'GN_Core_AK_S0_Reload_Montage' },
+  };
+  const slices = await selectDirectorClipSlices(manifest, animation, 'AK', route);
+  assert.deepEqual(slices.map(({ state, target }) => `${state}:${target}`),
+    ['idle:arms', 'equip:arms', 'equip:gun', 'reload:gun', 'fire:gun']);
+});
+
+test('preserves gun Skeleton bind orientation and registers Root deltas on cosmetic clips', async () => {
+  // Skeleton keyed in UE space (-0.707, 0, 0, -0.707) while GLB bind is (-0.5, -0.5, 0.5, -0.5),
+  // plus Root with a constant authoring offset and small animated Z delta.
+  const skelUe = [-0.70710678, 0, 0, -0.70710678, 0, 0, 0, 1, 1, 1];
+  const rootF0 = [0, 0, 0, 1, 10, 0, 0, 1, 1, 1];
+  const rootF1 = [0, 0, 0, 1, 10, 5, 0, 1, 1, 1];
+  const data = new Float32Array([skelUe, rootF0, skelUe, rootF1].flat());
+  const binary = new Blob([header, data]);
+  const manifest = {
+    clips: [{
+      state: 'fire', target: 'gun', weapon: 'AK', byte_offset: header.length, frames: 2, rate: 2, length: 0.5,
+      bones: ['Skeleton', 'Root'], keyed: '11', reliable: '11',
+    }],
+  };
+  const slices = await selectDirectorClipSlices(manifest, binary, 'AK');
+  const rig = new Group();
+  const skeleton = new Bone();
+  skeleton.name = 'Skeleton';
+  skeleton.quaternion.set(-0.5, -0.5, 0.5, -0.5).normalize();
+  const root = new Bone();
+  root.name = 'Root';
+  skeleton.add(root);
+  rig.add(skeleton);
+
+  const [fireClip] = await directorAnimationClips(slices, rig);
+  assert.equal(fireClip.tracks.some(t => t.name.startsWith('Skeleton.')), false);
+  const mixer = new AnimationMixer(rig);
+  const action = mixer.clipAction(fireClip).play();
+  action.paused = true;
+  action.time = 0;
+  mixer.update(0);
+  assert.ok(Math.abs(skeleton.quaternion.x + 0.5) < 1e-5 && Math.abs(skeleton.quaternion.y + 0.5) < 1e-5);
+  assert.ok(root.position.length() < 1e-5);
+  action.time = 0.5;
+  mixer.update(0);
+  assert.ok(Math.abs(root.position.z - 0.05) < 1e-5);
+});

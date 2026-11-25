@@ -7,6 +7,13 @@ export const KESTREL_SLOT = 17;
 export const MAX_PRACTICE_BOTS = 9;
 export const BOT_FALL_SECONDS = 1.2;
 
+export const AIM_ASSIST_PRESETS = Object.freeze({
+  off: Object.freeze({ enabled: false, strength: 0, fov: 10, target: 'head', magnet: false }),
+  subtle: Object.freeze({ enabled: true, strength: 0.35, fov: 7, target: 'head', magnet: true }),
+  cinematic: Object.freeze({ enabled: true, strength: 0.65, fov: 12, target: 'head', magnet: true }),
+  lock: Object.freeze({ enabled: true, strength: 1, fov: 20, target: 'head', magnet: true }),
+});
+
 export const ALLY_AGENT_POOL = Object.freeze([
   'Wushu', 'Thorne', 'Smonk', 'Hunter', 'Iris', 'Vampire', 'Sequoia', 'AggroBot',
 ]);
@@ -61,7 +68,7 @@ export const WEAPONS = Object.freeze([
   { name: 'Vandal', category: 'Rifle', magazine: 25, reserve: 75,
     damage: 28, range: 80, interval: 0.125, reload: 1.65, equip: 0.65, ready: 1, automatic: true, recoilRecovery: 0.375 },
   { name: 'Sheriff', category: 'Pistol', magazine: 6, reserve: 24,
-    damage: 37, range: 45, interval: 0.23, reload: 1.2, equip: 0.5, automatic: false, recoilRecovery: 0.30 },
+    damage: 37, range: 45, interval: 0.23, reload: 1.2, equip: 0.5, ready: 0.75, automatic: false, recoilRecovery: 0.30 },
   { name: 'Marrow', category: 'Pistol', magazine: 6, reserve: 24,
     damage: 55, range: 57, interval: 0.43, reload: 1.55, automatic: false },
   { name: 'Matchlight', category: 'Pistol', magazine: 16, reserve: 48,
@@ -88,7 +95,7 @@ export const WEAPONS = Object.freeze([
   { name: 'Phantom', category: 'Rifle', magazine: 30, reserve: 90,
     damage: 29, range: 75, interval: 0.091, reload: 2.2, automatic: true },
   { name: 'Classic', category: 'Pistol', magazine: 12, reserve: 36,
-    damage: 23, range: 40, interval: 0.15, reload: 1.5, automatic: false, recoilRecovery: 0.24 },
+    damage: 23, range: 40, interval: 0.15, reload: 1.5, ready: 0.75, automatic: false, recoilRecovery: 0.24 },
   { name: 'Spectre', category: 'SMG', magazine: 30, reserve: 90,
     damage: 20, range: 37, interval: 0.075, reload: 2.2, automatic: true },
   { name: 'Operator', category: 'Sniper', magazine: 5, reserve: 10,
@@ -111,7 +118,7 @@ export const WEAPONS = Object.freeze([
 export const usesScope = slot => Boolean(WEAPONS[slot]?.zoom?.length);
 
 export function weaponEquipSeconds(slot, clipDuration) {
-  return Math.min(clipDuration ?? 0, WEAPONS[slot]?.equip ?? 0.65);
+  return Math.min(clipDuration ?? 0, WEAPONS[slot]?.equip ?? Math.min(0.75, weaponReadySeconds(slot)));
 }
 
 export function weaponReadySeconds(slot) {
@@ -457,8 +464,137 @@ function shoot(match, actor, team, yaw, pitch, damage, range = MAX_RANGE, { head
   };
 }
 
-export function shotAim(pose, loadout) {
+function aimBonePoint(actor, bone = 'head') {
+  const crouched = Boolean(actor.crouched);
+  const offsetY = bone === 'chest'
+    ? (crouched ? 0.68 : 1.18)
+    : (crouched ? 1.03 : 1.61);
+  return [actor.x, actor.y + offsetY, actor.z];
+}
+
+function aimPointVisible(world, from, point, excludeActor = null) {
+  const dx = point[0] - from[0];
+  const dy = point[1] - from[1];
+  const dz = point[2] - from[2];
+  const dist = Math.hypot(dx, dy, dz);
+  if (dist < 1e-4) return true;
+  const dir = [dx / dist, dy / dist, dz / dist];
+  const margin = Math.min(0.15, dist * 0.25);
+  let wallDist;
+  if (world.practice) {
+    const yaw = Math.atan2(-dx, -dz);
+    const pitch = Math.atan2(dy, Math.hypot(dx, dz));
+    const trace = tracePracticeShot(world.map, {
+      x: from[0], y: from[1] - 1.62, z: from[2], eyeY: from[1], yaw, pitch,
+    }, dist);
+    wallDist = trace.impact
+      ? Math.hypot(trace.to[0] - from[0], trace.to[1] - from[1], trace.to[2] - from[2])
+      : dist;
+  } else {
+    wallDist = traceWorld(world.worldIndex ?? world.world, from, dir, dist);
+  }
+  if (wallDist < dist - margin) return false;
+  // Never lock or magnetize through a living allied teammate blocking the shot line.
+  for (const bot of world.bots ?? []) {
+    if (!bot.alive || bot.health <= 0 || bot === excludeActor || bot.team !== 0) continue;
+    if (intersect(from, dir, actorBounds(bot), dist - margin) < dist - margin) return false;
+  }
+  return true;
+}
+
+export function findAimAssistTarget(world, pose, options = {}, { maxRange = 95, eyeY } = {}) {
+  if (!world?.bots?.length || !options?.enabled) return null;
+  const fovDeg = Number.isFinite(options.fov) ? Math.max(1, Math.min(45, options.fov)) : 12;
+  const fovRad = (fovDeg * Math.PI) / 180;
+  const preferredBone = options.target === 'chest' ? 'chest' : 'head';
+  const fallbackBone = preferredBone === 'chest' ? 'head' : 'chest';
+  const from = [pose.x, eyeY ?? pose.eyeY ?? pose.y + (pose.crouched ? 1.02 : 1.62), pose.z];
+  const look = direction(pose.yaw, pose.pitch);
+
+  let best = null;
+  let bestScore = Infinity;
+
+  for (const bot of world.bots) {
+    if (!bot.alive || bot.health <= 0 || bot.team === 0) continue;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const bone = attempt === 0 ? preferredBone : fallbackBone;
+      const point = aimBonePoint(bot, bone);
+      const dx = point[0] - from[0];
+      const dy = point[1] - from[1];
+      const dz = point[2] - from[2];
+      const dist = Math.hypot(dx, dy, dz);
+      if (dist < 0.35 || dist > maxRange) continue;
+      const dot = Math.max(-1, Math.min(1, (look[0] * dx + look[1] * dy + look[2] * dz) / dist));
+      const angle = Math.acos(dot);
+      if (angle > fovRad) continue;
+      if (!aimPointVisible(world, from, point, bot)) continue;
+      const score = angle + (attempt === 1 ? 0.015 : 0) + dist * 0.0004;
+      if (score < bestScore) {
+        bestScore = score;
+        best = {
+          bot,
+          bone,
+          point,
+          distance: dist,
+          angle,
+          fovRad,
+          targetYaw: Math.atan2(-dx, -dz),
+          targetPitch: Math.max(-1.53, Math.min(1.53, Math.atan2(dy, Math.hypot(dx, dz)))),
+        };
+      }
+      break;
+    }
+  }
+  return best;
+}
+
+export function aimAssistSlowdown(world, pose, options = {}, eyeY) {
+  if (!options?.enabled) return 1;
+  const strength = Number.isFinite(options.strength) ? Math.max(0, Math.min(1, options.strength)) : 0;
+  if (strength <= 0) return 1;
+  const stickyFov = Math.min(Number.isFinite(options.fov) ? options.fov : 12, 6);
+  const target = findAimAssistTarget(world, pose, { ...options, fov: stickyFov }, { eyeY });
+  if (!target) return 1;
+  const closeness = Math.max(0, 1 - target.angle / Math.max(1e-4, target.fovRad));
+  return Math.max(0.45, 1 - closeness * strength * 0.42);
+}
+
+export function applyAimAssist(world, pose, options = {}, dt = TICK, eyeY) {
+  if (!options?.enabled || dt <= 0) return null;
+  const strength = Number.isFinite(options.strength) ? Math.max(0, Math.min(1, options.strength)) : 0;
+  if (strength <= 0) return null;
+  const target = findAimAssistTarget(world, pose, options, { eyeY });
+  if (!target) return null;
+
+  const dYaw = angleDelta(target.targetYaw, pose.yaw);
+  const dPitch = target.targetPitch - pose.pitch;
+  const errMag = Math.hypot(dYaw, dPitch);
+  if (errMag < 0.0004) return target;
+
+  // Smooth ease near the outer rim of the FOV cone so tracking feels cinematic instead of snapping at the edge.
+  const edgeFraction = Math.max(0, 1 - target.angle / Math.max(1e-4, target.fovRad));
+  const coneWeight = Math.min(1, edgeFraction * 2.2);
+  const rate = (3.5 + strength * 14.5) * strength;
+  const blend = 1 - Math.exp(-rate * coneWeight * dt);
+  let stepYaw = dYaw * blend;
+  let stepPitch = dPitch * blend;
+
+  const maxStep = (0.7 + strength * 3.8) * dt;
+  const stepMag = Math.hypot(stepYaw, stepPitch);
+  if (stepMag > maxStep) {
+    const scale = maxStep / stepMag;
+    stepYaw *= scale;
+    stepPitch *= scale;
+  }
+
+  pose.yaw = angleDelta(pose.yaw + stepYaw, 0);
+  pose.pitch = Math.max(-1.53, Math.min(1.53, pose.pitch + stepPitch));
+  return target;
+}
+
+export function shotAim(pose, loadout, aimAssist = null) {
   if (WEAPONS[loadout.weapon].melee) return pose;
+  if (aimAssist?.enabled && aimAssist.magnet) return pose;
   const { shotCount, burst } = loadout.inventory[loadout.weapon];
   const scoped = Boolean(pose.scopeLevel || pose.scoped);
   const motion = Math.min(1, Math.hypot(pose.vx ?? 0, pose.vz ?? 0) / 6.25);
@@ -480,9 +616,44 @@ export function shotAim(pose, loadout) {
     pitch: Math.max(-1.53, Math.min(1.53, pose.pitch + Math.sin(phase) * spread)) };
 }
 
-function shootWeapon(match, weapon, secondary) {
-  const { yaw, pitch } = shotAim(match.player, match);
+function rawRayHitsPreferredZone(match, actor, yaw, pitch, range, preferredZone) {
+  const from = eyes(actor);
+  const vector = direction(yaw, pitch);
+  let wallDist;
+  if (match.practice) {
+    const { to, impact } = tracePracticeShot(match.map, { ...actor, yaw, pitch }, range);
+    wallDist = impact ? Math.min(range, Math.hypot(to[0] - from[0], to[1] - from[1], to[2] - from[2])) : range;
+  } else {
+    wallDist = traceWorld(match.worldIndex ?? match.world, from, vector, range);
+  }
+  let bestDist = wallDist;
+  let hitEnemy = null;
+  let hitZone = null;
+  for (const bot of match.bots) {
+    if (!bot.alive || bot.health <= 0) continue;
+    const hit = intersectActorZones(from, vector, bot, bestDist);
+    if (!hit) continue;
+    bestDist = hit.distance;
+    hitEnemy = bot;
+    hitZone = hit.zone;
+  }
+  if (!hitEnemy || hitEnemy.team === 0) return false;
+  return preferredZone === 'chest' ? (hitZone === 'body' || hitZone === 'head') : hitZone === 'head';
+}
+
+function shootWeapon(match, weapon, secondary, aimAssist = null) {
+  let { yaw, pitch } = shotAim(match.player, match, aimAssist);
   const attack = secondary ? weapon.secondary : weapon;
+  if (!weapon.melee && !secondary && aimAssist?.enabled && aimAssist.magnet) {
+    const preferredZone = aimAssist.target === 'chest' ? 'chest' : 'head';
+    if (!rawRayHitsPreferredZone(match, match.player, yaw, pitch, attack.range, preferredZone)) {
+      const assisted = findAimAssistTarget(match, { ...match.player, yaw, pitch }, aimAssist, { maxRange: attack.range });
+      if (assisted) {
+        yaw = assisted.targetYaw;
+        pitch = assisted.targetPitch;
+      }
+    }
+  }
   const dmgOpts = {
     headDamage: secondary ? attack.damage : (weapon.headDamage ?? attack.damage),
     legDamage: secondary ? attack.damage : (weapon.legDamage ?? attack.damage),
@@ -1213,7 +1384,7 @@ export function stepPracticeRange(range, player, input, enemyFire, options = {})
   }
   Object.assign(range.player, player, { health: range.health, team: 0 });
   stepPracticeLoadout(range, { ...input, canAttack: input.canAttack !== false && range.health > 0 });
-  range.shotTrace = range.shot && range.bots.length ? shootWeapon(range, WEAPONS[range.weapon], range.shotSecondary) : null;
+  range.shotTrace = range.shot && range.bots.length ? shootWeapon(range, WEAPONS[range.weapon], range.shotSecondary, options?.aimAssist) : null;
   for (const bot of range.bots) {
     if (!bot.alive || range.health <= 0) continue;
     const distance = horizontalDistance(bot, range.player);
@@ -1305,6 +1476,7 @@ function publishWeapon(loadout) {
 export function equipWeapon(loadout, index) {
   if (!Number.isInteger(index) || index < 0 || index >= WEAPONS.length) return false;
   const weapon = WEAPONS[index];
+  if (index !== loadout.weapon) loadout.inventory[loadout.weapon].reloadUntil = 0;
   if (weapon.category === 'Pistol') loadout.sidearmWeapon = index;
   else if (!weapon.melee) loadout.primaryWeapon = index;
   loadout.weapon = index;
@@ -1333,7 +1505,9 @@ function updateWeapon(loadout, input, canAttack) {
   if (canAttack && state.reloadUntil === 0) {
     const primary = input.fire && (weapon.melee || state.ammo > 0) &&
       (weapon.automatic || input.firePressed || !loadout.fireWasHeld);
-    if (!weapon.melee && (input.reload || (input.fire && state.ammo === 0)) && state.ammo < weapon.magazine && state.reserve > 0) {
+    const emptyReloadReady = loadout.tick >= state.ready &&
+      loadout.tick - state.lastShot >= Math.ceil(Math.max(attack.interval, 0.28) * TICK_RATE);
+    if (!weapon.melee && (input.reload || (input.fire && state.ammo === 0 && emptyReloadReady)) && state.ammo < weapon.magazine && state.reserve > 0) {
       const { reloadSeconds } = input;
       const duration = Number.isFinite(reloadSeconds) && reloadSeconds > 0
         ? Math.min(8, Math.max(0.05, reloadSeconds))
@@ -1742,7 +1916,7 @@ export function stepMatch(match, player, input = {}, options = {}) {
   Object.assign(match.player, player, { health: match.health, team: 0 });
   match.tick += 1;
   const weapon = updateWeapon(match, input, match.health > 0 && input.canAttack !== false);
-  if (weapon) match.shot = shootWeapon(match, weapon, match.shotSecondary);
+  if (weapon) match.shot = shootWeapon(match, weapon, match.shotSecondary, options?.aimAssist);
 
   const allies = [];
   const enemies = [];

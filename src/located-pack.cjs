@@ -425,6 +425,87 @@ async function listCosmeticsAt(root, supplemental) {
   return { skins, agents };
 }
 
+const cosmeticRouteMap = [
+  ['idle', ['idle']],
+  ['equip', ['equip', 'fast_equip']],
+  ['fire', ['attack1', 'fire']],
+  ['secondary', ['attack_alt', 'fire_alt']],
+  ['reload', ['reload']],
+  ['inspect', ['inspect']],
+];
+const cosmeticClipStates = new Set(['equip', 'fire', 'secondary', 'reload', 'inspect']);
+
+async function readCosmeticClipSlices(root, povDirectory, manifest, weaponCode, route) {
+  if (!manifest || !Array.isArray(manifest.clips)) return null;
+  const binInfo = await inspectFile(root, `${povDirectory}/pov-animations.bin`, 192 * megabyte).catch(() => null);
+  if (!binInfo) return null;
+  const binSize = Number(binInfo.info.size);
+  if (binSize < 16 || binSize % 4) return null;
+  if (manifest.animation_binary?.bytes !== undefined && manifest.animation_binary.bytes !== binSize) return null;
+
+  const available = manifest.clips;
+  const stockInspect = available.find(clip => clip?.target === 'arms' && clip.weapon === weaponCode &&
+    typeof clip.source_path === 'string' && clip.source_path.endsWith(`/S0/1P/Anims/FP_Core_${weaponCode}_S0_Inspect.uasset`));
+  const routeEntries = route ? cosmeticRouteMap.flatMap(([state, sourceStates]) =>
+    ['arms', 'gun'].flatMap(target => {
+      const targetPrefs = target === 'gun' ? ['gun', 'gun_core'] : ['arms'];
+      for (const sourceState of sourceStates) {
+        for (const routeTarget of targetPrefs) {
+          const name = route[sourceState]?.[routeTarget];
+          if (typeof name !== 'string') continue;
+          const entry = available.find(clip => clip?.target === routeTarget && clip.weapon === weaponCode && clip.name === name);
+          if (entry) return [{ ...entry, state, target }];
+        }
+      }
+      return [];
+    })) : [];
+  const candidates = route
+    ? [...routeEntries, ...(weaponCode === 'Melee' ? [] : available), ...(stockInspect ? [{ ...stockInspect, state: 'inspect' }] : [])]
+    : [...available, ...(stockInspect ? [{ ...stockInspect, state: 'inspect' }] : [])];
+
+  const chosen = [];
+  const seen = new Set();
+  for (const entry of candidates) {
+    if (!entry || entry.weapon !== weaponCode) continue;
+    const { target, state, frames, rate, length, bones, keyed, reliable, byte_offset: start } = entry;
+    const key = `${state}:${target}`;
+    if (seen.has(key) || (!cosmeticClipStates.has(state) && key !== 'idle:arms') || !['arms', 'gun'].includes(target)) continue;
+    if (!Array.isArray(bones) || !bones.length || bones.length > 256 || !Number.isSafeInteger(frames) || frames < 1 || frames > 8192) continue;
+    const size = frames * bones.length * 40;
+    if (size <= 0 || size > 4 * megabyte || !Number.isSafeInteger(start) || start < 16 || start % 4 || start + size > binSize) continue;
+    seen.add(key);
+    chosen.push({ target, state, frames, rate, length, bones, keyed, reliable, start, size });
+  }
+  if (!chosen.length) return null;
+
+  const handle = await open(binInfo.filename, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const header = Buffer.alloc(8);
+    await handle.read(header, 0, 8, 0);
+    if (header.toString('ascii') !== 'MVMPOV01') return null;
+    const slices = [];
+    for (const clip of chosen) {
+      const buf = new Uint8Array(clip.size);
+      let readOff = 0;
+      while (readOff < buf.length) {
+        const { bytesRead } = await handle.read(buf, readOff, buf.length - readOff, clip.start + readOff);
+        if (bytesRead === 0) break;
+        readOff += bytesRead;
+      }
+      if (readOff === buf.length) {
+        slices.push({
+          target: clip.target, state: clip.state, frames: clip.frames, rate: clip.rate,
+          length: clip.length, bones: clip.bones, keyed: clip.keyed, reliable: clip.reliable,
+          bytes: buf,
+        });
+      }
+    }
+    return slices.length ? slices : null;
+  } finally {
+    await handle.close();
+  }
+}
+
 async function readDirectorCosmetic(documents, selection) {
   if (typeof selection !== 'string' || !/^(?:melee:)?[a-f0-9]{16,32}$/.test(selection)) throw new Error('Choose a supported weapon skin.');
   const supplemental = selection.startsWith('melee:');
@@ -478,6 +559,7 @@ async function readDirectorCosmetic(documents, selection) {
   }
 
   const route = (povManifest?.native_clip_routes ?? []).find(r => r?.weapon_code === variant.weapon_code && r?.variant_key === key)?.states ?? null;
+  const clipSlices = await readCosmeticClipSlices(root, povDirectory, povManifest, variant.weapon_code, route).catch(() => null);
   return {
     key: selection,
     slot,
@@ -487,6 +569,7 @@ async function readDirectorCosmetic(documents, selection) {
     materials,
     attachments,
     route,
+    ...(clipSlices && { clipSlices }),
     ...(supplemental && { animationManifest: povManifest,
       animationBytes: (await readBoundedFile(await inspectFile(root, `${povDirectory}/pov-animations.bin`, 32 * megabyte))).bytes }),
   };

@@ -27,7 +27,7 @@ const actionSettleSeconds = 0.08;
 const fireEntrySeconds = 0.016;
 const maxVisibleTracers = 16;
 const fallbackInspectSeconds = 1.15;
-const muzzleFlashSeconds = 0.036;
+const muzzleFlashSeconds = 0.048;
 const suppressedWeapons = new Set(['Ghost', 'Phantom', 'Spectre']);
 let muzzleFlareTexture;
 
@@ -197,7 +197,7 @@ function useLocalWeapon(weapon, source, firstPerson = false) {
     for (const clip of new Set(Object.values(clips))) if (clip) mixer.clipAction(clip);
   }
   const reloadMagazine = model.getObjectByName('DirectorReloadMagazine');
-  const muzzle = model.getObjectByName('Muzzle');
+  const muzzle = model.getObjectByName('Muzzle') ?? model.getObjectByName('MuzzlePoint') ?? model.getObjectByName('MuzzlePoint_Silencer');
   const muzzleFlash = muzzle && muzzleFlare();
   if (muzzleFlash) muzzle.add(muzzleFlash);
   state.local = { source, model, clips, eye, mixer, reloadMagazine, muzzleFlash, action: null };
@@ -247,10 +247,15 @@ function poseWeapon(weapon, { shot, fireAge, reloadAge, equipAge, equipInterrupt
     clipTime = equipAge * clip.duration / equipDuration;
   }
 
-  if (local.action?.getClip() !== clip) {
+  const restarted = Boolean(clip && clip !== clips.idle && local.action?.getClip() === clip &&
+    clipTime + 1e-4 < (local.lastClipTime ?? 0));
+  if (local.action?.getClip() !== clip || restarted) {
+    if (local.settleAction && local.settleAction !== local.action) local.settleAction.stop();
+    local.settleAction = undefined;
     local.action?.stop();
     local.action = clip ? mixer.clipAction(clip).play() : null;
   }
+  local.lastClipTime = clipTime;
   if (local.action) {
     let idleBlend = 0;
     if (clips.idle && clip && clip !== clips.idle) {

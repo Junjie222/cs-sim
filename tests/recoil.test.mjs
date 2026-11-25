@@ -253,5 +253,5 @@ test('camera gets partial visual recoil while bullets climb higher above the cro
   assert.match(source, /const shotPose = aimWithRecoil\(rawAim, recoil\);/);
   assert.match(source, /stepMatch\(match, shotPose,/);
   assert.match(source, /stepPracticeRange\(practiceLoadout, shotPose,/);
-  assert.match(source, /tracePracticeShot\(map, shotAim\(shotPose, loadout\)/);
+  assert.match(source, /tracePracticeShot\(map, shotAim\(shotPose, loadout(?:\s*,\s*\w+)?\)/);
 });
