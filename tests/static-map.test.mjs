@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { BoxGeometry, Group, Matrix4, Mesh, MeshStandardMaterial } from 'three'
+import { BoxGeometry, Group, Matrix4, Mesh, MeshStandardMaterial, ShaderLib, Texture, Vector4 } from 'three'
 import { batchStaticMap } from '../src/static-map.mjs'
+import { sortOpaqueDraws } from '../src/static-map-materials.mjs'
 
 function place(parent, geometry, material, x, y = 0, z = 0) {
   const mesh = new Mesh(geometry, material)
@@ -88,4 +89,68 @@ test('multi-draw batches distinct opaque shapes without discarding instance cull
     batch.getMatrixAt(index, transform)
     assert.equal(transform.elements[12], x)
   }
+})
+
+test('compatible opaque maps keep independent GPU samplers and native tints in the same batch', () => {
+  const root = new Group()
+  const geometry = new BoxGeometry()
+  const materials = Array.from({ length: 5 }, (_, i) => new MeshStandardMaterial({
+    map: new Texture(), color: 0x223344 + i * 0x110011,
+  }))
+  for (const [i, material] of materials.entries()) place(root, geometry, material, i)
+  const masked = place(root, geometry, new MeshStandardMaterial({ map: new Texture(), alphaTest: 0.5 }), 5)
+  const offsetMaterial = new MeshStandardMaterial({ map: new Texture() })
+  offsetMaterial.map.offset.set(0.25, 0.5)
+  const offset = place(root, geometry, offsetMaterial, 6)
+  batchStaticMap(root, { multiDraw: true, materialGroups: true })
+  const batch = root.children.find(node => node.isBatchedMesh)
+  assert.equal(batch.instanceCount, 5)
+  assert.equal(offset.parent, root)
+  assert.equal(masked.parent, root)
+  const shader = { ...ShaderLib.standard, uniforms: { ...ShaderLib.standard.uniforms } }
+  batch.material.onBeforeCompile(shader, {})
+  assert.equal(batch.material.map, materials[0].map)
+  for (const [i, material] of materials.entries()) {
+    if (i) assert.equal(shader.uniforms['staticMap' + i].value, material.map)
+    const actual = batch.getColorAt(i, new Vector4())
+    assert.equal(actual.w, i)
+    assert.ok(actual.toArray().slice(0, 3).every((v, j) => Math.abs(v - material.color.toArray()[j]) < 1e-6))
+  }
+})
+
+test('the normal map renderer keeps individual materials', () => {
+  const root = new Group(), geometry = new BoxGeometry()
+  const sources = Array.from({ length: 5 }, (_, i) =>
+    place(root, geometry, new MeshStandardMaterial({ map: new Texture() }), i))
+  batchStaticMap(root, { multiDraw: true })
+  assert.deepEqual(root.children, sources)
+})
+
+test('a native masked mural keeps its draw between opaque map groups', () => {
+  const root = new Group(), geometry = new BoxGeometry()
+  const make = () => new MeshStandardMaterial({ map: new Texture() })
+  const before = Array.from({ length: 4 }, make)
+  const mural = make()
+  mural.alphaTest = 0.5
+  const after = Array.from({ length: 4 }, make)
+  // The order of placement in the exported scene can differ from material order.
+  for (const material of [...after, mural, ...before]) place(root, geometry, material, 0)
+  batchStaticMap(root, { multiDraw: true, materialGroups: true })
+  const items = root.children.map(object => ({
+    groupOrder: 0, renderOrder: 0, materialVariant: 0, z: 0, material: object.material, id: object.id,
+  }))
+  assert.deepEqual(items.sort(sortOpaqueDraws).map(item => item.material.map), [before[0].map, mural.map, after[0].map])
+})
+
+test('a wall under a nearly coplanar authored mural retains its original projection path', () => {
+  const root = new Group(), wall = new BoxGeometry(6, 4, 0.1)
+  const plaster = new MeshStandardMaterial({ map: new Texture() })
+  const support = place(root, wall, plaster, 0)
+  const mural = new MeshStandardMaterial({ name: 'Decal_1_M0_AtkSpawnMural_MI', map: new Texture(), alphaTest: 0.5 })
+  place(root, new BoxGeometry(4, 3, 0.001), mural, 0, 0, 0.0504)
+  for (let i = 0; i < 5; i++) place(root, wall, new MeshStandardMaterial({ map: new Texture() }), 15 + i)
+  batchStaticMap(root, { multiDraw: true, materialGroups: true })
+  assert.equal(support.parent, root)
+  assert.equal(support.material, plaster)
+  assert.ok(root.children.some(node => node.isBatchedMesh))
 })

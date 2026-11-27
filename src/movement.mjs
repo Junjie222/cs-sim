@@ -333,7 +333,7 @@ function accelerate(player, input, onGround, crouched, physics) {
 }
 
 function jump(player, event, events, physics) {
-  player.vy = physics.jumpSpeed;
+  player.vy = physics.jumpSpeed * (event === 'jumpbug' ? 1.12 : 1);
   player.grounded = false;
   player.edgebugSkid = false;
   player.pixelSurfing = false;
@@ -373,7 +373,8 @@ export function stepPlayer(player, input, solids, { autoHop = false, physics: cu
     return events;
   }
   const jumpDown = Boolean(input.jump);
-  const manualJump = jumpDown && (autoHop || !player.previousJump);
+  const freshJump = jumpDown && !player.previousJump;
+  const manualJump = freshJump || (jumpDown && autoHop);
   player.previousJump = jumpDown;
 
   // Like raising the standable normal above 1, keep solid contacts but refuse
@@ -400,10 +401,12 @@ export function stepPlayer(player, input, solids, { autoHop = false, physics: cu
   }
   const jumpRequested = manualJump || (assistRelease && landedUncrouching);
   const height = player.crouched ? CROUCH_HEIGHT : STAND_HEIGHT;
-  const jumped = onGround && jumpRequested;
+  const surfJump = input.allowSurfJump && input.pixelSurf && player.pixelSurfing && freshJump &&
+    touchingSurfWall(player, { x: player.vx, z: player.vz }, height, solids);
+  const jumped = (onGround && jumpRequested) || surfJump;
   if (jumped) {
     const jumpbug = landedUncrouching && (releasedCrouch || assistRelease) && player.vy < 0;
-    jump(player, jumpbug ? 'jumpbug' : hopEvent(player, physics), events, physics);
+    jump(player, jumpbug ? 'jumpbug' : surfJump ? 'jump' : hopEvent(player, physics), events, physics);
     onGround = false;
   } else if (onGround) {
     player.vy = 0;

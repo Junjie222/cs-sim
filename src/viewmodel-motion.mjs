@@ -59,14 +59,17 @@ export function stepViewmodelState(state, player, yawDelta, pitchDelta, seconds,
   if (state.swayTarget[0] === 0 && Math.abs(state.sway[0]) < 1e-4) state.sway[0] = 0;
   if (state.swayTarget[1] === 0 && Math.abs(state.sway[1]) < 1e-4) state.sway[1] = 0;
 
+  const period = clamp(cycle, 0.2, 1.5);
+  state.bobPhase = (state.bobPhase + seconds * 2 * Math.PI / period) % (2 * Math.PI);
+  stepViewmodelTravel(state, player, seconds);
+}
+
+export function stepViewmodelTravel(state, player, seconds) {
   const grounded = Boolean(player?.grounded);
   const targetBob = grounded ? clamp(Math.hypot(player?.vx ?? 0, player?.vz ?? 0) / 6.25, 0, 1.15) : 0;
   const bobFollow = 1 - Math.exp(-seconds / 0.085);
   state.bobBlend += (targetBob - state.bobBlend) * bobFollow;
   if (state.bobBlend < 1e-4) state.bobBlend = 0;
-
-  const period = clamp(cycle, 0.2, 1.5);
-  state.bobPhase = (state.bobPhase + seconds * 2 * Math.PI / period) % (2 * Math.PI);
 
   if (!state.wasGrounded && grounded) {
     state.airVelocity -= clamp(Math.abs(player?.vy ?? 0) * 0.022, 0.045, 0.19);

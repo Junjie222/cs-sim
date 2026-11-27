@@ -1,0 +1,211 @@
+import { Box3, Group, Quaternion, Vector3 } from 'three';
+import { loadEmbeddedGlb } from './local-scene.mjs';
+import { PLAYER_RADIUS, STAND_HEIGHT, CROUCH_HEIGHT } from './movement.mjs';
+
+const up = new Vector3(0, 1, 0);
+const vec = (a, size, limit) => Array.isArray(a) && a.length === size && a.every(x => Number.isFinite(x) && Math.abs(x) <= limit);
+const positive = (n, maximum) => Number.isFinite(n) && n > 0 && n <= maximum;
+const close = (n, a, b) => Math.max(a, Math.min(b, n));
+
+function allowed(p) {
+  return typeof p?.id === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(p.id) && /^[a-f0-9]{64}$/.test(p.meshSha256) &&
+    vec(p.base?.p, 3, 10000) && vec(p.base.q, 4, 1.001) && Math.abs(Math.hypot(...p.base.q) - 1) < .001 &&
+    vec(p.base.s, 3, 100) && p.base.s.every(x => Math.abs(x) > .00001) &&
+    vec(p.bounds?.min, 3, 100) && vec(p.bounds.max, 3, 100) && p.bounds.min.every((x,i) => x < p.bounds.max[i]) &&
+    (p.kind === 'break' && positive(p.hp, 10000) ||
+     p.kind === 'switch' && typeof p.target === 'string' && positive(p.cooldown, 60) ||
+     p.kind === 'slide' && vec(p.delta, 3, 20) && positive(p.duration, 60) && positive(p.hp, 10000) ||
+     p.kind === 'rotate' && positive(Math.abs(p.radians), 2*Math.PI) && positive(p.duration, 60) &&
+       Array.isArray(p.curve) && p.curve.length >= 2 && p.curve.length <= 32 &&
+       p.curve.every((k,i) => Array.isArray(k) && k.length === 5 && k.slice(0,4).every(Number.isFinite) &&
+         typeof k[4] === 'boolean' && (!i || k[0] > p.curve[i-1][0])) &&
+       p.curve[0][0] === 0 && p.curve.at(-1)[0] === 1);
+}
+
+function nativeCurve(keys, f) {
+  if (f <= 0 || f >= 1) return f;
+  const i = keys.findIndex(k => k[0] >= f);
+  const a = keys[i-1], b = keys[i], span = b[0] - a[0], t = (f-a[0])/span;
+  if (!a[4]) return a[1] + t*(b[1]-a[1]);
+  const s = t*t, c = s*t;
+  return (2*c-3*s+1)*a[1] + (c-2*s+t)*span*a[3] + (-2*c+3*s)*b[1] + (c-s)*span*b[2];
+}
+
+function collisionSlices(d) {
+  const { min, max } = d.bounds;
+  const long = (max[0]-min[0])*Math.abs(d.base.s[0]) > (max[2]-min[2])*Math.abs(d.base.s[2]) ? 0 : 2;
+  const count = d.kind === 'switch' ? 0 : Math.min(72, Math.max(1, Math.ceil((max[long]-min[long])*Math.abs(d.base.s[long])/.22)));
+  return Array.from({ length: count }, (_, i) => {
+    const lo = [...min], hi = [...max];
+    lo[long] = min[long] + (max[long]-min[long])*i/count;
+    hi[long] = min[long] + (max[long]-min[long])*(i+1)/count;
+    return new Box3(new Vector3(...lo), new Vector3(...hi));
+  });
+}
+
+const movingBox = new Box3(), boxCenter = new Vector3(), boxSize = new Vector3();
+function updatePose(row) {
+  const { def: d, partial, node } = row;
+  node.position.fromArray(d.base.p);
+  node.quaternion.fromArray(d.base.q);
+  node.scale.fromArray(d.base.s);
+  node.visible = row.health > 0;
+  if (d.kind === 'slide') node.position.addScaledVector(new Vector3(...d.delta), partial);
+  if (d.kind === 'rotate') node.quaternion.multiply(new Quaternion().setFromAxisAngle(up, d.radians * nativeCurve(d.curve, partial)));
+  node.updateMatrix();
+  const { min, max } = d.bounds;
+  row.bounds.min.fromArray(min); row.bounds.max.fromArray(max); row.bounds.applyMatrix4(node.matrix);
+  for (let i = 0; i < row.slices.length; i++) {
+    movingBox.copy(row.slices[i]).applyMatrix4(node.matrix);
+    movingBox.getCenter(boxCenter); movingBox.getSize(boxSize);
+    const s = row.solids[i];
+    s.x=boxCenter.x; s.y=boxCenter.y; s.z=boxCenter.z;
+    s.w=boxSize.x; s.h=boxSize.y; s.d=boxSize.z;
+  }
+  row.pose = {id:d.id,meshSha256:d.meshSha256,p:node.position.toArray(),q:node.quaternion.toArray(),s:node.scale.toArray(),visible:node.visible};
+}
+
+const overlaps = (p, s) => Math.abs(p.x-s.x) < s.w/2+PLAYER_RADIUS && Math.abs(p.z-s.z) < s.d/2+PLAYER_RADIUS &&
+  p.y < s.y+s.h/2-.0001 && p.y+(p.crouched?CROUCH_HEIGHT:STAND_HEIGHT) > s.y-s.h/2+.0001;
+
+// Keep a closing leaf from passing through the player. Choose the closest
+// clear side of its current plane; hold the leaf when the surrounding map
+// leaves no room to displace the player.
+function pushClear(row, player, nearby) {
+  if (!player || player.noclipOrigin || !row.solids.some(s => overlaps(player,s))) return true;
+  const { min, max } = row.def.bounds;
+  const normal = max[0]-min[0] < max[2]-min[2] ? new Vector3(1,0,0) : new Vector3(0,0,1);
+  normal.applyQuaternion(row.node.quaternion);
+  const length = Math.hypot(normal.x,normal.z);
+  if (length < .5) return false;
+  for (let step = .05; step <= 1.51; step += .05) {
+    for (const sign of [-1,1]) {
+      const x = player.x + sign*step*normal.x/length, z = player.z + sign*step*normal.z/length;
+      const probe = { x,y:player.y,z,crouched:player.crouched };
+      if (nearby(x,z,PLAYER_RADIUS+.1,probe.y,probe.y+STAND_HEIGHT).some(s => overlaps(probe,s))) continue;
+      player.x=x; player.z=z; return true;
+    }
+  }
+  return false;
+}
+
+export function createMapProps(definitions, models, staticNearby) {
+  if (!Array.isArray(definitions) || !definitions.length || definitions.length > 40 || !definitions.every(allowed)) {
+    throw new Error('Invalid native map prop definitions.');
+  }
+  const root = new Group(), rows = new Map();
+  for (const d of definitions) {
+    if (rows.has(d.id)) throw new Error('Duplicate native map prop.');
+    const model = models.get(d.meshSha256);
+    if (!model) throw new Error('Missing native map prop mesh.');
+    const node = model.clone(true);
+    root.add(node);
+    const slices = collisionSlices(d);
+    rows.set(d.id,{def:d,node,slices,solids:slices.map(()=>({propId:d.id})),bounds:new Box3()});
+  }
+  if ([...rows.values()].some(r=>r.def.kind==='switch'&&!rows.has(r.def.target))) throw new Error('Missing map switch target.');
+  function reset() {
+    for (const row of rows.values()) {
+      row.health = row.def.hp ?? Infinity;
+      row.partial = row.goal = Number(Boolean(row.def.initialOpen));
+      row.lastUse = -Infinity;
+      updatePose(row);
+    }
+  }
+  reset();
+  function nearby(x,z,r,low,high,limit=Infinity) {
+    const base = staticNearby(x,z,r,low,high,limit);
+    let result = base;
+    for (const row of rows.values()) {
+      const bounds = row.bounds;
+      if (!row.health || !row.solids.length || x+r < bounds.min.x || x-r > bounds.max.x || z+r < bounds.min.z ||
+          z-r > bounds.max.z || high < bounds.min.y || low > bounds.max.y) continue;
+      for (const s of row.solids) {
+        if (Math.abs(s.x-x) > s.w/2+r || Math.abs(s.z-z) > s.d/2+r || s.y+s.h/2 < low || s.y-s.h/2 > high) continue;
+        if (result === base) result = [...base];
+        if (result.length < limit) result.push(s);
+      }
+    }
+    return result;
+  }
+  function step(dt,player) {
+    for (const row of rows.values()) {
+      if (!row.health || row.partial === row.goal) continue;
+      const old=row.partial;
+      const sign=Math.sign(row.goal-old);
+      row.partial = old + sign*Math.min(Math.abs(row.goal-old),dt/row.def.duration);
+      updatePose(row);
+      if (!pushClear(row,player,nearby)) { row.partial=old; updatePose(row); }
+    }
+  }
+  function use(player, time, sightDistance=3) {
+    const eye = new Vector3(player.x,player.eyeY ?? player.y+1.62,player.z);
+    const forward = new Vector3(-Math.sin(player.yaw)*Math.cos(player.pitch),Math.sin(player.pitch),-Math.cos(player.yaw)*Math.cos(player.pitch));
+    let nearest, distance = 3;
+    for (const row of rows.values()) {
+      if (row.def.kind !== 'switch') continue;
+      const center = new Box3(new Vector3(...row.def.bounds.min),new Vector3(...row.def.bounds.max)).getCenter(new Vector3()).applyMatrix4(row.node.matrix);
+      const direction = center.sub(eye), range=direction.length();
+      // The static collision grid expands the switch housing to a 45 cm
+      // cell. Its front face can sit that far in front of the visible button.
+      if (range >= distance || range > sightDistance+.45 || forward.dot(direction.normalize()) < .78) continue;
+      nearest = row; distance = range;
+    }
+    if (!nearest) return false;
+    const target = rows.get(nearest.def.target);
+    if (target.health && target.partial === target.goal && time - target.lastUse >= nearest.def.cooldown) {
+      target.goal=1-target.goal; target.lastUse=time;
+    }
+    return true;
+  }
+  function damage(shot, amount) {
+    if (!shot?.impact || shot.hit || !Array.isArray(shot.to) || !positive(amount, 10000)) return;
+    const [x,y,z] = shot.to;
+    for (const row of rows.values()) {
+      if (!Number.isFinite(row.health) || row.health <= 0) continue;
+      if (row.solids.some(s => Math.abs(x-s.x)<=s.w/2+.002 && Math.abs(y-s.y)<=s.h/2+.002 && Math.abs(z-s.z)<=s.d/2+.002)) {
+        row.health=Math.max(0,row.health-amount);
+        if (!row.health) updatePose(row);
+        break;
+      }
+    }
+  }
+  function show(poses) {
+    let changed = false;
+    for (const row of rows.values()) {
+      const pose = poses ? poses.find(p=>p.id===row.def.id && p.meshSha256===row.def.meshSha256) : row.pose;
+      const prior = row.shown;
+      if (pose !== prior && (!pose || !prior || pose.visible !== prior.visible ||
+          ['p','q','s'].some(key=>pose[key].some((value, i)=>value!==prior[key][i])))) changed = true;
+      row.shown = pose;
+      row.node.visible = Boolean(pose?.visible);
+      if (pose) {
+        row.node.position.fromArray(pose.p); row.node.quaternion.fromArray(pose.q); row.node.scale.fromArray(pose.s);
+      }
+    }
+    return changed;
+  }
+  return { root, nearby, step, use, damage, reset, show, snapshot: () => [...rows.values()].map(r=>r.pose) };
+}
+
+export async function attachMapProps(course, scene, files, codename, hash) {
+  if (!files?.length || !course.nearbySolids) return;
+  const metadata = files.find(f=>f.name==='props.json');
+  if (!metadata || metadata.size > 32*1024) return;
+  const d=JSON.parse(await metadata.text());
+  if (d.schema!=='valorant-source-map-props-1' || d.codename!==codename || d.scene!==hash ||
+      !Array.isArray(d.assets) || d.assets.length>32) return;
+  const models = new Map();
+  for(const asset of d.assets) {
+    if (!/^[a-f0-9]{64}$/.test(asset.sha256) || asset.file!==asset.sha256+'.glb') return;
+    const file = files.find(f=>f.name===asset.file);
+    if (!file || file.size > 8*1024**2) return;
+    const bytes = await file.arrayBuffer();
+    const actual = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),n=>n.toString(16).padStart(2,'0')).join('');
+    if (actual!==asset.sha256) return;
+    models.set(actual,(await loadEmbeddedGlb(bytes)).scene);
+  }
+  const props=createMapProps(d.props,models,course.nearbySolids);
+  course.mapProps=props; course.nearbySolids=props.nearby;
+  scene.add(props.root);
+}

@@ -16,6 +16,14 @@ test('adding inspect preserves a saved movement binding on F', () => {
   assert.equal(bindings.inspect, 'KeyW');
 });
 
+test('partial profiles retain saved bindings and inherit the configured defaults for missing actions', () => {
+  const defaults = loadMovementBindings({ pixelSurf: 'Mouse4', noclip: 'KeyZ' });
+  const restored = loadMovementBindings({ jump: 'WheelDown' }, defaults);
+  assert.equal(restored.jump, 'WheelDown');
+  assert.equal(restored.pixelSurf, 'Mouse4');
+  assert.equal(restored.noclip, 'KeyZ');
+});
+
 test('swaps occupied movement keys and restores the resulting settings', () => {
   const original = loadMovementBindings();
   const { bindings, exchanged } = rebindMovementKey(original, 'jumpbug', 'KeyW');

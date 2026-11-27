@@ -13,6 +13,53 @@ const renderer = {
   clearDepth() {},
 };
 
+test('recorded knives render in POV and on the real third-person hand, independently of the armory', () => {
+  const world = new THREE.Scene();
+  const active = localWeapon('live-loadout-knife'), recorded = localWeapon('recorded-knife');
+  recorded.offhandSocketModel = new THREE.Group();
+  recorded.offhandSocketModel.name = 'left-blade';
+  const model = new THREE.Group(), socket = new THREE.Group(), gun = new THREE.Group();
+  const offhand = new THREE.Group();
+  offhand.name = 'ThirdPersonOffhandSocket';
+  socket.name = 'ThirdPersonWeaponSocket';
+  gun.name = 'prepared-rifle';
+  socket.add(gun);
+  model.add(socket, offhand);
+  const loadout = new Map([[FIREFLY_SLOT, active]]);
+  const view = createView(world, map, { localWeapons: loadout, localPlayers: new Map([['Wushu', { scene: model }]]) });
+  const sample = { ...pose, weapon: FIREFLY_SLOT, weaponAsset: recorded };
+  view.draw(renderer, sample, 'pov', 0);
+  assert.ok(renderer.viewmodels.getObjectByName('recorded-knife'));
+  view.draw(renderer, sample, 'chase', 0.5);
+  const hand = world.getObjectByName('ThirdPersonWeaponSocket');
+  assert.ok(hand.getObjectByName('recorded-knife'));
+  assert.ok(world.getObjectByName('ThirdPersonOffhandSocket').getObjectByName('left-blade'));
+  assert.equal(hand.getObjectByName('prepared-rifle').visible, false);
+  view.draw(renderer, pose, 'chase', 1);
+  assert.equal(hand.getObjectByName('recorded-knife'), undefined);
+  assert.equal(world.getObjectByName('left-blade'), undefined);
+  assert.equal(hand.getObjectByName('prepared-rifle').visible, true);
+  assert.equal(loadout.get(FIREFLY_SLOT), active);
+});
+
+test('chase playback uses its third-person mesh and relocates component accessories to the recorded actor joints', () => {
+  const world = new THREE.Scene(), actor = new THREE.Group(), socket = new THREE.Group(), elbow = new THREE.Bone();
+  socket.name = 'ThirdPersonKnifeSocket'; elbow.name = 'L_Elbow'; actor.add(socket, elbow);
+  const asset = localWeapon('first-person-knife');
+  asset.socketModel = new THREE.Group(); asset.socketModel.name = 'third-person-knife';
+  const gauntlet = new THREE.Group(); gauntlet.name = 'left-gauntlet';
+  asset.actorParts = [{ socket: 'L_Elbow', model: gauntlet, translation: [0, -14.737947, 0] }];
+  const view = createView(world, map, { localPlayers: new Map([['Wushu', { scene: actor }]]) });
+  view.draw(renderer, { ...pose, weapon: FIREFLY_SLOT, weaponAsset: asset }, 'chase', 0);
+  assert.ok(world.getObjectByName('ThirdPersonKnifeSocket').getObjectByName('third-person-knife'));
+  assert.equal(world.getObjectByName('first-person-knife'), undefined);
+  const left = world.getObjectByName('L_Elbow').getObjectByName('left-gauntlet');
+  assert.ok(Math.abs(left.parent.matrix.elements[14] + .14737947) < 1e-6);
+  view.draw(renderer, pose, 'chase', 1);
+  assert.equal(world.getObjectByName('left-gauntlet'), undefined);
+  assert.equal(world.getObjectByName('third-person-knife'), undefined);
+});
+
 test('renders Operator zoom in the world camera with the scope mask and without the held model', () => {
   const scene = new THREE.Scene();
   const view = createView(scene, map);
@@ -56,6 +103,37 @@ function localWeapon(name) {
   ];
   return { scene, animations };
 }
+
+test('evicting a map releases its textures and buffers once while its armory can be drawn on another map', () => {
+  const world = new THREE.Scene();
+  world.userData.staticScenery = true;
+  const texture = new THREE.Texture();
+  const floor = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial({ map: texture }));
+  world.add(floor, floor.clone());
+  const weapon = localWeapon('shared-armory-rig');
+  const sharedMesh = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial({ map: new THREE.Texture() }));
+  weapon.scene.add(sharedMesh);
+  const localWeapons = new Map([[0, weapon]]);
+  const view = createView(world, map, { localWeapons });
+  let stillFrame;
+  const spy = { ...renderer, info: {}, getRenderTarget: () => null, copyFramebufferToTexture(t) { stillFrame = t; } };
+  view.draw(spy, pose, 'pov', 0);
+  view.draw(spy, pose, 'pov', 0.1);
+  assert.ok(stillFrame);
+  const disposed = [];
+  for (const asset of [texture, floor.geometry, floor.material, stillFrame, sharedMesh.geometry, sharedMesh.material, sharedMesh.material.map]) {
+    asset.addEventListener('dispose', () => disposed.push(asset));
+  }
+  view.dispose();
+  assert.equal(disposed.length, 4);
+  assert.deepEqual(new Set(disposed), new Set([floor.geometry, floor.material, texture, stillFrame]));
+  assert.equal(world.children.length, 0);
+  const next = createView(new THREE.Scene(), map, { localWeapons });
+  next.draw(spy, pose, 'pov', 0);
+  assert.ok(spy.viewmodels.getObjectByName(weapon.scene.name));
+  next.dispose();
+  assert.equal(disposed.length, 4);
+});
 
 test('local weapons replace the selected slot in live views and can be removed', () => {
   const world = new THREE.Scene();
@@ -356,59 +434,22 @@ test('refreshes static world shadows only when the active renderer changes', () 
   assert.equal(sun.shadow.needsUpdate, true);
 });
 
-test('renders motion blur pass and left-hand viewmodel cleanly without ghost overlay', () => {
+test('draws the world directly before the mirrored viewmodel even for older poses', () => {
   const world = new THREE.Scene();
   const view = createView(world, map);
   const passes = [];
-  let activeTarget = null;
   const spy = {
     ...renderer,
     autoClear: true,
-    getRenderTarget() { return activeTarget; },
-    setRenderTarget(target) { activeTarget = target; },
+    getRenderTarget() { return null; },
+    setRenderTarget() { assert.fail('unexpected offscreen render'); },
     clear() {},
-    render(scene) { passes.push(scene.name || 'world'); scene.updateMatrixWorld(true); },
+    render(scene) { passes.push([scene.name, scene.scale.x]); },
   };
-  view.draw(spy, {
-    ...pose,
-    motionBlur: 0.65,
-    leftHand: true,
-    strafeTilt: 0.02,
-  }, 'pov', 0.5);
-  assert.deepEqual(passes, ['world', 'MotionBlurPost', 'FirstPersonViewmodels']);
+  view.draw(spy, { ...pose, leftHand: true, motionBlur: 0.65 }, 'pov', 0.5);
+  assert.deepEqual(passes, [['', 1], ['FirstPersonViewmodels', -1]]);
   assert.equal(world.getObjectByName('GhostRunner'), undefined);
   assert.equal(world.getObjectByName('GhostTrail'), undefined);
-});
-
-test('motion blur post pass preserves HalfFloat HDR target and applies tone-mapping + sRGB colorspace', () => {
-  const world = new THREE.Scene();
-  const view = createView(world, map);
-  let blurScene = null;
-  let capturedTarget = null;
-  let activeTarget = null;
-  const spy = {
-    ...renderer,
-    autoClear: true,
-    getRenderTarget() { return activeTarget; },
-    setRenderTarget(target) {
-      activeTarget = target;
-      if (target) capturedTarget = target;
-    },
-    clear() {},
-    render(scene) {
-      if (scene.name === 'MotionBlurPost') blurScene = scene;
-      scene.updateMatrixWorld(true);
-    },
-  };
-  view.draw(spy, { ...pose, motionBlur: 0.65 }, 'pov', 0.5);
-  assert.ok(capturedTarget);
-  assert.equal(capturedTarget.texture.type, THREE.HalfFloatType);
-  assert.ok(blurScene);
-  const material = blurScene.children[0].material;
-  assert.equal(material.toneMapped, true);
-  assert.match(material.fragmentShader, /#include <tonemapping_fragment>/);
-  assert.match(material.fragmentShader, /#include <colorspace_fragment>/);
-  assert.match(material.fragmentShader, /depth < 0\.9999/);
 });
 
 test('mounts real 3P player models on bots and third-person player while hiding box fallback', () => {

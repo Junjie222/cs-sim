@@ -1,5 +1,6 @@
-import { Group, MeshLambertMaterial, Quaternion, RepeatWrapping, SRGBColorSpace, Texture, Vector3 } from 'three';
+import { Color, DoubleSide, FrontSide, Group, MeshLambertMaterial, NoColorSpace, Quaternion, RepeatWrapping, SRGBColorSpace, Texture, Vector3 } from 'three';
 import { clone as cloneRig } from 'three/addons/utils/SkeletonUtils.js';
+import { cosmeticClipComponents, mountCosmeticPart, nameCosmeticPart, nativeComponentModel } from './cosmetic-components.mjs';
 import { directorAnimationClips, directorArmBone, directorGripName, directorHandsAnchor, directorIdleGripRotation, selectDirectorClipSlices } from './director-clips.mjs';
 import { loadLocalWeapon, MAX_LOCAL_WEAPON_GLB_BYTES } from './local-weapon.mjs';
 import { OPERATOR_SLOT } from './match.mjs';
@@ -18,10 +19,15 @@ const slots = {
 export const directorButterflyName = "Yoru's Stylish Butterfly Comb";
 const butterfly = {
   slot: 12, name: directorButterflyName, code: 'Melee', material: 'Melee_Anime2_MI',
-  variant: '3b8e5479cb7c8814bb69',
+  variant: prepared.butterflyCombVariant,
   model: 'source-cosmetics/library/c1bb052de24be136139f1bbc84b1e7d6ba3ba7afaaaa2e30edba4db4a74afbd3.glb',
   texture: 'source-cosmetics/library/15b8f99620ddaa4844d917c95fe06cfaadb828894f4a5ca08402fd3caad77723.png',
 };
+export function preparedKnifeKey(record) {
+  if (record?.kind === 'director' && record.filename === butterfly.name) return butterfly.variant;
+  if (record?.filename === 'RGX-11z-Pro-Firefly.glb') return 'melee:e5b60d43e432a568ddf0';
+  return null;
+}
 const maxManifestBytes = 16 * 1024 ** 2;
 const maxTextureBytes = 16 * 1024 ** 2;
 const maxTextureSide = 4096;
@@ -30,15 +36,15 @@ const preparedHands = {
   texture: 'agents/AggroBot-FP_AggroBot_S0_MI.png',
   material: 'FP_AggroBot_S0_MI',
 };
-const handsCache = new Map();
+const handsCache = new WeakMap();
 
 function normalizeHandsEntry(handsModel, handsTexture, handsMaterials) {
   if (!(handsModel instanceof Blob)) return null;
   if (Array.isArray(handsMaterials) && handsMaterials.length > 0) {
-    return { model: handsModel, materials: handsMaterials };
+    return { model: handsModel, materials: handsMaterials, binding: handsMaterials };
   }
   if (handsTexture instanceof Blob) {
-    return { model: handsModel, materials: [{ name: preparedHands.material, texture: handsTexture }] };
+    return { model: handsModel, materials: [{ name: preparedHands.material, texture: handsTexture }], binding: handsTexture };
   }
   return null;
 }
@@ -49,13 +55,30 @@ function assignDiffuseMap(model, materialMap, { allowPartial = false } = {}) {
   model.traverse(object => {
     if (!object.isMesh) return;
     function diffuse(material) {
-      const texture = materialMap.get(material?.name);
-      if (!texture) return material;
+      const binding = materialMap.get(material?.name);
+      if (!binding) return material;
       matched++;
       if (!converted.has(material)) {
-        converted.set(material, new MeshLambertMaterial({ name: material.name, map: texture,
-          side: material.side, alphaTest: material.alphaTest, transparent: material.transparent,
-          opacity: material.opacity, depthWrite: material.depthWrite, toneMapped: false }));
+        const opacity = (material.opacity ?? 1) * (binding.baseColor?.[3] ?? 1);
+        const masked = binding.alphaMode === 'mask';
+        const translucent = !masked && (binding.alphaMode === 'blend' || opacity < 1);
+        const surface = new MeshLambertMaterial({ name: material.name, map: binding.map,
+          color: binding.baseColor ? new Color().fromArray(binding.baseColor) : 0xffffff,
+          emissive: binding.emissive ? new Color().fromArray(binding.emissive) : 0x000000,
+          emissiveMap: binding.mask ?? null,
+          side: binding.doubleSided === undefined ? material.side : (binding.doubleSided ? DoubleSide : FrontSide),
+          alphaTest: masked ? binding.alphaCutoff : material.alphaTest, transparent: !masked && (material.transparent || translucent),
+          opacity, depthWrite: masked || (!translucent && material.depthWrite), toneMapped: false });
+        surface.visible = material.visible && opacity > 0;
+        if (binding.mask && ['r', 'g', 'b', 'a'].includes(binding.maskChannel)) {
+          const channel = binding.maskChannel;
+          surface.onBeforeCompile = shader => {
+            shader.fragmentShader = shader.fragmentShader.replace('#include <emissivemap_fragment>',
+              `totalEmissiveRadiance *= texture2D(emissiveMap, vEmissiveMapUv).${channel};`);
+          };
+          surface.customProgramCacheKey = () => `emissive-${channel}`;
+        }
+        converted.set(material, surface);
         material.dispose();
       }
       return converted.get(material);
@@ -195,11 +218,11 @@ async function checkPng(blob) {
   }
 }
 
-async function diffuseTexture(blob) {
+async function diffuseTexture(blob, colorSpace = SRGBColorSpace) {
   try {
-    const bitmap = await createImageBitmap(new Blob([blob], { type: 'image/png' }), { colorSpaceConversion: 'none' });
+    const bitmap = await createImageBitmap(new Blob([blob], { type: 'image/png' }), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
     const texture = new Texture(bitmap);
-    texture.colorSpace = SRGBColorSpace;
+    texture.colorSpace = colorSpace;
     texture.flipY = false;
     texture.wrapS = texture.wrapT = RepeatWrapping;
     texture.needsUpdate = true;
@@ -207,6 +230,14 @@ async function diffuseTexture(blob) {
   } catch (cause) {
     throw new Error('The Director PNG texture could not be decoded.', { cause });
   }
+}
+
+async function sameImageBytes(first, second) {
+  if (first === second) return true;
+  if (first.size !== second.size) return false;
+  const [a, b] = await Promise.all([first.bytes(), second.bytes()]);
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
 }
 
 function assignDiffuse(model, materialName, texture) {
@@ -246,7 +277,7 @@ async function loadHandsTemplate(handsEntry) {
     for (const row of materials) {
       const tex = await diffuseTexture(row.texture);
       created.push(tex);
-      textureMap.set(row.name, tex);
+      textureMap.set(row.name, { map: tex });
     }
     assignDiffuseMap(scene, textureMap, { allowPartial: true });
     return scene;
@@ -259,18 +290,17 @@ async function loadHandsTemplate(handsEntry) {
   }
 }
 
-async function prepareFirstPerson(weapon, clips, handsModel, handsTexture, handsMaterials, offhandAttachment = null) {
+async function prepareFirstPerson(weapon, clips, handsModel, handsTexture, handsMaterials, melee = {}) {
   const handsEntry = normalizeHandsEntry(handsModel, handsTexture, handsMaterials);
   if (!handsEntry || !clips?.some(clip => clip.state === 'idle' && clip.target === 'arms')) return null;
   const cacheKey = handsEntry.model;
   const cached = handsCache.get(cacheKey);
-  const template = cached?.materials === handsEntry.materials ? cached.template : loadHandsTemplate(handsEntry);
-  handsCache.set(cacheKey, { materials: handsEntry.materials, template });
+  const template = cached?.binding === handsEntry.binding ? cached.template : loadHandsTemplate(handsEntry);
+  handsCache.set(cacheKey, { binding: handsEntry.binding, template });
 
   const arms = cloneRig(await template);
   const hand = arms.getObjectByName('R_WeaponPoint');
   if (!hand?.isBone || !arms.getObjectByName('Camera')?.isBone) return null;
-  const leftHand = arms.getObjectByName('L_WeaponPoint');
   arms.traverse(node => { if (node.isBone) node.name = directorArmBone(node.name); });
 
   const gun = cloneRig(weapon);
@@ -278,26 +308,30 @@ async function prepareFirstPerson(weapon, clips, handsModel, handsTexture, hands
   const root = gun.getObjectByName('Root');
   if (!root?.isBone) return null;
   const attachment = new Group();
+  attachment.name = 'DirectorHeldWeapon';
   attachment.matrixAutoUpdate = false;
-  attachment.matrix.copy(root.matrixWorld).invert();
+  const bindBasis = melee.primaryMount?.socket ? gun.getObjectByName('Skeleton') ?? root : root;
+  attachment.matrix.copy(bindBasis.matrixWorld).invert();
+  attachment.matrixWorldNeedsUpdate = true;
   attachment.add(gun);
-  hand.add(attachment);
+  if (!melee.primaryMount?.socket || !mountCosmeticPart(arms, melee.primaryMount, attachment, directorArmBone)) hand.add(attachment);
 
-  if (offhandAttachment && leftHand?.isBone) {
-    const offClone = cloneRig(offhandAttachment);
-    leftHand.add(offClone);
+  const armModels = [];
+  for (const part of melee.armParts ?? []) {
+    const model = cloneRig(part.model);
+    if (mountCosmeticPart(arms, part, model, directorArmBone)) armModels.push(model);
   }
 
   const scene = new Group();
   scene.name = directorHandsAnchor;
   scene.matrixAutoUpdate = false;
   scene.add(arms);
-  const animations = await directorAnimationClips(clips, gun, arms);
+  const animations = await directorAnimationClips(clips, gun, arms, cosmeticClipComponents(gun, melee.primaryComponent, armModels));
   return animations.some(clip => clip.name === 'idle') ? { scene, animations } : null;
 }
 
 export async function loadDirectorCosmeticWeapon({
-  slot, name, weaponCode, model, materials, attachments = [],
+  slot, name, weaponCode, model, materials, attachments = [], primaryComponent, primaryMount, thirdPerson,
   directorClips, handsModel, handsTexture, handsMaterials,
 }) {
   const isMelee = weaponCode === 'Melee' || slot === butterfly.slot;
@@ -306,37 +340,70 @@ export async function loadDirectorCosmeticWeapon({
   const grip = root?.getWorldPosition(new Vector3()) ?? new Vector3();
 
   const textures = [];
-  let offhandModel = null;
-  try {
-    const mainMap = new Map();
-    for (const row of materials ?? []) {
-      await checkPng(row.texture);
-      const tex = await diffuseTexture(row.texture);
-      textures.push(tex);
-      mainMap.set(row.name, tex);
+  const sharedMaps = new Map();
+  const sharedMasks = new Map();
+  async function textureFor(blob, cache, colorSpace) {
+    if (!blob) return null;
+    if (!cache.has(blob)) {
+      await checkPng(blob);
+      const texture = await diffuseTexture(blob, colorSpace);
+      cache.set(blob, texture);
+      textures.push(texture);
     }
-    if (mainMap.size) assignDiffuseMap(weapon.scene, mainMap, { allowPartial: true });
+    return cache.get(blob);
+  }
+  async function bindingsFor(rows) {
+    const bindings = new Map();
+    for (const { name, texture, baseColor, emissive, emissiveMask, maskChannel, doubleSided, alphaMode, alphaCutoff } of rows ?? []) {
+      const map = await textureFor(texture, sharedMaps, SRGBColorSpace);
+      const mask = await textureFor(emissiveMask, sharedMasks, NoColorSpace);
+      if (map || baseColor || emissive) bindings.set(name, { map, baseColor, emissive, mask, maskChannel, doubleSided, alphaMode, alphaCutoff });
+    }
+    return bindings;
+  }
+  const armParts = [], extraModels = [];
+  let thirdView;
+  async function addMeleeParts(scene, parts, armModels) {
+    for (const { model, materials, ...part } of parts) {
+      const loaded = await loadModel(model);
+      extraModels.push(loaded.scene);
+      const map = await bindingsFor(materials);
+      if (map.size) assignDiffuseMap(loaded.scene, map, { allowPartial: false });
+      const componentModel = part.component ? nativeComponentModel(loaded.scene) : loaded.scene;
+      nameCosmeticPart(componentModel, part.component);
+      if (part.attachTo === 'arms' || part.socket === 'L_WeaponPointSocket') armModels.push({ ...part, model: componentModel });
+      else mountCosmeticPart(scene, part, componentModel);
+    }
+  }
+  try {
+    const mainMap = await bindingsFor(materials);
+    if (mainMap.size) assignDiffuseMap(weapon.scene, mainMap, { allowPartial: !isMelee });
 
+    if (isMelee) {
+      await addMeleeParts(weapon.scene, attachments, armParts);
+      if (thirdPerson) {
+        const third = await loadModel(thirdPerson.model);
+        extraModels.push(third.scene);
+        const map = await bindingsFor(thirdPerson.materials);
+        if (map.size) assignDiffuseMap(third.scene, map, { allowPartial: false });
+        const armModels = [];
+        await addMeleeParts(third.scene, thirdPerson.attachments ?? [], armModels);
+        let socketModel;
+        if (thirdPerson.primaryMount?.socket) socketModel = nativeComponentModel(third.scene);
+        else {
+          socketModel = new Group();
+          const thirdRoot = third.scene.getObjectByName('Root');
+          if (thirdRoot) socketModel.position.copy(thirdRoot.getWorldPosition(new Vector3())).negate();
+          socketModel.add(third.scene);
+        }
+        thirdView = { socketModel, armParts: armModels, primaryMount: thirdPerson.primaryMount };
+      }
+    }
     let mainMagScene = null;
     let hasReloadMag = false;
-    for (const att of attachments) {
+    for (const att of isMelee ? [] : attachments) {
       if (att.socket === 'Magazine_Extra') {
         hasReloadMag = true;
-        continue;
-      }
-      if (att.socket === 'L_WeaponPointSocket') {
-        const loaded = await loadModel(att.model).catch(() => null);
-        if (loaded) {
-          const map = new Map();
-          for (const row of att.materials ?? []) {
-            await checkPng(row.texture);
-            const tex = await diffuseTexture(row.texture);
-            textures.push(tex);
-            map.set(row.name, tex);
-          }
-          if (map.size) assignDiffuseMap(loaded.scene, map, { allowPartial: true });
-          offhandModel = loaded.scene;
-        }
         continue;
       }
       const targetSocketName = att.socket === 'MuzzlePoint' ? 'Muzzle' : att.socket;
@@ -344,13 +411,7 @@ export async function loadDirectorCosmeticWeapon({
       if (!socket) continue;
       const loaded = await loadModel(att.model).catch(() => null);
       if (!loaded) continue;
-      const map = new Map();
-      for (const row of att.materials ?? []) {
-        await checkPng(row.texture);
-        const tex = await diffuseTexture(row.texture);
-        textures.push(tex);
-        map.set(row.name, tex);
-      }
+      const map = await bindingsFor(att.materials);
       if (map.size) assignDiffuseMap(loaded.scene, map, { allowPartial: true });
       else if (mainMap.size) assignDiffuseMap(loaded.scene, mainMap, { allowPartial: true });
 
@@ -380,10 +441,7 @@ export async function loadDirectorCosmeticWeapon({
       }
     }
   } catch (error) {
-    for (const tex of textures) {
-      tex.image.close();
-      tex.dispose();
-    }
+    disposeWeaponResources([weapon.scene, ...extraModels], null, textures);
     throw error;
   }
 
@@ -404,14 +462,44 @@ export async function loadDirectorCosmeticWeapon({
   const alignedWeapon = new Group();
   alignedWeapon.name = `DirectorCosmetic_${weaponCode}`;
   alignedWeapon.add(gripMotion);
-  const playback = await directorAnimationClips(directorClips, alignedWeapon).catch(() => []);
-  const firstPerson = await prepareFirstPerson(weapon.scene, directorClips, handsModel, handsTexture, handsMaterials, offhandModel).catch(() => null);
+  const playback = await directorAnimationClips(directorClips, alignedWeapon, null, cosmeticClipComponents(weapon.scene, primaryComponent)).catch(() => []);
+  const firstPerson = await prepareFirstPerson(weapon.scene, directorClips, handsModel, handsTexture, handsMaterials, { armParts, primaryComponent, primaryMount }).catch(() => null);
+  let actorSocketModel = thirdView?.socketModel ?? gripOffset;
+  if (!thirdView && primaryMount?.socket) actorSocketModel = nativeComponentModel(cloneRig(weapon.scene));
   return {
     scene: alignedWeapon,
+    socketModel: actorSocketModel,
+    actorParts: thirdView?.armParts ?? armParts,
+    actorPrimaryMount: thirdView ? thirdView.primaryMount : primaryMount,
     animations: [...playback, ...weapon.animations],
     displayName: name,
+    dispose: () => disposeWeaponResources([alignedWeapon, actorSocketModel, ...extraModels], firstPerson, textures),
     ...(firstPerson && { firstPerson }),
   };
+}
+
+function disposeWeaponResources(weaponScenes, firstPerson, textures) {
+  // Cloned weapon meshes share buffers. The agent's template owns its arm
+  // geometry and textures and may still be used by another equipped weapon.
+  const geometries = new Set(), materials = new Set(), maps = new Set(textures), skeletons = new Set();
+  for (const scene of weaponScenes) {
+    scene?.traverse(node => {
+      if (node.geometry) geometries.add(node.geometry);
+      if (node.material) for (const material of [node.material].flat()) materials.add(material);
+      if (node.isSkinnedMesh) skeletons.add(node.skeleton);
+    });
+  }
+  firstPerson?.scene.traverse(node => { if (node.isSkinnedMesh) skeletons.add(node.skeleton); });
+  for (const skeleton of skeletons) skeleton.dispose();
+  for (const geometry of geometries) geometry.dispose();
+  for (const material of materials) {
+    for (const value of Object.values(material)) if (value?.isTexture) maps.add(value);
+    material.dispose();
+  }
+  for (const texture of maps) {
+    texture.dispose();
+    texture.image?.close?.();
+  }
 }
 
 export async function loadDirectorWeapon({ slot, model, texture, magazine, magazineTexture, reloadMagazine,
@@ -454,7 +542,9 @@ export async function loadDirectorWeapon({ slot, model, texture, magazine, magaz
     textures.push(await diffuseTexture(texture));
     assignDiffuse(weapon.scene, material, textures[0]);
     if (mountedMagazine) {
-      if (magazineTexture) textures.push(await diffuseTexture(magazineTexture));
+      if (magazineTexture && !await sameImageBytes(texture, magazineTexture)) {
+        textures.push(await diffuseTexture(magazineTexture));
+      }
       assignDiffuse(mountedMagazine.scene, material, textures.at(-1));
       magazineSocket.add(mountedMagazine.scene);
       const extraSocket = reloadMagazine && weapon.scene.getObjectByName('Magazine_Extra');
@@ -502,5 +592,6 @@ export async function loadDirectorWeapon({ slot, model, texture, magazine, magaz
   }
 
   const firstPerson = await prepareFirstPerson(weapon.scene, directorClips, handsModel, handsTexture, handsMaterials).catch(() => null);
-  return { scene: alignedWeapon, animations: [...playback, ...weapon.animations], ...(firstPerson && { firstPerson }) };
+  return { scene: alignedWeapon, socketModel: gripOffset, animations: [...playback, ...weapon.animations], ...(firstPerson && { firstPerson }),
+    dispose: () => disposeWeaponResources([alignedWeapon], firstPerson, textures) };
 }

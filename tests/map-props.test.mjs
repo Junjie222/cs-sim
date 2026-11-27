@@ -1,0 +1,64 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { Group } from 'three';
+import { createMapProps } from '../src/map-props.mjs';
+import { createRecorder, parseReplay, sampleReplay } from '../src/replay.mjs';
+import { createPlayer, stepPlayer, TICK } from '../src/movement.mjs';
+import { tracePracticeShot } from '../src/match.mjs';
+
+const mesh = 'a'.repeat(64);
+const scene = 'b'.repeat(64);
+const base = {p:[0,0,0],q:[0,0,0,1],s:[1,1,1]};
+const floor = {x:0,y:-.1,z:0,w:20,h:.2,d:20};
+const switchRow = {id:'Lever',kind:'switch',target:'Shutter',cooldown:1,meshSha256:mesh,
+  bounds:{min:[-.1,-.1,-.1],max:[.1,.1,.1]},base:{...base,p:[0,1.62,1]}};
+const shutter = {id:'Shutter',kind:'slide',initialOpen:true,duration:1,delta:[0,3.5,0],hp:500,meshSha256:mesh,
+  base,bounds:{min:[-2,0,-.15],max:[2,3,.15]}};
+const pose = {x:0,y:0,z:2,yaw:0,pitch:0};
+const init = () => createMapProps([switchRow,shutter],new Map([[mesh,new Group()]]),()=>[floor]);
+
+test('a switch closes a passable shutter and shots remove its collision at native health zero', () => {
+  const props=init(), map={nearbySolids:props.nearby};
+  assert.equal(tracePracticeShot(map,pose,5).impact,false);
+  assert.equal(props.use(pose,0),true);
+  for(let tick=0;tick<128;tick++)props.step(TICK);
+  const shot=tracePracticeShot(map,pose,5);
+  assert.ok(shot.impact);
+  const player=createPlayer(pose);
+  for(let tick=0;tick<128;tick++)stepPlayer(player,{forward:1,yaw:0},props.nearby(player.x,player.z,1,-1,4));
+  assert.ok(player.z>.14);
+  props.damage(shot,499);
+  assert.equal(props.snapshot()[1].visible,true);
+  props.damage(shot,1);
+  assert.equal(tracePracticeShot(map,pose,5).impact,false);
+  for(let tick=0;tick<128;tick++)stepPlayer(player,{forward:1,yaw:0},props.nearby(player.x,player.z,1,-1,4));
+  assert.ok(player.z < -1);
+  props.reset();
+  assert.equal(props.snapshot()[1].visible,true);
+  assert.equal(props.snapshot()[1].p[1],3.5);
+});
+
+test('a recording retains the initial state, sparse door motion and exact destruction tick during backward seeks', () => {
+  const props=init(), player=createPlayer(pose);
+  const recorder=createRecorder({mapId:'local-ascent',sceneSha256:scene,tickRate:128,readMapProps:props.snapshot});
+  for(let tick=0;tick<=260;tick++){
+    if(tick===65)props.use(pose,0);
+    if(tick===250)props.damage(tracePracticeShot({nearbySolids:props.nearby},pose,5),500);
+    props.step(TICK);
+    recorder.capture(player);
+  }
+  const take=parseReplay(JSON.stringify(recorder.finish()),['local-ascent']);
+  const track=take.mapProps.find(t=>t.id==='Shutter');
+  assert.ok(track.keys.length<=7);
+  const at=t=>sampleReplay(take,t/128).mapProps.find(p=>p.id==='Shutter');
+  assert.equal(at(250).visible,false);
+  assert.equal(at(249.99).visible,true);
+  assert.ok(Math.abs(at(128).p[1]-1.75)<.001);
+  assert.equal(at(0).p[1],3.5);
+  const later=createRecorder({mapId:'local-ascent',sceneSha256:scene,tickRate:128,readMapProps:props.snapshot});
+  later.capture(player);
+  assert.equal(later.finish().mapProps.find(t=>t.id==='Shutter').keys[0].visible,false);
+  const old={...take};
+  delete old.mapProps;
+  assert.equal(Object.hasOwn(sampleReplay(parseReplay(JSON.stringify(old),['local-ascent']),0),'mapProps'),false);
+});

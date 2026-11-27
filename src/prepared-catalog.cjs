@@ -6,8 +6,31 @@ const maps = [
     directory: 'packs/map-rook-pass/packs/maps/Rook' },
   { id: 'local-lotus', name: 'Lotus', code: 'Jam', region: 'Western Ghats, India', sites: '3 Sites · Rotating Doors', accent: '#c97b84',
     directory: '.local/recorded-vfx-local-selection-20261109/candidate-r3/app/packs/maps/Jam', fromCheckout: true },
-  { id: 'local-abyss', name: 'Abyss', manifestName: 'Plummet', code: 'Plummet', region: 'Sør-Jan, Norway', sites: '2 Sites · Edge Jumps', accent: '#4ecdc4',
+  // Existing takes recorded Plummet under this ID before its display name was corrected.
+  { id: 'local-abyss', name: 'Summit', code: 'Plummet', region: 'Hunan, China', sites: '2 Sites', accent: '#4ecdc4',
     directory: '.local/plummet-environment-complete-20261109/app/packs/maps/Plummet', fromCheckout: true },
+  { id: 'local-infinity', name: 'Abyss', code: 'Infinity' },
+  { id: 'local-ascent', name: 'Ascent', code: 'Ascent' },
+  { id: 'local-breeze', name: 'Breeze', code: 'Foxtrot' },
+  { id: 'local-fracture', name: 'Fracture', code: 'Canyon' },
+  { id: 'local-icebox', name: 'Icebox', code: 'Port' },
+  { id: 'local-pearl', name: 'Pearl', code: 'Pitt' },
+  { id: 'local-split', name: 'Split', code: 'Bonsai' },
+  { id: 'local-sunset', name: 'Sunset', code: 'Juliett' },
+  { id: 'local-district', name: 'District', code: 'HURM_Alley', levelPath: 'HURM/HURM_Alley/HURM_Alley' },
+  { id: 'local-kasbah', name: 'Kasbah', code: 'HURM_Bowl', levelPath: 'HURM/HURM_Bowl/HURM_Bowl' },
+  { id: 'local-drift', name: 'Drift', code: 'HURM_Helix', levelPath: 'HURM/HURM_Helix/HURM_Helix' },
+  { id: 'local-glitch', name: 'Glitch', code: 'HURM_HighTide', levelPath: 'HURM/HURM_HighTide/HURM_HighTide' },
+  { id: 'local-piazza', name: 'Piazza', code: 'HURM_Yard', levelPath: 'HURM/HURM_Yard/HURM_Yard' },
+  { id: 'local-skirmish-a', name: 'Skirmish A', code: 'Skirmish_A', levelPath: 'Duel/Duel_1/Skirmish_A' },
+  { id: 'local-skirmish-b', name: 'Skirmish B', code: 'Skirmish_B', levelPath: 'Duel/Duel_2/Skirmish_B' },
+  { id: 'local-skirmish-c', name: 'Skirmish C', code: 'Skirmish_C', levelPath: 'Duel/Duel_3/Skirmish_C' },
+  { id: 'local-skirmish-d', name: 'Skirmish D', code: 'Skirmish_D', levelPath: 'Duel/Duel_Platform/Skirmish_D' },
+  { id: 'local-skirmish-e', name: 'Skirmish E', code: 'Skirmish_E', levelPath: 'Duel/Duel_Heady/Skirmish_E' },
+  { id: 'local-gauntlet', name: 'Gauntlet', code: 'AbilityDraft' },
+  { id: 'local-basic-training', name: 'Basic Training', code: 'NPEV2' },
+  { id: 'local-range', name: 'The Range', code: 'RangeV2', levelPath: 'PovegliaV2/RangeV2' },
+  { id: 'local-range-classic', name: 'The Range (Classic)', manifestName: 'The Range', code: 'Range', levelPath: 'Poveglia/Range' },
 ];
 
 // Slots 0–17 are also used by older takes. Keep those IDs stable.
@@ -103,4 +126,5 @@ const meleeDisplayNames = Object.freeze({
   VCT26Season: 'VCT 2026 Sigil', Champions2026: 'Champions 2026 Fan', Oni2: 'Onimaru Kunitsuna', Coven: 'Nocturnum Scythe',
 });
 
-module.exports = { maps, addedFirearms, weaponCodeToSlot, agentCatalog, skinDisplayNames, meleeDisplayNames };
+const butterflyCombVariant = '3b8e5479cb7c8814bb69';
+module.exports = { maps, addedFirearms, weaponCodeToSlot, agentCatalog, skinDisplayNames, meleeDisplayNames, butterflyCombVariant };

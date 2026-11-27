@@ -2,12 +2,22 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   AIM_ASSIST_PRESETS, aimAssistSlowdown, applyAimAssist, BOT_FALL_SECONDS, createMatch, createPracticeLoadout, createPracticeRange, equipWeapon, findAimAssistTarget, FIREFLY_SLOT, MAP_SITES, matchSnapshot, OPERATOR_SLOT,
-  placePracticeBot, resetRound, setMatchSite, shotAim, stepMatch, stepPracticeLoadout, stepPracticeRange, tracePracticeShot, WEAPONS, weaponReadySeconds,
+  placePracticeBot, resetRound, setMatchSite, shotAim, stepMatch, stepPracticeLoadout, stepPracticeRange, tracePracticeShot, visibleAgentCodes, WEAPONS, weaponReadySeconds,
 } from '../src/match.mjs';
 import { TICK_RATE } from '../src/movement.mjs';
 
 const player = { x: 0, y: 0, z: 9, yaw: 0, pitch: 0, crouched: false };
 const ground = { x: 0, y: -0.5, z: 0, w: 28, h: 1, d: 30 };
+
+test('third-person rig loading follows actual practice, match and replay lineups', () => {
+  assert.deepEqual(visibleAgentCodes('Iris', false, [{}]), []);
+  assert.deepEqual(visibleAgentCodes('Iris', true, [{}]), ['Iris']);
+  assert.deepEqual(visibleAgentCodes('Iris', false, [{ bots: [{}], practiceBots: true }]), ['Vampire']);
+  const round = { bots: Array(5).fill({}) };
+  assert.deepEqual(visibleAgentCodes('Iris', false, [round, round]), ['Vampire', 'Smonk', 'Thorne', 'Wushu', 'Sequoia']);
+  const teamRound = { bots: Array(9).fill({}) };
+  assert.ok(visibleAgentCodes('Iris', true, [round, teamRound]).includes('Hunter'));
+});
 
 function arena(wall) {
   return {
@@ -29,6 +39,21 @@ test('starts with exactly four allied bots and five enemy bots, with replay-read
   const rows = matchSnapshot(match);
   assert.deepEqual(rows[4], [0, 0, -9, Math.PI, 0, 100, false]);
   assert.equal(rows.length, 9);
+});
+
+test('a round stays active past 150 seconds and scores only after a team is eliminated', () => {
+  const match = createMatch(arena());
+  match.tick = 150 * TICK_RATE - 1;
+  stepMatch(match, player);
+  assert.equal(match.phase, 'playing');
+  match.tick = 24 * 60 * 60 * TICK_RATE;
+  stepMatch(match, player);
+  assert.equal(match.phase, 'playing');
+  assert.deepEqual(match.score, [0, 0]);
+  for (const bot of match.bots.filter(bot => bot.team === 1)) Object.assign(bot, { alive: false, health: 0 });
+  stepMatch(match, player);
+  assert.equal(match.phase, 'ended');
+  assert.deepEqual(match.score, [1, 0]);
 });
 
 test('player weapon shots drain the magazine, hit enemies, and stop at cover', () => {

@@ -1,12 +1,15 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('studio', {
+  loadSettings: legacy => ipcRenderer.sendSync('profile-settings', 'load', legacy),
+  saveSettings: changes => ipcRenderer.sendSync('profile-settings', 'save', changes),
   save: details => ipcRenderer.invoke('save-export', details),
   pathForFile: file => webUtils.getPathForFile(file),
   readDirectorPack: () => ipcRenderer.invoke('read-director-pack'),
   listDirectorMaps: () => ipcRenderer.invoke('list-director-maps'),
   readDirectorMap: id => ipcRenderer.invoke('read-director-map', id),
-  listDirectorCosmetics: () => ipcRenderer.invoke('list-director-cosmetics'),
+  hasDirectorScene: (id, sha256) => ipcRenderer.invoke('has-director-scene', id, sha256),
+  listDirectorCosmetics: previousSignature => ipcRenderer.invoke('list-director-cosmetics', previousSignature),
   readDirectorCosmetic: key => ipcRenderer.invoke('read-director-cosmetic', key),
   readDirectorAgentHands: code => ipcRenderer.invoke('read-director-agent-hands', code),
   listDirectorPlayers: () => ipcRenderer.invoke('list-director-players'),

@@ -2,7 +2,8 @@ const { constants, createReadStream } = require('node:fs');
 const { open, readdir, realpath, stat } = require('node:fs/promises');
 const { createHash } = require('node:crypto');
 const path = require('node:path');
-const { maps, addedFirearms, weaponCodeToSlot, agentCatalog, skinDisplayNames, meleeDisplayNames } = require('./prepared-catalog.cjs');
+const { maps, addedFirearms, weaponCodeToSlot, agentCatalog, skinDisplayNames, meleeDisplayNames, butterflyCombVariant } = require('./prepared-catalog.cjs');
+const { selectClipRanges } = require('./director-clip-data.cjs');
 
 const directorProject = ['Director'];
 const directorPreview = ['.local', 'preview', 'app'];
@@ -103,24 +104,22 @@ async function optionalWeaponAssets(root, supplemental) {
   return [...files.values()];
 }
 
-async function locatePack(documents) {
+async function locatePack(documents, rejectedScenes) {
   try {
     const checkout = await exactPath(path.join(await realpath(documents), ...directorProject));
     const root = await exactPath(path.join(checkout, ...directorPreview));
-    const packs = await exactPath(path.join(root, 'packs'));
-    const versions = (await readdir(packs, { withFileTypes: true }))
-      .filter(entry => entry.isDirectory() && /^haven-\d{8}$/.test(entry.name))
-      .map(entry => entry.name)
-      .sort()
-      .reverse();
-    for (const version of versions) {
-      const directory = `packs/${version}/maps/Triad`;
-      const scene = await inspectFile(root, `${directory}/scene.glb`, 256 * megabyte).catch(() => null);
-      if (!scene) continue;
+    const locations = await mapLocations(documents);
+    for (const { root: mapRoot, directory } of locations.get(maps[0].code)) {
+      const legacy = mapRoot === root && /^packs\/haven-\d{8}\/maps\/Triad$/.test(directory);
+      const located = legacy
+        ? { scene: await inspectFile(root, `${directory}/scene.glb`, 256 * megabyte).catch(() => null) }
+        : await findAdditionalMap(mapRoot, directory, maps[0]).catch(() => null);
+      const scene = located?.scene;
+      if (!scene || rejectedScenes?.has(scene.filename)) continue;
 
       const weaponAssets = await Promise.all(weaponFiles.map(([relativePath, limit]) => inspectFile(root, relativePath, limit)));
       const optionalAssets = await Promise.all([
-        inspectFile(root, `${directory}/haven.scene.json`, megabyte).catch(() => null),
+        inspectFile(mapRoot, `${directory}/haven.scene.json`, megabyte).catch(() => null),
         inspectFile(root, animationsFile, 192 * megabyte).catch(() => null),
         inspectFile(root, fireflyFile, 64 * megabyte).catch(() => null),
         inspectFile(checkout, havenStoneFile, 16 * megabyte)
@@ -130,7 +129,7 @@ async function locatePack(documents) {
       const pairedAssets = await Promise.all([butterflyCombFiles, firstPersonHandFiles, ...extraWeaponFiles].map(group =>
         Promise.all(group.map(([relativePath, limit]) => inspectFile(root, relativePath, limit))).catch(() => [])));
       const expansion = await Promise.all([false, true].map(supplemental => optionalWeaponAssets(root, supplemental).catch(() => [])));
-      return { root, files: [scene, ...weaponAssets, ...optionalAssets.filter(Boolean), ...pairedAssets.flat(), ...expansion.flat()] };
+      return { root, mapRoot, directory, legacy, manifest: located.manifest, files: [scene, ...weaponAssets, ...optionalAssets.filter(Boolean), ...pairedAssets.flat(), ...expansion.flat()] };
     }
   } catch {
     // The detected shortcut is optional. Users can select a different prepared folder.
@@ -138,8 +137,8 @@ async function locatePack(documents) {
   return null;
 }
 
-async function findAdditionalMap(root, map) {
-  const scene = await inspectFile(root, `${map.directory}/scene.glb`, 256 * megabyte);
+async function findAdditionalMap(root, directory, map) {
+  const scene = await inspectFile(root, `${directory}/scene.glb`, 256 * megabyte);
   const { manifest } = await readMapManifest(root, scene.relativePath, map);
   return { scene, manifest };
 }
@@ -152,29 +151,85 @@ async function directorAssetRoot(documents) {
   return exactPath(path.join(await directorCheckoutRoot(documents), ...directorPreview));
 }
 
+// Index the documented pack layouts once per request. Only selected maps transfer scene bytes.
+async function mapLocations(documents) {
+  const source = await exactPath(path.join(await realpath(documents), 'cs-sim', 'maps')).catch(() => null);
+  const checkout = await directorCheckoutRoot(documents).catch(() => null);
+  const preview = checkout && await exactPath(path.join(checkout, ...directorPreview)).catch(() => null);
+  const locations = new Map(maps.map(map => [map.code, []]));
+  function add(code, root, directory) {
+    const entries = locations.get(code);
+    if (entries && root && !entries.some(entry => entry.root === root && entry.directory === directory)) {
+      entries.push({ root, directory });
+    }
+  }
+  for (const map of maps) {
+    add(map.code, source, map.code);
+    if (map.directory) add(map.code, map.fromCheckout ? checkout : preview, map.directory);
+  }
+  if (preview) {
+    const folders = async directory => {
+      const dir = await exactPath(path.join(preview, directory));
+      return (await readdir(dir, { withFileTypes: true })).filter(entry => entry.isDirectory() &&
+        /^[A-Za-z0-9_-]{1,100}$/.test(entry.name)).map(entry => entry.name).sort().reverse();
+    };
+    const kits = (await folders('packs').catch(() => [])).filter(name => name !== 'maps').slice(0, 64);
+    const parents = ['packs/maps', ...kits.flatMap(name => [`packs/${name}/maps`, `packs/${name}/packs/maps`])];
+    const available = await Promise.all(parents.map(directory => folders(directory).catch(() => [])));
+    for (const [i, codes] of available.entries()) {
+      for (const code of codes) add(code, preview, `${parents[i]}/${code}`);
+    }
+  }
+  return locations;
+}
+
 async function listDirectorMaps(documents) {
-  const [checkout, root] = await Promise.all([
-    directorCheckoutRoot(documents).catch(() => null),
-    directorAssetRoot(documents).catch(() => null),
-  ]);
-  if (!checkout && !root) return [];
-  const choices = await Promise.all(maps.filter(map => map.directory).map(async map => {
-    const base = map.fromCheckout ? checkout : root;
-    if (!base) return null;
-    const found = await findAdditionalMap(base, map).catch(() => null);
-    return found ? map.id : null;
+  const locations = await mapLocations(documents);
+  const choices = await Promise.all(maps.map(async map => {
+    for (const { root, directory } of locations.get(map.code)) {
+      if (await findAdditionalMap(root, directory, map).catch(() => null)) return map.id;
+    }
+    return null;
   }));
   return choices.filter(Boolean);
 }
 
 async function readDirectorMap(documents, id) {
-  const map = maps.find(row => row.directory && row.id === id);
+  const map = maps.find(row => row.id === id);
   if (!map) throw new Error('Choose a supported prepared map.');
-  const base = map.fromCheckout ? await directorCheckoutRoot(documents) : await directorAssetRoot(documents);
-  const located = await findAdditionalMap(base, map);
-  const scene = await readBoundedFile(located.scene);
-  const layers = await readPreparedMapLayers(base, scene, map, located.manifest);
-  return [scene, ...layers];
+  const locations = await mapLocations(documents);
+  let lastError;
+  for (const { root, directory } of locations.get(map.code)) {
+    try {
+      const located = await findAdditionalMap(root, directory, map);
+      const scene = await readBoundedFile(located.scene);
+      const layers = await readPreparedMapLayers(root, scene, map, located.manifest, documents);
+      return [scene, ...layers];
+    } catch (error) {
+      if (error.code !== 'ENOENT') lastError = error;
+    }
+  }
+  throw lastError ?? new Error(`No prepared ${map.name} pack was found.`);
+}
+
+async function directorSourceSceneManifest(documents, id, sha256) {
+  const map = maps.find(row => row.id === id);
+  if (!map || !/^[a-f0-9]{64}$/.test(sha256)) return null;
+  const locations = (await mapLocations(documents)).get(map.code);
+  const archived = await exactPath(path.join(documents, 'cs-sim', 'maps', '.previous')).catch(() => null);
+  if (archived) {
+    const entries = await readdir(archived, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      if (entry.isDirectory() && entry.name.startsWith(map.code + '-') && /^\d+$/.test(entry.name.slice(map.code.length + 1)))
+        locations.push({ root: archived, directory: entry.name });
+    }
+  }
+  for (const { root, directory } of locations) {
+    const pack = await findAdditionalMap(root, directory, map).catch(() => null);
+    if (pack?.manifest.scene.sha256 === sha256)
+      return path.join(path.dirname(pack.scene.filename), 'map-manifest.json');
+  }
+  return null;
 }
 
 async function findDirectorPack(documents) {
@@ -187,20 +242,53 @@ async function findDirectorExecutable(documents) {
   return (await inspectFile(preview, 'Director.exe', 128 * megabyte)).filename;
 }
 
+// Include the same pinned Lotus map and agent locations as Director's preview launcher.
+const directorLauncherRoots = [
+  '.local/lotus-native-template-20261108/app-root/packs',
+  '.local/lotus-replay-20261107-125127/data-roots-verification/extra-packs',
+];
+
+async function directorLaunchEnvironment(documents, mapId, environment) {
+  const checkout = await directorCheckoutRoot(documents).catch(() => null);
+  const roots = (environment.MVM_DATA_ROOTS ?? '').split(';').filter(root => root.trim());
+  const add = root => {
+    if (!root.includes(';') && !roots.some(existing => path.resolve(existing.trim()).toLowerCase() === root.toLowerCase())) roots.push(root);
+  };
+  if (checkout) {
+    for (const folder of directorLauncherRoots) {
+      const root = await exactPath(path.join(checkout, folder)).catch(() => null);
+      if (root && (await stat(root).catch(() => null))?.isDirectory()) add(root);
+    }
+  }
+  const map = maps.find(row => row.id === mapId);
+  // Pearl always resolves through Director's built-in replay/scene pair.
+  if (map && map.code !== 'Pitt') {
+    const local = await exactPath(path.join(documents, 'cs-sim', 'maps')).catch(() => null);
+    const found = local && await findAdditionalMap(local, map.code, map).catch(() => null);
+    if (found && await hashFileStreaming(found.scene.filename, found.scene.info).catch(() => null) === found.manifest.scene.sha256) {
+      add(path.dirname(found.scene.filename));
+    }
+  }
+  return roots.length ? { ...environment, MVM_DATA_ROOTS: roots.join(';') } : environment;
+}
+
 function sameFile(expected, current) {
   return current.isFile() && expected.dev === current.dev && expected.ino === current.ino
     && expected.size === current.size && expected.mtimeNs === current.mtimeNs;
 }
 
-async function directorHasActorPov(executable) {
-  if (!executable) return false;
+async function directorCapabilities(executable) {
+  const unavailable = { actorPov: false, sourceTake: false, mapProps: false };
+  if (!executable) return unavailable;
   try {
     const dll = await inspectFile(path.dirname(executable), 'Director.dll', 64 * megabyte);
     const { bytes } = await readBoundedFile(dll);
     const metadata = Buffer.from(bytes);
-    return metadata.includes('ActorPovAt\0') && metadata.includes('ActorAirborne\0')
+    const actorPov = metadata.includes('ActorPovAt\0') && metadata.includes('ActorAirborne\0')
       && metadata.includes('ActorMotionTrack\0') && metadata.includes('ActorShotTracer\0');
-  } catch { return false; }
+    const sourceTake = actorPov && metadata.includes('SourceTakeSession\0');
+    return { actorPov, sourceTake, mapProps: sourceTake && metadata.includes('RecordedMapProps\0') };
+  } catch { return unavailable; }
 }
 
 async function readBoundedFile({ filename, relativePath, info }) {
@@ -234,27 +322,76 @@ async function readMapManifest(root, scenePath, map, suppliedManifest) {
   const mapDirectory = path.posix.dirname(scenePath);
   const read = async (file, limit) => readBoundedFile(await inspectFile(root, `${mapDirectory}/${file}`, limit));
   const manifest = suppliedManifest ?? parseLocalJson(await read('map-manifest.json', 256 * 1024));
-  if (manifest?.schema !== 'mvm-map-pack-1' || manifest.codename !== map.code || manifest.name !== (map.manifestName ?? map.name) ||
+  if (manifest?.schema !== 'mvm-map-pack-1' || (manifest.placeholder !== undefined && manifest.placeholder !== false) || manifest.codename !== map.code || ![map.name, map.code, map.manifestName].filter(Boolean).includes(manifest.name) ||
       manifest.scene?.file !== 'scene.glb' || !/^[0-9a-f]{64}$/.test(manifest.scene.sha256)) throw new Error(`Invalid ${map.name} map pack.`);
   return { manifest, read };
 }
 
-async function readPreparedMapLayers(root, scene, map = maps[0], suppliedManifest) {
+async function readPreparedMapLayers(root, scene, map = maps[0], suppliedManifest, documents) {
   const { manifest, read } = await readMapManifest(root, scene.relativePath, map, suppliedManifest);
   const sceneHash = sha256(scene.bytes);
   if (manifest.scene.sha256 !== sceneHash) throw new Error(`The prepared ${map.name} scene does not match its manifest.`);
+  scene.sceneSha256 = sceneHash;
   const isHaven = map === maps[0];
   const fog = manifest.layers?.fog;
   const sun = manifest.layers?.sun?.sun;
   const sky = manifest.layers?.sky_dome;
-  const [colors, skyAssets, fogAsset, emissive, sunAsset] = await Promise.all([
+  const [colors, skyAssets, fogAsset, emissive, sunAsset, siteAssets, traversal, props] = await Promise.all([
     readColourLayer(read, manifest.layers?.colour, sceneHash).catch(() => []),
     readSkyLayer(read, sky, isHaven).catch(() => []),
     readPinnedLayer(read, fog, isHaven ? fogFile : /^source-fog\/[A-Za-z0-9_.-]+\.json$/).catch(() => []),
     readEmissiveLayer(read, manifest.layers?.emissive).catch(() => []),
     readPinnedLayer(read, sun, isHaven ? sunFile : /^source-lighting\/[A-Za-z0-9_.-]+\.json$/).catch(() => []),
+    readPinnedLayer(read, manifest.layers?.source_sites, 'source-sites/sites.json').catch(() => []),
+    (manifest.layers?.source_traversal
+      ? readPinnedLayer(read, manifest.layers.source_traversal, 'source-traversal/traversal.json')
+      : readSourceTraversal(documents, map, scene.relativePath, sceneHash)).catch(() => []),
+    readMapProps(read, manifest.layers?.source_props, documents, map, scene.relativePath, sceneHash).catch(() => []),
   ]);
-  return [...colors, ...skyAssets, ...fogAsset, ...emissive, ...sunAsset];
+  const siteFile = siteAssets[0];
+  if (siteFile) {
+    try {
+      if (parseLocalJson(siteFile).scene !== sceneHash) siteAssets.length = 0;
+    } catch { siteAssets.length = 0; }
+  }
+  return [...colors, ...skyAssets, ...fogAsset, ...emissive, ...sunAsset, ...siteAssets, ...traversal, ...props];
+}
+
+async function readMapProps(read, layer, documents, map, scenePath, sceneHash) {
+  let get;
+  if (layer) {
+    if (layer.file !== 'source-props/props.json') return [];
+    get = (name, limit) => read('source-props/' + name, limit);
+  } else {
+    const root = await exactPath(path.join(documents, 'cs-sim', 'map-props'));
+    get = async (name, limit) => {
+      const file = await readBoundedFile(await inspectFile(root, `${map.code}/${sceneHash}/${name}`, limit));
+      return { relativePath: `${path.posix.dirname(scenePath)}/source-props/${name}`, bytes: file.bytes };
+    };
+  }
+  const descriptor = await get('props.json', 32 * 1024);
+  if (layer && sha256(descriptor.bytes) !== layer.sha256) return [];
+  const doc = parseLocalJson(descriptor);
+  if (doc.schema !== 'valorant-source-map-props-1' || doc.codename !== map.code || doc.scene !== sceneHash ||
+      !Array.isArray(doc.assets) || doc.assets.length > 32) return [];
+  const files = [descriptor];
+  let total = 0;
+  for (const asset of doc.assets) {
+    if (!/^[a-f0-9]{64}$/.test(asset.sha256) || asset.file !== asset.sha256 + '.glb') return [];
+    const file = await get(asset.file, 8 * megabyte);
+    total += file.bytes.byteLength;
+    if (total > 48 * megabyte || sha256(file.bytes) !== asset.sha256) return [];
+    files.push(file);
+  }
+  return files;
+}
+
+async function readSourceTraversal(documents, map, scenePath, sceneHash) {
+  const root = await exactPath(path.join(documents, 'cs-sim', 'traversal'));
+  const record = await readBoundedFile(await inspectFile(root, `${map.code}/${sceneHash}.json`, 32 * 1024));
+  const data = parseLocalJson(record);
+  if (data?.schema !== 'valorant-source-traversal-1' || data.codename !== map.code || data.scene !== sceneHash) return [];
+  return [{ relativePath: `${path.posix.dirname(scenePath)}/source-traversal/traversal.json`, bytes: record.bytes }];
 }
 
 async function readPinnedLayer(read, layer, fileName) {
@@ -312,6 +449,29 @@ async function readColourLayer(read, colour, sceneHash) {
 }
 
 async function readSkyLayer(read, sky, isHaven) {
+  const primary = await readSkyPart(read, sky, isHaven, 0);
+  if (!primary.length || !Array.isArray(sky.additional) || sky.additional.length > 16) return primary;
+  const records = [...primary];
+  const pixels = texture => {
+    const png = Buffer.from(texture.bytes);
+    return png.length >= 24 ? png.readUInt32BE(16) * png.readUInt32BE(20) : 0;
+  };
+  let pixelCount = pixels(primary[1]);
+  const folders = new Set([path.posix.dirname(sky.mesh.file)]);
+  for (const [index, part] of sky.additional.entries()) {
+    if (typeof part?.mesh?.file !== 'string' || typeof part?.texture?.file !== 'string') continue;
+    const folder = path.posix.dirname(part.mesh.file);
+    if (!/^sky\/part-\d{3}$/.test(folder) || folders.has(folder) || path.posix.dirname(part.texture.file) !== folder) continue;
+    const pair = await readSkyPart(read, part, false, index + 1).catch(() => []);
+    if (!pair.length || pixelCount + pixels(pair[1]) > 64_000_000) continue;
+    pixelCount += pixels(pair[1]);
+    folders.add(folder);
+    records.push(...pair);
+  }
+  return records;
+}
+
+async function readSkyPart(read, sky, isHaven, index) {
   const meshPath = sky?.mesh?.file;
   const texturePath = sky?.texture?.file;
   if (isHaven ? meshPath !== skyMeshFile || texturePath !== skyTextureFile :
@@ -321,16 +481,131 @@ async function readSkyLayer(read, sky, isHaven) {
   if (sha256(mesh.bytes) !== sky.mesh.sha256 || sha256(texture.bytes) !== sky.texture.sha256 ||
       Buffer.from(mesh.bytes).subarray(0, 4).toString() !== 'glTF' ||
       !Buffer.from(texture.bytes).subarray(0, 8).equals(pngSignature)) return [];
+  mesh.skyPart = texture.skyPart = index;
+  const emission = sky.emissive_linear;
+  if (Array.isArray(emission) && emission.length === 3 && emission.every(n => Number.isFinite(n) && n >= 0 && n <= 16)) {
+    mesh.skyEmission = emission;
+  }
   return [mesh, texture];
 }
 
+// Share stock clip selection with the renderer. Keep the familiar manifest/bank pair
+// for folder imports and cached weapons, but transfer only slices this pack can equip.
+async function compactStartupBank(bank, manifestRecord, paths) {
+  let manifest;
+  try { manifest = parseLocalJson(manifestRecord); } catch { return null; }
+  if (manifest.schema !== 'mvm-pov-rigs-1' || !Array.isArray(manifest.clips) ||
+      manifest.animation_binary?.file !== 'pov-animations.bin') return null;
+  const originalSize = Number(bank.info.size);
+  if (originalSize < 16 || originalSize % 4) return null;
+  const directory = path.posix.dirname(bank.relativePath);
+  const transferred = new Map();
+  for (const code of Object.keys(weaponCodeToSlot)) {
+    let route;
+    if (code === 'Melee') {
+      if (directory !== 'source-pov' || !paths.has(butterflyCombFiles[0][0])) continue;
+      route = manifest.native_clip_routes?.find(r => r.variant_key === butterflyCombVariant && r.weapon_code === code)?.states;
+      if (!route) continue;
+    } else if (!paths.has(`${directory}/weapons/${code}.glb`)) continue;
+    let ranges;
+    try { ranges = selectClipRanges(manifest, originalSize, code, route); }
+    catch (error) {
+      if (code === 'AK' || code === 'Revolver') throw error;
+      continue;
+    }
+    for (const { start, size } of ranges) {
+      const key = `${start}/${size}`;
+      if (transferred.has(key)) continue;
+      transferred.set(key, { start, size });
+    }
+  }
+  if (!transferred.size) return null;
+  const chunks = [];
+  let length = 16;
+  for (const span of Array.from(transferred.values()).sort((a, b) => a.start - b.start)) {
+    let chunk = chunks.at(-1);
+    if (!chunk || span.start > chunk.start + chunk.size) {
+      chunk = { start: span.start, size: 0, destination: length };
+      chunks.push(chunk);
+    }
+    span.destination = chunk.destination + span.start - chunk.start;
+    // A one-frame grip or idle may point into a longer action clip.
+    const extra = Math.max(0, span.start + span.size - chunk.start - chunk.size);
+    chunk.size += extra;
+    length += extra;
+  }
+  const handle = await open(bank.filename, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const data = new Uint8Array(length);
+    const unchanged = async () => {
+      if (!sameFile(bank.info, await handle.stat({ bigint: true }))) throw new Error('The prepared animation bank changed during loading.');
+    };
+    await unchanged();
+    if ((await handle.read(data, 0, 16, 0)).bytesRead !== 16 ||
+        Buffer.from(data.buffer, 0, 8).toString('ascii') !== 'MVMPOV01') return null;
+    for (const { start, size, destination } of chunks) {
+      let copied = 0;
+      while (copied < size) {
+        const { bytesRead } = await handle.read(data, destination + copied, size - copied, start + copied);
+        if (!bytesRead) throw new Error('The prepared animation clip ended early.');
+        copied += bytesRead;
+      }
+    }
+    await unchanged();
+    const clips = manifest.clips.flatMap(clip => {
+      const span = transferred.get(`${clip?.byte_offset}/${clip?.frames * (clip?.bones?.length ?? 0) * 40}`);
+      return span ? [{ ...clip, byte_offset: span.destination }] : [];
+    });
+    const bootstrap = { schema: manifest.schema, weapons: manifest.weapons,
+      animation_binary: { file: 'pov-animations.bin', bytes: length, sha256: sha256(data.buffer) }, clips,
+      native_clip_routes: manifest.native_clip_routes?.filter(r => r.variant_key === butterflyCombVariant && r.weapon_code === 'Melee'),
+    };
+    manifestRecord.bytes = new TextEncoder().encode(JSON.stringify(bootstrap)).buffer;
+    return { relativePath: bank.relativePath, bytes: data.buffer };
+  } finally { await handle.close(); }
+}
+
 async function readDirectorPack(documents) {
-  const pack = await locatePack(documents);
-  if (!pack) throw new Error('Could not find a complete prepared Director pack.');
-  const files = [];
-  for (const item of pack.files) files.push(await readBoundedFile(item));
-  const mapLayers = await readPreparedMapLayers(pack.root, files[0]).catch(() => []);
-  return [...files, ...mapLayers];
+  const rejectedScenes = new Set();
+  let lastError;
+  while (true) {
+    const pack = await locatePack(documents, rejectedScenes);
+    if (!pack) throw lastError ?? new Error('Could not find a complete prepared Director pack.');
+    const [model, ...assets] = pack.files;
+    let scene;
+    let mapLayers;
+    try {
+      scene = await readBoundedFile(model);
+      const layers = readPreparedMapLayers(pack.mapRoot, scene, maps[0], pack.manifest, documents);
+      mapLayers = pack.legacy ? await layers.catch(() => []) : await layers;
+    } catch (error) {
+      rejectedScenes.add(model.filename);
+      lastError = error;
+      continue;
+    }
+    const result = [scene];
+    const banks = [];
+    for (const item of assets) {
+      if (item.relativePath.endsWith('/pov-animations.bin')) banks.push(item);
+      else result.push(await readBoundedFile(item));
+    }
+    const paths = new Map(result.map(record => [record.relativePath, record]));
+    for (const bank of banks) {
+      const manifest = paths.get(`${path.posix.dirname(bank.relativePath)}/pov-manifest.json`);
+      if (!manifest) continue;
+      const compact = await compactStartupBank(bank, manifest, paths);
+      if (compact) result.push(compact);
+    }
+    result.push(...mapLayers);
+    if (!pack.legacy) {
+      for (const entry of result) {
+        if (entry.relativePath.startsWith(`${pack.directory}/`)) {
+          entry.relativePath = 'packs/maps/Triad/' + entry.relativePath.slice(pack.directory.length + 1);
+        }
+      }
+    }
+    return result;
+  }
 }
 
 function pickCosmeticDiffuse(textures) {
@@ -358,16 +633,70 @@ function safeCosmeticPath(relPath, extension) {
   return typeof relPath === 'string' && /^library\/[a-f0-9]{64}\.(?:glb|png)$/i.test(relPath) && relPath.toLowerCase().endsWith(extension);
 }
 
+function cosmeticMaterial(mat) {
+  if (typeof mat?.name !== 'string' || !mat.name) return null;
+  const factor = (value, n) => Array.isArray(value) && value.length === n &&
+    value.every(x => Number.isFinite(x) && x >= 0 && x <= 65504);
+  const file = pickCosmeticDiffuse(mat.textures);
+  const opacity = mat.native_parameters?.IsTranslucent === true ? mat.native_parameters?.Scalars?.Opacity : null;
+  const baseColor = factor(mat.base_color_factor, 4) && mat.base_color_factor[3] <= 1 ? mat.base_color_factor :
+    (Number.isFinite(opacity) && opacity >= 0 && opacity <= 1 ? [1, 1, 1, opacity] : null);
+  if (baseColor?.[3] === 0) return { name: mat.name, baseColor };
+  const mask = mat.emissive_texture;
+  const verifiedMask = safeCosmeticPath(mask?.file, '.png') && ['r', 'g', 'b', 'a', 'rgb'].includes(mask.channel);
+  const packed = mat.emissive_mask?.file || mat.textures?.AEM?.file;
+  const emissive = factor(mat.emissive_factor, 3) && (verifiedMask || !packed) ? mat.emissive_factor : null;
+  if (!safeCosmeticPath(file, '.png') && !baseColor && !emissive) return null;
+  return { name: mat.name, ...(safeCosmeticPath(file, '.png') && { file }),
+    ...(baseColor && { baseColor }), ...(emissive && { emissive }),
+    ...(typeof mat.double_sided === 'boolean' && { doubleSided: mat.double_sided }),
+    ...(mat.alpha_mode === 'blend' && { alphaMode: 'blend' }),
+    ...(mat.alpha_mode === 'mask' && Number.isFinite(mat.alpha_cutoff) && mat.alpha_cutoff >= 0 && mat.alpha_cutoff <= 1 &&
+      { alphaMode: 'mask', alphaCutoff: mat.alpha_cutoff }),
+    ...(emissive && verifiedMask && { maskFile: mask.file, maskChannel: mask.channel }) };
+}
+
+function cosmeticDisplayName(variant) {
+  const label = typeof variant.display_name === 'string' ? variant.display_name.replace(/[\r\n\t ]+/gu, ' ').trim() : '';
+  if (variant.weapon_code === 'Melee' && label && label.length <= 128 && !/[\u0000-\u001f]/.test(label)) {
+    return label;
+  }
+  return skinLabelFromTuple(variant.source_tuple, variant.weapon_code);
+}
+
 async function meleeLibraryRoot(documents) {
   return exactPath(path.join(await realpath(documents), 'cs-sim', 'melee'));
 }
 
-async function listDirectorCosmetics(documents) {
-  const [base, melee] = await Promise.all([
-    directorAssetRoot(documents).then(root => listCosmeticsAt(root, false)).catch(() => ({ skins: [], agents: [] })),
-    meleeLibraryRoot(documents).then(root => listCosmeticsAt(root, true)).catch(() => ({ skins: [] })),
+async function listDirectorCosmetics(documents, previousSignature) {
+  const [baseRoot, meleeRoot] = await Promise.all([
+    directorAssetRoot(documents).catch(() => null), meleeLibraryRoot(documents).catch(() => null),
   ]);
-  return { skins: [...base.skins, ...melee.skins], agents: base.agents };
+  async function stamp(root, file) {
+    const record = root && await inspectFile(root, file, 32 * megabyte).catch(() => null);
+    return record ? `${record.info.size}-${record.info.mtimeNs}` : '-';
+  }
+  const signature = (await Promise.all([stamp(baseRoot, 'source-cosmetics/cosmetic-manifest.json'),
+    stamp(baseRoot, 'source-pov/pov-manifest.json'), stamp(meleeRoot, 'source-cosmetics/cosmetic-manifest.json')])).join('/');
+  if (signature === previousSignature) return null;
+  const [base, melee] = await Promise.all([
+    baseRoot ? listCosmeticsAt(baseRoot, false) : { skins: [], agents: [] },
+    meleeRoot ? listCosmeticsAt(meleeRoot, true) : { skins: [] },
+  ]);
+  const skins = [], nativeSelections = new Map();
+  for (const { tuple, ...skin } of [...base.skins, ...melee.skins]) {
+    const existing = tuple && nativeSelections.get(tuple);
+    if (existing === undefined || !tuple) {
+      if (tuple) nativeSelections.set(tuple, skins.length);
+      skins.push(skin);
+    } else {
+      // Keep older serialized selections resolvable while listing this exact
+      // authored level and colorway once, using its expanded local record.
+      const previous = skins[existing];
+      skins[existing] = { ...skin, aliases: [...(previous.aliases ?? []), previous.key] };
+    }
+  }
+  return { signature, skins, agents: base.agents };
 }
 
 async function listCosmeticsAt(root, supplemental) {
@@ -378,6 +707,12 @@ async function listCosmeticsAt(root, supplemental) {
 
   const skins = [];
   const seenLabels = new Set();
+  const inspected = new Map();
+  const preparedFiles = (file, limit) => {
+    const key = `${limit}/${file}`;
+    if (!inspected.has(key)) inspected.set(key, inspectFile(root, file, limit).then(record => `${record.info.size}-${record.info.mtimeNs}`, () => null));
+    return inspected.get(key);
+  };
   const routes = new Map((povManifest?.native_clip_routes ?? []).map(r => [`${r.weapon_code}:${r.variant_key}`, r]));
   if (cosManifest?.schema === 'mvm-cosmetic-rigs-1' && Array.isArray(cosManifest.variants)) {
     for (const variant of cosManifest.variants) {
@@ -385,29 +720,41 @@ async function listCosmeticsAt(root, supplemental) {
       if (!Number.isInteger(slot) || typeof variant.key !== 'string' || !/^[a-f0-9]{16,32}$/.test(variant.key)) continue;
       if (supplemental && variant.weapon_code !== 'Melee') continue;
       if (!safeCosmeticPath(variant.rig?.file, '.glb')) continue;
-      const matFiles = (variant.materials ?? [])
-        .map(mat => ({ name: mat?.name, file: pickCosmeticDiffuse(mat?.textures) }))
-        .filter(row => typeof row.name === 'string' && safeCosmeticPath(row.file, '.png'));
+      const matFiles = (variant.materials ?? []).map(cosmeticMaterial).filter(Boolean);
       if (!matFiles.length) continue;
       if (variant.weapon_code === 'Melee') {
         const files = [[`source-cosmetics/${variant.rig.file}`, 64 * megabyte],
-          ...matFiles.map(row => [`source-cosmetics/${row.file}`, 16 * megabyte])];
+          ...matFiles.filter(row => row.file).map(row => [`source-cosmetics/${row.file}`, 16 * megabyte])];
         if (supplemental) files.push([`source-pov/${variant.key}/pov-manifest.json`, megabyte], [`source-pov/${variant.key}/pov-animations.bin`, 32 * megabyte]);
-        const available = await Promise.all(files.map(([file, limit]) => inspectFile(root, file, limit))).catch(() => null);
-        if (!available) continue;
+        const available = await Promise.all(files.map(([file, limit]) => preparedFiles(file, limit)));
+        if (!available.every(Boolean)) continue;
       }
-      const name = skinLabelFromTuple(variant.source_tuple, variant.weapon_code);
-      const dedupeKey = `${slot}:${name}`;
+      const name = cosmeticDisplayName(variant);
+      const meleeType = variant.weapon_code === 'Melee' && typeof variant.melee_type === 'string' &&
+        /^[\p{L}\p{N} _/-]{1,80}$/u.test(variant.melee_type) ? variant.melee_type : null;
+      const source = variant.source_tuple;
+      const tuple = variant.weapon_code === 'Melee' && [source?.skin, source?.level, source?.chroma].every(part => typeof part === 'string' && part.length > 0)
+        ? JSON.stringify([source.skin, source.level, source.chroma]) : null;
+      const dedupeKey = `${slot}:${variant.weapon_code === 'Melee' ? variant.key : name}`;
       if (seenLabels.has(dedupeKey)) continue;
       seenLabels.add(dedupeKey);
       const hasRoute = supplemental || routes.has(`${variant.weapon_code}:${variant.key}`);
+      let revision;
+      if (supplemental) {
+        const animations = await Promise.all([preparedFiles(`source-pov/${variant.key}/pov-manifest.json`, megabyte),
+          preparedFiles(`source-pov/${variant.key}/pov-animations.bin`, 32 * megabyte)]);
+        revision = createHash('sha256').update(JSON.stringify(variant)).update(animations.join('/')).digest('hex');
+      }
       skins.push({
         key: supplemental ? `melee:${variant.key}` : variant.key,
         slot,
         weaponCode: variant.weapon_code,
         name,
         hasRoute,
+        ...(revision && { revision }),
         melee: variant.weapon_code === 'Melee',
+        ...(meleeType && { meleeType }),
+        tuple,
       });
     }
   }
@@ -425,16 +772,6 @@ async function listCosmeticsAt(root, supplemental) {
   return { skins, agents };
 }
 
-const cosmeticRouteMap = [
-  ['idle', ['idle']],
-  ['equip', ['equip', 'fast_equip']],
-  ['fire', ['attack1', 'fire']],
-  ['secondary', ['attack_alt', 'fire_alt']],
-  ['reload', ['reload']],
-  ['inspect', ['inspect']],
-];
-const cosmeticClipStates = new Set(['equip', 'fire', 'secondary', 'reload', 'inspect']);
-
 async function readCosmeticClipSlices(root, povDirectory, manifest, weaponCode, route) {
   if (!manifest || !Array.isArray(manifest.clips)) return null;
   const binInfo = await inspectFile(root, `${povDirectory}/pov-animations.bin`, 192 * megabyte).catch(() => null);
@@ -443,39 +780,7 @@ async function readCosmeticClipSlices(root, povDirectory, manifest, weaponCode, 
   if (binSize < 16 || binSize % 4) return null;
   if (manifest.animation_binary?.bytes !== undefined && manifest.animation_binary.bytes !== binSize) return null;
 
-  const available = manifest.clips;
-  const stockInspect = available.find(clip => clip?.target === 'arms' && clip.weapon === weaponCode &&
-    typeof clip.source_path === 'string' && clip.source_path.endsWith(`/S0/1P/Anims/FP_Core_${weaponCode}_S0_Inspect.uasset`));
-  const routeEntries = route ? cosmeticRouteMap.flatMap(([state, sourceStates]) =>
-    ['arms', 'gun'].flatMap(target => {
-      const targetPrefs = target === 'gun' ? ['gun', 'gun_core'] : ['arms'];
-      for (const sourceState of sourceStates) {
-        for (const routeTarget of targetPrefs) {
-          const name = route[sourceState]?.[routeTarget];
-          if (typeof name !== 'string') continue;
-          const entry = available.find(clip => clip?.target === routeTarget && clip.weapon === weaponCode && clip.name === name);
-          if (entry) return [{ ...entry, state, target }];
-        }
-      }
-      return [];
-    })) : [];
-  const candidates = route
-    ? [...routeEntries, ...(weaponCode === 'Melee' ? [] : available), ...(stockInspect ? [{ ...stockInspect, state: 'inspect' }] : [])]
-    : [...available, ...(stockInspect ? [{ ...stockInspect, state: 'inspect' }] : [])];
-
-  const chosen = [];
-  const seen = new Set();
-  for (const entry of candidates) {
-    if (!entry || entry.weapon !== weaponCode) continue;
-    const { target, state, frames, rate, length, bones, keyed, reliable, byte_offset: start } = entry;
-    const key = `${state}:${target}`;
-    if (seen.has(key) || (!cosmeticClipStates.has(state) && key !== 'idle:arms') || !['arms', 'gun'].includes(target)) continue;
-    if (!Array.isArray(bones) || !bones.length || bones.length > 256 || !Number.isSafeInteger(frames) || frames < 1 || frames > 8192) continue;
-    const size = frames * bones.length * 40;
-    if (size <= 0 || size > 4 * megabyte || !Number.isSafeInteger(start) || start < 16 || start % 4 || start + size > binSize) continue;
-    seen.add(key);
-    chosen.push({ target, state, frames, rate, length, bones, keyed, reliable, start, size });
-  }
+  const chosen = selectClipRanges(manifest, binSize, weaponCode, route, true);
   if (!chosen.length) return null;
 
   const handle = await open(binInfo.filename, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
@@ -506,6 +811,24 @@ async function readCosmeticClipSlices(root, povDirectory, manifest, weaponCode, 
   }
 }
 
+const cosmeticJoint = name => typeof name === 'string' && /^[A-Za-z0-9_-]{1,96}$/u.test(name);
+
+function cosmeticMount(source) {
+  const result = {};
+  for (const [input, output] of [['component', 'component'], ['socket', 'socket'], ['root_bone', 'rootBone'],
+    ['reference_socket_bone', 'referenceBone']]) {
+    if (cosmeticJoint(source[input])) result[output] = source[input];
+  }
+  if (source.attach_to === 'arms' || source.attach_to === 'weapon') result.attachTo = source.attach_to;
+  for (const [input, output, length] of [['translation_ue_cm', 'translation', 3], ['rotation_ue_quat', 'rotation', 4],
+    ['scale', 'scale', 3], ['reference_socket_translation_ue_cm', 'referenceTranslation', 3],
+    ['reference_socket_rotation_ue_quat', 'referenceRotation', 4], ['reference_socket_scale', 'referenceScale', 3]]) {
+    const values = source[input];
+    if (Array.isArray(values) && values.length === length && values.every(n => Number.isFinite(n) && Math.abs(n) <= 10000)) result[output] = values;
+  }
+  return result;
+}
+
 async function readDirectorCosmetic(documents, selection) {
   if (typeof selection !== 'string' || !/^(?:melee:)?[a-f0-9]{16,32}$/.test(selection)) throw new Error('Choose a supported weapon skin.');
   const supplemental = selection.startsWith('melee:');
@@ -521,10 +844,19 @@ async function readDirectorCosmetic(documents, selection) {
   if (!variant || !Number.isInteger(slot) || (supplemental && variant.weapon_code !== 'Melee') || !safeCosmeticPath(variant.rig?.file, '.glb')) {
     throw new Error('The selected weapon skin could not be found.');
   }
-  const rigInfo = await inspectFile(root, `source-cosmetics/${variant.rig.file}`, 64 * megabyte);
-  const model = await readBoundedFile(rigInfo);
+  const models = new Map();
+  async function readModel(file, maxSize) {
+    if (!safeCosmeticPath(file, '.glb')) return null;
+    if (!models.has(file)) {
+      const entry = await inspectFile(root, `source-cosmetics/${file}`, maxSize).catch(() => null);
+      if (entry) models.set(file, (await readBoundedFile(entry)).bytes);
+    }
+    const bytes = models.get(file);
+    return bytes?.byteLength <= maxSize ? bytes : null;
+  }
+  const model = await readModel(variant.rig.file, 64 * megabyte);
+  if (!model) throw new Error('The selected skin is missing its prepared model.');
 
-  const materials = [];
   const loadedTextures = new Map();
   async function loadCosmeticPng(relFile) {
     if (!safeCosmeticPath(relFile, '.png')) return null;
@@ -535,28 +867,39 @@ async function readDirectorCosmetic(documents, selection) {
     return loadedTextures.get(relFile);
   }
 
-  for (const mat of variant.materials ?? []) {
-    const file = pickCosmeticDiffuse(mat?.textures);
-    const texture = await loadCosmeticPng(file);
-    if (texture && typeof mat?.name === 'string') materials.push({ name: mat.name, bytes: texture.bytes });
-  }
-  if (!materials.length) throw new Error('The selected skin is missing its prepared textures.');
-
-  const attachments = [];
-  const allowedSockets = new Set(['Magazine_Main', 'Magazine_Extra', 'Reflex', 'MuzzlePoint', 'L_WeaponPointSocket']);
-  for (const attachment of variant.attachments ?? []) {
-    if (!allowedSockets.has(attachment?.socket) || !safeCosmeticPath(attachment?.rig?.file, '.glb')) continue;
-    const attInfo = await inspectFile(root, `source-cosmetics/${attachment.rig.file}`, 32 * megabyte).catch(() => null);
-    if (!attInfo) continue;
-    const attModel = await readBoundedFile(attInfo);
-    const attMats = [];
-    for (const mat of attachment.materials ?? []) {
-      const file = pickCosmeticDiffuse(mat?.textures);
-      const texture = await loadCosmeticPng(file);
-      if (texture && typeof mat?.name === 'string') attMats.push({ name: mat.name, bytes: texture.bytes });
+  async function readMaterials(rows) {
+    const result = [];
+    for (const source of rows ?? []) {
+      const row = cosmeticMaterial(source);
+      if (!row) continue;
+      const { file, maskFile, maskChannel, ...material } = row;
+      const texture = file && await loadCosmeticPng(file);
+      const mask = maskFile && await loadCosmeticPng(maskFile);
+      if (maskFile && !mask) delete material.emissive;
+      if ((!file || texture) && (texture || material.baseColor || material.emissive)) {
+        result.push({ ...material, ...(texture && { bytes: texture.bytes }), ...(mask && { maskBytes: mask.bytes, maskChannel }) });
+      }
     }
-    attachments.push({ socket: attachment.socket, rootBone: attachment.root_bone ?? null, bytes: attModel.bytes, materials: attMats });
+    return result;
   }
+  const materials = await readMaterials(variant.materials);
+  if (!materials.length) throw new Error('The selected skin is missing its prepared materials.');
+
+  const allowedSockets = new Set(['Magazine_Main', 'Magazine_Extra', 'Reflex', 'MuzzlePoint', 'L_WeaponPointSocket']);
+  async function readMounts(source) {
+    const attachments = [];
+    for (const entry of (source.attachments ?? []).slice(0, 8)) {
+      if (!allowedSockets.has(entry?.socket) && !(variant.weapon_code === 'Melee' && cosmeticJoint(entry?.socket) && cosmeticJoint(entry?.component))) continue;
+      const bytes = await readModel(entry.rig?.file, 32 * megabyte);
+      if (bytes) attachments.push({ ...cosmeticMount(entry), bytes, materials: await readMaterials(entry.materials) });
+    }
+    const primaryComponent = source.primary_component;
+    return { attachments, ...(cosmeticJoint(primaryComponent) && { primaryComponent, primaryMount: cosmeticMount(source) }) };
+  }
+  const mounts = await readMounts(variant);
+  const third = variant.weapon_code === 'Melee' && variant.third_person;
+  const thirdModel = third && await readModel(third.rig?.file, 64 * megabyte);
+  const thirdPerson = thirdModel && { model: thirdModel, materials: await readMaterials(third.materials), ...await readMounts(third) };
 
   const route = (povManifest?.native_clip_routes ?? []).find(r => r?.weapon_code === variant.weapon_code && r?.variant_key === key)?.states ?? null;
   const clipSlices = await readCosmeticClipSlices(root, povDirectory, povManifest, variant.weapon_code, route).catch(() => null);
@@ -564,13 +907,14 @@ async function readDirectorCosmetic(documents, selection) {
     key: selection,
     slot,
     weaponCode: variant.weapon_code,
-    name: skinLabelFromTuple(variant.source_tuple, variant.weapon_code),
-    model: model.bytes,
+    name: cosmeticDisplayName(variant),
+    model,
     materials,
-    attachments,
+    ...mounts,
+    ...(thirdPerson && { thirdPerson }),
     route,
     ...(clipSlices && { clipSlices }),
-    ...(supplemental && { animationManifest: povManifest,
+    ...(supplemental && !clipSlices?.length && { animationManifest: povManifest,
       animationBytes: (await readBoundedFile(await inspectFile(root, `${povDirectory}/pov-animations.bin`, 32 * megabyte))).bytes }),
   };
 }
@@ -671,11 +1015,15 @@ async function readDirectorPlayerShared(documents) {
         ['idle', ['TP_Core_IdlePose', 'TP_Core_AK_S0_IdlePose']],
         ['idleUpper', ['TP_Core_AK_S0_IdlePose_UB']],
         ['run', ['TP_Core_RunN_LB']],
-        ['crouch', ['TP_Core_CrouchIdle_LB', 'TP_Core_CrouchPose']],
+        ['crouch', ['TP_Core_CrouchIdle_LB', 'TP_Core_CrouchPose_LB', 'TP_Core_CrouchPose']],
         ['death', ['TP_Core_Death_Body_Front_SM']],
         ['deathHead', ['TP_Core_Death_Head_Front_SM']],
         ['deathHeadAlt', ['TP_Core_Death_Headshot01']],
         ['deathLeg', ['TP_Core_Death_Leg_Front_LG']],
+        ['knifeIdle', ['TP_Core_Melee_S0_Idle_UB', 'TP_Core_Melee_S0_IdlePose_UB']],
+        ['knifeRun', ['TP_Core_Melee_S0_RunN_UB']],
+        ['knifeCrouch', ['TP_Core_Melee_S0_CrouchPose_UB']],
+        ['knifeEquip', ['TP_Core_Melee_S0_Equip_UB']],
       ];
       const handle = await open(binInfo.filename, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
       try {
@@ -686,14 +1034,14 @@ async function readDirectorPlayerShared(documents) {
           for (const [key, names] of wanted) {
             let clip = null;
             for (const candidate of names) {
-              clip = meta.clips.find(entry => entry?.name === candidate);
+              clip = meta.clips.find(entry => entry?.name === candidate && Number.isSafeInteger(entry.byteOffset) &&
+                entry.byteOffset >= 32 && Number.isSafeInteger(entry.byteLength) && entry.byteLength > 0 &&
+                entry.byteLength <= megabyte && entry.byteOffset + entry.byteLength <= Number(binInfo.info.size));
               if (clip) break;
             }
-            if (!clip || !Number.isSafeInteger(clip.byteOffset) || !Number.isSafeInteger(clip.byteLength) ||
-                clip.byteOffset < 32 || clip.byteLength <= 0 || clip.byteLength > 1024 ** 2 ||
-                clip.byteOffset + clip.byteLength > Number(binInfo.info.size)) continue;
+            if (!clip) continue;
             totalBytes += clip.byteLength;
-            if (totalBytes > 4 * megabyte) break;
+            if (totalBytes > 6 * megabyte) break;
             const buf = new Uint8Array(clip.byteLength);
             let readOff = 0;
             while (readOff < buf.length) {
@@ -734,10 +1082,19 @@ async function detectVrfMapCode(filename) {
     const buf = Buffer.alloc(len);
     const { bytesRead } = await handle.read(buf, 0, len, 0);
     const header = buf.subarray(0, bytesRead).toString('latin1');
-    const pathMatch = header.match(/\/Game\/Maps\/([A-Za-z0-9_]+)\/[A-Za-z0-9_]+/i);
-    if (pathMatch) return pathMatch[1];
-    const codeMatch = header.match(/\b(Triad|Duality|Rook|Jam|Plummet|Ascent|Bonsai|Foxtrot|Canyon|Pitt|Huron|Infinity)\b/);
-    return codeMatch ? codeMatch[1] : null;
+    const packagePath = header.match(/\/Game\/Maps\/([A-Za-z0-9_]+(?:\/[A-Za-z0-9_]+)+)/i);
+    if (packagePath) {
+      const level = packagePath[1].toLowerCase();
+      return maps.find(map => (map.levelPath ?? `${map.code}/${map.code}`).toLowerCase() === level)?.code ?? null;
+    }
+    // Some headers store the short level name as an Unreal length-prefixed ANSI FString.
+    for (const map of maps) {
+      const name = Buffer.from(`${map.code}\0`, 'ascii');
+      const prefix = Buffer.alloc(4);
+      prefix.writeUInt32LE(name.length);
+      if (buf.subarray(0, bytesRead).includes(Buffer.concat([prefix, name]))) return map.code;
+    }
+    return null;
   } finally {
     await handle.close();
   }
@@ -831,11 +1188,24 @@ async function findDirectorMapDemo(documents, appData, mapCode) {
       }
     }
   }
+  // Director ships this specific recording and uses its digest to resolve the bundled Pearl scene.
+  if (previewRoot) {
+    const bundled = await inspectLocalVrfDemo(path.join(previewRoot, 'playback-data', 'owned.vrf')).catch(() => null);
+    if (bundled?.mapCode === 'Pitt' && bundled.sha256 === 'a7d26c1ed2a01dcc16070b87085a10a76ff4de0b2a0c5be4368b7e1582ba143c') {
+      if (target === 'pitt') return { found: true, ...bundled, source: 'Director bundled replay' };
+      available.push(bundled);
+    }
+  }
   return { found: false, mapCode, availableMaps: [...new Set(available.map(row => row.mapCode))] };
 }
 
+async function directorHasActorPov(executable) {
+  return (await directorCapabilities(executable)).actorPov;
+}
+
 module.exports = {
-  directorHasActorPov, findDirectorExecutable, findDirectorMapDemo, findDirectorPack, inspectLocalVrfDemo,
+  directorHasActorPov,
+  directorCapabilities, directorLaunchEnvironment, directorSourceSceneManifest, findDirectorExecutable, findDirectorMapDemo, findDirectorPack, inspectLocalVrfDemo,
   listDirectorCosmetics, listDirectorMaps, listDirectorPlayers,
   readDirectorAgentHands, readDirectorCosmetic, readDirectorMap, readDirectorPack,
   readDirectorPlayerAgent, readDirectorPlayerShared,

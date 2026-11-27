@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { BOT_FALL_SECONDS, OPERATOR_SLOT } from '../src/match.mjs';
+import { createReplayKnifeCache } from '../src/replay-knife.mjs';
+import { createViewmodelState, stepViewmodelState, viewmodelMotion } from '../src/viewmodel-motion.mjs';
 import {
   createRecorder, MAX_REPLAY_TEXT_LENGTH, parseReplay, replayDuration, sampleReplay,
 } from '../src/replay.mjs';
@@ -11,9 +13,67 @@ const pose = {
   yaw: 0, pitch: 0.2, grounded: true, crouched: false,
 };
 
+test('teleporter arrivals cut at the recorded tick when scrubbing in either direction', () => {
+  const record = createRecorder({ mapId: 'local-bind', tickRate: 128 });
+  record.capture(pose);
+  record.capture({ ...pose, x: 90, yaw: 1, teleport: true });
+  record.capture({ ...pose, x: 91, yaw: 1 });
+  const take = parseReplay(JSON.stringify(record.finish()), ['local-bind']);
+  assert.equal(sampleReplay(take, 1 / 128).x, 90);
+  assert.equal(sampleReplay(take, 0.99 / 128).x, pose.x);
+  assert.equal(sampleReplay(take, 0.99 / 128).yaw, pose.yaw);
+  assert.equal(sampleReplay(take, 1.5 / 128).x, 90.5);
+});
+
 function recorder() {
   return createRecorder({ mapId: 'harbor', checkpointId: 'roof-drop', tickRate: 128 });
 }
+
+test('a replay reuses a knife with the hands of the recorded agent', async () => {
+  const retired = [];
+  const cache = createReplayKnifeCache(async (key, agent) => ({ key, agent, dispose() { retired.push(agent); } }), () => {});
+  const jett = cache.request('knife', 'Wushu');
+  await jett.ready;
+  assert.equal(cache.request('knife', 'Wushu'), jett);
+  const reyna = cache.request('knife', 'Vampire');
+  await reyna.ready;
+  assert.equal(reyna.asset.agent, 'Vampire');
+  assert.deepEqual(retired, ['Wushu']);
+  cache.clear();
+  assert.deepEqual(retired, ['Wushu', 'Vampire']);
+});
+
+test('scrubbing uses the recorded melee identity, including mid-take changes and stock', () => {
+  const recon = 'melee:1d7c8108816d69088d5c';
+  const firefly = 'melee:e5b60d43e432a568ddf0';
+  const take = createRecorder({ mapId: 'harbor', tickRate: 128, weaponSkins: { 12: recon } });
+  for (const skin of [recon, firefly, null, recon]) take.capture(pose, [], { weapon: 12, skin });
+  const parsed = parseReplay(JSON.stringify(take.finish()), ['harbor']);
+  assert.deepEqual([3, 2, 1, 0].map(tick => sampleReplay(parsed, tick / 128).skin), [recon, null, firefly, recon]);
+  assert.equal(sampleReplay(parsed, 1 / 128).equipAge, 0);
+});
+
+test('replay knife loads coalesce, discard superseded results, and release assets on exit', async () => {
+  const started = [], released = [], ready = [];
+  let finish;
+  const cache = createReplayKnifeCache(async key => {
+    started.push(key);
+    if (key === 'one') await new Promise(resolve => { finish = resolve; });
+    return { dispose: () => released.push(key) };
+  }, entry => ready.push(entry.key));
+  cache.request('one');
+  await Promise.resolve();
+  cache.request('skipped');
+  const last = cache.request('last');
+  assert.equal(cache.request('last'), last);
+  finish();
+  await last.ready;
+  assert.deepEqual(started, ['one', 'last']);
+  assert.deepEqual(ready, ['last']);
+  assert.deepEqual(released, ['one']);
+  cache.clear();
+  assert.deepEqual(released, ['one', 'last']);
+});
 
 function jsonReplay(change = {}) {
   return JSON.stringify({
@@ -194,11 +254,39 @@ test('samples positions and velocities between ticks and takes the shorter yaw p
   assert.ok(Math.abs(Math.abs(middle.yaw) - Math.PI) < 1e-12);
 
   assert.deepEqual(sampleReplay(replay, -1), {
-    ...replay.frames[0], fireAge: Infinity, reloadAge: Infinity, equipAge: 0, inspectAge: Infinity,
+    ...replay.frames[0], bobBlend: 0, airY: 0, fireAge: Infinity, reloadAge: Infinity, equipAge: 0, inspectAge: Infinity,
   });
+  const moved = createViewmodelState();
+  stepViewmodelState(moved, replay.frames[0], 0, 0, 1 / 128);
   assert.deepEqual(sampleReplay(replay, 1), {
-    ...replay.frames[1], fireAge: Infinity, reloadAge: Infinity, equipAge: 1 / 128, inspectAge: Infinity,
+    ...replay.frames[1], bobBlend: Math.fround(moved.bobBlend), airY: Math.fround(moved.airY),
+    fireAge: Infinity, reloadAge: Infinity, equipAge: 1 / 128, inspectAge: Infinity,
   });
+});
+
+test('legacy POV playback reconstructs live landing motion through repeated jumps, scrubs and export subframes', () => {
+  const recorder = createRecorder({ mapId: 'harbor', tickRate: 128 });
+  const state = createViewmodelState();
+  const expected = [];
+  let previous;
+  for (let i = 0; i < 160; i++) {
+    const grounded = i % 64 < 32;
+    const frame = { ...pose, vx: 7, vy: grounded ? 0 : -4, grounded };
+    if (previous) stepViewmodelState(state, previous, 0, 0, 1 / 128);
+    recorder.capture(frame);
+    expected.push([state.bobBlend, state.airY]);
+    previous = frame;
+  }
+  const replay = recorder.finish();
+  for (const i of [129, 127, 128, 34, 30, 65, 64, 63, 65]) {
+    const sample = sampleReplay(replay, i / 128);
+    assert.ok(Math.abs(sample.bobBlend - expected[i][0]) < 1e-6);
+    assert.ok(Math.abs(sample.airY - expected[i][1]) < 1e-6);
+    const t = i / 128;
+    const before = viewmodelMotion(sampleReplay(replay, t - 1e-6), t - 1e-6);
+    const current = viewmodelMotion(sample, t);
+    for (const k of ['x', 'y', 'pitch', 'roll']) assert.ok(Math.abs(current[k] - before[k]) < 1e-5);
+  }
 });
 
 test('uses the pose at the requested tick when a fractional tick rate period rounds down', () => {

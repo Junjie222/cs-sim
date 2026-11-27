@@ -1,4 +1,5 @@
 import { BatchedMesh, InstancedMesh, Matrix4, Object3D, Vector3 } from 'three'
+import { collectOverlayBounds, multiMapMaterial, orderedMapGroups } from './static-map-materials.mjs'
 
 const CELL_SIZE = 16
 const NORMAL_TOLERANCE = 1e-6
@@ -18,15 +19,23 @@ function instanceTransformIsSupported(matrix) {
     Math.abs(y0 * z0 + y1 * z1 + y2 * z2) <= NORMAL_TOLERANCE * y * z
 }
 
-export function batchStaticMap(model, { multiDraw = false } = {}) {
+export function batchStaticMap(model, { multiDraw = false, materialGroups = false } = {}) {
   const batches = new Map()
   const materialBatches = new Map()
+  const nativeUses = new Map()
+  const overlays = []
   const center = new Vector3()
   const local = new Matrix4()
   model.updateWorldMatrix(true, true)
   const rootInverse = new Matrix4().copy(model.matrixWorld).invert()
 
   model.traverseVisible(mesh => {
+    if (multiDraw && materialGroups && mesh.isMesh) {
+      collectOverlayBounds(mesh, overlays)
+      for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+        if (!material.transparent) nativeUses.set(material, (nativeUses.get(material) ?? 0) + 1)
+      }
+    }
     if (!mesh.isMesh || mesh === model || mesh.isInstancedMesh || mesh.isSkinnedMesh || mesh.children.length ||
         mesh.morphTargetInfluences || !mesh.frustumCulled || Array.isArray(mesh.material) ||
         mesh.material.transparent || mesh.material.transmission > 0 ||
@@ -57,7 +66,8 @@ export function batchStaticMap(model, { multiDraw = false } = {}) {
     batch.push(mesh)
   })
 
-  for (const entries of materialBatches.values()) {
+  const drawGroups = materialGroups ? orderedMapGroups(materialBatches, nativeUses, overlays) : materialBatches.values()
+  for (const entries of drawGroups) {
     if (entries.length < 4) continue
     const geometries = new Set(entries.map(mesh => mesh.geometry))
     let vertices = 0
@@ -66,12 +76,14 @@ export function batchStaticMap(model, { multiDraw = false } = {}) {
       vertices += geometry.getAttribute('position').count
       indices += geometry.index?.count ?? 0
     }
-    const mesh = new BatchedMesh(entries.length, vertices, indices, entries[0].material)
+    const group = materialGroups ? multiMapMaterial(entries) : null
+    const mesh = new BatchedMesh(entries.length, vertices, indices, group?.material ?? entries[0].material)
     mesh.sortObjects = false
     const ids = new Map(Array.from(geometries, geometry => [geometry, mesh.addGeometry(geometry)]))
     for (const source of entries) {
       const instance = mesh.addInstance(ids.get(source.geometry))
       mesh.setMatrixAt(instance, local.multiplyMatrices(rootInverse, source.matrixWorld))
+      group?.setSource(mesh, instance, source)
     }
     mesh.computeBoundingSphere()
     installBatch(model, mesh, entries)

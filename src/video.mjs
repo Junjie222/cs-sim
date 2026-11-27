@@ -99,7 +99,7 @@ export async function renderVideo({ canvas, duration, fps, draw, onProgress, sig
     for (let frame = 0; frame < frameCount; frame += 1) {
       signal?.throwIfAborted();
       const timestamp = frame / fps;
-      draw(timestamp);
+      await draw(timestamp);
       await source.add(timestamp, 1 / fps);
       if (packetBytes > maxBytes) throw new Error('Video exceeds the export size limit. Trim the replay and try again.');
       if (frame % 8 === 0) {

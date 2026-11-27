@@ -3,13 +3,16 @@ import { MOVEMENT, PLAYER_RADIUS, STAND_HEIGHT } from './movement.mjs';
 
 const CELL = 0.45;
 const HEIGHT = 0.05;
-const DOMAIN = 112;
 const TRIANGLE_CELL_LIMIT = 26_000_000;
+const MAX_OCCUPIED_COLUMNS = 750_000;
+const MAX_COORDINATE = 100_000;
 const EPSILON = 1e-6;
 const FLOOR_NAME = /(?:floor|ground|terrain|walkway|platform)/i;
 const SPAWN_NAME = /(?:atk|attack(?:er)?)[_\s-]*spawn/i;
 const DECORATION = /(?:^|[_\s])(?:sky(?:box|dome)?|fog|decal|billboard|leaves|foliage|canopy|plant|wires?|cables?|cloud|vfx|fx|water|vista|background)(?:$|[_\s\d])/i;
 const COLLISION_HELPER = /blocking[_ ]?volume|player[_ ]?clip|collision[_ ]?(?:proxy|volume)|invisible[_ ]?wall/i;
+const SCENERY_LEVEL = /(?:vista|background|skybox|skydome)/i;
+const MARKER_OWNER = /^(?:BombSpawnLocation|BombDestination|BP_PlayerKillVolume)(?:_|\d|$)/i;
 
 function inspectMeshes(scene) {
   const meshes = [];
@@ -20,25 +23,38 @@ function inspectMeshes(scene) {
   const size = new Vector3();
   scene.updateMatrixWorld(true);
   scene.traverseVisible(node => {
-    if (!node.isMesh || !node.geometry.attributes.position || DECORATION.test(node.name) ||
-        [node.name, node.userData.mvmSourceOwner, node.userData.mvmSourceComponent].some(name => COLLISION_HELPER.test(name ?? ''))) return;
+    if (!node.isMesh || !node.geometry.attributes.position || DECORATION.test(node.name)) return;
+    let placement = node;
+    while (placement.parent && !placement.userData.mvmSourceMap && !placement.userData.mvmSourceLevel &&
+           !placement.userData.mvmSourceOwner && !placement.userData.mvmSourceComponent) placement = placement.parent;
+    const { mvmSourceMap, mvmSourceLevel, mvmSourceOwner, mvmSourceComponent } = placement.userData;
+    const sourceLevel = mvmSourceMap ?? mvmSourceLevel;
+    const level = typeof sourceLevel === 'string' ? sourceLevel.split('/').pop() : '';
+    if (SCENERY_LEVEL.test(level) || MARKER_OWNER.test(mvmSourceOwner ?? '') ||
+        [node.name, mvmSourceOwner, mvmSourceComponent].some(name => COLLISION_HELPER.test(name ?? ''))) return;
     const materials = Array.isArray(node.material) ? node.material : [node.material];
     if (materials.every(material => material?.visible === false || (material?.transparent && material.opacity < 0.4))) return;
+    const attackerLevel = SPAWN_NAME.test(level) || /_Art_Atk\.umap$/i.test(level);
+    const floor = FLOOR_NAME.test(node.name) || FLOOR_NAME.test(mvmSourceOwner ?? '') ||
+      (attackerLevel && materials.some(material => FLOOR_NAME.test(material?.name ?? '')));
+    const spawnFloor = floor && (SPAWN_NAME.test(node.name) || attackerLevel);
     if (!node.geometry.boundingBox) node.geometry.computeBoundingBox();
     const add = transform => {
       box.copy(node.geometry.boundingBox).applyMatrix4(transform);
       box.getSize(size);
-      if (box.isEmpty() || !Number.isFinite(size.lengthSq()) || size.x > 280 || size.y > 160 || size.z > 280) return;
+      if (box.isEmpty() || !Number.isFinite(size.lengthSq()) || size.y > 160) return;
+      if ((size.x > 280 || size.z > 280) && !floor) return;
+      if (Math.min(box.min.x, box.min.y, box.min.z) < -MAX_COORDINATE ||
+          Math.max(box.max.x, box.max.y, box.max.z) > MAX_COORDINATE) return;
       meshes.push({ geometry: node.geometry, transform: transform.clone(), bounds: box.clone() });
-      if (size.x < 1.6 || size.z < 1.6 || size.y > Math.min(size.x, size.z) * 0.7 || /vista/i.test(node.userData.mvmSourceLevel ?? '')) return;
+      if (size.x < 1.6 || size.z < 1.6 || size.y > Math.min(size.x, size.z) * 0.7) return;
       box.getCenter(center);
       const area = Math.min(size.x, 40) * Math.min(size.z, 40);
-      const floor = FLOOR_NAME.test(node.name);
       const nearOrigin = Math.hypot(center.x, center.z) < 180 && Math.abs(box.max.y) < 80;
       const flat = size.y <= 4;
       markers.push({
         x: center.x, y: box.max.y, z: center.z,
-        rank: area + (floor ? 2000 : 0) + (floor && SPAWN_NAME.test(node.name) ? 10000 : 0) + (nearOrigin ? 1200 : 0) + (flat ? 400 : 0),
+        rank: area + (floor ? 2000 : 0) + (spawnFloor ? 10000 : 0) + (nearOrigin ? 1200 : 0) + (flat ? 400 : 0),
       });
     };
     if (node.isInstancedMesh) {
@@ -67,6 +83,16 @@ function edgeContainsCell(edge, x, z) {
   return side >= edge.min && side <= edge.max;
 }
 
+// Solve the same edge test for a range of column indices on the first row.
+// Each subsequent row shifts this range by the projected edge slope.
+function columnSpan(edge, startX, firstZ) {
+  if (Math.abs(edge.dz) < EPSILON * Math.max(1, Math.abs(edge.dx))) return null;
+  const origin = edge.dx * firstZ + edge.bias;
+  const a = ((origin - edge.min) / edge.dz - startX) / CELL - 0.5;
+  const b = ((origin - edge.max) / edge.dz - startX) / CELL - 0.5;
+  return { min: Math.min(a, b), max: Math.max(a, b), step: edge.dx / edge.dz };
+}
+
 function clipPolygon(input, output, count, axis, plane, direction) {
   let written = 0;
   for (let i = 0, j = count - 1; i < count; j = i++) {
@@ -83,27 +109,28 @@ function clipPolygon(input, output, count, axis, plane, direction) {
   return written / 3;
 }
 
-function collisionGrid(meshes, origin) {
-  const startX = Math.floor((origin.x - DOMAIN) / CELL) * CELL;
-  const startZ = Math.floor((origin.z - DOMAIN) / CELL) * CELL;
-  const stepCount = Math.ceil(2 * DOMAIN / CELL);
-  const endX = startX + stepCount * CELL;
-  const endZ = startZ + stepCount * CELL;
-  const lowY = Math.floor((origin.y - 32) / HEIGHT) * HEIGHT;
-  const highY = Math.ceil((origin.y + 40) / HEIGHT) * HEIGHT;
+function collisionGrid(meshes) {
+  const world = new Box3();
+  for (const mesh of meshes) world.union(mesh.bounds);
+  const startX = Math.floor(world.min.x / CELL) * CELL;
+  const startZ = Math.floor(world.min.z / CELL) * CELL;
+  const width = Math.floor((world.max.x - startX) / CELL) + 1;
+  const depth = Math.floor((world.max.z - startZ) / CELL) + 1;
+  const lowY = Math.floor(world.min.y / HEIGHT) * HEIGHT - HEIGHT;
+  const highY = Math.ceil(world.max.y / HEIGHT) * HEIGHT + HEIGHT;
+  const heightStride = Math.ceil((highY - lowY) / HEIGHT) + 2;
   const columns = new Map();
   const vector = new Vector3();
   const triangle = new Float64Array(9);
   const polygon = new Float64Array(24);
   const scratch = new Float64Array(24);
+  let vertices = new Float64Array(0);
   let cellVisits = 0;
 
-  for (const { geometry, transform, bounds } of meshes) {
-    if (bounds.max.x < startX || bounds.min.x > endX || bounds.max.z < startZ || bounds.min.z > endZ ||
-        bounds.max.y < lowY || bounds.min.y > highY) continue;
+  for (const { geometry, transform } of meshes) {
     const position = geometry.attributes.position;
     const index = geometry.index;
-    const vertices = new Float64Array(position.count * 3);
+    if (vertices.length < position.count * 3) vertices = new Float64Array(position.count * 3);
     for (let i = 0; i < position.count; i++) {
       vector.fromBufferAttribute(position, i).applyMatrix4(transform);
       vector.toArray(vertices, i * 3);
@@ -122,13 +149,9 @@ function collisionGrid(meshes, origin) {
       if (!Number.isFinite(ax + ay + az + bx + by + bz + cx + cy + cz) || minY > maxY) continue;
 
       const fromX = Math.max(0, Math.floor((Math.min(ax, bx, cx) - startX) / CELL));
-      const toX = Math.min(stepCount - 1, Math.max(fromX, Math.floor((Math.max(ax, bx, cx) - startX - EPSILON) / CELL)));
+      const toX = Math.min(width - 1, Math.max(fromX, Math.floor((Math.max(ax, bx, cx) - startX - EPSILON) / CELL)));
       const fromZ = Math.max(0, Math.floor((Math.min(az, bz, cz) - startZ) / CELL));
-      const toZ = Math.min(stepCount - 1, Math.max(fromZ, Math.floor((Math.max(az, bz, cz) - startZ - EPSILON) / CELL)));
-      if (Math.max(ax, bx, cx) < startX || Math.min(ax, bx, cx) > endX ||
-          Math.max(az, bz, cz) < startZ || Math.min(az, bz, cz) > endZ || fromX > toX || fromZ > toZ) continue;
-      cellVisits += (toX - fromX + 1) * (toZ - fromZ + 1);
-      if (cellVisits > TRIANGLE_CELL_LIMIT) throw new Error('This scene is too detailed to derive movement collision. Choose a compact scene or supply a collision manifest.');
+      const toZ = Math.min(depth - 1, Math.max(fromZ, Math.floor((Math.max(az, bz, cz) - startZ - EPSILON) / CELL)));
 
       const nx = (by - ay) * (cz - az) - (bz - az) * (cy - ay);
       const ny = (bz - az) * (cx - ax) - (bx - ax) * (cz - az);
@@ -139,6 +162,9 @@ function collisionGrid(meshes, origin) {
       const edgeA = projectedEdge(ax, az, bx, bz, cx, cz);
       const edgeB = projectedEdge(bx, bz, cx, cz, ax, az);
       const edgeC = projectedEdge(cx, cz, ax, az, bx, bz);
+      const firstZ = startZ + (fromZ + 0.5) * CELL;
+      const spans = toX - fromX > 4 && toZ - fromZ > 4
+        ? [edgeA, edgeB, edgeC].map(edge => columnSpan(edge, startX, firstZ)).filter(Boolean) : null;
       const lower = Math.floor((minY - lowY) / HEIGHT + EPSILON);
       const upper = Math.max(lower + 1, Math.ceil((maxY - lowY) / HEIGHT - EPSILON));
       const clipToCell = !walkableAngle && upper - lower > 6 && (fromX !== toX || fromZ !== toZ);
@@ -146,7 +172,18 @@ function collisionGrid(meshes, origin) {
 
       for (let row = fromZ; row <= toZ; row++) {
         const z = startZ + (row + 0.5) * CELL;
-        for (let col = fromX; col <= toX; col++) {
+        let first = fromX, last = toX;
+        if (spans) {
+          for (const span of spans) {
+            const shift = (row - fromZ) * span.step;
+            first = Math.max(first, Math.ceil(span.min + shift - EPSILON));
+            last = Math.min(last, Math.floor(span.max + shift + EPSILON));
+          }
+        }
+        if (last < first) continue;
+        cellVisits += last - first + 1;
+        if (cellVisits > TRIANGLE_CELL_LIMIT) throw new Error('This scene is too detailed to derive movement collision. Choose a compact scene or supply a collision manifest.');
+        for (let col = first; col <= last; col++) {
           const x = startX + (col + 0.5) * CELL;
           if (!edgeContainsCell(edgeA, x, z) || !edgeContainsCell(edgeB, x, z) || !edgeContainsCell(edgeC, x, z)) continue;
           let bottom = lower;
@@ -174,34 +211,45 @@ function collisionGrid(meshes, origin) {
             bottom = Math.min(upper - 1, Math.max(lower, Math.floor((cellLow - lowY) / HEIGHT + EPSILON)));
             top = Math.min(upper, Math.max(bottom + 1, Math.ceil((cellHigh - lowY) / HEIGHT - EPSILON)));
           }
-          const key = row * stepCount + col;
-          let intervals = columns.get(key);
-          if (!intervals) columns.set(key, intervals = new Set());
-          intervals.add((bottom << 16) | top);
+          const key = row * width + col;
+          const encoded = bottom * heightStride + top;
+          const intervals = columns.get(key);
+          if (intervals === undefined) {
+            if (columns.size >= MAX_OCCUPIED_COLUMNS) throw new Error('The scene has too many occupied collision cells. Supply a collision manifest.');
+            columns.set(key, encoded);
+          } else if (typeof intervals === 'number') {
+            if (intervals !== encoded) columns.set(key, new Set([intervals, encoded]));
+          } else intervals.add(encoded);
         }
       }
     }
   }
 
   const solids = [];
-  const boxesByColumn = new Map();
+  const offsets = new Uint32Array(columns.size + 1);
+  let columnIndex = 0;
   for (const [key, intervals] of columns) {
-    const col = key % stepCount;
-    const row = Math.floor(key / stepCount);
+    const col = key % width;
+    const row = Math.floor(key / width);
     const x = startX + (col + 0.5) * CELL;
     const z = startZ + (row + 0.5) * CELL;
-    const boxes = [];
     const add = (bottom, top) => {
       const h = (top - bottom) * HEIGHT;
       const box = { x, y: lowY + top * HEIGHT - h / 2, z, w: CELL, h, d: CELL };
-      boxes.push(box);
       solids.push(box);
     };
+    // Reuse the sparse index for queries. Solid ranges are contiguous within each column.
+    columns.set(key, columnIndex);
+    offsets[columnIndex++] = solids.length;
+    if (typeof intervals === 'number') {
+      add(Math.floor(intervals / heightStride), intervals % heightStride);
+      continue;
+    }
     let low = -Infinity;
     let high = -Infinity;
     for (const encoded of [...intervals].sort((a, b) => a - b)) {
-      const bottom = encoded >> 16;
-      const top = encoded & 0xffff;
+      const bottom = Math.floor(encoded / heightStride);
+      const top = encoded % heightStride;
       if (bottom > high) {
         if (high > low) add(low, high);
         low = bottom;
@@ -209,21 +257,25 @@ function collisionGrid(meshes, origin) {
       high = Math.max(high, top);
     }
     if (high > low) add(low, high);
-    boxesByColumn.set(key, boxes);
   }
+  offsets[columnIndex] = solids.length;
 
-  function nearbySolids(x, z, radius, minY = -Infinity, maxY = Infinity) {
+  function nearbySolids(x, z, radius, minY = -Infinity, maxY = Infinity, limit = Infinity) {
+    if (limit <= 0) return [];
     const fromX = Math.max(0, Math.floor((x - radius - startX) / CELL));
-    const toX = Math.min(stepCount - 1, Math.floor((x + radius - startX) / CELL));
+    const toX = Math.min(width - 1, Math.floor((x + radius - startX) / CELL));
     const fromZ = Math.max(0, Math.floor((z - radius - startZ) / CELL));
-    const toZ = Math.min(stepCount - 1, Math.floor((z + radius - startZ) / CELL));
+    const toZ = Math.min(depth - 1, Math.floor((z + radius - startZ) / CELL));
     const nearby = [];
     for (let row = fromZ; row <= toZ; row++) {
       for (let col = fromX; col <= toX; col++) {
-        const boxes = boxesByColumn.get(row * stepCount + col);
-        if (!boxes) continue;
-        for (const box of boxes) {
-          if (box.y + box.h / 2 >= minY && box.y - box.h / 2 <= maxY) nearby.push(box);
+        const idx = columns.get(row * width + col);
+        if (idx === undefined) continue;
+        for (let i = offsets[idx]; i < offsets[idx + 1]; i++) {
+          const box = solids[i];
+          if (box.y + box.h / 2 < minY || box.y - box.h / 2 > maxY) continue;
+          nearby.push(box);
+          if (nearby.length >= limit) return nearby;
         }
       }
     }
@@ -244,17 +296,17 @@ function findStandingHeight(x, z, expectedY, below, above, nearbySolids) {
                                                 box.y - box.h / 2 < y + STAND_HEIGHT - EPSILON));
 }
 
-function pickSpawn(markers, nearbySolids) {
+function pickSpawn(markers, nearbySolids, radii = [0, 1, 2, 4, 7, 11], floorDepth = 1.3) {
   for (const mark of markers.slice(0, 10)) {
     let preferred;
     let score = -Infinity;
-    for (const radius of [0, 1, 2, 4, 7, 11]) {
+    for (const radius of radii) {
       const samples = radius === 0 ? 1 : 12;
       for (let index = 0; index < samples; index++) {
         const angle = 2 * Math.PI * index / samples;
         const x = mark.x + Math.cos(angle) * radius;
         const z = mark.z + Math.sin(angle) * radius;
-        const y = findStandingHeight(x, z, mark.y, 1.3, MOVEMENT.stepHeight, nearbySolids);
+        const y = findStandingHeight(x, z, mark.y, floorDepth, MOVEMENT.stepHeight, nearbySolids);
         if (y === undefined) continue;
         for (let heading = 0; heading < 8; heading++) {
           const yaw = heading * Math.PI / 4;
@@ -281,25 +333,22 @@ function pickSpawn(markers, nearbySolids) {
   return null;
 }
 
-function pickCheckpoints(markers, nearbySolids, spawn) {
-  const checkpoints = [{ ...spawn, id: 'spawn', name: 'Spawn', description: 'Return to the start of the map.' }];
-  const names = [
-    ['mid', 'Mid Plaza', 'Mid-map jump and strafe arena.'],
-    ['site-a', 'Site A Sector', 'A-site approach and box jumps.'],
-    ['site-b', 'Site B Sector', 'B-site lanes and angles.'],
-    ['upper', 'Upper Route', 'Elevated ledge and jumpbug drop.'],
-    ['flank', 'Far Flank', 'Opposite side spawn and long runway.'],
-  ];
-  const chosen = [spawn];
+function pickCheckpoints(markers, nearbySolids, spawn, authored) {
+  const checkpoints = [{ ...spawn, id: 'spawn', name: authored.find(p => p.id === 'spawn')?.name ?? 'Spawn',
+    description: 'Return to the start of the map.' }, ...authored.filter(p => p.id !== 'spawn')];
+  // Keep IDs from older takes and preferences. An inferred floor has no authored location name.
+  const fallbackIds = ['mid', 'site-a', 'site-b', 'upper', 'flank']
+    .filter(id => !checkpoints.some(point => point.id === id));
+  let count = 0;
   for (const mark of markers.slice(0, 60)) {
-    if (checkpoints.length >= names.length + 1) break;
-    if (chosen.some(other => Math.hypot(mark.x - other.x, mark.z - other.z) < 16)) continue;
+    if (count >= fallbackIds.length) break;
+    if (checkpoints.some(other => Math.hypot(mark.x - other.x, mark.z - other.z) < 16)) continue;
     const candidate = pickSpawn([mark], nearbySolids);
     if (!candidate) continue;
-    if (chosen.some(other => Math.hypot(candidate.x - other.x, candidate.z - other.z) < 14)) continue;
-    const [id, name, description] = names[checkpoints.length - 1];
-    chosen.push(candidate);
-    checkpoints.push({ ...candidate, id, name, description });
+    if (checkpoints.some(other => Math.hypot(candidate.x - other.x, candidate.z - other.z) < 14)) continue;
+    checkpoints.push({ ...candidate, id: fallbackIds[count], name: `Practice spot ${count + 1}`,
+      description: 'Start here to practice movement.' });
+    count++;
   }
   return checkpoints;
 }
@@ -523,13 +572,21 @@ function deriveMatchSpawns(spawn, checkpoints, markers, nearbySolids) {
 }
 
 /** Approximate movement collision from a locally supplied static visual scene. */
-export function deriveMeshCollision(scene) {
+export function deriveMeshCollision(scene, sites = [], areaEntrances = []) {
   const { meshes, markers } = inspectMeshes(scene);
   if (!markers.length) throw new Error('No walkable floor was found in the scene. Choose a collision manifest.');
-  const { solids, nearbySolids } = collisionGrid(meshes, markers[0]);
-  const spawn = pickSpawn(markers, nearbySolids);
+  const { solids, nearbySolids } = collisionGrid(meshes);
+  const authored = [];
+  const anchors = [...areaEntrances, ...sites.map(site => ({ ...site, id: `site-${site.id}` }))];
+  for (const anchor of anchors) {
+    const pose = pickSpawn([anchor], nearbySolids, [0, 0.75, 1.5, 3], 2.5);
+    if (pose && !authored.some(point => point.id === anchor.id)) {
+      authored.push({ ...pose, id: anchor.id, name: anchor.name, description: `Start at ${anchor.name}.` });
+    }
+  }
+  const spawn = authored.find(point => point.id === 'spawn') ?? pickSpawn(markers, nearbySolids);
   if (!spawn) throw new Error('A walkable spawn with standing clearance could not be derived. Choose a collision manifest.');
-  const checkpoints = pickCheckpoints(markers, nearbySolids, spawn);
+  const checkpoints = pickCheckpoints(markers, nearbySolids, spawn, authored);
   const matchSpawns = deriveMatchSpawns(spawn, checkpoints, markers, nearbySolids);
   return { spawn, checkpoints, solids, nearbySolids, ...(matchSpawns && { matchSpawns }) };
 }

@@ -1,17 +1,17 @@
-const { app, BrowserWindow, dialog, net, protocol, session } = require('electron');
-const { access, copyFile, mkdir, open, readdir, rename, rm, writeFile } = require('node:fs/promises');
-const { COPYFILE_EXCL } = require('node:fs').constants;
-const { randomUUID } = require('node:crypto');
+const { app, BrowserWindow, dialog, nativeImage, net, protocol, session } = require('electron');
+const { mkdir, open, readdir, rename, rm, writeFile } = require('node:fs/promises');
+const { createHash, randomUUID } = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const {
-  directorHasActorPov, findDirectorExecutable, findDirectorMapDemo, inspectLocalVrfDemo,
+  directorCapabilities, directorLaunchEnvironment, directorSourceSceneManifest, findDirectorExecutable, findDirectorMapDemo, inspectLocalVrfDemo,
   listDirectorCosmetics, listDirectorMaps, listDirectorPlayers,
   readDirectorAgentHands, readDirectorCosmetic, readDirectorMap, readDirectorPack,
   readDirectorPlayerAgent, readDirectorPlayerShared,
 } = require('./located-pack.cjs');
+const { saveDirectorPair, saveDirectorThumbnail, sidecarFor } = require('./director-files.cjs');
 
 const origin = 'sandbox://studio';
 const entry = `${origin}/index.html`;
@@ -56,11 +56,13 @@ async function directorProjectChoices() {
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'sandbox', privileges: { standard: true, secure: true } }]);
 
-async function openInDirector(filePath) {
+async function openInDirector(filePath, take) {
   const executable = await findDirectorExecutable(app.getPath('documents')).catch(() => null);
   if (!executable) return 'The local Director installation was unavailable. Open the saved copy from Director.';
   try {
-    const child = spawn(executable, [filePath], { cwd: path.dirname(executable), detached: true, stdio: 'ignore' });
+    const mapId = take ? JSON.parse(take).mapId : undefined;
+    const env = await directorLaunchEnvironment(app.getPath('documents'), mapId, process.env);
+    const child = spawn(executable, [filePath], { cwd: path.dirname(executable), detached: true, stdio: 'ignore', env });
     await once(child, 'spawn');
     child.unref();
   } catch {
@@ -84,6 +86,22 @@ app.whenReady().then(() => {
   const { ipcMain } = require('electron');
   let readingDirectorPack = false;
   const fromStudio = event => event.senderFrame === event.sender.mainFrame && event.senderFrame?.url === entry;
+  let settingsStore;
+  ipcMain.on('profile-settings', (event, operation, values) => {
+    try {
+      if (!fromStudio(event)) throw new Error('Settings are unavailable.');
+      const { SettingsStore } = require('./settings-store.cjs');
+      settingsStore ??= new SettingsStore(path.join(app.getPath('userData'), 'settings.sqlite'));
+      if (operation === 'load') event.returnValue = { values: settingsStore.load(values) };
+      else if (operation === 'save') {
+        settingsStore.write(values);
+        event.returnValue = { saved: true };
+      } else throw new Error('Unknown settings operation.');
+    } catch (error) {
+      console.error('Profile settings:', error.message);
+      event.returnValue = { error: 'The Windows settings profile could not be read or written.' };
+    }
+  });
   let recentProjects = [];
   ipcMain.handle('director-projects', async event => {
     if (!fromStudio(event)) throw new Error('Director projects are unavailable.');
@@ -123,9 +141,9 @@ app.whenReady().then(() => {
     try { return await readDirectorMap(app.getPath('documents'), id); }
     finally { readingDirectorPack = false; }
   });
-  ipcMain.handle('list-director-cosmetics', event => {
+  ipcMain.handle('list-director-cosmetics', (event, previousSignature) => {
     if (!fromStudio(event)) throw new Error('Prepared Director cosmetics are unavailable.');
-    return listDirectorCosmetics(app.getPath('documents'));
+    return listDirectorCosmetics(app.getPath('documents'), previousSignature);
   });
   ipcMain.handle('read-director-cosmetic', async (event, key) => {
     if (!fromStudio(event)) throw new Error('Prepared Director cosmetics are unavailable.');
@@ -153,11 +171,15 @@ app.whenReady().then(() => {
       findDirectorExecutable(app.getPath('documents')).catch(() => null),
       directorProjectChoices().catch(() => []),
     ]);
-    return { installed: Boolean(exe), actorPov: await directorHasActorPov(exe), projectCount: choices.length };
+    return { installed: Boolean(exe), ...await directorCapabilities(exe), projectCount: choices.length };
   });
   ipcMain.handle('director-map-demo', async (event, mapCode) => {
     if (!fromStudio(event)) throw new Error('Director demos are unavailable.');
     return findDirectorMapDemo(app.getPath('documents'), app.getPath('appData'), mapCode);
+  });
+  ipcMain.handle('has-director-scene', async (event, id, sha256) => {
+    if (!fromStudio(event)) throw new Error('Prepared Director maps are unavailable.');
+    return Boolean(await directorSourceSceneManifest(app.getPath('documents'), id, sha256));
   });
   ipcMain.handle('director-inspect-vrf', async (event, filePath) => {
     if (!fromStudio(event)) throw new Error('Director demos are unavailable.');
@@ -178,19 +200,6 @@ app.whenReady().then(() => {
       .trim();
     if (!cleaned || windowsReserved.has(cleaned.split('.')[0].trim().toUpperCase())) return null;
     return cleaned;
-  }
-  async function uniqueProjectPath(folder, stem) {
-    for (let i = 1; i < 1000; i += 1) {
-      const candidateName = i === 1 ? stem : `${stem} ${i}`;
-      const candidatePath = path.join(folder, `${candidateName}.mvmcine`);
-      const takePath = path.join(folder, `${candidateName}.take.json`);
-      const occupied = await Promise.all([candidatePath, takePath].map(async file => {
-        try { await access(file); return true; }
-        catch (error) { if (error.code === 'ENOENT') return false; throw error; }
-      }));
-      if (!occupied.some(Boolean)) return candidatePath;
-    }
-    return path.join(folder, `${stem} ${randomUUID().slice(0, 6)}.mvmcine`);
   }
   let saving = false;
   ipcMain.handle('save-export', async (event, exportFile) => {
@@ -222,7 +231,7 @@ app.whenReady().then(() => {
       if (isNewDirector) {
         const projectsFolder = path.join(app.getPath('documents'), directorFolder, 'Projects');
         await mkdir(projectsFolder, { recursive: true });
-        filePath = await uniqueProjectPath(projectsFolder, projectStem);
+        filePath = path.join(projectsFolder, projectStem + '.mvmcine');
       } else {
         const result = forDirector && openDirector === true
           ? { canceled: false, filePath: path.join(path.dirname(basePath), `${name}.${extension}`) }
@@ -241,24 +250,33 @@ app.whenReady().then(() => {
           throw new Error('Save the copy beside the original project under a new name.');
         }
       }
+      if (forDirector && (openDirector === true || isNewDirector)) {
+        const project = isNewDirector ? JSON.parse(data) : null;
+        const binding = project?.Demo?.SourceTake;
+        if (binding) {
+          if (typeof exportFile.take !== 'string' || createHash('sha256').update(exportFile.take).digest('hex') !== project.Demo.Sha256)
+            throw new Error('The captured take no longer matches the Director project.');
+          const manifest = await directorSourceSceneManifest(app.getPath('documents'), binding.MapId, binding.SceneSha256);
+          if (manifest) binding.ManifestHint = manifest;
+        }
+        filePath = await saveDirectorPair(filePath, openDirector === true || binding ? exportFile.take : null, candidate => {
+          if (!binding) return bytes;
+          project.Demo.PathHint = sidecarFor(candidate);
+          const output = Buffer.from(JSON.stringify(project, null, 2));
+          if (output.length > 4 * 1024 ** 2) throw new Error('The Director project exceeds 4 MiB. Trim the take and try again.');
+          return output;
+        }, isNewDirector);
+        if (isNewDirector) {
+          try {
+            await saveDirectorThumbnail(filePath, exportFile.thumbnail, (pixels, size) => nativeImage.createFromBitmap(pixels, size).toPNG());
+          } catch (error) { console.warn('Could not write the project thumbnail.', error); }
+        }
+        return { filename: path.basename(filePath), filePath, launchError: await openInDirector(filePath, exportFile.take) };
+      }
       temporary = path.join(path.dirname(filePath), `.cs-sim-${randomUUID()}.tmp`);
       await writeFile(temporary, bytes, { flag: 'wx' });
-      if (forDirector && (openDirector === true || isNewDirector)) await copyFile(temporary, filePath, COPYFILE_EXCL);
-      else await rename(temporary, filePath);
-      const filename = path.basename(filePath);
-      if (forDirector && (openDirector === true || isNewDirector)) {
-        if (openDirector === true) {
-          const takePath = filePath.slice(0, -path.extname(filePath).length) + '.take.json';
-          try {
-            await writeFile(temporary, exportFile.take);
-            await copyFile(temporary, takePath, COPYFILE_EXCL);
-          } catch {
-            return { filename, filePath, launchError: 'The take could not be saved beside the project. Source is still open.' };
-          }
-        }
-        return { filename, filePath, launchError: await openInDirector(filePath) };
-      }
-      return filename;
+      await rename(temporary, filePath);
+      return path.basename(filePath);
     } finally {
       saving = false;
       if (temporary) await rm(temporary, { force: true }).catch(() => {});
@@ -266,11 +284,12 @@ app.whenReady().then(() => {
   });
 
   const window = new BrowserWindow({
-    title: 'cs-sim', width: 1440, height: 960, minWidth: 840, minHeight: 690,
+    title: `cs-sim ${app.getVersion()}`, width: 1440, height: 960, minWidth: 840, minHeight: 690,
     backgroundColor: '#171b22',
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), sandbox: true },
   });
   window.removeMenu();
+  window.on('page-title-updated', event => event.preventDefault());
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', event => event.preventDefault());
   window.loadURL(entry);

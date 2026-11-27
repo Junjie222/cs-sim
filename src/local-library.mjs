@@ -1,5 +1,5 @@
 import { FIREFLY_SLOT } from './match.mjs';
-import { MAX_DIRECTOR_CLIP_SLICES } from './director-clips.mjs';
+import { isComponentTarget, MAX_DIRECTOR_CLIP_SLICES } from './director-clips.mjs';
 
 const DATABASE = 'valorant-source-local-library';
 const SCENE_METADATA = 'sceneMetadata';
@@ -57,30 +57,42 @@ function validateWeaponSlot(slot) {
   }
 }
 
-function sceneRecord({ id, name, manifest, model, terrainBase, skyModel, skyTexture, fogFile, emissiveManifest, emissiveMasks, sunFile }) {
+function sceneRecord({ id, name, manifest, model, sceneSha256, terrainBase, skyModel, skyTexture, skyParts, fogFile, emissiveManifest, emissiveMasks, sunFile, sitesFile, colourFiles, traversalFile, propFiles }) {
   if (typeof id !== 'string' || !id || typeof name !== 'string' || !name || typeof manifest !== 'string' || !(model instanceof Blob)) {
     throw new TypeError('A validated scene manifest and local model are required.');
   }
   if (terrainBase != null && (!(terrainBase instanceof Blob) || terrainBase.size > 16 * 1024 ** 2)) {
     throw new TypeError('The optional terrain texture is invalid or too large.');
   }
-  const validSky = [skyModel, skyTexture].every(file => file instanceof Blob && file.size > 0 && file.size <= 2 * 1024 ** 2);
+  const skyBlob = file => file instanceof Blob && file.size > 0 && file.size <= 2 * 1024 ** 2;
+  const validSky = skyBlob(skyModel) && skyBlob(skyTexture);
+  const validParts = Array.isArray(skyParts) && skyParts.length > 0 && skyParts.length <= 17 && skyParts.every(
+    part => skyBlob(part?.model) && skyBlob(part?.texture) && (part.emission == null ||
+      (Array.isArray(part.emission) && part.emission.length === 3 && part.emission.every(n => Number.isFinite(n) && n >= 0 && n <= 16))));
   const validFog = fogFile instanceof Blob && fogFile.size > 0 && fogFile.size <= 32 * 1024;
   const validSun = sunFile instanceof Blob && sunFile.size > 0 && sunFile.size <= 32 * 1024;
+  const validColours = Array.isArray(colourFiles) && colourFiles.length > 0 && colourFiles.length <= 257 &&
+    colourFiles.every(file => file instanceof Blob && typeof file.name === 'string' &&
+      /^(?:source-colour-bindings\.json|[0-9a-f]{12}-[A-Za-z0-9_.-]+\.png)$/.test(file.name) && file.size <= 2 * 1024 ** 2) &&
+    colourFiles.reduce((size, file) => size + file.size, 0) <= 40 * 1024 ** 2;
   const validEmissive = emissiveManifest instanceof Blob && emissiveManifest.size > 0 && emissiveManifest.size <= 32 * 1024 &&
     Array.isArray(emissiveMasks) && emissiveMasks.length > 0 && emissiveMasks.length <= 32 &&
     emissiveMasks.every(file => file instanceof Blob && typeof file.name === 'string' && file.size > 0 && file.size <= 1024 ** 2) &&
     emissiveMasks.reduce((bytes, file) => bytes + file.size, emissiveManifest.size) <= 2 * 1024 ** 2;
-  return { id, name, manifest, model, ...(terrainBase && { terrainBase }), ...(validSky && { skyModel, skyTexture }),
-    ...(validFog && { fogFile }), ...(validEmissive && { emissiveManifest, emissiveMasks }), ...(validSun && { sunFile }) };
+  return { id, name, manifest, model, ...(/^[a-f0-9]{64}$/.test(sceneSha256) && { sceneSha256 }), ...(terrainBase && { terrainBase }), ...(validSky && { skyModel, skyTexture }),
+    ...(validParts && { skyParts }), ...(validFog && { fogFile }), ...(validEmissive && { emissiveManifest, emissiveMasks }), ...(validSun && { sunFile }),
+    ...(sitesFile instanceof Blob && sitesFile.size <= 4096 && { sitesFile }), ...(validColours && { colourFiles }),
+    ...(traversalFile instanceof Blob && traversalFile.size <= 32 * 1024 && { traversalFile }),
+    ...(Array.isArray(propFiles) && propFiles.length <= 33 &&
+      propFiles.every(file => file instanceof Blob && /^(props\.json|[a-f0-9]{64}\.glb)$/.test(file.name) && file.size <= 8 * 1024**2) &&
+      propFiles.reduce((sum, file) => sum + file.size, 0) <= 49 * 1024**2 && { propFiles }) };
 }
 
 function directorClipRecord({ state, target, frames, rate, length, bones, keyed, reliable, data }) {
   const joints = Array.isArray(bones) ? Array.from(bones) : [];
-  if (!DIRECTOR_STATES.has(state) || !DIRECTOR_TARGETS.has(target) ||
-      (state === 'idle' && target !== 'arms') ||
+  if (!DIRECTOR_STATES.has(state) || (!DIRECTOR_TARGETS.has(target) && !isComponentTarget(target)) ||
       !Number.isInteger(frames) || frames < 1 || frames > 7200 ||
-      !Number.isFinite(rate) || rate <= 0 || rate > 240 ||
+      !Number.isFinite(rate) || rate < 0 || (rate === 0 && (frames !== 1 || length !== 0)) || rate > 240 ||
       !Number.isFinite(length) || length < 0 || length > 120 ||
       joints.length === 0 || joints.length > 512 ||
       joints.some(name => typeof name !== 'string' || name.length === 0 || name.length > 200) ||

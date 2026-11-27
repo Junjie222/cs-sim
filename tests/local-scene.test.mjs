@@ -1,9 +1,43 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { BoxGeometry, Group, Mesh, MeshStandardMaterial, Texture } from 'three'
-import { createLocalWorld, createLocalWorldFromModel, loadHavenSourceColors, loadHavenSun, loadHavenTerrainTexture, parseLocalScene, validateLocalGlb } from '../src/local-scene.mjs'
+import { createLocalWorld, createLocalWorldFromModel, loadHavenFog, loadHavenSky, loadHavenSourceColors, loadHavenSun, loadHavenTerrainTexture, loadMapLocations, loadMapSites, parseLocalScene, validateLocalGlb } from '../src/local-scene.mjs'
 
 const floor = { x: 0, y: -1, z: 0, w: 20, h: 2, d: 20 }
+
+test('prepared bomb sites use ordered native coordinates in metres', async () => {
+  const a = { id: 'a', x: 60.79, y: 5, z: -69.27 }
+  const b = { id: 'b', x: -29.42, y: -0.99, z: -76.17 }
+  const sites = rows => new Blob([JSON.stringify({ sites: rows })])
+  assert.deepEqual(await loadMapSites(sites([a, b])), [{ ...a, name: 'A Site' }, { ...b, name: 'B Site' }])
+  for (const rows of [[b, a], [a, a], [a, { ...b, y: 10001 }], [a, { ...b, z: null }]]) {
+    assert.equal(await loadMapSites(sites(rows)), undefined)
+  }
+})
+
+test('training entrances work without bomb sites and are bound to their scene revision', async () => {
+  const scene = 'a'.repeat(64)
+  const anchor = { id: 'range', name: 'Range', x: 590.84, y: 13.54, z: -56.71 }
+  const locations = checkpoints => new Blob([JSON.stringify({ scene, checkpoints })])
+  assert.deepEqual(await loadMapLocations(locations([anchor]), scene), { checkpoints: [anchor] })
+  for (const rows of [[anchor, anchor], [{ ...anchor, y: null }], [{ ...anchor, id: 'Range #1' }]]) {
+    assert.deepEqual(await loadMapLocations(locations(rows), scene), {})
+  }
+  assert.deepEqual(await loadMapLocations(locations([anchor]), 'b'.repeat(64)), {})
+})
+
+test('reads lighting from a skirmish art sublevel for the matching map only', async () => {
+  const light = new Blob([JSON.stringify({ Type: 'DirectionalLightComponent',
+    Outer: { ObjectName: "DirectionalLight'Skirmish_A_Art_LightingA:PersistentLevel.Sun'" },
+    Properties: { RelativeRotation: { Pitch: -30, Yaw: -90 }, LightColor: { R: 255, G: 240, B: 216 } } })])
+  const fog = new Blob([JSON.stringify({ Type: 'ExponentialHeightFogComponent',
+    Outer: { ObjectName: "ExponentialHeightFog'Skirmish_A_Art_LightingA:PersistentLevel.Fog'" },
+    Properties: { FogDensity: 0.1, FogMaxOpacity: 0.5, StartDistance: 200, FogInscatteringLuminance: { Hex: '8090a0' } } })])
+  assert.equal((await loadHavenSun(light, 'Skirmish_A')).color.getHexString(), 'fff0d8')
+  assert.equal((await loadHavenFog(fog, 'Skirmish_A')).start, 2)
+  assert.equal(await loadHavenSun(light, 'Skirmish_B'), undefined)
+  assert.equal(await loadHavenFog(fog, 'Skirmish_B'), undefined)
+})
 
 test('prepared Haven sun uses the scene axes and authored color', async () => {
   const fixture = { Type: 'DirectionalLightComponent',
@@ -14,6 +48,11 @@ test('prepared Haven sun uses the scene axes and authored color', async () => {
   assert.ok(Math.abs(toLight.y - 0.5) < 1e-10)
   assert.ok(Math.abs(toLight.z - Math.sqrt(3) / 2) < 1e-10)
   assert.equal(color.getHexString(), 'fff0d8')
+  fixture.Properties.RelativeRotation.Yaw = -485
+  const wrapped = await loadHavenSun(new Blob([JSON.stringify(fixture)]))
+  fixture.Properties.RelativeRotation.Yaw = -125
+  const unwrapped = await loadHavenSun(new Blob([JSON.stringify(fixture)]))
+  assert.ok(wrapped.toLight.distanceTo(unwrapped.toLight) < 1e-10)
   fixture.Properties.RelativeRotation.Pitch = 30
   assert.equal(await loadHavenSun(new Blob([JSON.stringify(fixture)])), undefined)
 })
@@ -28,6 +67,24 @@ function scene(overrides = {}) {
     ...overrides,
   })
 }
+
+test('legacy Pearl placements batch when their glTF materials have no source metadata', () => {
+  const model = new Group()
+  const geometry = new BoxGeometry()
+  const material = new MeshStandardMaterial()
+  for (const x of [1, 3]) {
+    const mesh = new Mesh(geometry, material)
+    mesh.position.x = x
+    mesh.userData.mvmSourceMap = 'ShooterGame/Content/Maps/Pitt/Pitt.umap'
+    model.add(mesh)
+  }
+  const world = createLocalWorldFromModel(parseLocalScene(scene({ id: 'pearl' })), model)
+  assert.equal(world.userData.staticScenery, true)
+  assert.equal(model.children.length, 1)
+  assert.equal(model.children[0].isInstancedMesh, true)
+  assert.equal(model.children[0].count, 2)
+  assert.equal(model.children[0].material, material)
+})
 
 function glb(document, binary = null) {
   const json = Buffer.from(JSON.stringify(document))
@@ -62,6 +119,26 @@ function triangle(overrides = {}) {
     ...overrides,
   }
 }
+
+test('multipart native sky retains each emission and clears its private depth before the world', async t => {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'createImageBitmap')
+  Object.defineProperty(globalThis, 'createImageBitmap', { configurable: true, value: async () => ({ width: 1, height: 1 }) })
+  t.after(() => descriptor ? Object.defineProperty(globalThis, 'createImageBitmap', descriptor) : delete globalThis.createImageBitmap)
+  const model = new Blob([glb(triangle(), Buffer.alloc(36))])
+  const texture = new Blob([Buffer.from('89504e470d0a1a0a0000000d494844520000000100000001', 'hex')])
+  const base = await loadHavenSky(model, texture)
+  assert.equal(base.children[0].material.depthWrite, false)
+  const sky = await loadHavenSky(model, texture, [{ model, texture }, { model, texture, emission: [10, 6, 2] }])
+  const meshes = []
+  sky.traverse(node => { if (node.isMesh) meshes.push(node) })
+  assert.equal(meshes.length, 2)
+  assert.ok(meshes.every(mesh => mesh.material.depthTest && mesh.material.depthWrite))
+  assert.deepEqual(meshes[1].material.color.toArray(), [10, 6, 2])
+  assert.ok(meshes[0].renderOrder < meshes[1].renderOrder)
+  let clears = 0
+  for (const mesh of meshes) mesh.onAfterRender({ clearDepth() { clears++ } })
+  assert.equal(clears, 1)
+})
 
 test('sidecar normalizes the local map and retains user spawn angles', () => {
   const map = parseLocalScene(scene({
@@ -225,6 +302,26 @@ test('unrelated source packages do not become Haven opaque overrides', async () 
     value: 'packs/haven-20261023/maps/Triad/source-colour/source-colour-bindings.json',
   })
   assert.equal((await loadHavenSourceColors([payload])).size, 0)
+})
+
+test('cached colour layer files retain the authored texture after IndexedDB drops their directory', async t => {
+  const filename = '0123456789ab-Wall_DF.png'
+  const header = Buffer.from('89504e470d0a1a0a0000000d494844520000000100000001', 'hex')
+  const texture = new File([header], filename)
+  const bindings = new File([JSON.stringify({ SceneSha256: '0'.repeat(64), Bindings: [{
+    Material: 'Wall', EffectiveBlendMode: 0, IsTranslucent: false, File: filename,
+    DiffuseReference: 'Wall_DF.Wall_DF', Provenance: [{ GlbAlphaMode: 'OPAQUE' }],
+  }] })], 'source-colour-bindings.json')
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'createImageBitmap')
+  Object.defineProperty(globalThis, 'createImageBitmap', { configurable: true, value: async blob => {
+    assert.equal(blob, texture)
+    return { width: 1, height: 1 }
+  } })
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'createImageBitmap', original)
+    else delete globalThis.createImageBitmap
+  })
+  assert.equal((await loadHavenSourceColors([bindings, texture], true)).get('Wall').texture.name, 'Wall_DF')
 })
 
 test('Bind material polish replaces white sand-mask floor textures and tints with authored concrete and sand', () => {

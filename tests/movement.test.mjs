@@ -161,7 +161,7 @@ test('jumpbug requires a descending crouch release and jump at reachable ground'
   assert.ok(noJump.grounded);
 
   assert.deepEqual(tick(player, { jump: true }), ['jumpbug']);
-  assert.ok(player.vy > 0 && player.vz === 7);
+  assert.ok(player.vy > MOVEMENT.jumpSpeed && player.vz === 7);
   assert.equal(player.grounded, false);
   assert.equal(player.crouched, false);
 });
@@ -267,6 +267,12 @@ test('creative wall surf stays flush and level until the bind is released', () =
   tick(player, creative, [wall]);
   const contact = { ...player };
   assert.ok(contact.pixelSurfing && contact.vy === 0);
+  const jumping = { ...contact };
+  assert.deepEqual(tick(jumping, { ...creative, jump: true, allowSurfJump: true }, [wall]), ['jump']);
+  assert.ok(Math.abs(jumping.vy - (MOVEMENT.jumpSpeed - MOVEMENT.gravity * TICK)) < 1e-8);
+  assert.equal(jumping.pixelSurfing, false);
+  assert.deepEqual(tick({ ...contact }, { ...creative, jump: true }, [wall]), []);
+  assert.deepEqual(tick({ ...contact, previousJump: true }, { ...creative, jump: true, allowSurfJump: true }, [wall]), []);
   for (let i = 0; i < 100; i++) tick(player, { ...creative, strafe: -1 }, [wall]);
   assert.equal(player.x, 1 - PLAYER_RADIUS);
   assert.equal(player.y, contact.y);

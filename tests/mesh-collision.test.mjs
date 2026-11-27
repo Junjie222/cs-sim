@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { BoxGeometry, BufferGeometry, Float32BufferAttribute, Mesh, MeshBasicMaterial, Scene } from 'three';
+import { BoxGeometry, BufferGeometry, Float32BufferAttribute, Group, Mesh, MeshBasicMaterial, Scene } from 'three';
 import { deriveMeshCollision } from '../src/mesh-collision.mjs';
 import { createPlayer, stepPlayer } from '../src/movement.mjs';
 
@@ -44,9 +44,109 @@ test('nearby collision keeps floors and walls within range and excludes distant 
   assert.ok(player.x > 2 && player.x < 3);
 });
 
+test('site practice checkpoints land on their authored floor and omit unreachable sites', () => {
+  const scene = new Scene();
+  box(scene, 'Floor_AttackerSpawn', [0, -0.5, 0], [20, 1, 15]);
+  box(scene, 'Floor_A', [38, 4.5, -18], [12, 1, 14]);
+  box(scene, 'Floor_B', [-49, -2.5, 22], [12, 1, 14]);
+  const sites = [{ id: 'a', name: 'A Site', x: 38, y: 6, z: -18 },
+    { id: 'b', name: 'B Site', x: -49, y: -1.4, z: 22 },
+    { id: 'c', name: 'C Site', x: 200, y: 0, z: -42 }];
+  const { checkpoints } = deriveMeshCollision(scene, sites);
+  for (const [index, floor] of [5, -2].entries()) {
+    const raw = sites[index];
+    const point = checkpoints.find(entry => entry.id === `site-${raw.id}`);
+    assert.equal(point.name, raw.name);
+    assert.ok(Math.hypot(point.x - raw.x, point.z - raw.z) <= 3.01);
+    assert.ok(Math.abs(point.y - floor) < 0.01);
+  }
+  assert.ok(!checkpoints.some(point => point.name === 'C Site'));
+  assert.ok(!deriveMeshCollision(scene).checkpoints.some(point => /site/i.test(point.name)));
+});
+
+test('a multi-material attacker spawn ground in its native map level takes priority over a larger courtyard', () => {
+  const scene = new Scene(), placement = new Group();
+  scene.add(placement);
+  box(placement, 'mapkit_variant_0766ee11df49ae5d', [45, 2.5, 0], [14, 1, 14]);
+  box(scene, 'PlazaFloor', [0, -0.5, 0], [35, 1, 35]);
+  for (const [level, owner] of [['Pitt/Pitt_Art_AtkSpawn', 'Shell_0_AtkGroundB_1'], ['Ascent/Ascent_Art_Atk', 'AtkGround_7']]) {
+    placement.userData = { mvmSourceMap: `ShooterGame/Content/Maps/${level}.umap`, mvmSourceOwner: owner };
+    const { spawn } = deriveMeshCollision(scene);
+    assert.ok(Math.abs(spawn.x - 45) <= 7 && Math.abs(spawn.z) <= 7);
+    assert.equal(spawn.y, 3);
+  }
+});
+
+test('a training session starts in the authored lobby and reaches its disconnected practice areas', () => {
+  const scene = new Scene();
+  box(scene, 'Floor_AttackerSpawn', [0, -1, 0], [30, 2, 30]);
+  box(scene, 'AirlockFloor', [507, 9.5, 163], [14, 1, 14]);
+  box(scene, 'RangeFloor', [591, 12.5, -57], [14, 1, 14]);
+  const areas = [{ id: 'spawn', name: 'Airlock', x: 507.44, y: 11.12, z: 163.21 },
+    { id: 'range', name: 'Range', x: 590.84, y: 13.54, z: -56.71 }];
+  const { spawn, checkpoints } = deriveMeshCollision(scene, [], areas);
+  assert.ok(Math.hypot(spawn.x - areas[0].x, spawn.z - areas[0].z) <= 3.01);
+  assert.equal(checkpoints[0].name, 'Airlock');
+  const range = checkpoints.find(point => point.id === 'range');
+  assert.equal(range.name, 'Range');
+  assert.ok(Math.abs(range.y - 13) < 0.01);
+});
+
+test('long movement routes have collision beyond the starting sector and at other elevations', () => {
+  const scene = new Scene();
+  box(scene, 'Floor_AttackerSpawn', [0, -0.5, 0], [16, 1, 12]);
+  box(scene, 'Floor_Catwalk', [170, -0.5, 0], [324, 1, 6]);
+  box(scene, 'Platform_Upper', [140, 44.5, 0], [12, 1, 8]);
+  // GLTFLoader places the primitives below the native placement when it has multiple materials.
+  const vista = new Group();
+  vista.userData.mvmSourceMap = 'ShooterGame/Content/Maps/Test/Test_Art_AtkVista.umap';
+  scene.add(vista);
+  box(vista, 'StaticMeshActor_22', [200, 5, 0], [20, 1, 12]);
+  const { spawn, nearbySolids } = deriveMeshCollision(scene);
+  assert.ok(Math.abs(spawn.x) < 8);
+  const p = createPlayer({ x: 108, y: 0, z: 0, yaw: 0, pitch: 0 });
+  for (let i = 0; i < 260; i++) stepPlayer(p, { strafe: 1 }, nearbySolids(p.x, p.z, 1));
+  assert.ok(p.x > 115 && p.grounded && Math.abs(p.y) < 0.01);
+  const upper = createPlayer({ x: 140, y: 45.3, z: 0, yaw: 0, pitch: 0 });
+  for (let i = 0; i < 64; i++) stepPlayer(upper, {}, nearbySolids(upper.x, upper.z, 1));
+  assert.ok(upper.grounded && Math.abs(upper.y - 45) < 0.01);
+  assert.ok(nearbySolids(325, 0, 1, -0.1, 0.1).length > 0);
+  assert.deepEqual(nearbySolids(200, 0, 1, 4, 7), []);
+});
+
+test('long diagonal surfaces consume collision work in proportion to their occupied cells', () => {
+  const scene = new Scene();
+  box(scene, 'Floor_AttackerSpawn', [0, -0.5, 0], [12, 1, 12]);
+  const vertices = [];
+  for (let i = 0; i < 225; i++) {
+    const y = 3 + i * 0.001;
+    vertices.push(-84, y, -84, 84, y, 84, 84, y, 85);
+  }
+  const geometry = new BufferGeometry();
+  geometry.setAttribute('position', new Float32BufferAttribute(vertices, 3));
+  scene.add(new Mesh(geometry, new MeshBasicMaterial()));
+  const { nearbySolids } = deriveMeshCollision(scene);
+  assert.ok(nearbySolids(45, 45.2, 0.2, 2.8, 3.3).length > 0);
+  assert.deepEqual(nearbySolids(45, -45, 1), []);
+});
+
 test('a mesh without sufficient standing clearance produces an actionable setup error', () => {
   const scene = new Scene();
   assert.throws(() => deriveMeshCollision(scene), /walkable|collision/i);
+});
+
+test('limited radar queries return the same first 180 height-filtered boxes', () => {
+  const scene = new Scene();
+  box(scene, 'Ground', [0, -0.2, 0], [18, 0.4, 18]);
+  box(scene, 'Platform', [0, 4, 0], [12, 0.4, 12]);
+  const { nearbySolids } = deriveMeshCollision(scene);
+  const upperFloor = [0, 0, 34, 3, 5];
+  const all = nearbySolids(...upperFloor);
+  assert.ok(all.length > 180);
+  const limited = nearbySolids(...upperFloor, 180);
+  assert.equal(limited.length, 180);
+  assert.deepEqual(limited, all.slice(0, 180));
+  assert.deepEqual(nearbySolids(...upperFloor, 0), []);
 });
 
 test('steep roof shapes do not fill their full height into every collision column', () => {

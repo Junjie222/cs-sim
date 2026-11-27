@@ -107,7 +107,7 @@ body:not(.screen-menu) .lobby,
   border-bottom: 1px solid #111;
   font-size: 12px;
 }
-.map-strip { display: grid; gap: 1px; padding: 5px 0; }
+.map-strip { display: grid; gap: 1px; padding: 5px 0; max-height: min(48vh, 24rem); overflow-y: auto; }
 .map-tab {
   min-height: 30px;
   text-align: left;
@@ -180,15 +180,6 @@ body:not(.screen-menu) .lobby,
 .stage { min-height: 295px; height: calc(100vh - 250px); overflow: hidden; background: #10161d; position: relative; }
 .screen-live .stage { height: 100vh; }
 #arena { width: 100%; height: 100%; display: block; }
-.blur-preview {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  display: block;
-  pointer-events: none;
-  z-index: 1;
-}
 .fps-readout {
   position: absolute; top: 8px; left: 10px; z-index: 4; pointer-events: none;
   font: 700 11px var(--font-mono); color: rgba(236, 232, 225, 0.82);
@@ -390,7 +381,6 @@ body:not(.screen-menu) .lobby,
   letter-spacing: 0.04em;
   font-variant-numeric: tabular-nums;
 }
-#val-round-timer.low { color: var(--accent); }
 .val-round-sub {
   margin-top: 2px;
   font-size: 9.5px;
@@ -797,6 +787,9 @@ body:not(.screen-menu) .lobby,
 .skin-drawer { border-top: 1px solid var(--border); padding-top: 10px; }
 .skin-drawer h3 { font-size: 14px; color: #fff; margin-bottom: 8px; }
 .skin-list { display: grid; gap: 5px; }
+#knife-search { position: sticky; top: 0; z-index: 1; width: 100%; margin-bottom: 8px; background: var(--surface); }
+.skin-list button { content-visibility: auto; contain-intrinsic-size: auto 34px; }
+.skin-list button[aria-pressed=true] { border-color: var(--accent); background: #20466d; }
 .skin-list button {
   text-align: left; padding: 6px 10px; min-height: 34px;
   display: flex; justify-content: space-between; align-items: center; gap: 8px;

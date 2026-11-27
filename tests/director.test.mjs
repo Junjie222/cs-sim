@@ -10,7 +10,8 @@ import {
   worldPoseToDirector,
 } from '../src/director.mjs';
 import { FIREFLY_SLOT } from '../src/match.mjs';
-import { createRecorder } from '../src/replay.mjs';
+import { preparedKnifeKey } from '../src/director-weapons.mjs';
+import { createRecorder, parseReplay } from '../src/replay.mjs';
 
 const actorId = '973da39a-1617-4657-988e-54f66d0702b0';
 const otherId = 'd15e33f8-c93a-41f1-8ab9-e10a2ce0a32c';
@@ -28,6 +29,28 @@ const base = {
 };
 const pose = { x: 3, y: 0, z: 2, vx: 0, vy: 0, vz: 0, yaw: 0, pitch: 0, grounded: true, crouched: false };
 
+test('a standalone Source take preserves its recorded scene and actors without a map replay', () => {
+  const sceneSha256 = 'c'.repeat(64);
+  const recorder = createRecorder({ mapId: 'local-skirmish-a', sceneSha256, tickRate: 128, agentCode: 'Wushu' });
+  recorder.capture(pose);
+  recorder.capture({ ...pose, x: 3.5 });
+  const replay = parseReplay(JSON.stringify(recorder.finish()), ['local-skirmish-a']);
+  assert.equal(replay.sceneSha256, sceneSha256);
+  const sourceScene = { MapId: replay.mapId, MapCode: 'Skirmish_A', SceneSha256: sceneSha256 };
+  const options = { replay, sourceScene, demoSha256: 'd'.repeat(64), startMs: 0 };
+  const text = createStandaloneDirectorProject(options);
+  const project = JSON.parse(text);
+  assert.equal(project.Demo.PathHint, '');
+  assert.deepEqual(project.Demo.SourceTake, { ...sourceScene, StartMs: 0, InSeconds: 0, OutSeconds: 1 / 128 });
+  assert.equal(project.Shots[0].DemoId, options.demoSha256);
+  assert.equal(project.SceneObjects.length, 1);
+  assert.equal(project.SelectedActorId, project.SceneObjects[0].Id);
+  assert.deepEqual(project.HiddenPlayers, [0]);
+  assert.throws(() => forStockDirector(text), /supports Source recordings/);
+  assert.throws(() => createStandaloneDirectorProject({ ...options, sourceScene: { ...sourceScene, SceneSha256: 'f'.repeat(64) } }), /differs/);
+  assert.throws(() => createStandaloneDirectorProject({ ...options, sourceScene: { ...sourceScene, MapId: 'local-bind' } }), /differs/);
+});
+
 function makeReplay(poses = [pose, { ...pose, x: 4, y: 0.5, z: 0, yaw: Math.PI / 2, pitch: Math.PI / 6, crouched: true }], tickRate = 2) {
   const recorder = createRecorder({ mapId: 'training', tickRate });
   for (const sample of poses) recorder.capture(sample);
@@ -39,6 +62,16 @@ function build(project = base, settings = {}) {
     text: JSON.stringify(project), replay: makeReplay(), actorId, ...settings,
   }));
 }
+
+test('a trimmed portal take holds the entrance until one millisecond before arrival', () => {
+  const replay = makeReplay([pose, pose, { ...pose, x: 85, teleport: true }, { ...pose, x: 86 }], 128);
+  const project = build(base, { replay, inSeconds: 0.5 / 128, outSeconds: 2 / 128, startMs: 0 });
+  const rows = decodeActorTrack(project.SceneObjects[0].Actor.Track);
+  assert.equal(rows.at(-1).timeMs - rows.at(-2).timeMs, 1);
+  assert.equal(rows.at(-2).x, rows[0].x);
+  assert.equal(rows.at(-2).y, rows[0].y);
+  assert.ok(Math.hypot(rows.at(-1).x - rows[0].x, rows.at(-1).y - rows[0].y) > 8000);
+});
 
 test('exposes eligible actor names and the saved playhead', () => {
   assert.deepEqual(describeDirectorProject(`\uFEFF${JSON.stringify(base)}`), {
@@ -263,6 +296,17 @@ test('exports grounded transitions, actual equipment and converts cleanly for st
   assert.equal(stock.SceneObjects[0].Actor.ShotTracers, undefined);
   assert.equal(stock.SceneObjects[0].Actor.Airborne, undefined);
   assert.equal(stock.SceneObjects[0].Actor.EquipmentChanges, undefined);
+});
+
+test('restores the prepared knife and later armory changes when exporting a saved take', () => {
+  const stock = preparedKnifeKey({ kind: 'director', filename: "Yoru's Stylish Butterfly Comb" });
+  assert.equal(stock, '3b8e5479cb7c8814bb69');
+  const recon = 'melee:1d7c8108816d69088d5c';
+  const recorder = createRecorder({ mapId: 'training', tickRate: 8, weaponSkins: { 12: stock } });
+  for (const skin of [stock, recon, recon, stock]) recorder.capture(pose, [], { weapon: 12, skin });
+  const replay = parseReplay(JSON.stringify(recorder.finish()), ['training']);
+  const { EquipmentChanges } = build(base, { replay }).SceneObjects[0].Actor;
+  assert.deepEqual(EquipmentChanges.slice(0, 3).map(e => e.Skin), [stock, recon, stock]);
 });
 
 test('exports world-space recoiled ShotTracers and supplemental melee skins cleanly, stripping extensions for stock Director', () => {

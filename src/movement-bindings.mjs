@@ -62,8 +62,8 @@ export function rebindMovementKey(bindings, action, code) {
   return { bindings: updated, exchanged };
 }
 
-export function loadMovementBindings(stored = {}) {
-  let bindings = { ...defaults };
+export function loadMovementBindings(stored = {}, initial = defaults) {
+  let bindings = { ...initial };
   for (const action of actions) {
     const update = rebindMovementKey(bindings, action, stored[action]);
     if (update) bindings = update.bindings;

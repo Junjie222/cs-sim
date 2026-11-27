@@ -38,6 +38,22 @@ export function botAgentCodeForSlot(index, { practiceBots = false, enemyOnly = f
   return ENEMY_AGENT_POOL[(index - 4) % ENEMY_AGENT_POOL.length];
 }
 
+export function visibleAgentCodes(playerAgent, showPlayer, lineups) {
+  const codes = new Set(showPlayer ? [playerAgent] : []);
+  const seen = new Set();
+  for (const frame of lineups) {
+    const count = frame.bots?.length ?? 0;
+    const enemyOnly = frame.practiceBots || count <= 5;
+    const key = count * 2 + Number(Boolean(enemyOnly));
+    if (seen.has(key)) continue;
+    seen.add(key);
+    for (let index = 0; index < count; index++) {
+      codes.add(botAgentCodeForSlot(index, { playerAgent, enemyOnly }));
+    }
+  }
+  return [...codes];
+}
+
 const categoryRecovery = { Shotgun: 0.40, Pistol: 0.26, SMG: 0.28, Heavy: 0.38 };
 
 // hitzone damage profiles (scaled to 100 HP bots for true Valorant TTK & crisp 1-tap headshots).
@@ -2552,7 +2568,7 @@ export function stepMatch(match, player, input = {}, options = {}) {
 
   const teamSize = [Number(match.health > 0), 0];
   for (const bot of match.bots) teamSize[bot.team] += Number(bot.alive);
-  if (teamSize[0] === 0 || teamSize[1] === 0 || match.tick >= 150 * TICK_RATE) {
+  if (teamSize[0] === 0 || teamSize[1] === 0) {
     match.phase = 'ended';
     if (teamSize[0] !== teamSize[1]) {
       match.winner = teamSize[0] > teamSize[1] ? 0 : 1;

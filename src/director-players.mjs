@@ -98,8 +98,7 @@ export function decodePlayerClip(clipMeta, skeletonBones, rig, boneFilter = null
 
   if (!tracks.length) return null;
   const clip = new THREE.AnimationClip(clipMeta.key || clipMeta.name || 'clip', -1, tracks);
-  clip.resetDuration();
-  return clip;
+  return clip.optimize();
 }
 
 function normalizeAgentMaterial(material) {
@@ -215,6 +214,14 @@ function loadSharedWeaponTemplate(weaponBytes) {
 }
 
 function attachThirdPersonWeapon(rigScene, weaponBytes) {
+  for (const [bone, name] of [['R_WeaponPoint', 'ThirdPersonKnifeSocket'], ['L_WeaponPoint', 'ThirdPersonOffhandSocket']]) {
+    const hand = rigScene.getObjectByName(bone);
+    if (!hand) continue;
+    const mount = new THREE.Group();
+    mount.name = name;
+    mount.quaternion.copy(WEAPON_POINT_QUATERNION);
+    hand.add(mount);
+  }
   const socket = rigScene.getObjectByName('R_WeaponMaster');
   if (!socket || !weaponBytes) return Promise.resolve(false);
   return loadSharedWeaponTemplate(weaponBytes).then(template => {
@@ -277,9 +284,7 @@ export async function loadDirectorPlayerModel({ code, rigBytes, appearanceBytes,
         }
         // Free the temporary appearance mesh buffers now that materials are transferred to the skinned rig.
         disposeSceneGeometryOnly(appearanceScene);
-        if (shared.weapons?.AK) {
-          await attachThirdPersonWeapon(rigScene, shared.weapons.AK);
-        }
+        await attachThirdPersonWeapon(rigScene, shared.weapons?.AK);
         const pivot = new THREE.Group();
         pivot.name = `DirectorPlayer_${code}`;
         const inner = new THREE.Group();
@@ -288,10 +293,28 @@ export async function loadDirectorPlayerModel({ code, rigBytes, appearanceBytes,
         inner.scale.setScalar(1.0);
         inner.add(rigScene);
         pivot.add(inner);
+        const meleeClips = new Map([...clipsByKey].filter(([key]) => key.startsWith('knife')));
+        const skeletonBones = shared.skeletonBones;
+        let meleeStance;
+        function knifeAnimations() {
+          if (meleeStance !== undefined) return meleeStance;
+          const upper = name => UPPER_BODY_BONE.test(name) || name.startsWith('MasterWeapon');
+          const compose = (key, lower) => {
+            const clip = decodePlayerClip(meleeClips.get(key), skeletonBones, rigScene, upper);
+            if (!clip) return null;
+            const base = (lower ?? idle).tracks.filter(track => !upper(track.name.split('.')[0]));
+            return new THREE.AnimationClip(key, clip.duration, [...base, ...clip.tracks]);
+          };
+          const standing = compose('knifeIdle', idle);
+          meleeStance = standing ? { idle: standing, run: run && compose('knifeRun', run), crouch: crouch && compose('knifeCrouch', crouch),
+            equip: compose('knifeEquip', idle) } : null;
+          return meleeStance;
+        }
         return {
           code,
           scene: pivot,
           skinned: true,
+          knifeAnimations,
           animations: { idle, run, crouch, death, deathHead, deathHeadAlt, deathLeg },
         };
       }

@@ -2,6 +2,7 @@ import * as THREE from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { PLAYER_RADIUS, STAND_HEIGHT } from './movement.mjs'
 import { batchStaticMap } from './static-map.mjs'
+import { sortOpaqueDraws } from './static-map-materials.mjs'
 import prepared from './prepared-catalog.cjs'
 
 export const MAX_LOCAL_SCENE_TEXT_BYTES = 1024 ** 2
@@ -334,17 +335,70 @@ export function loadHavenTerrainTexture(blob) {
   return loadPreparedHavenPng(blob, 'Stone_M1_RoughStoneTiles_DF', 4096)
 }
 
-export async function loadHavenSky(model, image) {
+export async function loadHavenSky(model, image, parts) {
+  const rows = Array.isArray(parts) && parts.length > 0 && parts.length <= 17 ? parts : [{ model, texture: image }]
+  const multi = rows.length > 1
+  const base = await loadSkyPart(rows[0], multi)
+  if (!base || !multi) return base
+  const sky = new THREE.Group()
+  sky.name = 'Prepared sky parts'
+  sky.renderOrder = -10000
+  sky.add(base)
+  for (const row of rows.slice(1)) {
+    const extra = await loadSkyPart(row, true).catch(() => undefined)
+    if (extra) sky.add(extra)
+  }
+  // Compare authored surfaces within the sky before allowing ordinary world depth
+  // writes. This also works when the world is drawn into a private render target.
+  let last
+  let order = 0
+  sky.traverse(node => {
+    if (node.isGroup) node.renderOrder = -10000
+    if (node.isMesh) {
+      node.renderOrder = -10000 + order++
+      last = node
+    }
+  })
+  if (last) last.onAfterRender = renderer => renderer.clearDepth()
+  return sky
+}
+
+async function loadSkyPart({ model, texture: image, emission }, privateDepth) {
   if (!(model instanceof Blob) || model.size > 2 * 1024 ** 2 || !(image instanceof Blob)) return undefined
   const { scene } = await loadEmbeddedGlb(await model.arrayBuffer())
-  const map = await loadPreparedHavenPng(image, 'Skybox_M3_DF', 2048)
-  scene.name = 'Haven prepared sky'
-  const material = new THREE.MeshBasicMaterial({ map, side: THREE.DoubleSide, depthTest: false,
-    depthWrite: false, fog: false, toneMapped: false })
+  const map = await loadPreparedHavenPng(image, image.name ?? 'Prepared sky', 2048)
+  scene.name = 'Prepared sky'
+  const material = new THREE.MeshBasicMaterial({ map, side: THREE.DoubleSide, depthTest: privateDepth,
+    depthWrite: privateDepth, fog: false, toneMapped: false })
+  if (Array.isArray(emission) && emission.length === 3 && emission.every(n => Number.isFinite(n) && n >= 0 && n <= 16)) {
+    material.color.setRGB(...emission)
+  }
+  material.customProgramCacheKey = () => privateDepth ? 'prepared-sky-depth' : 'prepared-sky'
   material.onBeforeCompile = shader => {
     // Keep the native dome placement and UVs even beyond the play camera's far plane.
+    const depth = privateDepth ? 'max(-gl_Position.w, gl_Position.w - 2.0)' : 'gl_Position.w'
     shader.vertexShader = shader.vertexShader.replace('#include <project_vertex>',
-      '#include <project_vertex>\ngl_Position.z = gl_Position.w;')
+      `#include <project_vertex>\ngl_Position.z = ${depth};`)
+  }
+  const water = scene.children.find(node => node.isMesh &&
+    node.userData.mvmSourceMaterial === '/Game/Environment/Pitt/VFX/Dome/M_Pitt_Water_Surface' &&
+    Number.isFinite(node.userData.mvmPanoramaTurns) && Math.abs(node.userData.mvmPanoramaTurns) <= 1)
+  if (water) {
+    const projectSky = material.onBeforeCompile
+    map.wrapT = THREE.ClampToEdgeWrapping
+    material.customProgramCacheKey = () => privateDepth ? 'native-water-panorama-depth' : 'native-water-panorama'
+    material.onBeforeCompile = shader => {
+      projectSky(shader)
+      shader.uniforms.panoramaTurns = { value: water.userData.mvmPanoramaTurns }
+      shader.vertexShader = 'varying vec3 panoramaRay;\n' + shader.vertexShader.replace('#include <worldpos_vertex>',
+        '#include <worldpos_vertex>\npanoramaRay = (modelMatrix * vec4(transformed, 1.)).xyz - cameraPosition;')
+      shader.fragmentShader = 'varying vec3 panoramaRay;\nuniform float panoramaTurns;\n' +
+        shader.fragmentShader.replace('#include <map_fragment>', `
+          vec3 ray = normalize(panoramaRay);
+          vec2 panoramaUv = vec2(0.5 + atan(ray.z, ray.x) / (2.0 * PI) + panoramaTurns,
+                                 0.5 - asin(clamp(ray.y, -1.0, 1.0)) / PI);
+          diffuseColor *= texture2D(map, panoramaUv);`)
+    }
   }
   scene.traverse(node => {
     if (!node.isMesh) return
@@ -355,12 +409,43 @@ export async function loadHavenSky(model, image) {
   return scene
 }
 
+function ownsMapComponent(document, actor, code) {
+  const owner = document.Outer?.ObjectName
+  if (typeof owner !== 'string') return false
+  const [level, name] = owner.split(':PersistentLevel.')
+  return Boolean(name) && (level === `${actor}'${code}` || level.startsWith(`${actor}'${code}_`))
+}
+
+export async function loadMapLocations(file, sceneSha256) {
+  if (!(file instanceof Blob) || !file.size || file.size > 4096) return {}
+  const document = JSON.parse(await file.text())
+  if (!plainObject(document) || (sceneSha256 && document.scene !== sceneSha256)) return {}
+  const { sites, checkpoints } = document
+  const point = p => p && [p.x, p.y, p.z].every(value => finite(value, 10000))
+  const locations = {}
+  if (Array.isArray(sites) && sites.length >= 2 && sites.length <= 3 &&
+      sites.every((site, index) => point(site) && site.id === 'abc'[index])) {
+    locations.sites = sites.map(({ id, x, y, z }) => ({ id, name: `${id.toUpperCase()} Site`, x, y, z }))
+  }
+  if (Array.isArray(checkpoints) && checkpoints.length > 0 && checkpoints.length <= 12 &&
+      checkpoints.every(p => point(p) && typeof p.id === 'string' && p.id.length <= 60 && IDENTIFIER.test(p.id) &&
+        typeof p.name === 'string' && p.name.trim().length > 0 && p.name.length <= 80) &&
+      new Set(checkpoints.map(p => p.id)).size === checkpoints.length) {
+    locations.checkpoints = checkpoints.map(({ id, name, x, y, z }) => ({ id, name, x, y, z }))
+  }
+  return locations
+}
+
+export async function loadMapSites(file) {
+  return (await loadMapLocations(file)).sites
+}
+
 export async function loadHavenFog(file, code = 'Triad') {
   if (!(file instanceof Blob) || file.size > 32 * 1024) return undefined
   const document = JSON.parse((await file.text()).replace(/^\uFEFF/, ''))
   const properties = document?.Properties
   if (document?.Type !== 'ExponentialHeightFogComponent' || !properties ||
-      !document.Outer?.ObjectName?.startsWith?.(`ExponentialHeightFog'${code}_Lighting:PersistentLevel.`)) return undefined
+      !ownsMapComponent(document, 'ExponentialHeightFog', code)) return undefined
   const { FogDensity, FogMaxOpacity, StartDistance, FogInscatteringLuminance } = properties
   const color = FogInscatteringLuminance?.Hex
   if (!/^[a-f0-9]{6}$/i.test(color) || ![FogDensity, FogMaxOpacity, StartDistance].every(Number.isFinite) ||
@@ -390,15 +475,18 @@ function installHavenFog(scene, materials, { color, density, opacity, start }) {
   }
 }
 
-export async function loadHavenSourceColors(files) {
-  const manifest = files.find(file => file.webkitRelativePath?.endsWith('/source-colour/source-colour-bindings.json'))
+export async function loadHavenSourceColors(files, fromColourDirectory = false) {
+  // IndexedDB preserves a File's name but drops its picker-relative directory.
+  const pathOf = file => fromColourDirectory ? `pack/source-colour/${file.name}` : file.webkitRelativePath
+  const manifest = files.find(file => pathOf(file)?.endsWith('/source-colour/source-colour-bindings.json'))
   if (!manifest || manifest.size > 512 * 1024) return new Map()
   const payload = JSON.parse(await manifest.text())
   if (!/^[0-9a-f]{64}$/.test(payload?.SceneSha256) || !Array.isArray(payload.Bindings) || payload.Bindings.length > 256) {
     return new Map()
   }
-  const prefix = manifest.webkitRelativePath.slice(0, manifest.webkitRelativePath.lastIndexOf('/') + 1)
-  const byPath = new Map(files.map(file => [file.webkitRelativePath, file]))
+  const manifestPath = pathOf(manifest)
+  const prefix = manifestPath.slice(0, manifestPath.lastIndexOf('/') + 1)
+  const byPath = new Map(files.map(file => [pathOf(file), file]))
   const images = new Map()
   const colors = new Map()
   for (const entry of payload.Bindings) {
@@ -690,16 +778,16 @@ export async function loadHavenSun(file, code = 'Triad') {
   if (!(file instanceof Blob) || file.size > 32 * 1024) return undefined
   const data = JSON.parse(await file.text())
   if (data?.Type !== 'DirectionalLightComponent' ||
-      !data.Outer?.ObjectName?.startsWith?.(`DirectionalLight'${code}_Lighting:PersistentLevel.`)) return undefined
+      !ownsMapComponent(data, 'DirectionalLight', code)) return undefined
   const { RelativeRotation: rotation, LightColor: color } = data.Properties ?? {}
   const { Pitch: pitch, Yaw: yaw } = rotation ?? {}
   const { R: r, G: g, B: b } = color ?? {}
-  if (!Number.isFinite(pitch) || pitch >= 0 || pitch < -90 || !Number.isFinite(yaw) || Math.abs(yaw) > 360 ||
+  if (!Number.isFinite(pitch) || pitch >= 0 || pitch < -90 || !Number.isFinite(yaw) ||
       ![r, g, b].every(value => Number.isInteger(value) && value >= 0 && value <= 255) || r + g + b === 0) return undefined
   // A purely vertical (-90°) sun flattens vertical walls; tilt slightly so architectural facades keep depth.
   const effectivePitch = pitch <= -85 ? -64 : pitch
   const elevation = THREE.MathUtils.degToRad(effectivePitch)
-  const bearing = THREE.MathUtils.degToRad(yaw)
+  const bearing = THREE.MathUtils.degToRad(yaw % 360)
   const flat = Math.cos(elevation)
   // The map GLB converts UE's (X, Y, Z) into (X, Z, Y). Place the light opposite its ray direction.
   return {
@@ -736,7 +824,7 @@ export async function createLocalWorld(map, glbArrayBuffer, options) {
   return createLocalWorldFromModel(map, model, options)
 }
 
-export function createLocalWorldFromModel(map, model, { castShadows = true, terrainBase, sourceColors, multiDraw, sky, fog, emissive, sun } = {}) {
+export function createLocalWorldFromModel(map, model, { castShadows = true, terrainBase, sourceColors, multiDraw, materialGroups, sky, fog, emissive, sun } = {}) {
   const scene = new THREE.Scene()
   scene.background = new THREE.Color(map.palette.sky)
   const preparedMap = prepared.maps.some(row => row.id === map.id)
@@ -745,8 +833,10 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
   const havenMeshes = havenMaterials ? [] : null
   let hasGeometry = false
   let hasAuthoredLights = false
+  let hasSourcePlacements = false
   model.traverse(node => {
     if (node.isLight) hasAuthoredLights = true
+    if (typeof node.userData.mvmSourceMap === 'string') hasSourcePlacements = true
     if (node.isMesh && node.geometry.getAttribute('position')?.count >= 3) {
       hasGeometry = true
       node.castShadow = castShadows
@@ -760,9 +850,11 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
   })
   if (!hasGeometry) throw new Error('The GLB default scene does not contain any triangle meshes.')
   if (havenMaterials) applyHavenMaterials(havenMaterials, terrainBase, sourceColors, emissive, map.id)
-  const preparedHaven = havenMaterials && !hasAuthoredLights &&
-    Array.from(havenMaterials).some(material => typeof material.userData.mvmSourceMaterial === 'string')
-  if (preparedHaven) {
+  // Older Director environments identify their static placements on nodes, while
+  // newer exports also carry the original material paths.
+  const staticEnvironment = preparedMap && !hasAuthoredLights && (hasSourcePlacements ||
+    Array.from(havenMaterials).some(material => typeof material.userData.mvmSourceMaterial === 'string'))
+  if (staticEnvironment) {
     if (fog) installHavenFog(scene, havenMaterials, fog)
     for (const material of havenMaterials) {
       if (material.transparent && material.side === THREE.DoubleSide && !material.transmission) material.forceSinglePass = true
@@ -772,10 +864,19 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
       const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
       mesh.castShadow = materials.every(material => !material.transparent && !(material.transmission > 0))
     }
-    batchStaticMap(model, { multiDraw })
+    batchStaticMap(model, { multiDraw, materialGroups })
+    if (multiDraw && materialGroups) {
+      const configured = new WeakSet()
+      scene.onBeforeRender = renderer => {
+        if (!configured.has(renderer)) {
+          renderer.setOpaqueSort(sortOpaqueDraws)
+          configured.add(renderer)
+        }
+      }
+    }
     scene.userData.staticScenery = true
   }
-  addLocalLights(scene, map.spawn, hasAuthoredLights, preparedHaven, preparedHaven && sun, map.id)
+  addLocalLights(scene, map.spawn, hasAuthoredLights, staticEnvironment, staticEnvironment && sun, map.id)
   scene.add(model)
   return scene
 }

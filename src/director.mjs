@@ -164,6 +164,7 @@ function stockFallbackKeys(samples, maxKeys = 120) {
  */
 export function forStockDirector(text) {
   const project = projectFrom(text);
+  if (project.Demo.SourceTake) throw new Error('This project needs a Director build that supports Source recordings.');
   const selectedActorId = project.SelectedActorId;
   if (project.SelectedActorId && project.ActiveTab === 'player') project.ActiveTab = 'shot';
   delete project.SelectedActorId;
@@ -299,12 +300,17 @@ function samplesInRange(replay, start, end) {
       shotPriorityTicks.add(tick + 9);
     }
   }
-  for (let tick = Math.ceil(start * replay.tickRate); tick < end * replay.tickRate; tick++) {
+  for (let tick = Math.ceil(start * replay.tickRate); tick <= end * replay.tickRate; tick++) {
     const seconds = tick / replay.tickRate;
     const ms = Math.round((seconds - start) * 1000);
+    // Director's actor track has millisecond timestamps. Hold at the entrance
+    // right up to the destination key so a portal never becomes a camera fly-through.
+    if (replay.frames[tick]?.teleport && ms > 1 && ms <= durationMs) {
+      selected.set(ms - 1, { seconds: start + (ms - 1) / 1000, priority: true });
+    }
     if (ms > 0 && ms < durationMs) {
       const frame = replay.frames[tick];
-      const priority = eventTicks.has(tick) || shotPriorityTicks.has(tick) || Boolean(frame?.shot || frame?.equip || frame?.inspect);
+      const priority = eventTicks.has(tick) || shotPriorityTicks.has(tick) || Boolean(frame?.teleport || frame?.shot || frame?.equip || frame?.inspect);
       selected.set(ms, { seconds, priority });
     }
   }
@@ -620,7 +626,7 @@ function collectRunnerCombat(replay, inSeconds, outSeconds, startMs, weaponCodes
     const ms = Math.max(startMs, Math.min(endMs, rawMs));
     const slot = Number.isInteger(frame.weapon) ? frame.weapon : undefined;
     const code = resolveWeaponCode(slot, weaponCodes, fallbackWeapon);
-    const skin = slot !== undefined ? replay.weaponSkins?.[slot] : undefined;
+    const skin = frame.skin !== undefined ? frame.skin : replay.weaponSkins?.[slot];
     const weaponKey = `${code}:${skin ?? ''}`;
 
     const switched = prevWeaponKey !== null && weaponKey !== prevWeaponKey;
@@ -862,6 +868,7 @@ export function createStandaloneDirectorProject({
   name,
   demoSha256,
   demoPath,
+  sourceScene,
   replay,
   actorName = 'cs-sim Runner',
   agentCode = 'Wushu',
@@ -881,7 +888,11 @@ export function createStandaloneDirectorProject({
   if (typeof demoSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(demoSha256)) {
     throw new Error('A valid local .vrf demo is required to create a Director project.');
   }
-  if (typeof demoPath !== 'string' || !demoPath.trim() || demoPath.length > 1024 || /[\u0000-\u001f]/.test(demoPath)) {
+  if (sourceScene) {
+    if (!/^[a-f0-9]{64}$/.test(sourceScene.SceneSha256) || !/^[A-Za-z0-9_]{1,64}$/.test(sourceScene.MapCode) ||
+        !/^local-[a-z0-9-]{1,64}$/.test(sourceScene.MapId) || sourceScene.MapId !== replay?.mapId ||
+        (replay.sceneSha256 && replay.sceneSha256 !== sourceScene.SceneSha256)) throw new Error('The prepared map differs from the recorded scene.');
+  } else if (typeof demoPath !== 'string' || !demoPath.trim() || demoPath.length > 1024 || /[\u0000-\u001f]/.test(demoPath)) {
     throw new Error('Choose a valid local .vrf demo path.');
   }
   if (!Array.isArray(replay?.frames) || replay.frames.length < 2 ||
@@ -972,7 +983,8 @@ export function createStandaloneDirectorProject({
     ModifiedUtc: timestamp,
     Demo: {
       Sha256: demoSha256,
-      PathHint: demoPath,
+      PathHint: sourceScene ? '' : demoPath,
+      ...(sourceScene && { SourceTake: { ...sourceScene, StartMs: startMs, InSeconds: inSeconds, OutSeconds: outSeconds } }),
     },
     Shots: shots,
     ActiveShotId: campathId,
@@ -1000,7 +1012,7 @@ export function createStandaloneDirectorProject({
     ...(povFeel && { PovFeel: povFeel }),
     Composition: null,
     Weather: null,
-    HiddenPlayers: [...DEFAULT_HIDDEN_PLAYERS],
+    HiddenPlayers: sourceScene ? [0] : [...DEFAULT_HIDDEN_PLAYERS],
     SceneObjects: [actor, ...botActors],
     Notes: '',
   };

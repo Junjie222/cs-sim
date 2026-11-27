@@ -1,5 +1,8 @@
 import { defaultEyeY } from './crouch-view.mjs';
 import { BOT_FALL_SECONDS, FIREFLY_SLOT, WEAPONS } from './match.mjs';
+import { checkedMapProps, createMapPropRecorder, sampledMapProps } from './map-prop-replay.mjs';
+import { TICK_RATE } from './movement.mjs';
+import { createViewmodelState, resetViewmodelState, stepViewmodelTravel } from './viewmodel-motion.mjs';
 
 const FORMAT = 'valorant-source-replay';
 const VERSION = 1;
@@ -14,6 +17,7 @@ const SHOT_FLASH_SECONDS = 0.065;
 const BOT_YAW_LIMIT = Math.floor(Math.PI * 1000) / 1000;
 const BOT_PITCH_LIMIT = Math.floor(Math.PI * 500) / 1000;
 const weaponTimings = new WeakMap();
+const viewmodelTracks = new WeakMap();
 
 export const MAX_REPLAY_SECONDS = 180;
 export const MAX_REPLAY_TEXT_LENGTH = 32 * 1024 * 1024;
@@ -55,6 +59,10 @@ function checkedCombat(combat, tick) {
       throw invalid();
     }
     fields.weapon = weapon;
+  }
+  if (combat.skin !== undefined) {
+    if (weapon === undefined || (combat.skin !== null && (typeof combat.skin !== 'string' || !/^(?:melee:)?[a-f0-9]{16,32}$/.test(combat.skin)))) throw invalid();
+    fields.skin = combat.skin;
   }
   if (health !== undefined) {
     if (!validHealth(health)) {
@@ -152,6 +160,7 @@ function checkedFrame(frame, tick, combat = frame) {
       !bounded(vx, 10000) || !bounded(vy, 10000) || !bounded(vz, 10000) ||
       !bounded(yaw, 1000000) || !bounded(pitch, Math.PI / 2) ||
       typeof grounded !== 'boolean' || typeof crouched !== 'boolean' ||
+      (frame.teleport !== undefined && typeof frame.teleport !== 'boolean') ||
       (eyeY !== undefined && (!Number.isFinite(eyeY) || !bounded(eyeY - y, 2.5))) ||
       (stanceBlend !== undefined && (!Number.isFinite(stanceBlend) || stanceBlend < 0 || stanceBlend > 1))) {
     throw new Error(`Invalid replay frame ${tick}.`);
@@ -159,6 +168,7 @@ function checkedFrame(frame, tick, combat = frame) {
 
   return {
     x, y, z, vx, vy, vz, yaw: normalizeYaw(yaw), pitch, grounded, crouched,
+    ...(frame.teleport && { teleport: true }),
     ...(eyeY !== undefined && { eyeY: compact(eyeY) }),
     ...(stanceBlend !== undefined && { stanceBlend: compact(stanceBlend) }),
     ...checkedCombat(combat, tick),
@@ -209,12 +219,13 @@ function recordedLoadout(agentCode, weaponSkins) {
   return loadout;
 }
 
-export function createRecorder({ mapId, checkpointId = null, tickRate, quickEquip = false, agentCode, weaponSkins }) {
+export function createRecorder({ mapId, sceneSha256, checkpointId = null, tickRate, quickEquip = false, agentCode, weaponSkins, readMapProps }) {
   validateIdentifiers(mapId, checkpointId);
   const loadout = recordedLoadout(agentCode, weaponSkins);
   const limit = frameLimit(tickRate);
   const frames = [];
   const events = [];
+  const propRecorder = createMapPropRecorder(sceneSha256 && readMapProps);
   let finished = false;
   let replay = null;
 
@@ -237,7 +248,10 @@ export function createRecorder({ mapId, checkpointId = null, tickRate, quickEqui
       }
 
       const tick = frames.length;
-      frames.push(checkedFrame(player, tick, combat));
+      const frame = checkedFrame(player, tick, combat);
+      if (frame.skin === (loadout.weaponSkins?.[frame.weapon] ?? null)) delete frame.skin;
+      frames.push(frame);
+      propRecorder?.capture(tick);
       if (markers.length > 0) {
         for (const type of new Set(markers)) {
           events.push({ tick, type });
@@ -251,7 +265,10 @@ export function createRecorder({ mapId, checkpointId = null, tickRate, quickEqui
         finished = true;
         if (frames.length > 0) {
           replay = { format: FORMAT, version: VERSION, mapId, checkpointId, tickRate, frames, events, ...loadout,
+            ...(/^[a-f0-9]{64}$/.test(sceneSha256) && { sceneSha256 }),
             ...(quickEquip && { quickEquip: true }) };
+          const props = propRecorder?.finish();
+          if (props?.length) replay.mapProps = props;
         }
       }
       return replay;
@@ -276,6 +293,7 @@ export function parseReplay(text, mapIds) {
   }
 
   const { mapId, checkpointId, tickRate, quickEquip } = data;
+  if (data.sceneSha256 !== undefined && !/^[a-f0-9]{64}$/.test(data.sceneSha256)) throw new Error('Invalid replay scene digest.');
   validateIdentifiers(mapId, checkpointId);
   if (quickEquip !== undefined && typeof quickEquip !== 'boolean') throw new Error('Invalid replay equip timing.');
   if (!new Set(mapIds).has(mapId)) {
@@ -309,7 +327,11 @@ export function parseReplay(text, mapIds) {
     return { tick, type };
   });
 
+  const props = checkedMapProps(data.mapProps, frames.length);
+  if (props?.length && !data.sceneSha256) throw new Error('Recorded map props need their scene digest.');
   return { format: FORMAT, version: VERSION, mapId, checkpointId, tickRate, frames, events, ...recordedLoadout(data.agentCode, data.weaponSkins),
+    ...(props?.length && { mapProps: props }),
+    ...(data.sceneSha256 && { sceneSha256: data.sceneSha256 }),
     ...(quickEquip && { quickEquip: true }) };
 }
 
@@ -339,6 +361,7 @@ function weaponTimingFor(replay) {
   const inspectTicks = new Int32Array(replay.frames.length);
   const deathTicks = new Int32Array(replay.frames.length);
   let weapon = replay.frames[0].weapon;
+  let skin = replay.frames[0].skin === undefined ? replay.weaponSkins?.[weapon] : replay.frames[0].skin;
   let shotTick = -1;
   let reloadTick = -1;
   let equipTick = 0;
@@ -347,9 +370,11 @@ function weaponTimingFor(replay) {
   let drawCut = false;
   const drawCuts = new Uint8Array(replay.frames.length);
   for (const [tick, frame] of replay.frames.entries()) {
-    const equipped = frame.weapon !== weapon || frame.equip;
+    const frameSkin = frame.skin === undefined ? replay.weaponSkins?.[frame.weapon] : frame.skin;
+    const equipped = frame.weapon !== weapon || frameSkin !== skin || frame.equip;
     if (equipped) {
       weapon = frame.weapon;
+      skin = frameSkin;
       equipTick = tick;
       shotTick = reloadTick = -1;
       drawCut = false;
@@ -376,6 +401,30 @@ function weaponTimingFor(replay) {
   return timing;
 }
 
+function viewmodelTrackFor(replay) {
+  const cached = viewmodelTracks.get(replay);
+  if (cached) return cached;
+  const bob = new Float32Array(replay.frames.length);
+  const air = new Float32Array(replay.frames.length);
+  const state = createViewmodelState();
+  const steps = Math.ceil(TICK_RATE / replay.tickRate);
+  const dt = 1 / (replay.tickRate * steps);
+  for (let i = 0; i < replay.frames.length; i++) {
+    const frame = replay.frames[i];
+    if (i === 0 || frame.teleport) {
+      resetViewmodelState(state, frame.grounded);
+    } else {
+      // Live viewmodel motion samples the player before each movement tick.
+      for (let step = 0; step < steps; step++) stepViewmodelTravel(state, replay.frames[i - 1], dt);
+    }
+    bob[i] = state.bobBlend;
+    air[i] = state.airY;
+  }
+  const track = { bob, air };
+  viewmodelTracks.set(replay, track);
+  return track;
+}
+
 export function sampleReplay(replay, seconds) {
   const lastTick = replay.frames.length - 1;
   const approximateTick = Math.min(lastTick, Math.max(0, seconds * replay.tickRate || 0));
@@ -388,8 +437,14 @@ export function sampleReplay(replay, seconds) {
   const lerp = (start, end) => start + (end - start) * blend;
   const lerpYaw = (start, end) => normalizeYaw(start + normalizeYaw(end - start) * blend);
 
-  const sample = { ...a };
-  if (blend > 0) {
+  const sample = { ...a, ...(replay.agentCode && { agentCode: replay.agentCode }) };
+  const { bob, air } = viewmodelTrackFor(replay);
+  const next = b.teleport ? index : Math.min(index + 1, lastTick);
+  sample.bobBlend = lerp(bob[index], bob[next]);
+  sample.airY = lerp(air[index], air[next]);
+  if (replay.mapProps) sample.mapProps = sampledMapProps(replay.mapProps, tick);
+  if (sample.skin === undefined && replay.weaponSkins?.[a.weapon] !== undefined) sample.skin = replay.weaponSkins[a.weapon];
+  if (blend > 0 && !b.teleport) {
     sample.x = lerp(a.x, b.x);
     sample.y = lerp(a.y, b.y);
     sample.z = lerp(a.z, b.z);
@@ -445,6 +500,15 @@ export function sampleReplay(replay, seconds) {
     // The project keeps raw one-tick pulses. Rendering needs a short flash window.
     const start = Math.max(0, Math.ceil(tick - SHOT_FLASH_SECONDS * replay.tickRate));
     const recent = replay.frames.slice(start, index + 1);
+    // Evaluate gait from the take so a seek or shutter subsample has the same pose as continuous playback.
+    const radius = Math.max(1, Math.round(replay.tickRate * 0.05));
+    const first = Math.max(0, index - radius);
+    const last = Math.min(lastTick, index + radius);
+    sample.botSpeeds = a.bots.map((row, i) => {
+      const from = replay.frames[first].bots?.[i], to = replay.frames[last].bots?.[i];
+      if (!from?.[5] || !to?.[5] || !row[5] || last === first) return 0;
+      return Math.min(6, Math.hypot(to[0] - from[0], to[2] - from[2]) * replay.tickRate / (last - first));
+    });
     sample.bots = a.bots.map((row, botIndex) => {
       const next = b.bots?.[botIndex];
       const target = row[5] > 0 && next?.[5] > 0 ? next : row;

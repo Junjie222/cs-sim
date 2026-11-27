@@ -86,3 +86,33 @@ test('rejects unrecognized records and non-PNG or oversized texture dimensions b
     await assert.rejects(loadDirectorWeapon({ slot: 0, model: new Blob(), texture }), /PNG/);
   }
 });
+
+test('identical weapon and magazine albedos share one decode and release, while different images stay distinct', async t => {
+  const positions = new Float32Array([0, 0, 0, 0.1, 0, 0, 0, 0.1, 0.3]);
+  const document = { asset: { version: '2.0' }, scene: 0, scenes: [{ nodes: [0] }],
+    nodes: [{ mesh: 0, children: [1] }, { name: 'Magazine_Main' }],
+    meshes: [{ primitives: [{ attributes: { POSITION: 0 }, material: 0 }] }], materials: [{ name: 'AK_S0_MI' }],
+    buffers: [{ byteLength: positions.byteLength }], bufferViews: [{ buffer: 0, byteLength: positions.byteLength }],
+    accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: 'VEC3', min: [0, 0, 0], max: [0.1, 0.1, 0.3] }] };
+  const json = JSON.stringify(document);
+  const padded = json.padEnd(Math.ceil(json.length / 4) * 4);
+  const model = new Blob([new Uint32Array([0x46546c67, 2, 28 + padded.length + positions.byteLength, padded.length, 0x4e4f534a]),
+    padded, new Uint32Array([positions.byteLength, 0x004e4942]), positions]);
+  const png = Buffer.from('89504e470d0a1a0a0000000d494844520000000100000001', 'hex');
+  const original = globalThis.createImageBitmap;
+  t.after(() => { if (original) globalThis.createImageBitmap = original; else delete globalThis.createImageBitmap; });
+  for (const same of [true, false]) {
+    let decoded = 0, closed = 0;
+    globalThis.createImageBitmap = async () => { decoded++; return { close() { closed++; } }; };
+    const asset = await loadDirectorWeapon({ slot: 0, model, magazine: model, texture: new Blob([png, 'A']),
+      magazineTexture: new Blob([png, same ? 'A' : 'B']) });
+    const maps = [];
+    asset.scene.traverse(node => { if (node.isMesh) maps.push(node.material.map); });
+    assert.equal(maps.length, 2);
+    assert.equal(maps[0] === maps[1], same);
+    assert.equal(decoded, same ? 1 : 2);
+    assert.equal(closed, 0);
+    asset.dispose();
+    assert.equal(closed, decoded);
+  }
+});

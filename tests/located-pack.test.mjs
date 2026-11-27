@@ -4,7 +4,9 @@ import { mkdir, mkdtemp, rm, symlink, truncate, writeFile } from 'node:fs/promis
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { findDirectorExecutable, findDirectorPack, listDirectorMaps, listDirectorCosmetics, readDirectorCosmetic, readDirectorMap, readDirectorPack } from '../src/located-pack.cjs';
+import { directorLaunchEnvironment, directorSourceSceneManifest, findDirectorExecutable, findDirectorMapDemo, findDirectorPack, inspectLocalVrfDemo, listDirectorMaps, listDirectorCosmetics, readDirectorCosmetic, readDirectorMap, readDirectorPack } from '../src/located-pack.cjs';
+
+import prepared from '../src/prepared-catalog.cjs';
 
 const parts = ['Director', '.local', 'preview', 'app'];
 const weaponPaths = [
@@ -56,6 +58,54 @@ test('keeps Director and supplemental melee keys distinct and requires the suppl
   assert.deepEqual(loaded.route, { equip: { arms: 'Equip' } });
   assert.equal((await readDirectorCosmetic(documents, key)).animationBytes, undefined);
   await assert.rejects(readDirectorCosmetic(documents, 'melee:../example'), /supported/);
+  const catalog = cosmetic('SpecOps');
+  catalog.variants[0].display_name = 'Recon Balisong (Red)';
+  catalog.variants[0].materials = [
+    { name: 'Paint', base_color_factor: [0.8, 0.1, 0.1, 0.9], emissive_factor: [2, 0, 0] },
+    { name: 'Invalid', base_color_factor: [1, 1, 1, 7] },
+    { name: 'Packed', alpha_mode: 'blend', textures: { Albedo: { file: image }, AEM: { file: image } }, emissive_factor: [0, 5, 1] },
+    { name: 'AuthoredMask', emissive_texture: { file: image, channel: 'g' }, emissive_factor: [0, 2, 0] },
+    { name: 'IdleAura', native_parameters: { IsTranslucent: true, Scalars: { Opacity: 0, 'Inspect Opacity': 1 } } },
+  ];
+  const part = { socket: 'L_Clavicle', attach_to: 'arms', component: 'Offhand_L', rig: { file: model },
+    materials: [], translation_ue_cm: [1, 2, 3], rotation_ue_quat: [0, 0, 0, 1], scale: [1, 1, 1] };
+  Object.assign(catalog.variants[0], { primary_component: 'R_Sword', attachments: [part],
+    third_person: { rig: { file: model }, materials: [], attachments: [{ ...part, socket: 'L_Elbow', translation_ue_cm: [0, -15, 0] }] } });
+  await put(supplemental, 'source-cosmetics/cosmetic-manifest.json', JSON.stringify(catalog));
+  assert.equal((await options()).at(-1)[1], 'Recon Balisong (Red)');
+  const red = await readDirectorCosmetic(documents, `melee:${key}`);
+  assert.equal(red.name, 'Recon Balisong (Red)');
+  assert.equal(red.primaryComponent, 'R_Sword');
+  assert.equal(red.attachments[0].component, 'Offhand_L');
+  assert.equal(red.attachments[0].socket, 'L_Clavicle');
+  assert.equal(red.attachments[0].attachTo, 'arms');
+  assert.equal(red.thirdPerson.attachments[0].socket, 'L_Elbow');
+  assert.deepEqual(red.thirdPerson.attachments[0].translation, [0, -15, 0]);
+  assert.strictEqual(red.thirdPerson.model, red.attachments[0].bytes);
+  const [paint, packed, mask, hidden] = red.materials;
+  assert.equal(red.materials.length, 4);
+  assert.deepEqual(paint, { name: 'Paint', baseColor: [0.8, 0.1, 0.1, 0.9], emissive: [2, 0, 0] });
+  assert.ok(packed.bytes && !packed.emissive);
+  assert.equal(packed.alphaMode, 'blend');
+  assert.equal(mask.maskChannel, 'g');
+  assert.ok(mask.maskBytes);
+  assert.deepEqual(mask.emissive, [0, 2, 0]);
+  assert.deepEqual(hidden.baseColor, [1, 1, 1, 0]);
+  const priorCatalog = await listDirectorCosmetics(documents);
+  const before = priorCatalog.signature;
+  const priorRevision = priorCatalog.skins.find(entry => entry.key === `melee:${key}`).revision;
+  assert.match(priorRevision, /^[a-f0-9]{64}$/);
+  assert.equal(await listDirectorCosmetics(documents, before), null);
+  const sharedTuple = { skin: '/Game/Melee/Recon', level: '/Game/Melee/Recon/Lv3', chroma: '/Game/Melee/Recon/Red' };
+  catalog.variants[0].source_tuple = sharedTuple;
+  const older = cosmetic('SpecOps');
+  older.variants[0].source_tuple = sharedTuple;
+  await put(root, 'source-cosmetics/cosmetic-manifest.json', JSON.stringify(older));
+  await put(supplemental, 'source-cosmetics/cosmetic-manifest.json', JSON.stringify(catalog));
+  const changed = await listDirectorCosmetics(documents, before);
+  assert.notEqual(changed.skins[0].revision, priorRevision);
+  assert.deepEqual(changed.skins.map(s => [s.key, s.aliases]), [[`melee:${key}`, [key]]]);
+  assert.equal((await readDirectorCosmetic(documents, key)).key, key);
 });
 
 test('finds the newest prepared Haven and reads only the expected files', async t => {
@@ -105,7 +155,164 @@ test('lists only recognized additional map packs and pins the scene on demand', 
   await assert.rejects(readDirectorMap(documents, 'local-bind'), /does not match/);
 });
 
-test('lists and pins checkout-level Lotus and Abyss map packs with manifest alias', async t => {
+test('discovers portable map packs without Director and verifies their scene hashes on load', async t => {
+  const { documents } = await fixture(t);
+  const root = path.join(documents, 'Valorant-Source', 'maps');
+  const bytes = Buffer.from('scene data');
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  for (const map of prepared.maps) {
+    await put(root, `${map.code}/scene.glb`, bytes);
+    await put(root, `${map.code}/map-manifest.json`, JSON.stringify({
+      schema: 'mvm-map-pack-1', name: map.name, codename: map.code, scene: { file: 'scene.glb', sha256 },
+    }));
+  }
+  assert.deepEqual(await listDirectorMaps(documents), prepared.maps.map(map => map.id));
+  assert.equal(await directorSourceSceneManifest(documents, 'local-skirmish-a', sha256), path.join(root, 'Skirmish_A', 'map-manifest.json'));
+  assert.equal(await directorSourceSceneManifest(documents, 'local-skirmish-a', '0'.repeat(64)), null);
+  const oldHash = createHash('sha256').update('earlier scene').digest('hex');
+  const previous = '.previous/Skirmish_A-987654321';
+  await put(root, previous + '/scene.glb', 'earlier scene');
+  await put(root, previous + '/map-manifest.json', JSON.stringify({ schema: 'mvm-map-pack-1', name: 'Skirmish A',
+    codename: 'Skirmish_A', scene: { file: 'scene.glb', sha256: oldHash } }));
+  assert.equal(await directorSourceSceneManifest(documents, 'local-skirmish-a', oldHash), path.join(root, previous, 'map-manifest.json'));
+  const codes = new Set(prepared.maps.map(map => map.code));
+  assert.equal(codes.size, 27);
+  for (const [id, code] of [['local-infinity', 'Infinity'], ['local-abyss', 'Plummet'], ['local-range', 'RangeV2'],
+    ['local-district', 'HURM_Alley'], ['local-skirmish-e', 'Skirmish_E']]) {
+    const [scene] = await readDirectorMap(documents, id);
+    assert.equal(scene.relativePath, `${code}/scene.glb`);
+  }
+  await put(root, 'Port/map-manifest.json', JSON.stringify({ schema: 'mvm-map-pack-1', name: 'Icebox',
+    codename: 'Port', placeholder: true, scene: { file: 'scene.glb', sha256 } }));
+  assert.ok(!(await listDirectorMaps(documents)).includes('local-icebox'));
+  await put(root, 'Infinity/scene.glb', 'other scene');
+  await assert.rejects(readDirectorMap(documents, 'local-infinity'), /does not match/);
+});
+
+test('loads traversal routes only for the exact installed scene and map', async t => {
+  const { documents } = await fixture(t);
+  const source = path.join(documents, 'Valorant-Source');
+  const scene = 'fixture with two teleporter entrances';
+  const sha256 = createHash('sha256').update(scene).digest('hex');
+  await put(source, 'maps/Duality/scene.glb', scene);
+  await put(source, 'maps/Duality/map-manifest.json', JSON.stringify({
+    schema: 'mvm-map-pack-1', codename: 'Duality', name: 'Bind', scene: { file: 'scene.glb', sha256 },
+  }));
+  const traversal = { schema: 'valorant-source-traversal-1', codename: 'Duality', scene: sha256 };
+  const load = async () => (await readDirectorMap(documents, 'local-bind')).map(row => row.relativePath);
+  const save = data => put(source, `traversal/Duality/${sha256}.json`, JSON.stringify(data));
+  await save({ ...traversal, codename: 'Bonsai' });
+  assert.deepEqual(await load(), ['Duality/scene.glb']);
+  await save({ ...traversal, scene: '0'.repeat(64) });
+  assert.deepEqual(await load(), ['Duality/scene.glb']);
+  await save(traversal);
+  assert.deepEqual(await load(), ['Duality/scene.glb', 'Duality/source-traversal/traversal.json']);
+});
+
+test('only loads bomb sites pinned to the selected map geometry', async t => {
+  const { documents } = await fixture(t);
+  const root = path.join(documents, 'Valorant-Source', 'maps', 'Ascent');
+  const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+  const file = 'source-sites/sites.json';
+  const scene = 'prepared Ascent fixture';
+  const files = async () => (await readDirectorMap(documents, 'local-ascent')).map(row => row.relativePath);
+  const save = async (embeddedHash, recordedHash) => {
+    const bytes = JSON.stringify({ scene: embeddedHash, sites: [] });
+    await put(root, file, bytes);
+    await put(root, 'map-manifest.json', JSON.stringify({
+      schema: 'mvm-map-pack-1', name: 'Ascent', codename: 'Ascent', scene: { file: 'scene.glb', sha256: hash(scene) },
+      layers: { source_sites: { file, sha256: recordedHash ?? hash(bytes) } },
+    }));
+  };
+  await put(root, 'scene.glb', scene);
+  await save(hash(scene));
+  assert.deepEqual(await files(), ['Ascent/scene.glb', `Ascent/${file}`]);
+  await save(hash('other map'));
+  assert.deepEqual(await files(), ['Ascent/scene.glb']);
+  await save(hash(scene), hash('other layer'));
+  assert.deepEqual(await files(), ['Ascent/scene.glb']);
+});
+
+test('accepts a scene from a versioned Director pack when the preferred pack fails verification', async t => {
+  const { documents, root } = await fixture(t);
+  const bytes = Buffer.from('icebox scene');
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  const manifest = JSON.stringify({ schema: 'mvm-map-pack-1', name: 'Icebox', codename: 'Port', scene: { file: 'scene.glb', sha256 } });
+  const local = path.join(documents, 'Valorant-Source', 'maps');
+  await put(local, 'Port/scene.glb', 'modified');
+  await put(local, 'Port/map-manifest.json', manifest);
+  const directory = 'packs/icebox-20261125/packs/maps/Port';
+  await put(root, `${directory}/scene.glb`, bytes);
+  await put(root, `${directory}/map-manifest.json`, manifest);
+  assert.deepEqual(await listDirectorMaps(documents), ['local-icebox']);
+  assert.equal((await readDirectorMap(documents, 'local-icebox'))[0].relativePath, `${directory}/scene.glb`);
+});
+
+test('boots the canonical Haven scene with installed Director weapons and ignores linked map directories', async t => {
+  const { documents, root } = await fixture(t);
+  const local = path.join(documents, 'Valorant-Source', 'maps');
+  const bytes = Buffer.from('map scene');
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  const manifest = code => JSON.stringify({ schema: 'mvm-map-pack-1', name: code, codename: code, scene: { file: 'scene.glb', sha256 } });
+  for (const name of weaponPaths) await put(root, name);
+  await put(local, 'Triad/scene.glb', bytes);
+  await put(local, 'Triad/map-manifest.json', manifest('Triad'));
+  await put(documents, 'elsewhere/scene.glb', bytes);
+  await put(documents, 'elsewhere/map-manifest.json', manifest('Ascent'));
+  await symlink(path.join(documents, 'elsewhere'), path.join(local, 'Ascent'), process.platform === 'win32' ? 'junction' : 'dir');
+  assert.deepEqual(await listDirectorMaps(documents), ['local-haven']);
+  assert.equal((await readDirectorPack(documents))[0].relativePath, 'packs/maps/Triad/scene.glb');
+  await put(local, 'Triad/scene.glb', 'different');
+  await assert.rejects(readDirectorPack(documents), /does not match/);
+  const stock = 'packs/haven-20261023/maps/Triad/scene.glb';
+  await put(root, stock, 'stock Haven');
+  assert.equal((await readDirectorPack(documents))[0].relativePath, stock);
+});
+
+test('resolves exact replay map packages and length-prefixed level names across map modes', async t => {
+  const { documents } = await fixture(t);
+  const testHeader = async (name, data, expected) => {
+    const file = `${name}.vrf`;
+    await put(documents, file, Buffer.concat([Buffer.from(data), Buffer.alloc(70)]));
+    assert.equal((await inspectLocalVrfDemo(path.join(documents, file))).mapCode, expected);
+  };
+  await testHeader('district', '/Game/Maps/HURM/HURM_Alley/HURM_Alley', 'HURM_Alley');
+  await testHeader('skirmish', '/Game/Maps/Duel/Duel_Heady/Skirmish_E', 'Skirmish_E');
+  await testHeader('range', '/Game/Maps/PovegliaV2/RangeV2', 'RangeV2');
+  await testHeader('short', Buffer.from([5, 0, 0, 0, ...Buffer.from('Pitt'), 0]), 'Pitt');
+  await testHeader('unknown', '/Game/Maps/HURM/HURM_Alley/Incomplete', '');
+  await testHeader('unrelated', 'Names include Port or Range in other contexts', '');
+});
+
+test('Director handoff preserves configured roots and adds the launcher roots and only the verified selected scene', async t => {
+  const { documents, root } = await fixture(t);
+  const checkout = path.resolve(root, '..', '..', '..');
+  const lotus = path.join(checkout, '.local', 'lotus-native-template-20261108', 'app-root', 'packs');
+  const assets = path.join(checkout, '.local', 'lotus-replay-20261107-125127', 'data-roots-verification', 'extra-packs');
+  await Promise.all([mkdir(lotus, { recursive: true }), mkdir(assets, { recursive: true })]);
+  const local = path.join(documents, 'Valorant-Source', 'maps', 'Skirmish_A');
+  const data = Buffer.from('selected map');
+  const sha256 = createHash('sha256').update(data).digest('hex');
+  await put(local, 'scene.glb', data);
+  await put(local, 'map-manifest.json', JSON.stringify({ schema: 'mvm-map-pack-1', codename: 'Skirmish_A',
+    name: 'Skirmish A', scene: { file: 'scene.glb', sha256 } }));
+  const environment = { MVM_DATA_ROOTS: 'user-root;' + lotus, UNRELATED: 'preserved' };
+  const launch = id => directorLaunchEnvironment(documents, id, environment);
+  assert.deepEqual(await launch('local-skirmish-a'), { ...environment, MVM_DATA_ROOTS: [environment.MVM_DATA_ROOTS, assets, local].join(';') });
+  assert.deepEqual((await launch('local-pearl')).MVM_DATA_ROOTS.split(';'), ['user-root', lotus, assets]);
+  await put(local, 'scene.glb', 'changed');
+  assert.deepEqual((await launch('local-skirmish-a')).MVM_DATA_ROOTS.split(';'), ['user-root', lotus, assets]);
+  assert.equal(environment.MVM_DATA_ROOTS, 'user-root;' + lotus);
+});
+
+test('a replacement playback-data/owned.vrf cannot impersonate the bundled Pearl replay', async t => {
+  const { documents, root } = await fixture(t);
+  await put(root, 'playback-data/owned.vrf', Buffer.concat([Buffer.from('/Game/Maps/Pitt/Pitt'), Buffer.alloc(70)]));
+  assert.equal((await inspectLocalVrfDemo(path.join(root, 'playback-data', 'owned.vrf'))).mapCode, 'Pitt');
+  assert.deepEqual(await findDirectorMapDemo(documents, undefined, 'Pitt'), { found: false, mapCode: 'Pitt', availableMaps: [] });
+});
+
+test('lists and pins checkout-level Lotus and Summit map packs while retaining the legacy Plummet take ID', async t => {
   const { documents, root } = await fixture(t);
   const checkout = path.resolve(root, '..', '..', '..');
   const lotus = '.local/recorded-vfx-local-selection-20261109/candidate-r3/app/packs/maps/Jam';
@@ -142,15 +349,31 @@ test('does not discover an incomplete pack or an outside directory link', async 
   await assert.rejects(readDirectorPack(documents), /complete prepared Director pack/);
 });
 
-test('includes the optional animation bank only if it fits the prepared file limit', async t => {
+test('compacts the selected stock animation ranges and skips an oversized optional bank', async t => {
   const { documents, root } = await fixture(t);
   const haven = 'packs/haven-20261023/maps/Triad/scene.glb';
   const animations = 'source-pov/pov-animations.bin';
   for (const relativePath of [haven, ...weaponPaths, animations]) await put(root, relativePath);
+  const payload = Buffer.alloc(216);
+  payload.write('MVMPOV01');
+  payload.fill(17, 56, 96);
+  payload.fill(33, 176);
+  const makeClip = (weapon, target, offset) => ({ weapon, target, state: 'idle', byte_offset: offset, bones: ['Root'],
+    frames: 1, length: 0, rate: 0, keyed: '1', reliable: '1' });
+  await put(root, animations, payload);
+  await put(root, 'source-pov/pov-manifest.json', JSON.stringify({ schema: 'mvm-pov-rigs-1',
+    animation_binary: { file: 'pov-animations.bin', bytes: payload.length }, clips: [
+      makeClip('AK', 'gun', 56), { ...makeClip('AK', 'gun', 56), state: 'fire', frames: 2, length: 0.1, rate: 10 },
+      makeClip('Uninstalled', 'arms', 136), makeClip('Revolver', 'gun', 176),
+    ] }));
 
   const validPack = await readDirectorPack(documents);
   const bank = validPack.find(record => record.relativePath === animations);
-  assert.equal(Buffer.from(bank.bytes).toString(), animations);
+  assert.deepEqual(Buffer.from(bank.bytes), Buffer.concat([payload.subarray(0, 16), payload.subarray(56, 136), payload.subarray(176)]));
+  const manifest = JSON.parse(Buffer.from(validPack.find(item => item.relativePath.endsWith('/pov-manifest.json')).bytes));
+  assert.deepEqual(manifest.clips.map(clip => [clip.weapon, clip.byte_offset]), [['AK', 16], ['AK', 16], ['Revolver', 96]]);
+  assert.equal(manifest.animation_binary.bytes, bank.bytes.byteLength);
+  assert.equal(manifest.animation_binary.sha256, createHash('sha256').update(Buffer.from(bank.bytes)).digest('hex'));
 
   await truncate(path.join(root, ...animations.split('/')), 192 * 1024 ** 2 + 1);
   assert.equal(await findDirectorPack(documents), root);
@@ -286,18 +509,28 @@ test('only transfers the prepared Haven sky when both files match the map manife
   const maps = 'packs/haven-20261023/maps/Triad';
   const scene = `${maps}/scene.glb`;
   const mesh = 'sky/triad-sky-main.glb', texture = 'sky/Skybox_M3_DF.png';
+  const sunMesh = 'sky/part-001/sun.glb', sunTexture = 'sky/part-001/sun.png';
   const glb = Buffer.from('glTFfixture');
   const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from('fixture')]);
   const hash = bytes => createHash('sha256').update(bytes).digest('hex');
   for (const relativePath of [scene, ...weaponPaths]) await put(root, relativePath);
   await put(root, `${maps}/map-manifest.json`, JSON.stringify({
     schema: 'mvm-map-pack-1', name: 'Haven', codename: 'Triad', scene: { file: 'scene.glb', sha256: hash(scene) },
-    layers: { sky_dome: { mesh: { file: mesh, sha256: hash(glb) }, texture: { file: texture, sha256: hash(png) } } },
+    layers: { sky_dome: { mesh: { file: mesh, sha256: hash(glb) }, texture: { file: texture, sha256: hash(png) },
+      additional: [{ mesh: { file: sunMesh, sha256: hash(glb) }, texture: { file: sunTexture, sha256: hash(png) },
+        emissive_linear: [10, 6, 2] }] } },
   }));
   await put(root, `${maps}/${mesh}`, glb);
   await put(root, `${maps}/${texture}`, png);
   const provided = async () => (await readDirectorPack(documents)).filter(file => file.relativePath.startsWith(`${maps}/sky/`));
   assert.deepEqual((await provided()).map(file => file.relativePath), [`${maps}/${mesh}`, `${maps}/${texture}`]);
+  await put(root, `${maps}/${sunMesh}`, glb);
+  await put(root, `${maps}/${sunTexture}`, png);
+  const withSun = await provided();
+  assert.deepEqual(withSun.map(file => file.skyPart), [0, 0, 1, 1]);
+  assert.deepEqual(withSun[2].skyEmission, [10, 6, 2]);
+  await put(root, `${maps}/${sunTexture}`, Buffer.concat([png, Buffer.from('changed')]));
+  assert.deepEqual((await provided()).map(file => file.skyPart), [0, 0]);
   await put(root, `${maps}/${texture}`, Buffer.concat([png, Buffer.from('different')]));
   assert.deepEqual(await provided(), []);
 });
