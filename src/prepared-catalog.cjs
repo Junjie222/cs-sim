@@ -9,14 +9,14 @@ const standardMaps = [
   // Existing takes recorded Plummet under this ID before its display name was corrected.
   { id: 'local-abyss', name: 'Summit', code: 'Plummet', region: 'Hunan, China', sites: '2 Sites', accent: '#4ecdc4',
     directory: '.local/plummet-environment-complete-20261109/app/packs/maps/Plummet', fromCheckout: true },
-  { id: 'local-infinity', name: 'Abyss', code: 'Infinity' },
-  { id: 'local-ascent', name: 'Ascent', code: 'Ascent' },
-  { id: 'local-breeze', name: 'Breeze', code: 'Foxtrot' },
-  { id: 'local-fracture', name: 'Fracture', code: 'Canyon' },
-  { id: 'local-icebox', name: 'Icebox', code: 'Port' },
-  { id: 'local-pearl', name: 'Pearl', code: 'Pitt' },
-  { id: 'local-split', name: 'Split', code: 'Bonsai' },
-  { id: 'local-sunset', name: 'Sunset', code: 'Juliett' },
+  { id: 'local-infinity', name: 'Abyss', code: 'Infinity', region: 'Sør-Jan, Norway', sites: '2 Sites · No Boundaries', accent: '#6d8fd8' },
+  { id: 'local-ascent', name: 'Ascent', code: 'Ascent', region: 'Venice, Italy', sites: '2 Sites · Mechanical Doors', accent: '#d47c5d' },
+  { id: 'local-breeze', name: 'Breeze', code: 'Foxtrot', region: 'Bermuda Triangle', sites: '2 Sites · Wide Sightlines', accent: '#37b7c4' },
+  { id: 'local-fracture', name: 'Fracture', code: 'Canyon', region: 'Santa Fe, New Mexico', sites: '2 Sites · Ziplines', accent: '#d99152' },
+  { id: 'local-icebox', name: 'Icebox', code: 'Port', region: 'Bennett Island, Russia', sites: '2 Sites · Vertical Ziplines', accent: '#78b4db' },
+  { id: 'local-pearl', name: 'Pearl', code: 'Pitt', region: 'Lisbon, Portugal', sites: '2 Sites · Underwater Dome', accent: '#4a9ec7' },
+  { id: 'local-split', name: 'Split', code: 'Bonsai', region: 'Tokyo, Japan', sites: '2 Sites · Elevated Ropes', accent: '#59b59d' },
+  { id: 'local-sunset', name: 'Sunset', code: 'Juliett', region: 'Los Angeles, California', sites: '2 Sites · Mechanical Door', accent: '#e2845b' },
 ];
 
 const maps = [

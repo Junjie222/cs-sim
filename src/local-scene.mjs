@@ -583,10 +583,18 @@ function restoreOpaqueColors(materials, sourceColors) {
 
 const MAP_LIGHTING = Object.freeze({
   'local-haven': { hemiSky: '#eff5ff', hemiGround: '#606474', hemiIntensity: 1.75, sunIntensity: 2.1 },
-  'local-bind': { hemiSky: '#fff2de', hemiGround: '#7a5f47', hemiIntensity: 1.38, sunIntensity: 1.85 },
+  'local-bind': { hemiSky: '#fff2de', hemiGround: '#82674e', hemiIntensity: 1.56, sunIntensity: 2.0 },
   'local-corrode': { hemiSky: '#dfe9f4', hemiGround: '#565d68', hemiIntensity: 1.55, sunIntensity: 1.95 },
   'local-lotus': { hemiSky: '#f7eee0', hemiGround: '#665b4c', hemiIntensity: 1.5, sunIntensity: 1.95 },
   'local-abyss': { hemiSky: '#d4e9fa', hemiGround: '#435364', hemiIntensity: 1.65, sunIntensity: 2.15 },
+  'local-infinity': { hemiSky: '#b7ceef', hemiGround: '#4a5568', hemiIntensity: 1.65, sunIntensity: 1.95 },
+  'local-ascent': { hemiSky: '#ffe7d4', hemiGround: '#786258', hemiIntensity: 1.68, sunIntensity: 2.05 },
+  'local-breeze': { hemiSky: '#e8f6ff', hemiGround: '#877862', hemiIntensity: 1.72, sunIntensity: 2.15 },
+  'local-fracture': { hemiSky: '#fff1dc', hemiGround: '#7c6551', hemiIntensity: 1.66, sunIntensity: 2.1 },
+  'local-icebox': { hemiSky: '#e4f0ff', hemiGround: '#606d80', hemiIntensity: 1.68, sunIntensity: 2.0 },
+  'local-pearl': { hemiSky: '#c7e3fa', hemiGround: '#5d6878', hemiIntensity: 1.65, sunIntensity: 1.95 },
+  'local-split': { hemiSky: '#eef5ff', hemiGround: '#686d78', hemiIntensity: 1.72, sunIntensity: 2.08 },
+  'local-sunset': { hemiSky: '#ffe2c2', hemiGround: '#7a5d52', hemiIntensity: 1.64, sunIntensity: 2.05 },
 })
 
 const BIND_FLOOR_FIXES = Object.freeze({
@@ -625,6 +633,44 @@ function swapMaterialTexture(material, replacement, cache) {
   material.map = cache.get(key)
 }
 
+function applyEmissiveFixtureFallback(material) {
+  if (material.emissiveMap || material.emissive.getHex() !== 0 || /_Off$/i.test(material.name)) return false
+  const name = material.name
+  let fallback = null
+  let intensity = 0.7
+  if (/^Mat_Emissive_Warm|^Emissive_KingdomLight(?:Less)?Warm|^Lights_M0_Ceiling|^Candle_0_M0_AFlame/.test(name)) {
+    fallback = '#ffcf86'
+    intensity = 0.72
+  } else if (/^Mat_Emissive_Yello/.test(name)) {
+    fallback = '#ffe588'
+    intensity = 0.65
+  } else if (/^Mat_Emissive_Orange/.test(name)) {
+    fallback = '#ff9e4a'
+    intensity = 0.72
+  } else if (/^Mat_Emissive_Red|^ColorPalette_ShatterHuntEmissiveSignRedLight/.test(name)) {
+    fallback = '#e84a3c'
+    intensity = 0.75
+  } else if (/^Mat_Emissive_Green/.test(name)) {
+    fallback = '#4dd97b'
+    intensity = 0.7
+  } else if (/^Mat_Emissive_Sun/.test(name)) {
+    fallback = '#ffe9bf'
+    intensity = 0.75
+  } else if (/^Emissive_KingdomLightCool/.test(name)) {
+    fallback = '#a6d4db'
+    intensity = 0.72
+  }
+  if (!fallback) return false
+  if (isNearWhite(material.color) && (!material.map || /^(?:Blank_M0_DF|WhiteColorSwatch)$/.test(material.map.name))) {
+    material.color.set(fallback)
+  }
+  if (isNearWhite(material.color)) material.emissive.set(fallback)
+  else material.emissive.copy(material.color)
+  material.emissiveIntensity = intensity
+  material.needsUpdate = true
+  return true
+}
+
 function applyPreparedMapPolish(materials, mapId, maps) {
   const swapCache = new Map()
   const pickMap = names => {
@@ -638,7 +684,7 @@ function applyPreparedMapPolish(materials, mapId, maps) {
     if (!material.isMeshStandardMaterial) continue
 
     // Universal foliage & leaf white-mask fixes across all prepared maps (greyscale leaf masks exported with white factor).
-    if (/^Foliage_1_M0_VegetationLeaves_MI/.test(material.name) && isNearWhite(material.color)) {
+    if (/^(?:Range)?Foliage_1_M0_VegetationLeaves_MI/.test(material.name) && isNearWhite(material.color)) {
       material.color.set('#536938')
       material.roughness = Math.max(material.roughness ?? 0.85, 0.85)
       material.needsUpdate = true
@@ -659,6 +705,28 @@ function applyPreparedMapPolish(materials, mapId, maps) {
     if (material.name === 'Ground_M0_BlendGrassRadialPattern_ConcreteCallout_MI_V5_MRA_Inst' && !material.map && isNearWhite(material.color)) {
       material.color.set('#5c6368')
       material.roughness = 0.9
+      material.needsUpdate = true
+      continue
+    }
+
+    // Universal unpowered emissive light fixtures exported with Blank_M0_DF / WhiteColorSwatch.
+    if (applyEmissiveFixtureFallback(material)) continue
+
+    // Universal glossy opaque architectural windows & untextured engine grid placeholders.
+    if (/^Glass_M0_OpaqueShiny/.test(material.name)) {
+      material.roughness = Math.min(material.roughness ?? 1, 0.18)
+      material.metalness = Math.max(material.metalness ?? 0, 0.22)
+      material.needsUpdate = true
+      continue
+    }
+    if (material.name === 'Glass_M0_OpaqueFrosted_MI') {
+      material.roughness = Math.min(material.roughness ?? 1, 0.32)
+      material.needsUpdate = true
+      continue
+    }
+    if (material.name === 'WorldGridMaterial' && !material.map) {
+      material.color.set('#6d7278')
+      material.roughness = 0.88
       material.needsUpdate = true
       continue
     }
@@ -691,7 +759,132 @@ function applyPreparedMapPolish(materials, mapId, maps) {
       }
     }
 
-    // Corrode (Rook): restore authored scrap metal & concrete blends exported as white Albedo_DF / Blank_M0_DF.
+    // Breeze (Foxtrot): restore Caribbean turquoise ocean, warm beach sand blends, and scrap metal panels.
+    if (mapId === 'local-breeze') {
+      if (material.name === 'EnvOcean_MAT') {
+        material.map = null
+        material.color.set('#1f8ea6')
+        material.emissive.set('#0a3b47')
+        material.emissiveIntensity = 0.28
+        material.roughness = 0.16
+        material.metalness = 0.08
+        material.transparent = false
+        material.opacity = 1
+        material.needsUpdate = true
+        continue
+      }
+      if (material.name === 'M_Foxtrot_Flag_Invisible') {
+        material.visible = false
+        material.needsUpdate = true
+        continue
+      }
+      if (material.map?.name === 'Sand_M6_BeachSandSmooth_DF' && isNearWhite(material.color)) {
+        swapMaterialTexture(material, pickMap(['Sand_M6_BeachSand_DF']), swapCache)
+        const tint = /WetSand/i.test(material.name) ? '#b8966b'
+          : /Concrete/i.test(material.name) ? '#c6b69d'
+          : /Gravel/i.test(material.name) ? '#c9ae88'
+          : '#d8be96'
+        material.color.set(tint)
+        material.roughness = /WetSand/i.test(material.name) ? 0.72 : 0.94
+        material.needsUpdate = true
+        continue
+      }
+      if (material.name === 'Sand_M2_SandWhispyCurves_MI' && isNearWhite(material.color)) {
+        material.color.set('#d6ba91')
+        material.roughness = 0.95
+        material.needsUpdate = true
+        continue
+      }
+      if (material.map?.name === 'Albedo_DF' && /^Metal_M21_ScrapJunkPanels/.test(material.name) && isNearWhite(material.color)) {
+        swapMaterialTexture(material, pickMap(['Metal_M21_ScrapJunkPanelsB_DF', 'Metal_M21_ScrapJunkPanelsC_DF']), swapCache)
+        material.color.set('#9e8670')
+        material.roughness = Math.max(material.roughness ?? 0.7, 0.75)
+        material.needsUpdate = true
+        continue
+      }
+      if (material.name === 'Mud_M3B_MudAlphaBlend_MI' && !material.map) {
+        material.color.set('#7c6a54')
+        material.roughness = 0.94
+        material.needsUpdate = true
+        continue
+      }
+    }
+
+    // Sunset (Juliett): restore Spanish slate-blue adobe walls and tone down pure-white wear/destruction floaters.
+    if (mapId === 'local-sunset') {
+      if (material.name === 'Adobe_M0_AdobeSpanishBlue_MI' && isNearWhite(material.color)) {
+        material.color.set('#56728c')
+        material.roughness = Math.max(material.roughness ?? 0.85, 0.88)
+        material.needsUpdate = true
+        continue
+      }
+      if (material.name === 'Adobe_M0_AdobeSpanishBlueDark_MI' && isNearWhite(material.color)) {
+        material.color.set('#3e5469')
+        material.roughness = Math.max(material.roughness ?? 0.85, 0.88)
+        material.needsUpdate = true
+        continue
+      }
+      if (/^(?:Floater_12_M0_PlasterDestruction_MI|AdobeBricks_M1_WearAndTear_MI)$/.test(material.name) && isNearWhite(material.color)) {
+        material.color.set('#bfa88f')
+        material.roughness = Math.max(material.roughness ?? 0.88, 0.92)
+        material.needsUpdate = true
+        continue
+      }
+    }
+
+    // Ascent: tone down pure-white plaster/archway floaters.
+    if (mapId === 'local-ascent') {
+      if (material.name === 'Brick_M0_ThinSmallPlaster_MI' && isNearWhite(material.color)) {
+        material.color.set('#c8b49a')
+        material.roughness = Math.max(material.roughness ?? 0.88, 0.9)
+        material.needsUpdate = true
+        continue
+      }
+      if (material.name === 'Plaster_M0_OldWorn_MI' && isNearWhite(material.color)) {
+        material.color.set('#cfc0aa')
+        material.roughness = Math.max(material.roughness ?? 0.88, 0.92)
+        material.needsUpdate = true
+        continue
+      }
+    }
+
+    // Fracture (Canyon): restore subtle desert water sheen on blank water material.
+    if (mapId === 'local-fracture' && material.name === 'Water_M0_Subtle_MI' && isNearWhite(material.color)) {
+      material.color.set('#3a6c73')
+      material.roughness = 0.2
+      material.metalness = 0.08
+      material.needsUpdate = true
+      continue
+    }
+
+    // Abyss (Infinity): restore icy stone-pool water tint.
+    if (mapId === 'local-infinity' && material.name === 'Stone_M0_HexagonWaterA_MI' && isNearWhite(material.color)) {
+      material.color.set('#3e5361')
+      material.roughness = 0.26
+      material.metalness = 0.1
+      material.needsUpdate = true
+      continue
+    }
+
+    // Pearl (Pitt): restore sewer water sheen & grill finish.
+    if (mapId === 'local-pearl') {
+      if (/^(?:Water_M0_Sewer_Edge_MI|M_Bonsai_Sewer_Ripples)$/.test(material.name) && (!material.map || isNearWhite(material.color))) {
+        material.color.set('#2e5a63')
+        material.roughness = 0.22
+        material.metalness = 0.08
+        material.needsUpdate = true
+        continue
+      }
+      if (material.name === 'M_Bonsai_Sewer_Grill' && !material.map) {
+        material.color.set('#4e545c')
+        material.roughness = 0.6
+        material.metalness = 0.55
+        material.needsUpdate = true
+        continue
+      }
+    }
+
+    // Corrode (Rook): restore authored scrap metal, concrete blends, and tank glass.
     if (mapId === 'local-corrode') {
       if (material.map?.name === 'Albedo_DF' && /^Metal_M0_ScrapJunkPanels/.test(material.name) && isNearWhite(material.color)) {
         swapMaterialTexture(material, pickMap(['Metal_M0_ScrapJunkPanelsA_DF']), swapCache)
@@ -709,6 +902,13 @@ function applyPreparedMapPolish(materials, mapId, maps) {
         material.needsUpdate = true
         continue
       }
+      if (material.name === 'M_Rook_Cauldron_TankWindow' && (!material.map || material.map.name === 'DefaultDiffuse')) {
+        material.color.set('#2b3d44')
+        material.roughness = 0.2
+        material.metalness = 0.15
+        material.needsUpdate = true
+        continue
+      }
     }
 
     // Lotus (Jam): tone down pure-white edge-wear floater.
@@ -718,22 +918,42 @@ function applyPreparedMapPolish(materials, mapId, maps) {
       continue
     }
 
-    // Abyss (Plummet): ground untextured white grass/wood/radianite meshes so they blend naturally.
-    if (mapId === 'local-abyss' && !material.map) {
-      if (material.name === 'Ground_M0_Grass__PlayerSpaceMI_V5_MRA_MI') {
+    // Summit (Plummet): ground untextured white grass/wood/interior/radianite meshes so they blend naturally.
+    if (mapId === 'local-abyss') {
+      if (!material.map && material.name === 'Ground_M0_Grass__PlayerSpaceMI_V5_MRA_MI') {
         material.color.set('#556847')
         material.roughness = 0.92
         material.needsUpdate = true
-      } else if (material.name === 'Trim_M0_GardenWoodA_Lighter_MI') {
+        continue
+      }
+      if (!material.map && material.name === 'Trim_M0_GardenWoodA_Lighter_MI') {
         material.color.set('#876a4e')
         material.roughness = 0.86
         material.needsUpdate = true
-      } else if (/^MI_Radianite_Emerald_|^MI_Emerald_Breakable/.test(material.name)) {
+        continue
+      }
+      if (!material.map && material.name === 'Trim_M0_Academy_Modern_Interior_01_Composite_MI' && isNearWhite(material.color)) {
+        material.color.set('#9ea4ab')
+        material.roughness = 0.72
+        material.needsUpdate = true
+        continue
+      }
+      if (/^M(?:I)?_Radianite_Emerald_|^MI_Emerald_Breakable/.test(material.name) && (!material.map || material.map.name === 'DefaultDiffuse')) {
         material.color.set('#2c7a62')
         material.roughness = 0.36
         material.metalness = 0.25
         material.needsUpdate = true
+        continue
       }
+    }
+
+    // Non-Haven pure-white brick/edge destruction floaters exported without tint.
+    if (mapId !== 'local-haven' &&
+        /^(?:Floater_1_M0_EdgeDestructionDecal_MI|Floater_13_M0_LongBricksDestruction(?:Horizontal|Patches)_MI\d*)$/.test(material.name) &&
+        isNearWhite(material.color)) {
+      material.color.set('#b8a48c')
+      material.roughness = Math.max(material.roughness ?? 0.88, 0.92)
+      material.needsUpdate = true
     }
   }
 }
