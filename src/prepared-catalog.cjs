@@ -33,6 +33,12 @@ const maps = [
   { id: 'local-range-classic', name: 'The Range (Classic)', manifestName: 'The Range', code: 'Range', levelPath: 'Poveglia/Range' },
 ];
 
+// Keep the menu's upcoming list in the same order as the default preparation queue.
+const mapPreparationOrder = Object.freeze([...new Set([
+  'Ascent', 'Bonsai', 'Port', 'Infinity', 'Juliett', 'Canyon', 'Foxtrot',
+  ...maps.map(map => map.code),
+])]);
+
 // Slots 0–17 are also used by older takes. Keep those IDs stable.
 const addedFirearms = [
   { code: 'Compact', name: 'Frenzy', category: 'Pistol', magazine: 13, reserve: 39, damage: 26, rate: 10, reload: 1.5, ready: 0.75, automatic: true },
@@ -127,4 +133,4 @@ const meleeDisplayNames = Object.freeze({
 });
 
 const butterflyCombVariant = '3b8e5479cb7c8814bb69';
-module.exports = { maps, addedFirearms, weaponCodeToSlot, agentCatalog, skinDisplayNames, meleeDisplayNames, butterflyCombVariant };
+module.exports = { maps, mapPreparationOrder, addedFirearms, weaponCodeToSlot, agentCatalog, skinDisplayNames, meleeDisplayNames, butterflyCombVariant };

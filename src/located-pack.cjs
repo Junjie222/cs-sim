@@ -104,43 +104,21 @@ async function optionalWeaponAssets(root, supplemental) {
   return [...files.values()];
 }
 
-async function locatePack(documents, rejectedScenes) {
-  try {
-    const checkout = await exactPath(path.join(await realpath(documents), ...directorProject));
-    const root = await exactPath(path.join(checkout, ...directorPreview));
-    const locations = await mapLocations(documents);
-    for (const { root: mapRoot, directory } of locations.get(maps[0].code)) {
-      const legacy = mapRoot === root && /^packs\/haven-\d{8}\/maps\/Triad$/.test(directory);
-      const located = legacy
-        ? { scene: await inspectFile(root, `${directory}/scene.glb`, 256 * megabyte).catch(() => null) }
-        : await findAdditionalMap(mapRoot, directory, maps[0]).catch(() => null);
-      const scene = located?.scene;
-      if (!scene || rejectedScenes?.has(scene.filename)) continue;
-
-      const weaponAssets = await Promise.all(weaponFiles.map(([relativePath, limit]) => inspectFile(root, relativePath, limit)));
-      const optionalAssets = await Promise.all([
-        inspectFile(mapRoot, `${directory}/haven.scene.json`, megabyte).catch(() => null),
-        inspectFile(root, animationsFile, 192 * megabyte).catch(() => null),
-        inspectFile(root, fireflyFile, 64 * megabyte).catch(() => null),
-        inspectFile(checkout, havenStoneFile, 16 * megabyte)
-          .then(file => ({ ...file, relativePath: havenStoneTransferName }))
-          .catch(() => null),
-      ]);
-      const pairedAssets = await Promise.all([butterflyCombFiles, firstPersonHandFiles, ...extraWeaponFiles].map(group =>
-        Promise.all(group.map(([relativePath, limit]) => inspectFile(root, relativePath, limit))).catch(() => [])));
-      const expansion = await Promise.all([false, true].map(supplemental => optionalWeaponAssets(root, supplemental).catch(() => [])));
-      return { root, mapRoot, directory, legacy, manifest: located.manifest, files: [scene, ...weaponAssets, ...optionalAssets.filter(Boolean), ...pairedAssets.flat(), ...expansion.flat()] };
-    }
-  } catch {
-    // The detected shortcut is optional. Users can select a different prepared folder.
-  }
-  return null;
+function inspectRequiredArmory(root) {
+  return Promise.all(weaponFiles.map(([relativePath, limit]) => inspectFile(root, relativePath, limit)));
 }
 
 async function findAdditionalMap(root, directory, map) {
   const scene = await inspectFile(root, `${directory}/scene.glb`, 256 * megabyte);
   const { manifest } = await readMapManifest(root, scene.relativePath, map);
   return { scene, manifest };
+}
+
+async function inspectMapLocation(root, directory, map) {
+  if (map === maps[0] && /^packs\/haven-\d{8}\/maps\/Triad$/.test(directory)) {
+    return { scene: await inspectFile(root, `${directory}/scene.glb`, 256 * megabyte), legacy: true };
+  }
+  return findAdditionalMap(root, directory, map);
 }
 
 async function directorCheckoutRoot(documents) {
@@ -187,7 +165,7 @@ async function listDirectorMaps(documents) {
   const locations = await mapLocations(documents);
   const choices = await Promise.all(maps.map(async map => {
     for (const { root, directory } of locations.get(map.code)) {
-      if (await findAdditionalMap(root, directory, map).catch(() => null)) return map.id;
+      if (await inspectMapLocation(root, directory, map).catch(() => null)) return map.id;
     }
     return null;
   }));
@@ -197,19 +175,34 @@ async function listDirectorMaps(documents) {
 async function readDirectorMap(documents, id) {
   const map = maps.find(row => row.id === id);
   if (!map) throw new Error('Choose a supported prepared map.');
+  return (await readPreparedMap(documents, map)).records;
+}
+
+async function readPreparedMap(documents, map) {
   const locations = await mapLocations(documents);
   let lastError;
   for (const { root, directory } of locations.get(map.code)) {
     try {
-      const located = await findAdditionalMap(root, directory, map);
+      const located = await inspectMapLocation(root, directory, map);
       const scene = await readBoundedFile(located.scene);
-      const layers = await readPreparedMapLayers(root, scene, map, located.manifest, documents);
-      return [scene, ...layers];
+      const layers = readPreparedMapLayers(root, scene, map, located.manifest, documents);
+      const extras = map === maps[0] ? readHavenExtras(documents, root, directory) : [];
+      const [mapLayers, mapExtras] = await Promise.all([located.legacy ? layers.catch(() => []) : layers, extras]);
+      return { directory, legacy: located.legacy, records: [scene, ...mapExtras, ...mapLayers] };
     } catch (error) {
       if (error.code !== 'ENOENT') lastError = error;
     }
   }
   throw lastError ?? new Error(`No prepared ${map.name} pack was found.`);
+}
+
+async function readHavenExtras(documents, root, directory) {
+  const [spawnManifest, stone] = await Promise.all([
+    inspectFile(root, `${directory}/haven.scene.json`, megabyte).then(readBoundedFile).catch(() => null),
+    directorCheckoutRoot(documents).then(checkout => inspectFile(checkout, havenStoneFile, 16 * megabyte))
+      .then(readBoundedFile).then(file => ({ ...file, relativePath: havenStoneTransferName })).catch(() => null),
+  ]);
+  return [spawnManifest, stone].filter(Boolean);
 }
 
 async function directorSourceSceneManifest(documents, id, sha256) {
@@ -233,7 +226,18 @@ async function directorSourceSceneManifest(documents, id, sha256) {
 }
 
 async function findDirectorPack(documents) {
-  return (await locatePack(documents))?.root ?? null;
+  try {
+    const [root, locations] = await Promise.all([directorAssetRoot(documents), mapLocations(documents)]);
+    const haven = maps[0];
+    for (const location of locations.get(haven.code)) {
+      if (!await inspectMapLocation(location.root, location.directory, haven).catch(() => null)) continue;
+      await inspectRequiredArmory(root);
+      return root;
+    }
+  } catch {
+    return null;
+  }
+  return null;
 }
 
 async function findDirectorExecutable(documents) {
@@ -565,47 +569,51 @@ async function compactStartupBank(bank, manifestRecord, paths) {
   } finally { await handle.close(); }
 }
 
-async function readDirectorPack(documents) {
-  const rejectedScenes = new Set();
-  let lastError;
-  while (true) {
-    const pack = await locatePack(documents, rejectedScenes);
-    if (!pack) throw lastError ?? new Error('Could not find a complete prepared Director pack.');
-    const [model, ...assets] = pack.files;
-    let scene;
-    let mapLayers;
-    try {
-      scene = await readBoundedFile(model);
-      const layers = readPreparedMapLayers(pack.mapRoot, scene, maps[0], pack.manifest, documents);
-      mapLayers = pack.legacy ? await layers.catch(() => []) : await layers;
-    } catch (error) {
-      rejectedScenes.add(model.filename);
-      lastError = error;
-      continue;
-    }
-    const result = [scene];
-    const banks = [];
-    for (const item of assets) {
-      if (item.relativePath.endsWith('/pov-animations.bin')) banks.push(item);
-      else result.push(await readBoundedFile(item));
-    }
-    const paths = new Map(result.map(record => [record.relativePath, record]));
-    for (const bank of banks) {
-      const manifest = paths.get(`${path.posix.dirname(bank.relativePath)}/pov-manifest.json`);
-      if (!manifest) continue;
-      const compact = await compactStartupBank(bank, manifest, paths);
-      if (compact) result.push(compact);
-    }
-    result.push(...mapLayers);
-    if (!pack.legacy) {
-      for (const entry of result) {
-        if (entry.relativePath.startsWith(`${pack.directory}/`)) {
-          entry.relativePath = 'packs/maps/Triad/' + entry.relativePath.slice(pack.directory.length + 1);
-        }
-      }
-    }
-    return result;
+async function readDirectorArmory(documents) {
+  let root, required;
+  try {
+    root = await directorAssetRoot(documents);
+    required = await inspectRequiredArmory(root);
+  } catch (cause) {
+    throw new Error('Could not find a complete prepared Director pack.', { cause });
   }
+  const [optional, paired, expansion] = await Promise.all([
+    Promise.all([[animationsFile, 192 * megabyte], [fireflyFile, 64 * megabyte]].map(([file, limit]) =>
+      inspectFile(root, file, limit).catch(() => null))),
+    Promise.all([butterflyCombFiles, firstPersonHandFiles, ...extraWeaponFiles].map(group =>
+      Promise.all(group.map(([file, limit]) => inspectFile(root, file, limit))).catch(() => []))),
+    Promise.all([false, true].map(supplemental => optionalWeaponAssets(root, supplemental).catch(() => []))),
+  ]);
+  const assets = [...required, ...optional.filter(Boolean), ...paired.flat(), ...expansion.flat()];
+  const files = assets.filter(item => !item.relativePath.endsWith('/pov-animations.bin'));
+  const result = [];
+  // Keep I/O concurrent without opening the entire armory at once on slower disks.
+  for (let start = 0; start < files.length; start += 8) {
+    result.push(...await Promise.all(files.slice(start, start + 8).map(readBoundedFile)));
+  }
+  const paths = new Map(result.map(record => [record.relativePath, record]));
+  for (const bank of assets.filter(item => item.relativePath.endsWith('/pov-animations.bin'))) {
+    const manifest = paths.get(`${path.posix.dirname(bank.relativePath)}/pov-manifest.json`);
+    if (!manifest) continue;
+    const compact = await compactStartupBank(bank, manifest, paths);
+    if (compact) result.push(compact);
+  }
+  return result;
+}
+
+async function readDirectorPack(documents, { includeHaven = true } = {}) {
+  if (!includeHaven) return readDirectorArmory(documents);
+  const [mapResult, armoryResult] = await Promise.allSettled([readPreparedMap(documents, maps[0]), readDirectorArmory(documents)]);
+  if (armoryResult.status === 'rejected') throw armoryResult.reason;
+  if (mapResult.status === 'rejected') throw mapResult.reason;
+  const map = mapResult.value;
+  if (!map.legacy) {
+    const prefix = `${map.directory}/`;
+    for (const entry of map.records) {
+      if (entry.relativePath.startsWith(prefix)) entry.relativePath = 'packs/maps/Triad/' + entry.relativePath.slice(prefix.length);
+    }
+  }
+  return [...map.records, ...armoryResult.value];
 }
 
 function pickCosmeticDiffuse(textures) {

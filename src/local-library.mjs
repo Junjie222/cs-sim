@@ -136,6 +136,18 @@ function writeScene(tx, record) {
   tx.objectStore(SCENES).put(record);
 }
 
+function preparedWeaponRecords(weapons) {
+  if (!Array.isArray(weapons) || weapons.length < 2 || weapons.length > 21) throw new TypeError('The pack needs a Vandal and a Sheriff model.');
+  const records = weapons.map(weaponRecord);
+  const slots = new Set(records.map(({ slot }) => slot));
+  if (slots.size !== records.length || !slots.has(0) || !slots.has(1)) throw new TypeError('The pack needs distinct Vandal and Sheriff slots.');
+  return records;
+}
+
+function writeWeapons(store, records) {
+  for (const record of records) store.put(record);
+}
+
 export async function openLocalLibrary() {
   if (!globalThis.indexedDB) throw new Error('Local asset storage is unavailable.');
   const database = await openDatabase();
@@ -160,16 +172,16 @@ export async function openLocalLibrary() {
       const record = weaponRecord(weapon);
       await write(WEAPONS, store => store.put(record));
     },
+    async putWeapons(weapons) {
+      const records = preparedWeaponRecords(weapons);
+      await write(WEAPONS, store => writeWeapons(store, records));
+    },
     async putHavenPack({ scene, weapons }) {
       const record = sceneRecord(scene);
-      if (!Array.isArray(weapons) || weapons.length < 2 || weapons.length > 21) throw new TypeError('The pack needs a Vandal and a Sheriff model.');
-      const records = weapons.map(weaponRecord);
-      const slots = new Set(records.map(({ slot }) => slot));
-      if (slots.size !== records.length || !slots.has(0) || !slots.has(1)) throw new TypeError('The pack needs distinct Vandal and Sheriff slots.');
+      const records = preparedWeaponRecords(weapons);
       await transaction(database, [SCENE_METADATA, SCENES, WEAPONS], 'readwrite', tx => {
         writeScene(tx, record);
-        const store = tx.objectStore(WEAPONS);
-        for (const weapon of records) store.put(weapon);
+        writeWeapons(tx.objectStore(WEAPONS), records);
       });
     },
     async removeWeapon(slot) {

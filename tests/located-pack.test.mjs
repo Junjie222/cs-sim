@@ -134,6 +134,26 @@ test('Director launcher resolves only the known local preview executable', async
   assert.equal(await findDirectorExecutable(documents), path.join(root, 'Director.exe'));
 });
 
+test('loads the shared armory without requiring or reading a Haven scene', async t => {
+  const { documents, root } = await fixture(t);
+  for (const name of weaponPaths) await put(root, name);
+  const load = () => readDirectorPack(documents, { includeHaven: false });
+  assert.deepEqual((await load()).map(row => row.relativePath), weaponPaths);
+  await assert.rejects(readDirectorPack(documents), /Haven|prepared Director pack/);
+  await put(root, 'packs/haven-20261117/maps/Triad/scene.glb', 'legacy Haven');
+  assert.deepEqual((await load()).map(row => row.relativePath), weaponPaths);
+});
+
+test('lists and loads legacy Haven independently of the armory and returns its authored spawn manifest', async t => {
+  const { documents, root } = await fixture(t);
+  const directory = 'packs/haven-20261117/maps/Triad';
+  await put(root, `${directory}/scene.glb`, 'legacy Haven');
+  await put(root, `${directory}/haven.scene.json`, 'authored spawns');
+  assert.deepEqual(await listDirectorMaps(documents), ['local-haven']);
+  assert.deepEqual((await readDirectorMap(documents, 'local-haven')).map(row => row.relativePath),
+    [`${directory}/scene.glb`, `${directory}/haven.scene.json`]);
+});
+
 test('lists only recognized additional map packs and pins the scene on demand', async t => {
   const { documents, root } = await fixture(t);
   const bind = 'packs/bind-20261026/maps/Duality';
@@ -177,6 +197,9 @@ test('discovers portable map packs without Director and verifies their scene has
   assert.equal(await directorSourceSceneManifest(documents, 'local-skirmish-a', oldHash), path.join(root, previous, 'map-manifest.json'));
   const codes = new Set(prepared.maps.map(map => map.code));
   assert.equal(codes.size, 27);
+  assert.equal(prepared.mapPreparationOrder.length, codes.size);
+  assert.deepEqual(new Set(prepared.mapPreparationOrder), codes);
+  assert.deepEqual(prepared.mapPreparationOrder.slice(0, 3), ['Ascent', 'Bonsai', 'Port']);
   for (const [id, code] of [['local-infinity', 'Infinity'], ['local-abyss', 'Plummet'], ['local-range', 'RangeV2'],
     ['local-district', 'HURM_Alley'], ['local-skirmish-e', 'Skirmish_E']]) {
     const [scene] = await readDirectorMap(documents, id);

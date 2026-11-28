@@ -5,7 +5,7 @@ contextBridge.exposeInMainWorld('studio', {
   saveSettings: changes => ipcRenderer.sendSync('profile-settings', 'save', changes),
   save: details => ipcRenderer.invoke('save-export', details),
   pathForFile: file => webUtils.getPathForFile(file),
-  readDirectorPack: () => ipcRenderer.invoke('read-director-pack'),
+  readDirectorPack: includeHaven => ipcRenderer.invoke('read-director-pack', includeHaven),
   listDirectorMaps: () => ipcRenderer.invoke('list-director-maps'),
   readDirectorMap: id => ipcRenderer.invoke('read-director-map', id),
   hasDirectorScene: (id, sha256) => ipcRenderer.invoke('has-director-scene', id, sha256),

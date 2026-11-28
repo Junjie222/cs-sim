@@ -1,16 +1,14 @@
-import { createLocalWorld, createLocalWorldFromModel, loadEmbeddedGlb, loadHavenEmissive, loadHavenFog, loadHavenSky, loadHavenSourceColors, loadHavenSun, loadHavenTerrainTexture, loadMapLocations, MAX_LOCAL_SCENE_GLB_BYTES, MAX_LOCAL_SCENE_TEXT_BYTES, parseLocalScene } from './local-scene.mjs';
+import { MAX_LOCAL_SCENE_TEXT_BYTES } from './local-scene.mjs';
 import { openLocalLibrary } from './local-library.mjs';
 import { loadLocalWeapon } from './local-weapon.mjs';
-import { resolveHavenPack } from './haven-pack.mjs';
-import { deriveMeshCollision } from './mesh-collision.mjs';
-import { loadMapTraversal, portalArrival, stepAscender, toggleAscender } from './map-traversal.mjs';
-import { attachMapProps } from './map-props.mjs';
+import { prepareLocalMap } from './map-load.mjs';
+import { portalArrival, stepAscender, toggleAscender } from './map-traversal.mjs';
 import { loadDirectorCosmeticWeapon, loadDirectorWeapon, preparedKnifeKey, resolveDirectorWeaponFiles } from './director-weapons.mjs';
 import { selectDirectorClipSlices } from './director-clips.mjs';
 import { loadDirectorPlayerModel } from './director-players.mjs';
 import { MOVEMENT_PRESETS, SOURCE_UNITS_PER_METER, STAND_HEIGHT, TICK, TICK_RATE, createPlayer, standingPosition, stepPlayer, toggleNoclip } from './movement.mjs';
 import { loadMovementBindings, mouseButtonInput, movementActionForInput, movementKeyLabel, movementKeyPressed, rebindMovementKey, wheelInput } from './movement-bindings.mjs';
-import { AIM_ASSIST_PRESETS, aimAssistSlowdown, applyAimAssist, botAgentCodeForSlot, createMatch, createPracticeRange, equipWeapon, FIREFLY_SLOT, KESTREL_SLOT, MAP_SITES, MAX_PRACTICE_BOTS, matchSnapshot, OPERATOR_SLOT, placePracticeBot, resetRound, setMatchSite, shotAim, stepMatch, stepPracticeRange, tracePracticeShot, usesScope, visibleAgentCodes, WEAPONS, weaponReadySeconds } from './match.mjs';
+import { AIM_ASSIST_PRESETS, aimAssistSlowdown, applyAimAssist, botAgentCodeForSlot, createMatch, createPracticeRange, equipWeapon, FIREFLY_SLOT, KESTREL_SLOT, MAX_PRACTICE_BOTS, matchSnapshot, placePracticeBot, resetRound, setMatchSite, shotAim, stepMatch, stepPracticeRange, tracePracticeShot, usesScope, visibleAgentCodes, WEAPONS, weaponReadySeconds } from './match.mjs';
 import { createRecorder, parseReplay, replayDuration, sampleReplay, TRACER_SECONDS } from './replay.mjs';
 import { aimWithRecoil, cameraRecoilPitch, cameraWithRecoil, createRecoil, stepRecoil } from './recoil.mjs';
 import { createFrameLog } from './frame-log.mjs';
@@ -42,7 +40,8 @@ const scenes = new Map();
 const [haven] = prepared.maps;
 const HAVEN_ID = haven.id;
 const availableMapIds = new Set();
-let havenSceneRecord;
+const mapsByCode = new Map(prepared.maps.map(map => [map.code, map]));
+let renderedUpcomingMaps;
 let localLibrary;
 const maps = new Map();
 const localWeapons = new Map();
@@ -704,36 +703,8 @@ function releaseUnusedMaps(loadingId) {
   }
 }
 
-async function prepareMap(definition, manifest, model, { sceneSha256, terrainBase: terrainImage, colourFiles, skyModel, skyTexture, skyParts, fogFile, emissiveManifest, emissiveMasks, sunFile, sitesFile, traversalFile, propFiles }) {
-  if (model.size > MAX_LOCAL_SCENE_GLB_BYTES) throw new Error('The map GLB must fit within 256 MiB.');
-  const terrainBase = terrainImage ? await loadHavenTerrainTexture(terrainImage).catch(() => undefined) : undefined;
-  const sourceColors = colourFiles?.length ? await loadHavenSourceColors(colourFiles, true).catch(() => undefined) : undefined;
-  const multiDraw = renderer.extensions.has('WEBGL_multi_draw');
-  const sky = await loadHavenSky(skyModel, skyTexture, skyParts).catch(() => undefined);
-  const fog = await loadHavenFog(fogFile, definition.code).catch(() => undefined);
-  const emissive = await loadHavenEmissive(emissiveManifest, emissiveMasks).catch(() => undefined);
-  const sun = await loadHavenSun(sunFile, definition.code).catch(() => undefined);
-  const { sites, checkpoints } = await loadMapLocations(sitesFile, sceneSha256).catch(() => ({}));
-  const traversal = await loadMapTraversal(traversalFile, definition.code, sceneSha256).catch(() => undefined);
-  const options = { terrainBase, sourceColors, multiDraw, sky, fog, emissive, sun };
-  if (manifest) {
-    const course = parseLocalScene(manifest);
-    if (sceneSha256) course.sceneSha256 = sceneSha256;
-    if (course.id !== definition.id) throw new Error('The scene metadata belongs to a different map.');
-    if (sites) course.sites = sites;
-    if (traversal) course.traversal = traversal;
-    const scene = await createLocalWorld(course, await model.arrayBuffer(), options);
-    await attachMapProps(course, scene, propFiles, definition.code, sceneSha256);
-    return { course, scene };
-  }
-  const { scene: geometry } = await loadEmbeddedGlb(await model.arrayBuffer());
-  const course = { id: definition.id, name: definition.name, sceneSha256, palette: { sky: '#96afc5' },
-    ...deriveMeshCollision(geometry, sites ?? MAP_SITES[definition.id], checkpoints) };
-  if (sites) course.sites = sites;
-  if (traversal) course.traversal = traversal;
-  const scene = createLocalWorldFromModel(course, geometry, { ...options, castShadows: false });
-  await attachMapProps(course, scene, propFiles, definition.code, sceneSha256);
-  return { course, scene };
+function prepareMap(definition, { manifest, model, ...layers }) {
+  return prepareLocalMap(definition, manifest, model, layers, renderer.extensions.has('WEBGL_multi_draw'));
 }
 
 async function loadWeaponRecord(entry) {
@@ -1215,6 +1186,20 @@ function renderMapCards() {
     };
     return btn;
   }));
+
+  const upcoming = $('upcoming-maps');
+  const queued = prepared.mapPreparationOrder.map(code => mapsByCode.get(code))
+    .filter(row => !availableMapIds.has(row.id));
+  upcoming.hidden = restoringLibrary || queued.length === 0;
+  const signature = queued.map(row => row.id).join(',');
+  if (upcoming.hidden || renderedUpcomingMaps === signature) return;
+  renderedUpcomingMaps = signature;
+  $('upcoming-maps-label').textContent = `Upcoming maps (${queued.length})`;
+  $('upcoming-map-list').replaceChildren(...queued.map(row => {
+    const item = document.createElement('li');
+    item.textContent = row.name;
+    return item;
+  }));
 }
 
 function renderArmory() {
@@ -1426,6 +1411,7 @@ function refresh() {
   $('play-haven').disabled = busy || restoringLibrary || missing.length > 0;
   $('play-sub').textContent = restoringLibrary ? 'Loading…' : busy ? 'Preparing…' : 'Play ' + chosenMap().name;
   $('map-choice').disabled = busy || restoringLibrary;
+  $('lobby-open-take').disabled = busy || restoringLibrary;
   $('haven-status').textContent = restoringLibrary ? 'Loading prepared assets…' : (settingsError || startupError);
   $('haven-status').hidden = !restoringLibrary && !settingsError && !startupError;
   $('save-fps-log').disabled = busy || !frameLog.latest();
@@ -2607,7 +2593,7 @@ $('take-file').onchange = async () => {
   const input = $('take-file');
   const file = input.files[0];
   input.value = '';
-  if (!file || busy) return;
+  if (!file || busy || restoringLibrary) return;
   try {
     const text = await file.text();
     const parsed = parseReplay(text, [...availableMapIds]);
@@ -3148,7 +3134,7 @@ async function ensureMenuMap(definition) {
   refresh();
   try {
     await loadAdditionalMap(definition);
-    await prepareMapGraphics(maps.get(definition.id));
+    prepareMapGraphics(maps.get(definition.id));
     startupError = '';
     return true;
   } catch (error) {
@@ -3203,7 +3189,7 @@ function localFiles(selected) {
   });
 }
 
-async function preparedLayers(files, model) {
+function preparedLayers(files, model) {
   const terrainBase = files.find(file => file.webkitRelativePath === 'source-materials/Haven-RoughStoneTiles.png');
   const prefix = model.webkitRelativePath.replace(/scene\.glb$/, '');
   const colourFiles = files.filter(file => file.webkitRelativePath.startsWith(`${prefix}source-colour/`));
@@ -3228,24 +3214,20 @@ async function preparedLayers(files, model) {
 
 async function loadAdditionalMap(definition) {
   try {
-    if (definition.id === HAVEN_ID && havenSceneRecord) {
-      const { manifest, model } = havenSceneRecord;
-      const { course, scene } = await prepareMap(definition, manifest, model, havenSceneRecord);
-      installLocalScene(course, scene);
-      return;
-    }
     const files = localFiles(await window.studio.readDirectorMap(definition.id));
     const model = files.find(file => file.name === 'scene.glb');
     if (!model) throw new Error(`The prepared ${definition.name} scene could not be found.`);
-    const entry = { id: definition.id, name: definition.name, model, manifest: '', ...await preparedLayers(files, model) };
-    const { course, scene } = await prepareMap(definition, entry.manifest, entry.model, entry);
+    const metadata = definition.id === HAVEN_ID ? files.find(file => file.name === 'haven.scene.json') : undefined;
+    if (metadata?.size > MAX_LOCAL_SCENE_TEXT_BYTES) throw new Error('The Haven manifest exceeds 1 MiB.');
+    const entry = { id: definition.id, name: definition.name, model, manifest: metadata ? await metadata.text() : '', ...preparedLayers(files, model) };
+    const { course, scene } = await prepareMap(definition, entry);
     installLocalScene(course, scene);
-    await localLibrary?.putScene(entry).catch(() => {});
+    void localLibrary?.putScene(entry).catch(() => {});
     return;
   } catch (freshError) {
     const cached = await localLibrary?.getScene(definition.id).catch(() => null);
     if (cached) {
-      const preparedScene = await prepareMap(definition, cached.manifest, cached.model, cached).catch(() => null);
+      const preparedScene = await prepareMap(definition, cached).catch(() => null);
       if (preparedScene) {
         installLocalScene(preparedScene.course, preparedScene.scene);
         return;
@@ -3255,23 +3237,15 @@ async function loadAdditionalMap(definition) {
   }
 }
 
-async function prepareDirectorAssets(library) {
-  const files = localFiles(await window.studio.readDirectorPack());
+async function prepareDirectorAssets(files, library) {
   const povManifestFile = files.find(file => file.webkitRelativePath === 'source-pov/pov-manifest.json');
   if (povManifestFile) {
     try { povManifestData = JSON.parse((await povManifestFile.text()).replace(/^\uFEFF/, '')); } catch { /* Optional */ }
   }
   povAnimationsBlob = files.find(file => file.webkitRelativePath === 'source-pov/pov-animations.bin') ?? null;
 
-  const found = resolveHavenPack(files);
-  if (!found.scene || found.ambiguous.length) throw new Error('The prepared Haven scene could not be identified.');
-  if (found.manifest?.size > MAX_LOCAL_SCENE_TEXT_BYTES) throw new Error('The Haven manifest exceeds 1 MiB.');
-  const manifest = found.manifest ? await found.manifest.text() : '';
-  const mapLayers = await preparedLayers(files, found.scene);
   const records = await resolveDirectorWeaponFiles(files);
   const weaponRecords = records.filter(entry => requiredSlots.includes(entry.slot));
-  havenSceneRecord = { id: HAVEN_ID, name: haven.name, manifest, model: found.scene, ...mapLayers };
-  availableMapIds.add(HAVEN_ID);
   const models = await Promise.all(weaponRecords.map(loadWeaponRecord));
   for (const [index, entry] of weaponRecords.entries()) {
     localWeapons.set(entry.slot, models[index]);
@@ -3302,34 +3276,21 @@ async function prepareDirectorAssets(library) {
       break;
     } catch { /* Skip malformed melee */ }
   }
-  if (library) {
-    await library.putHavenPack({
-      scene: havenSceneRecord,
-      weapons: weaponRecords,
-    }).catch(() => {});
-  }
+  void library?.putWeapons(weaponRecords).catch(() => {});
 }
 
-async function prepareMapGraphics(course, lanes = [], warmArmory = false) {
+function prepareMapGraphics(course) {
   try {
-    const spawn = spawnPlayer(course.checkpoints[0]);
+    const sessionMode = atMenu ? lobbyMode : mode;
+    const inMatch = sessionMode === 'match' && course.matchSpawns;
+    const checkpoint = course.checkpoints.find(point => point.id === preferredCheckpoints[course.id]) ?? course.checkpoints[0];
+    const spawn = spawnPlayer(inMatch ? course.spawn : checkpoint);
+    const held = inMatch ? matchWeapon : practiceWeapon;
+    const primary = inMatch ? matchPrimary : practicePrimary;
+    const weapon = weaponAvailable(held) ? held : weaponAvailable(primary) ? primary : 0;
     const scale = Math.min(1, 640 / window.innerWidth);
     renderer.setSize(Math.max(1, Math.round(window.innerWidth * scale)), Math.max(1, Math.round(window.innerHeight * scale)), false);
-    const view = viewFor(course);
-    for (const [x, y, z] of [[spawn.x, spawn.y, spawn.z], ...lanes]) {
-      for (let angle = 0; angle < 8; angle++) {
-        view.draw(renderer, { ...spawn, x, y, z, yaw: angle * Math.PI / 4, health: 0 }, 'pov', 0);
-      }
-      await new Promise(resolve => requestAnimationFrame(resolve));
-    }
-    if (warmArmory) {
-      const warmTracer = { start: [spawn.x, spawn.y + 1.5, spawn.z], end: [spawn.x + 5, spawn.y + 1.5, spawn.z], age: 0, impact: true };
-      for (const weapon of [...localWeapons.keys(), KESTREL_SLOT]) {
-        const firearm = !WEAPONS[weapon].melee;
-        view.draw(renderer, { ...spawn, weapon, health: 100, ...(firearm && { fireAge: 0, tracers: [warmTracer] }) }, 'pov', 0);
-      }
-      if (localWeapons.has(OPERATOR_SLOT)) view.draw(renderer, { ...spawn, weapon: OPERATOR_SLOT, health: 100, scoped: true }, 'pov', 0);
-    }
+    viewFor(course).draw(renderer, { ...spawn, weapon, health: 100 }, 'pov', 0);
   } catch (error) {
     console.warn(`${course.name} graphics warm-up failed.`, error);
   } finally {
@@ -3384,26 +3345,35 @@ function ensureDirectorPlayerModels(take = reviewing ? replay : undefined) {
 }
 
 async function bootstrapAssets() {
-  const library = await openLocalLibrary().catch(() => null);
-  localLibrary = library;
+  const libraryPromise = openLocalLibrary().catch(() => null);
   const additionalMapsPromise = window.studio.listDirectorMaps().catch(() => []);
   const cosmeticsPromise = window.studio.listDirectorCosmetics?.().catch(() => ({ skins: [], agents: [] })) ?? Promise.resolve({ skins: [], agents: [] });
   const directorStatusPromise = window.studio.directorStatus?.().catch(() => ({ installed: false, projectCount: 0 })) ?? Promise.resolve({ installed: false, projectCount: 0 });
+  const armoryPromise = window.studio.readDirectorPack(false).then(files => ({ files: localFiles(files) })).catch(error => ({ error }));
+  const handsPromise = selectedAgentCode !== 'AggroBot' && window.studio.readDirectorAgentHands
+    ? readAgentHands(selectedAgentCode).catch(() => null) : null;
+
+  const library = await libraryPromise;
+  localLibrary = library;
+  const [installed, cachedMaps, armory] = await Promise.all([
+    additionalMapsPromise, library?.listScenes().catch(() => []), armoryPromise,
+  ]);
+  for (const id of installed) availableMapIds.add(id);
+  for (const entry of cachedMaps ?? []) availableMapIds.add(entry.id);
+  setMapChoices(preferredMapId);
+  const selected = chosenMap();
+  const mapLoad = availableMapIds.has(selected.id)
+    ? loadAdditionalMap(selected).then(() => null, error => error) : null;
 
   try {
     // Assemble prepared weapons once with the saved agent's actual hand rig.
-    if (selectedAgentCode !== 'AggroBot' && window.studio.readDirectorAgentHands) {
-      activeAgentHands = await readAgentHands(selectedAgentCode).catch(() => null);
-    }
-    await prepareDirectorAssets(library);
+    activeAgentHands = await handsPromise;
+    if (armory.error) throw armory.error;
+    await prepareDirectorAssets(armory.files, library);
   } catch (error) {
     await restoreLocalLibrary(library);
     startupError = error.message;
   } finally {
-    for (const id of await additionalMapsPromise) availableMapIds.add(id);
-    const cachedMaps = await library?.listScenes().catch(() => []) ?? [];
-    for (const entry of cachedMaps) availableMapIds.add(entry.id);
-    setMapChoices(preferredMapId);
     indexCosmetics(await cosmeticsPromise);
     populateAgentSelectors(cosmeticCatalog.agents);
     if (!activeAgentHands && selectedAgentCode !== 'AggroBot' && cosmeticCatalog.agents.some(a => a.code === selectedAgentCode)) {
@@ -3427,16 +3397,11 @@ async function bootstrapAssets() {
       ? (dirStatus.actorPov ? 'Director linked · Runner POV' : 'Director linked')
       : 'Director unavailable';
 
+    const mapError = await mapLoad;
     if (!missingStartupAssets().length) {
-      const selected = chosenMap();
-      $('haven-status').textContent = `Preparing ${selected.name}…`;
-      try {
-        await loadAdditionalMap(selected);
-        const course = maps.get(selected.id);
-        const lanes = selected.id === HAVEN_ID && course.nearbySolids ? [[10, 3, -93], [3.9, 1, -77.5], [-9, 1.5, -82.8], [-22, 7, -32]] : [];
-        await prepareMapGraphics(course, lanes, true);
-        startupError = '';
-      } catch (error) { startupError = error.message; }
+      const course = maps.get(selected.id);
+      if (course) prepareMapGraphics(course);
+      startupError = mapError?.message ?? '';
     }
     restoringLibrary = false;
     refresh();

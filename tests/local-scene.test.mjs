@@ -120,6 +120,27 @@ function triangle(overrides = {}) {
   }
 }
 
+test('prepared map geometry starts loading while optional layers are still being read', async () => {
+  const { prepareLocalMap } = await import('../src/map-load.mjs')
+  const { promise: fogText, resolve: finishFog } = Promise.withResolvers()
+  const model = new Blob([glb(triangle(), Buffer.alloc(36))])
+  let readingModel = false
+  const readModel = model.arrayBuffer.bind(model)
+  model.arrayBuffer = () => {
+    readingModel = true
+    return readModel()
+  }
+  const fogFile = new Blob(['{ broken optional layer'])
+  fogFile.text = () => fogText
+  const loading = prepareLocalMap({ id: 'local-workshop-1', code: 'Workshop' }, scene(), model, { fogFile })
+  const startedBeforeFog = readingModel
+  finishFog('{ broken optional layer')
+  const prepared = await loading
+  assert.equal(startedBeforeFog, true)
+  assert.equal(prepared.course.id, 'local-workshop-1')
+  assert.equal(prepared.scene.isScene, true)
+})
+
 test('multipart native sky retains each emission and clears its private depth before the world', async t => {
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'createImageBitmap')
   Object.defineProperty(globalThis, 'createImageBitmap', { configurable: true, value: async () => ({ width: 1, height: 1 }) })

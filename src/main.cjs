@@ -125,10 +125,10 @@ app.whenReady().then(() => {
     const text = await readJsonText(basePath, 4 * 1024 ** 2);
     return { basePath, text };
   });
-  ipcMain.handle('read-director-pack', async event => {
+  ipcMain.handle('read-director-pack', async (event, includeHaven) => {
     if (!fromStudio(event) || readingDirectorPack) throw new Error('Prepared Director files are unavailable.');
     readingDirectorPack = true;
-    try { return await readDirectorPack(app.getPath('documents')); }
+    try { return await readDirectorPack(app.getPath('documents'), { includeHaven: includeHaven !== false }); }
     finally { readingDirectorPack = false; }
   });
   ipcMain.handle('list-director-maps', event => {
