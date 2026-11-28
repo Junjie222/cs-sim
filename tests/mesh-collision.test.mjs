@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { BoxGeometry, BufferGeometry, Float32BufferAttribute, Group, Mesh, MeshBasicMaterial, Scene } from 'three';
-import { deriveMeshCollision } from '../src/mesh-collision.mjs';
+import { deriveMeshCollision, restoreMeshCollision } from '../src/mesh-collision.mjs';
 import { createPlayer, stepPlayer } from '../src/movement.mjs';
 
 function box(scene, name, position, size) {
@@ -185,4 +185,19 @@ test('deriveMeshCollision never places ally or enemy match spawns inside hollow 
     assert.equal(insideCavity, false,
       `Bot spawn (${botSpawn.x.toFixed(2)}, ${botSpawn.y.toFixed(2)}, ${botSpawn.z.toFixed(2)}) landed inside sealed hollow wall cavity`);
   }
+});
+
+test('restoreMeshCollision reproduces identical spawn, checkpoints, matchSpawns, solids, and queries from cached grid', () => {
+  const scene = new Scene();
+  box(scene, 'Floor_AttackerSpawn', [0, -0.5, 0], [20, 1, 24]);
+  box(scene, 'Wall', [4, 1.5, 0], [0.5, 3, 10]);
+  const derived = deriveMeshCollision(scene);
+  const restored = restoreMeshCollision(derived.cacheData);
+  assert.ok(restored);
+  assert.deepEqual(restored.spawn, derived.spawn);
+  assert.deepEqual(restored.checkpoints, derived.checkpoints);
+  assert.deepEqual(restored.matchSpawns, derived.matchSpawns);
+  assert.deepEqual(restored.nearbySolids(3.5, 0, 1.5, -1, 4), derived.nearbySolids(3.5, 0, 1.5, -1, 4));
+  assert.deepEqual(restored.solids, derived.solids);
+  assert.equal(restoreMeshCollision({ version: 999 }), null);
 });

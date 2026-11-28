@@ -5,8 +5,10 @@ const CELL = 0.45;
 const HEIGHT = 0.05;
 const TRIANGLE_CELL_LIMIT = 26_000_000;
 const MAX_OCCUPIED_COLUMNS = 750_000;
+const MAX_FLAT_GRID_CELLS = 4_000_000;
 const MAX_COORDINATE = 100_000;
 const EPSILON = 1e-6;
+export const COLLISION_CACHE_VERSION = 1;
 const FLOOR_NAME = /(?:floor|ground|terrain|walkway|platform)/i;
 const SPAWN_NAME = /(?:atk|attack(?:er)?)[_\s-]*spawn/i;
 const DECORATION = /(?:^|[_\s])(?:sky(?:box|dome)?|fog|decal|billboard|leaves|foliage|canopy|plant|wires?|cables?|cloud|vfx|fx|water|vista|background)(?:$|[_\s\d])/i;
@@ -68,31 +70,6 @@ function inspectMeshes(scene) {
   return { meshes, markers };
 }
 
-// A triangle's projected edge separates a cell only if its full XZ square is on the other side.
-function projectedEdge(ax, az, bx, bz, oppositeX, oppositeZ) {
-  const dx = bx - ax;
-  const dz = bz - az;
-  const bias = dz * ax - dx * az;
-  const otherSide = dx * oppositeZ - dz * oppositeX + bias;
-  const reach = (Math.abs(dx) + Math.abs(dz)) * CELL / 2 + EPSILON;
-  return { dx, dz, bias, min: Math.min(0, otherSide) - reach, max: Math.max(0, otherSide) + reach };
-}
-
-function edgeContainsCell(edge, x, z) {
-  const side = edge.dx * z - edge.dz * x + edge.bias;
-  return side >= edge.min && side <= edge.max;
-}
-
-// Solve the same edge test for a range of column indices on the first row.
-// Each subsequent row shifts this range by the projected edge slope.
-function columnSpan(edge, startX, firstZ) {
-  if (Math.abs(edge.dz) < EPSILON * Math.max(1, Math.abs(edge.dx))) return null;
-  const origin = edge.dx * firstZ + edge.bias;
-  const a = ((origin - edge.min) / edge.dz - startX) / CELL - 0.5;
-  const b = ((origin - edge.max) / edge.dz - startX) / CELL - 0.5;
-  return { min: Math.min(a, b), max: Math.max(a, b), step: edge.dx / edge.dz };
-}
-
 function clipPolygon(input, output, count, axis, plane, direction) {
   let written = 0;
   for (let i = 0, j = count - 1; i < count; j = i++) {
@@ -107,6 +84,82 @@ function clipPolygon(input, output, count, axis, plane, direction) {
     if (inside) for (let k = 0; k < 3; k++) output[written++] = input[end + k];
   }
   return written / 3;
+}
+
+function buildGridQuery(gridData) {
+  const { startX, startZ, width, depth, lowY, columnKeys, offsets, solidBounds } = gridData;
+  const numCols = columnKeys.length;
+  const numSolids = solidBounds.length >> 1;
+  const useFlat = width * depth <= MAX_FLAT_GRID_CELLS;
+  let flatLookup = null;
+  let mapLookup = null;
+  if (useFlat) {
+    flatLookup = new Int32Array(width * depth);
+    flatLookup.fill(-1);
+    for (let i = 0; i < numCols; i++) flatLookup[columnKeys[i]] = i;
+  } else {
+    mapLookup = new Map();
+    for (let i = 0; i < numCols; i++) mapLookup.set(columnKeys[i], i);
+  }
+  const boxCache = new Array(numSolids);
+  let allSolids = null;
+
+  function boxAt(i, x, z) {
+    let box = boxCache[i];
+    if (!box) {
+      const bottom = solidBounds[i * 2];
+      const top = solidBounds[i * 2 + 1];
+      const h = (top - bottom) * HEIGHT;
+      box = { x, y: lowY + top * HEIGHT - h / 2, z, w: CELL, h, d: CELL };
+      boxCache[i] = box;
+    }
+    return box;
+  }
+
+  function materializeSolids() {
+    if (allSolids) return allSolids;
+    const out = new Array(numSolids);
+    for (let c = 0; c < numCols; c++) {
+      const key = columnKeys[c];
+      const col = key % width;
+      const row = Math.floor(key / width);
+      const x = startX + (col + 0.5) * CELL;
+      const z = startZ + (row + 0.5) * CELL;
+      const end = offsets[c + 1];
+      for (let i = offsets[c]; i < end; i++) out[i] = boxAt(i, x, z);
+    }
+    allSolids = out;
+    return out;
+  }
+
+  function nearbySolids(x, z, radius, minY = -Infinity, maxY = Infinity, limit = Infinity) {
+    if (limit <= 0) return [];
+    const fromX = Math.max(0, Math.floor((x - radius - startX) / CELL));
+    const toX = Math.min(width - 1, Math.floor((x + radius - startX) / CELL));
+    const fromZ = Math.max(0, Math.floor((z - radius - startZ) / CELL));
+    const toZ = Math.min(depth - 1, Math.floor((z + radius - startZ) / CELL));
+    const nearby = [];
+    for (let row = fromZ; row <= toZ; row++) {
+      const rowBase = row * width;
+      const cz = startZ + (row + 0.5) * CELL;
+      for (let col = fromX; col <= toX; col++) {
+        const idx = useFlat ? flatLookup[rowBase + col] : (mapLookup.get(rowBase + col) ?? -1);
+        if (idx < 0) continue;
+        const cx = startX + (col + 0.5) * CELL;
+        const end = offsets[idx + 1];
+        for (let i = offsets[idx]; i < end; i++) {
+          const bottom = solidBounds[i * 2];
+          const top = solidBounds[i * 2 + 1];
+          if (lowY + top * HEIGHT < minY || lowY + bottom * HEIGHT > maxY) continue;
+          nearby.push(boxAt(i, cx, cz));
+          if (nearby.length >= limit) return nearby;
+        }
+      }
+    }
+    return nearby;
+  }
+
+  return { materializeSolids, nearbySolids, gridData };
 }
 
 function collisionGrid(meshes) {
@@ -124,34 +177,71 @@ function collisionGrid(meshes) {
   const triangle = new Float64Array(9);
   const polygon = new Float64Array(24);
   const scratch = new Float64Array(24);
+  const spanMin = new Float64Array(3);
+  const spanMax = new Float64Array(3);
+  const spanStep = new Float64Array(3);
+  const halfCell = CELL * 0.5;
+  const invCell = 1 / CELL;
+  const invHeight = 1 / HEIGHT;
   let vertices = new Float64Array(0);
   let cellVisits = 0;
 
-  for (const { geometry, transform } of meshes) {
+  for (let mIdx = 0; mIdx < meshes.length; mIdx++) {
+    const { geometry, transform } = meshes[mIdx];
     const position = geometry.attributes.position;
     const index = geometry.index;
-    if (vertices.length < position.count * 3) vertices = new Float64Array(position.count * 3);
-    for (let i = 0; i < position.count; i++) {
-      vector.fromBufferAttribute(position, i).applyMatrix4(transform);
-      vector.toArray(vertices, i * 3);
+    const needed = position.count * 3;
+    if (vertices.length < needed) vertices = new Float64Array(needed);
+    const te = transform.elements;
+    const m0 = te[0], m1 = te[1], m2 = te[2];
+    const m4 = te[4], m5 = te[5], m6 = te[6];
+    const m8 = te[8], m9 = te[9], m10 = te[10];
+    const m12 = te[12], m13 = te[13], m14 = te[14];
+    if (!position.isInterleavedBufferAttribute && position.itemSize === 3 && position.array instanceof Float32Array) {
+      const src = position.array;
+      for (let i = 0; i < needed; i += 3) {
+        const vx = src[i], vy = src[i + 1], vz = src[i + 2];
+        vertices[i] = m0 * vx + m4 * vy + m8 * vz + m12;
+        vertices[i + 1] = m1 * vx + m5 * vy + m9 * vz + m13;
+        vertices[i + 2] = m2 * vx + m6 * vy + m10 * vz + m14;
+      }
+    } else {
+      for (let i = 0; i < position.count; i++) {
+        vector.fromBufferAttribute(position, i).applyMatrix4(transform);
+        const o = i * 3;
+        vertices[o] = vector.x; vertices[o + 1] = vector.y; vertices[o + 2] = vector.z;
+      }
     }
 
+    const indexArray = index && !index.isInterleavedBufferAttribute ? index.array : null;
     const count = index?.count ?? position.count;
     for (let i = 0; i + 2 < count; i += 3) {
-      const a = (index ? index.getX(i) : i) * 3;
-      const b = (index ? index.getX(i + 1) : i + 1) * 3;
-      const c = (index ? index.getX(i + 2) : i + 2) * 3;
+      const a = (indexArray ? indexArray[i] : index ? index.getX(i) : i) * 3;
+      const b = (indexArray ? indexArray[i + 1] : index ? index.getX(i + 1) : i + 1) * 3;
+      const c = (indexArray ? indexArray[i + 2] : index ? index.getX(i + 2) : i + 2) * 3;
       const ax = vertices[a], ay = vertices[a + 1], az = vertices[a + 2];
       const bx = vertices[b], by = vertices[b + 1], bz = vertices[b + 2];
       const cx = vertices[c], cy = vertices[c + 1], cz = vertices[c + 2];
-      const minY = Math.max(lowY, Math.min(ay, by, cy));
-      const maxY = Math.min(highY, Math.max(ay, by, cy));
+      const triMinY = ay < by ? (ay < cy ? ay : cy) : (by < cy ? by : cy);
+      const triMaxY = ay > by ? (ay > cy ? ay : cy) : (by > cy ? by : cy);
+      const minY = triMinY > lowY ? triMinY : lowY;
+      const maxY = triMaxY < highY ? triMaxY : highY;
       if (!Number.isFinite(ax + ay + az + bx + by + bz + cx + cy + cz) || minY > maxY) continue;
 
-      const fromX = Math.max(0, Math.floor((Math.min(ax, bx, cx) - startX) / CELL));
-      const toX = Math.min(width - 1, Math.max(fromX, Math.floor((Math.max(ax, bx, cx) - startX - EPSILON) / CELL)));
-      const fromZ = Math.max(0, Math.floor((Math.min(az, bz, cz) - startZ) / CELL));
-      const toZ = Math.min(depth - 1, Math.max(fromZ, Math.floor((Math.max(az, bz, cz) - startZ - EPSILON) / CELL)));
+      const minX = ax < bx ? (ax < cx ? ax : cx) : (bx < cx ? bx : cx);
+      const maxX = ax > bx ? (ax > cx ? ax : cx) : (bx > cx ? bx : cx);
+      const minZ = az < bz ? (az < cz ? az : cz) : (bz < cz ? bz : cz);
+      const maxZ = az > bz ? (az > cz ? az : cz) : (bz > cz ? bz : cz);
+      let fromX = Math.floor((minX - startX) * invCell);
+      if (fromX < 0) fromX = 0;
+      let toX = Math.floor((maxX - startX - EPSILON) * invCell);
+      if (toX < fromX) toX = fromX;
+      if (toX >= width) toX = width - 1;
+      let fromZ = Math.floor((minZ - startZ) * invCell);
+      if (fromZ < 0) fromZ = 0;
+      let toZ = Math.floor((maxZ - startZ - EPSILON) * invCell);
+      if (toZ < fromZ) toZ = fromZ;
+      if (toZ >= depth) toZ = depth - 1;
 
       const nx = (by - ay) * (cz - az) - (bz - az) * (cy - ay);
       const ny = (bz - az) * (cx - ax) - (bx - ax) * (cz - az);
@@ -159,129 +249,176 @@ function collisionGrid(meshes) {
       const normalSquared = nx * nx + ny * ny + nz * nz;
       if (normalSquared < EPSILON * EPSILON) continue;
       const walkableAngle = ny * ny >= normalSquared * 0.54;
-      const edgeA = projectedEdge(ax, az, bx, bz, cx, cz);
-      const edgeB = projectedEdge(bx, bz, cx, cz, ax, az);
-      const edgeC = projectedEdge(cx, cz, ax, az, bx, bz);
-      const firstZ = startZ + (fromZ + 0.5) * CELL;
-      const spans = toX - fromX > 4 && toZ - fromZ > 4
-        ? [edgeA, edgeB, edgeC].map(edge => columnSpan(edge, startX, firstZ)).filter(Boolean) : null;
-      const lower = Math.floor((minY - lowY) / HEIGHT + EPSILON);
-      const upper = Math.max(lower + 1, Math.ceil((maxY - lowY) / HEIGHT - EPSILON));
-      const clipToCell = !walkableAngle && upper - lower > 6 && (fromX !== toX || fromZ !== toZ);
-      if (clipToCell) triangle.set([ax, ay, az, bx, by, bz, cx, cy, cz]);
 
+      // Inline projected edges (zero allocations per triangle)
+      const edxA = bx - ax, edzA = bz - az, ebiasA = edzA * ax - edxA * az;
+      const otherA = edxA * cz - edzA * cx + ebiasA;
+      const reachA = (Math.abs(edxA) + Math.abs(edzA)) * halfCell + EPSILON;
+      const eminA = (otherA < 0 ? otherA : 0) - reachA, emaxA = (otherA > 0 ? otherA : 0) + reachA;
+
+      const edxB = cx - bx, edzB = cz - bz, ebiasB = edzB * bx - edxB * bz;
+      const otherB = edxB * az - edzB * ax + ebiasB;
+      const reachB = (Math.abs(edxB) + Math.abs(edzB)) * halfCell + EPSILON;
+      const eminB = (otherB < 0 ? otherB : 0) - reachB, emaxB = (otherB > 0 ? otherB : 0) + reachB;
+
+      const edxC = ax - cx, edzC = az - cz, ebiasC = edzC * cx - edxC * cz;
+      const otherC = edxC * bz - edzC * bx + ebiasC;
+      const reachC = (Math.abs(edxC) + Math.abs(edzC)) * halfCell + EPSILON;
+      const eminC = (otherC < 0 ? otherC : 0) - reachC, emaxC = (otherC > 0 ? otherC : 0) + reachC;
+
+      let spanCount = 0;
+      if (toX - fromX > 4 && toZ - fromZ > 4) {
+        const firstZ = startZ + (fromZ + 0.5) * CELL;
+        if (Math.abs(edzA) >= EPSILON * Math.max(1, Math.abs(edxA))) {
+          const orig = edxA * firstZ + ebiasA;
+          const s1 = ((orig - eminA) / edzA - startX) * invCell - 0.5;
+          const s2 = ((orig - emaxA) / edzA - startX) * invCell - 0.5;
+          spanMin[spanCount] = s1 < s2 ? s1 : s2; spanMax[spanCount] = s1 > s2 ? s1 : s2; spanStep[spanCount++] = edxA / edzA;
+        }
+        if (Math.abs(edzB) >= EPSILON * Math.max(1, Math.abs(edxB))) {
+          const orig = edxB * firstZ + ebiasB;
+          const s1 = ((orig - eminB) / edzB - startX) * invCell - 0.5;
+          const s2 = ((orig - emaxB) / edzB - startX) * invCell - 0.5;
+          spanMin[spanCount] = s1 < s2 ? s1 : s2; spanMax[spanCount] = s1 > s2 ? s1 : s2; spanStep[spanCount++] = edxB / edzB;
+        }
+        if (Math.abs(edzC) >= EPSILON * Math.max(1, Math.abs(edxC))) {
+          const orig = edxC * firstZ + ebiasC;
+          const s1 = ((orig - eminC) / edzC - startX) * invCell - 0.5;
+          const s2 = ((orig - emaxC) / edzC - startX) * invCell - 0.5;
+          spanMin[spanCount] = s1 < s2 ? s1 : s2; spanMax[spanCount] = s1 > s2 ? s1 : s2; spanStep[spanCount++] = edxC / edzC;
+        }
+      }
+
+      const lower = Math.floor((minY - lowY) * invHeight + EPSILON);
+      const upper = Math.max(lower + 1, Math.ceil((maxY - lowY) * invHeight - EPSILON));
+      const clipToCell = !walkableAngle && upper - lower > 6 && (fromX !== toX || fromZ !== toZ);
+      if (clipToCell) {
+        triangle[0] = ax; triangle[1] = ay; triangle[2] = az;
+        triangle[3] = bx; triangle[4] = by; triangle[5] = bz;
+        triangle[6] = cx; triangle[7] = cy; triangle[8] = cz;
+      }
+
+      const invNy = walkableAngle ? 1 / ny : 0;
       for (let row = fromZ; row <= toZ; row++) {
         const z = startZ + (row + 0.5) * CELL;
         let first = fromX, last = toX;
-        if (spans) {
-          for (const span of spans) {
-            const shift = (row - fromZ) * span.step;
-            first = Math.max(first, Math.ceil(span.min + shift - EPSILON));
-            last = Math.min(last, Math.floor(span.max + shift + EPSILON));
+        if (spanCount) {
+          const dr = row - fromZ;
+          for (let s = 0; s < spanCount; s++) {
+            const shift = dr * spanStep[s];
+            const lo = Math.ceil(spanMin[s] + shift - EPSILON);
+            const hi = Math.floor(spanMax[s] + shift + EPSILON);
+            if (lo > first) first = lo;
+            if (hi < last) last = hi;
           }
         }
         if (last < first) continue;
         cellVisits += last - first + 1;
         if (cellVisits > TRIANGLE_CELL_LIMIT) throw new Error('This scene is too detailed to derive movement collision. Choose a compact scene or supply a collision manifest.');
+        const rowBase = row * width;
+        const zA = edxA * z + ebiasA;
+        const zB = edxB * z + ebiasB;
+        const zC = edxC * z + ebiasC;
         for (let col = first; col <= last; col++) {
           const x = startX + (col + 0.5) * CELL;
-          if (!edgeContainsCell(edgeA, x, z) || !edgeContainsCell(edgeB, x, z) || !edgeContainsCell(edgeC, x, z)) continue;
+          const sA = zA - edzA * x;
+          if (sA < eminA || sA > emaxA) continue;
+          const sB = zB - edzB * x;
+          if (sB < eminB || sB > emaxB) continue;
+          const sC = zC - edzC * x;
+          if (sC < eminC || sC > emaxC) continue;
           let bottom = lower;
           let top = upper;
           if (walkableAngle) {
-            const y = ay - (nx * (x - ax) + nz * (z - az)) / ny;
-            const surface = Math.max(minY, Math.min(maxY, y));
-            top = Math.round((surface - lowY) / HEIGHT);
+            const y = ay - (nx * (x - ax) + nz * (z - az)) * invNy;
+            const surface = y < minY ? minY : (y > maxY ? maxY : y);
+            top = Math.round((surface - lowY) * invHeight);
             bottom = top - 1;
           } else if (clipToCell) {
             // A steep triangle can cross many columns. Only its local height span
             // belongs in each cell, especially along roof and parapet edges.
-            const half = CELL / 2 + EPSILON;
-            let count = clipPolygon(triangle, polygon, 3, 0, x - half, 1);
-            count = clipPolygon(polygon, scratch, count, 0, x + half, -1);
-            count = clipPolygon(scratch, polygon, count, 2, z - half, 1);
-            count = clipPolygon(polygon, scratch, count, 2, z + half, -1);
-            if (!count) continue;
+            const half = halfCell + EPSILON;
+            let cnt = clipPolygon(triangle, polygon, 3, 0, x - half, 1);
+            cnt = clipPolygon(polygon, scratch, cnt, 0, x + half, -1);
+            cnt = clipPolygon(scratch, polygon, cnt, 2, z - half, 1);
+            cnt = clipPolygon(polygon, scratch, cnt, 2, z + half, -1);
+            if (!cnt) continue;
             let cellLow = Infinity, cellHigh = -Infinity;
-            for (let i = 0; i < count; i++) {
-              cellLow = Math.min(cellLow, scratch[i * 3 + 1]);
-              cellHigh = Math.max(cellHigh, scratch[i * 3 + 1]);
+            for (let k = 0; k < cnt; k++) {
+              const sy = scratch[k * 3 + 1];
+              if (sy < cellLow) cellLow = sy;
+              if (sy > cellHigh) cellHigh = sy;
             }
             if (cellHigh < lowY || cellLow > highY) continue;
-            bottom = Math.min(upper - 1, Math.max(lower, Math.floor((cellLow - lowY) / HEIGHT + EPSILON)));
-            top = Math.min(upper, Math.max(bottom + 1, Math.ceil((cellHigh - lowY) / HEIGHT - EPSILON)));
+            bottom = Math.min(upper - 1, Math.max(lower, Math.floor((cellLow - lowY) * invHeight + EPSILON)));
+            top = Math.min(upper, Math.max(bottom + 1, Math.ceil((cellHigh - lowY) * invHeight - EPSILON)));
           }
-          const key = row * width + col;
+          const key = rowBase + col;
           const encoded = bottom * heightStride + top;
           const intervals = columns.get(key);
           if (intervals === undefined) {
             if (columns.size >= MAX_OCCUPIED_COLUMNS) throw new Error('The scene has too many occupied collision cells. Supply a collision manifest.');
             columns.set(key, encoded);
           } else if (typeof intervals === 'number') {
-            if (intervals !== encoded) columns.set(key, new Set([intervals, encoded]));
-          } else intervals.add(encoded);
+            if (intervals !== encoded) columns.set(key, [intervals, encoded]);
+          } else if (intervals.length > 16 || !intervals.includes(encoded)) {
+            intervals.push(encoded);
+          }
         }
       }
     }
   }
 
-  const solids = [];
-  const offsets = new Uint32Array(columns.size + 1);
+  const numCols = columns.size;
+  const columnKeys = new Float64Array(numCols);
+  const offsets = new Uint32Array(numCols + 1);
+  let capacity = Math.max(1024, numCols * 2);
+  let solidBounds = new Int32Array(capacity * 2);
+  let solidCount = 0;
   let columnIndex = 0;
+
+  function appendSolid(bottom, top) {
+    if (solidCount >= capacity) {
+      capacity *= 2;
+      const grown = new Int32Array(capacity * 2);
+      grown.set(solidBounds);
+      solidBounds = grown;
+    }
+    const o = solidCount * 2;
+    solidBounds[o] = bottom;
+    solidBounds[o + 1] = top;
+    solidCount++;
+  }
+
   for (const [key, intervals] of columns) {
-    const col = key % width;
-    const row = Math.floor(key / width);
-    const x = startX + (col + 0.5) * CELL;
-    const z = startZ + (row + 0.5) * CELL;
-    const add = (bottom, top) => {
-      const h = (top - bottom) * HEIGHT;
-      const box = { x, y: lowY + top * HEIGHT - h / 2, z, w: CELL, h, d: CELL };
-      solids.push(box);
-    };
-    // Reuse the sparse index for queries. Solid ranges are contiguous within each column.
-    columns.set(key, columnIndex);
-    offsets[columnIndex++] = solids.length;
+    columnKeys[columnIndex] = key;
+    offsets[columnIndex++] = solidCount;
     if (typeof intervals === 'number') {
-      add(Math.floor(intervals / heightStride), intervals % heightStride);
+      appendSolid(Math.floor(intervals / heightStride), intervals % heightStride);
       continue;
     }
+    intervals.sort((a, b) => a - b);
     let low = -Infinity;
     let high = -Infinity;
-    for (const encoded of [...intervals].sort((a, b) => a - b)) {
+    let prev = -1;
+    for (let k = 0; k < intervals.length; k++) {
+      const encoded = intervals[k];
+      if (encoded === prev) continue;
+      prev = encoded;
       const bottom = Math.floor(encoded / heightStride);
       const top = encoded % heightStride;
       if (bottom > high) {
-        if (high > low) add(low, high);
+        if (high > low) appendSolid(low, high);
         low = bottom;
       }
-      high = Math.max(high, top);
+      if (top > high) high = top;
     }
-    if (high > low) add(low, high);
+    if (high > low) appendSolid(low, high);
   }
-  offsets[columnIndex] = solids.length;
+  offsets[columnIndex] = solidCount;
 
-  function nearbySolids(x, z, radius, minY = -Infinity, maxY = Infinity, limit = Infinity) {
-    if (limit <= 0) return [];
-    const fromX = Math.max(0, Math.floor((x - radius - startX) / CELL));
-    const toX = Math.min(width - 1, Math.floor((x + radius - startX) / CELL));
-    const fromZ = Math.max(0, Math.floor((z - radius - startZ) / CELL));
-    const toZ = Math.min(depth - 1, Math.floor((z + radius - startZ) / CELL));
-    const nearby = [];
-    for (let row = fromZ; row <= toZ; row++) {
-      for (let col = fromX; col <= toX; col++) {
-        const idx = columns.get(row * width + col);
-        if (idx === undefined) continue;
-        for (let i = offsets[idx]; i < offsets[idx + 1]; i++) {
-          const box = solids[i];
-          if (box.y + box.h / 2 < minY || box.y - box.h / 2 > maxY) continue;
-          nearby.push(box);
-          if (nearby.length >= limit) return nearby;
-        }
-      }
-    }
-    return nearby;
-  }
-  return { solids, nearbySolids };
+  const trimmedBounds = solidBounds.slice(0, solidCount * 2);
+  return buildGridQuery({ startX, startZ, width, depth, lowY, columnKeys, offsets, solidBounds: trimmedBounds });
 }
 
 function findStandingHeight(x, z, expectedY, below, above, nearbySolids) {
@@ -571,11 +708,33 @@ function deriveMatchSpawns(spawn, checkpoints, markers, nearbySolids) {
   return [allies, enemies];
 }
 
+/** Restore a previously cached derived collision grid without re-rasterizing geometry. */
+export function restoreMeshCollision(cached) {
+  if (!cached || cached.version !== COLLISION_CACHE_VERSION || !cached.spawn || !Array.isArray(cached.checkpoints)) return null;
+  const g = cached.grid;
+  if (!g || !(g.columnKeys instanceof Float64Array) || !(g.offsets instanceof Uint32Array) || !(g.solidBounds instanceof Int32Array)) {
+    return null;
+  }
+  if (!Number.isFinite(g.startX) || !Number.isFinite(g.startZ) || !Number.isInteger(g.width) || g.width < 1 ||
+      !Number.isInteger(g.depth) || g.depth < 1 || !Number.isFinite(g.lowY) || g.offsets.length !== g.columnKeys.length + 1) {
+    return null;
+  }
+  const { materializeSolids, nearbySolids } = buildGridQuery(g);
+  const result = {
+    spawn: cached.spawn,
+    checkpoints: cached.checkpoints,
+    nearbySolids,
+    ...(cached.matchSpawns && { matchSpawns: cached.matchSpawns }),
+  };
+  Object.defineProperty(result, 'solids', { enumerable: true, configurable: true, get: materializeSolids });
+  return result;
+}
+
 /** Approximate movement collision from a locally supplied static visual scene. */
 export function deriveMeshCollision(scene, sites = [], areaEntrances = []) {
   const { meshes, markers } = inspectMeshes(scene);
   if (!markers.length) throw new Error('No walkable floor was found in the scene. Choose a collision manifest.');
-  const { solids, nearbySolids } = collisionGrid(meshes);
+  const { materializeSolids, nearbySolids, gridData } = collisionGrid(meshes);
   const authored = [];
   const anchors = [...areaEntrances, ...sites.map(site => ({ ...site, id: `site-${site.id}` }))];
   for (const anchor of anchors) {
@@ -588,5 +747,19 @@ export function deriveMeshCollision(scene, sites = [], areaEntrances = []) {
   if (!spawn) throw new Error('A walkable spawn with standing clearance could not be derived. Choose a collision manifest.');
   const checkpoints = pickCheckpoints(markers, nearbySolids, spawn, authored);
   const matchSpawns = deriveMatchSpawns(spawn, checkpoints, markers, nearbySolids);
-  return { spawn, checkpoints, solids, nearbySolids, ...(matchSpawns && { matchSpawns }) };
+  const result = {
+    spawn,
+    checkpoints,
+    nearbySolids,
+    ...(matchSpawns && { matchSpawns }),
+    cacheData: {
+      version: COLLISION_CACHE_VERSION,
+      grid: gridData,
+      spawn,
+      checkpoints,
+      ...(matchSpawns && { matchSpawns }),
+    },
+  };
+  Object.defineProperty(result, 'solids', { enumerable: true, configurable: true, get: materializeSolids });
+  return result;
 }

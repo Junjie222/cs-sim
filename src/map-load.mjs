@@ -3,7 +3,7 @@ import {
   loadHavenSourceColors, loadHavenSun, loadHavenTerrainTexture, loadMapLocations,
   MAX_LOCAL_SCENE_GLB_BYTES, parseLocalScene,
 } from './local-scene.mjs';
-import { deriveMeshCollision } from './mesh-collision.mjs';
+import { COLLISION_CACHE_VERSION, deriveMeshCollision, restoreMeshCollision } from './mesh-collision.mjs';
 import { loadMapTraversal } from './map-traversal.mjs';
 import { attachMapProps } from './map-props.mjs';
 import { MAP_SITES } from './match.mjs';
@@ -11,15 +11,16 @@ import { MAP_SITES } from './match.mjs';
 export async function prepareLocalMap(definition, manifest, model, {
   sceneSha256, terrainBase: terrainImage, colourFiles, skyModel, skyTexture, skyParts,
   fogFile, emissiveManifest, emissiveMasks, sunFile, sitesFile, traversalFile, propFiles,
-}, multiDraw) {
+}, multiDraw, { collisionCache } = {}) {
   if (model.size > MAX_LOCAL_SCENE_GLB_BYTES) throw new Error('The map GLB must fit within 256 MiB.');
   const authored = manifest ? parseLocalScene(manifest) : null;
   if (authored && authored.id !== definition.id) throw new Error('The scene metadata belongs to a different map.');
 
+  const modelBytesPromise = model.rawBytes ? Promise.resolve(model.rawBytes) : model.arrayBuffer();
   const [
-    { scene: geometry }, terrainBase, sourceColors, sky, fog, emissive, sun, { sites, checkpoints }, traversal,
+    { scene: geometry }, terrainBase, sourceColors, sky, fog, emissive, sun, { sites, checkpoints }, traversal, cachedCollision,
   ] = await Promise.all([
-    model.arrayBuffer().then(bytes => loadEmbeddedGlb(bytes)),
+    modelBytesPromise.then(bytes => loadEmbeddedGlb(bytes)),
     terrainImage ? loadHavenTerrainTexture(terrainImage).catch(() => undefined) : undefined,
     colourFiles?.length ? loadHavenSourceColors(colourFiles, true).catch(() => undefined) : undefined,
     loadHavenSky(skyModel, skyTexture, skyParts).catch(() => undefined),
@@ -28,10 +29,34 @@ export async function prepareLocalMap(definition, manifest, model, {
     loadHavenSun(sunFile, definition.code).catch(() => undefined),
     loadMapLocations(sitesFile, sceneSha256).catch(() => ({})),
     loadMapTraversal(traversalFile, definition.code, sceneSha256).catch(() => undefined),
+    !authored && sceneSha256 && collisionCache ? collisionCache.get(definition.id).catch(() => null) : null,
   ]);
 
-  const course = authored ?? { id: definition.id, name: definition.name, palette: { sky: '#96afc5' },
-    ...deriveMeshCollision(geometry, sites ?? MAP_SITES[definition.id], checkpoints) };
+  let course;
+  if (authored) {
+    course = authored;
+  } else {
+    const effectiveSites = sites ?? MAP_SITES[definition.id];
+    const sitesKey = JSON.stringify([effectiveSites ?? null, checkpoints ?? null]);
+    const restored = cachedCollision && cachedCollision.version === COLLISION_CACHE_VERSION &&
+      cachedCollision.sceneSha256 === sceneSha256 && cachedCollision.sitesKey === sitesKey
+      ? restoreMeshCollision(cachedCollision) : null;
+    const derived = restored ?? deriveMeshCollision(geometry, effectiveSites, checkpoints);
+    if (!restored && sceneSha256 && collisionCache && derived.cacheData) {
+      void collisionCache.put({ id: definition.id, sceneSha256, sitesKey, ...derived.cacheData }).catch(() => {});
+    }
+    course = {
+      id: definition.id,
+      name: definition.name,
+      palette: { sky: '#96afc5' },
+      spawn: derived.spawn,
+      checkpoints: derived.checkpoints,
+      nearbySolids: derived.nearbySolids,
+      ...(derived.matchSpawns && { matchSpawns: derived.matchSpawns }),
+    };
+    const solidsDescriptor = Object.getOwnPropertyDescriptor(derived, 'solids');
+    if (solidsDescriptor) Object.defineProperty(course, 'solids', solidsDescriptor);
+  }
   if (sceneSha256 || !authored) course.sceneSha256 = sceneSha256;
   if (sites) course.sites = sites;
   if (traversal) course.traversal = traversal;

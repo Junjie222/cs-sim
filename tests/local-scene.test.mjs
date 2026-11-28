@@ -141,6 +141,40 @@ test('prepared map geometry starts loading while optional layers are still being
   assert.equal(prepared.scene.isScene, true)
 })
 
+test('prepareLocalMap populates and reuses collision cache only for matching scene revision', async () => {
+  const { prepareLocalMap } = await import('../src/map-load.mjs')
+  const floorVerts = new Float32Array([
+    -10, 0, -10,  10, 0, -10,  10, 0, 10,
+    -10, 0, -10,  10, 0, 10,  -10, 0, 10,
+  ])
+  const doc = {
+    asset: { version: '2.0' }, scene: 0, scenes: [{ nodes: [0] }],
+    nodes: [{ mesh: 0, name: 'Floor_AttackerSpawn' }],
+    meshes: [{ name: 'Floor_AttackerSpawn', primitives: [{ attributes: { POSITION: 0 } }] }],
+    buffers: [{ byteLength: floorVerts.byteLength }],
+    bufferViews: [{ buffer: 0, byteLength: floorVerts.byteLength }],
+    accessors: [{ bufferView: 0, componentType: 5126, count: 6, type: 'VEC3', min: [-10, 0, -10], max: [10, 0, 10] }],
+  }
+  const raw = glb(doc, Buffer.from(floorVerts.buffer))
+  const model = new Blob([raw])
+  const store = new Map()
+  let puts = 0
+  const collisionCache = {
+    async get(id) { return store.get(id) ?? null },
+    async put(rec) { puts++; store.set(rec.id, rec) },
+  }
+  const shaA = 'a'.repeat(64), shaB = 'b'.repeat(64)
+  const first = await prepareLocalMap({ id: 'local-test-cache', name: 'Test', code: 'Test' }, '', model, { sceneSha256: shaA }, false, { collisionCache })
+  assert.equal(puts, 1)
+  assert.equal(store.get('local-test-cache').sceneSha256, shaA)
+  const second = await prepareLocalMap({ id: 'local-test-cache', name: 'Test', code: 'Test' }, '', model, { sceneSha256: shaA }, false, { collisionCache })
+  assert.equal(puts, 1)
+  assert.deepEqual(second.course.spawn, first.course.spawn)
+  assert.deepEqual(second.course.nearbySolids(0, 0, 1), first.course.nearbySolids(0, 0, 1))
+  await prepareLocalMap({ id: 'local-test-cache', name: 'Test', code: 'Test' }, '', model, { sceneSha256: shaB }, false, { collisionCache })
+  assert.equal(puts, 2)
+})
+
 test('multipart native sky retains each emission and clears its private depth before the world', async t => {
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'createImageBitmap')
   Object.defineProperty(globalThis, 'createImageBitmap', { configurable: true, value: async () => ({ width: 1, height: 1 }) })

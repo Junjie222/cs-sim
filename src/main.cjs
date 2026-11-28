@@ -85,6 +85,7 @@ app.whenReady().then(() => {
 
   const { ipcMain } = require('electron');
   let readingDirectorPack = false;
+  let readingDirectorMap = false;
   const fromStudio = event => event.senderFrame === event.sender.mainFrame && event.senderFrame?.url === entry;
   let settingsStore;
   ipcMain.on('profile-settings', (event, operation, values) => {
@@ -125,10 +126,15 @@ app.whenReady().then(() => {
     const text = await readJsonText(basePath, 4 * 1024 ** 2);
     return { basePath, text };
   });
-  ipcMain.handle('read-director-pack', async (event, includeHaven) => {
+  ipcMain.handle('read-director-pack', async (event, includeHaven, slots) => {
     if (!fromStudio(event) || readingDirectorPack) throw new Error('Prepared Director files are unavailable.');
     readingDirectorPack = true;
-    try { return await readDirectorPack(app.getPath('documents'), { includeHaven: includeHaven !== false }); }
+    try {
+      const options = includeHaven && typeof includeHaven === 'object'
+        ? { includeHaven: includeHaven.includeHaven !== false, slots: Array.isArray(includeHaven.slots) ? includeHaven.slots : null }
+        : { includeHaven: includeHaven !== false, slots: Array.isArray(slots) ? slots : null };
+      return await readDirectorPack(app.getPath('documents'), options);
+    }
     finally { readingDirectorPack = false; }
   });
   ipcMain.handle('list-director-maps', event => {
@@ -136,10 +142,10 @@ app.whenReady().then(() => {
     return listDirectorMaps(app.getPath('documents'));
   });
   ipcMain.handle('read-director-map', async (event, id) => {
-    if (!fromStudio(event) || readingDirectorPack) throw new Error('Prepared Director maps are unavailable.');
-    readingDirectorPack = true;
+    if (!fromStudio(event) || readingDirectorMap) throw new Error('Prepared Director maps are unavailable.');
+    readingDirectorMap = true;
     try { return await readDirectorMap(app.getPath('documents'), id); }
-    finally { readingDirectorPack = false; }
+    finally { readingDirectorMap = false; }
   });
   ipcMain.handle('list-director-cosmetics', (event, previousSignature) => {
     if (!fromStudio(event)) throw new Error('Prepared Director cosmetics are unavailable.');

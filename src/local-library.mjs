@@ -5,19 +5,21 @@ const DATABASE = 'valorant-source-local-library';
 const SCENE_METADATA = 'sceneMetadata';
 const SCENES = 'scenes';
 const WEAPONS = 'weapons';
+const COLLISIONS = 'collisions';
 const DIRECTOR_STATES = new Set(['idle', 'equip', 'fire', 'secondary', 'reload', 'inspect']);
 const DIRECTOR_TARGETS = new Set(['arms', 'gun']);
 const MAX_DIRECTOR_CLIP_BYTES = 4 * 1024 ** 2;
 
 function openDatabase() {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DATABASE, 1);
+    const request = indexedDB.open(DATABASE, 2);
     let blocked = false;
     request.onupgradeneeded = () => {
       const database = request.result;
-      database.createObjectStore(SCENE_METADATA, { keyPath: 'id' });
-      database.createObjectStore(SCENES, { keyPath: 'id' });
-      database.createObjectStore(WEAPONS, { keyPath: 'slot' });
+      if (!database.objectStoreNames.contains(SCENE_METADATA)) database.createObjectStore(SCENE_METADATA, { keyPath: 'id' });
+      if (!database.objectStoreNames.contains(SCENES)) database.createObjectStore(SCENES, { keyPath: 'id' });
+      if (!database.objectStoreNames.contains(WEAPONS)) database.createObjectStore(WEAPONS, { keyPath: 'slot' });
+      if (!database.objectStoreNames.contains(COLLISIONS)) database.createObjectStore(COLLISIONS, { keyPath: 'id' });
     };
     request.onblocked = () => {
       blocked = true;
@@ -131,8 +133,8 @@ function weaponRecord({ slot, filename, model, kind, texture, magazine, magazine
 }
 
 function writeScene(tx, record) {
-  const { id, name } = record;
-  tx.objectStore(SCENE_METADATA).put({ id, name });
+  const { id, name, sceneSha256 } = record;
+  tx.objectStore(SCENE_METADATA).put({ id, name, ...(sceneSha256 && { sceneSha256 }) });
   tx.objectStore(SCENES).put(record);
 }
 
@@ -160,6 +162,13 @@ export async function openLocalLibrary() {
     },
     getScene(id) {
       return read(SCENES, store => store.get(id));
+    },
+    getCollision(id) {
+      return read(COLLISIONS, store => store.get(id));
+    },
+    async putCollision(record) {
+      if (typeof record?.id !== 'string' || !record.id) throw new TypeError('A collision cache id is required.');
+      await write(COLLISIONS, store => store.put(record));
     },
     async putScene(scene) {
       const record = sceneRecord(scene);

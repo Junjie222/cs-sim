@@ -72,16 +72,44 @@ async function inspectFile(root, relativePath, maxBytes) {
   return { relativePath, filename, info };
 }
 
-async function optionalWeaponAssets(root, supplemental) {
+async function mapConcurrent(items, limit, worker) {
+  const results = new Array(items.length);
+  let cursor = 0;
+  async function run() {
+    while (cursor < items.length) {
+      const index = cursor++;
+      results[index] = await worker(items[index], index);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, run));
+  return results;
+}
+
+const verifiedSha256Cache = new Map();
+function verifiedSha256(record) {
+  const info = record?.info;
+  const key = info && record.filename ? `${record.filename}|${info.dev}|${info.ino}|${info.size}|${info.mtimeNs}` : null;
+  if (key && verifiedSha256Cache.has(key)) return verifiedSha256Cache.get(key);
+  const hash = sha256(record.bytes);
+  if (key) {
+    if (verifiedSha256Cache.size >= 2048) verifiedSha256Cache.clear();
+    verifiedSha256Cache.set(key, hash);
+  }
+  return hash;
+}
+
+async function optionalWeaponAssets(root, supplemental, allowedCodes = null) {
   const directory = supplemental ? 'source-pov/local' : 'source-pov';
   const source = await inspectFile(root, `${directory}/pov-manifest.json`, 16 * megabyte);
   const manifest = parseLocalJson(await readBoundedFile(source));
   if (manifest?.schema !== 'mvm-pov-rigs-1' || !Array.isArray(manifest.weapons)) return [];
+  const candidates = addedFirearms.filter(gun => Boolean(gun.supplemental) === supplemental && (!allowedCodes || allowedCodes.has(gun.code)));
+  if (!candidates.length) return [];
   const files = new Map();
-  for (const { code, material, optics, suppressed } of addedFirearms.filter(gun => Boolean(gun.supplemental) === supplemental)) {
+  const groups = await Promise.all(candidates.map(async ({ code, material, optics, suppressed }) => {
     const gun = manifest.weapons.find(gun => gun?.code === code);
     const texture = gun?.materials?.find(row => row.name === material)?.base_color?.file;
-    if (gun?.rig?.file !== `weapons/${code}.glb` || texture !== `weapons/${code}-${material}.png`) continue;
+    if (gun?.rig?.file !== `weapons/${code}.glb` || texture !== `weapons/${code}-${material}.png`) return [];
     const expected = [[gun.rig.file, 64 * megabyte], [texture, 16 * megabyte]];
     for (const attachment of gun.attachments ?? []) {
       const allowed = attachment?.socket === 'Magazine_Main' || (optics && attachment?.socket === 'Reflex') ||
@@ -94,9 +122,9 @@ async function optionalWeaponAssets(root, supplemental) {
         if (/^attachments\/[A-Za-z0-9_.-]+\.png$/.test(file ?? '')) expected.push([file, 16 * megabyte]);
       }
     }
-    const group = await Promise.all(expected.map(([file, limit]) => inspectFile(root, `${directory}/${file}`, limit))).catch(() => []);
-    for (const file of group) files.set(file.relativePath, file);
-  }
+    return Promise.all(expected.map(([file, limit]) => inspectFile(root, `${directory}/${file}`, limit))).catch(() => []);
+  }));
+  for (const group of groups) for (const file of group) files.set(file.relativePath, file);
   if (supplemental && files.size) {
     const bank = await inspectFile(root, `${directory}/pov-animations.bin`, 192 * megabyte);
     return [source, bank, ...files.values()];
@@ -175,7 +203,7 @@ async function listDirectorMaps(documents) {
 async function readDirectorMap(documents, id) {
   const map = maps.find(row => row.id === id);
   if (!map) throw new Error('Choose a supported prepared map.');
-  return (await readPreparedMap(documents, map)).records;
+  return (await readPreparedMap(documents, map)).records.map(({ filename, info, ...record }) => record);
 }
 
 async function readPreparedMap(documents, map) {
@@ -184,11 +212,27 @@ async function readPreparedMap(documents, map) {
   for (const { root, directory } of locations.get(map.code)) {
     try {
       const located = await inspectMapLocation(root, directory, map);
-      const scene = await readBoundedFile(located.scene);
-      const layers = readPreparedMapLayers(root, scene, map, located.manifest, documents);
-      const extras = map === maps[0] ? readHavenExtras(documents, root, directory) : [];
-      const [mapLayers, mapExtras] = await Promise.all([located.legacy ? layers.catch(() => []) : layers, extras]);
-      return { directory, legacy: located.legacy, records: [scene, ...mapExtras, ...mapLayers] };
+      const scenePromise = readBoundedFile(located.scene);
+      const extrasPromise = map === maps[0] ? readHavenExtras(documents, root, directory) : Promise.resolve([]);
+      if (located.legacy) {
+        const scene = await scenePromise;
+        const [mapLayers, mapExtras] = await Promise.all([
+          readPreparedMapLayers(root, scene, map, located.manifest, documents).catch(() => []),
+          extrasPromise,
+        ]);
+        return { directory, legacy: true, records: [scene, ...mapExtras, ...mapLayers] };
+      }
+      // Overlap layer I/O with reading and verifying scene.glb using the manifest's declared hash.
+      const expectedHash = located.manifest.scene.sha256;
+      const [scene, mapLayers, mapExtras] = await Promise.all([
+        scenePromise,
+        readPreparedMapLayers(root, { relativePath: located.scene.relativePath }, map, located.manifest, documents, expectedHash),
+        extrasPromise,
+      ]);
+      const actualHash = verifiedSha256(scene);
+      if (actualHash !== expectedHash) throw new Error(`The prepared ${map.name} scene does not match its manifest.`);
+      scene.sceneSha256 = actualHash;
+      return { directory, legacy: false, records: [scene, ...mapExtras, ...mapLayers] };
     } catch (error) {
       if (error.code !== 'ENOENT') lastError = error;
     }
@@ -308,7 +352,7 @@ async function readBoundedFile({ filename, relativePath, info }) {
       offset += bytesRead;
     }
     if (!sameFile(info, await handle.stat({ bigint: true }))) throw changed();
-    return { relativePath, bytes: buffer.buffer };
+    return { relativePath, bytes: buffer.buffer, filename, info };
   } finally {
     await handle.close();
   }
@@ -331,9 +375,9 @@ async function readMapManifest(root, scenePath, map, suppliedManifest) {
   return { manifest, read };
 }
 
-async function readPreparedMapLayers(root, scene, map = maps[0], suppliedManifest, documents) {
+async function readPreparedMapLayers(root, scene, map = maps[0], suppliedManifest, documents, expectedSceneHash = null) {
   const { manifest, read } = await readMapManifest(root, scene.relativePath, map, suppliedManifest);
-  const sceneHash = sha256(scene.bytes);
+  const sceneHash = expectedSceneHash ?? verifiedSha256(scene);
   if (manifest.scene.sha256 !== sceneHash) throw new Error(`The prepared ${map.name} scene does not match its manifest.`);
   scene.sceneSha256 = sceneHash;
   const isHaven = map === maps[0];
@@ -370,21 +414,24 @@ async function readMapProps(read, layer, documents, map, scenePath, sceneHash) {
     const root = await exactPath(path.join(documents, 'cs-sim', 'map-props'));
     get = async (name, limit) => {
       const file = await readBoundedFile(await inspectFile(root, `${map.code}/${sceneHash}/${name}`, limit));
-      return { relativePath: `${path.posix.dirname(scenePath)}/source-props/${name}`, bytes: file.bytes };
+      return { ...file, relativePath: `${path.posix.dirname(scenePath)}/source-props/${name}` };
     };
   }
   const descriptor = await get('props.json', 32 * 1024);
-  if (layer && sha256(descriptor.bytes) !== layer.sha256) return [];
+  if (layer && verifiedSha256(descriptor) !== layer.sha256) return [];
   const doc = parseLocalJson(descriptor);
   if (doc.schema !== 'valorant-source-map-props-1' || doc.codename !== map.code || doc.scene !== sceneHash ||
       !Array.isArray(doc.assets) || doc.assets.length > 32) return [];
-  const files = [descriptor];
-  let total = 0;
   for (const asset of doc.assets) {
     if (!/^[a-f0-9]{64}$/.test(asset.sha256) || asset.file !== asset.sha256 + '.glb') return [];
-    const file = await get(asset.file, 8 * megabyte);
+  }
+  const loaded = await mapConcurrent(doc.assets, 8, asset => get(asset.file, 8 * megabyte));
+  const files = [descriptor];
+  let total = 0;
+  for (let i = 0; i < loaded.length; i++) {
+    const file = loaded[i];
     total += file.bytes.byteLength;
-    if (total > 48 * megabyte || sha256(file.bytes) !== asset.sha256) return [];
+    if (total > 48 * megabyte || verifiedSha256(file) !== doc.assets[i].sha256) return [];
     files.push(file);
   }
   return files;
@@ -401,27 +448,34 @@ async function readSourceTraversal(documents, map, scenePath, sceneHash) {
 async function readPinnedLayer(read, layer, fileName) {
   if (typeof layer?.file !== 'string' || (typeof fileName === 'string' ? layer.file !== fileName : !fileName.test(layer.file))) return [];
   const file = await read(layer.file, 32 * 1024);
-  return sha256(file.bytes) === layer.sha256 ? [file] : [];
+  return verifiedSha256(file) === layer.sha256 ? [file] : [];
 }
 
 async function readEmissiveLayer(read, emissive) {
   if (emissive?.file !== emissiveFile) return [];
   const file = await read(emissiveFile, 32 * 1024);
-  if (sha256(file.bytes) !== emissive.sha256) return [];
+  if (verifiedSha256(file) !== emissive.sha256) return [];
   const { Materials } = parseLocalJson(file);
   if (!Materials || Array.isArray(Materials) || typeof Materials !== 'object' || Object.keys(Materials).length > 32) return [];
-  const masks = new Map();
-  let bytes = file.bytes.byteLength;
+  const seen = new Set();
+  const candidates = [];
   for (const { Mode, Mask, MaskSha256 } of Object.values(Materials).filter(Boolean)) {
     if (Mode !== 1 || typeof Mask !== 'string' || !/^[a-z0-9_-]{1,120}-emissive-mask\.png$/i.test(Mask) ||
-        typeof MaskSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(MaskSha256) || masks.has(Mask)) continue;
-    const mask = await read(`source-emissive/${Mask}`, megabyte).catch(() => null);
-    if (!mask || sha256(mask.bytes) !== MaskSha256 || !Buffer.from(mask.bytes).subarray(0, 8).equals(pngSignature)) continue;
+        typeof MaskSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(MaskSha256) || seen.has(Mask)) continue;
+    seen.add(Mask);
+    candidates.push({ Mask, MaskSha256 });
+  }
+  const loaded = await mapConcurrent(candidates, 8, ({ Mask }) => read(`source-emissive/${Mask}`, megabyte).catch(() => null));
+  const masks = [];
+  let bytes = file.bytes.byteLength;
+  for (let i = 0; i < candidates.length; i++) {
+    const mask = loaded[i];
+    if (!mask || verifiedSha256(mask) !== candidates[i].MaskSha256 || !Buffer.from(mask.bytes).subarray(0, 8).equals(pngSignature)) continue;
     bytes += mask.bytes.byteLength;
     if (bytes > 2 * megabyte) break;
-    masks.set(Mask, mask);
+    masks.push(mask);
   }
-  return masks.size ? [file, ...masks.values()] : [];
+  return masks.length ? [file, ...masks] : [];
 }
 
 async function readColourLayer(read, colour, sceneHash) {
@@ -429,23 +483,28 @@ async function readColourLayer(read, colour, sceneHash) {
     || !Number.isInteger(colour.count) || colour.count < 1 || colour.count > 256) return [];
 
   const bindingsFile = await read(colourBindingsFile, 512 * 1024);
-  if (sha256(bindingsFile.bytes) !== colour.sha256) return [];
+  if (verifiedSha256(bindingsFile) !== colour.sha256) return [];
   const bindings = parseLocalJson(bindingsFile);
   if (bindings?.SceneSha256 !== sceneHash
     || !Array.isArray(bindings.Bindings) || bindings.Bindings.length !== colour.count) return [];
 
-  const textures = [];
   const seen = new Set();
-  let totalBytes = bindingsFile.bytes.byteLength;
+  const candidates = [];
   for (const binding of bindings.Bindings) {
     const { File, Sha256, EffectiveBlendMode } = binding ?? {};
     if (EffectiveBlendMode !== 0 || typeof File !== 'string' || typeof Sha256 !== 'string'
       || !/^[a-f0-9]{64}$/.test(Sha256) || !/^[a-f0-9]{12}-[A-Za-z0-9_-][A-Za-z0-9_.-]{0,150}\.png$/.test(File)
       || !File.startsWith(`${Sha256.slice(0, 12)}-`) || seen.has(File)) continue;
-    const file = await read(`source-colour/${File}`, 2 * megabyte).catch(() => null);
-    if (!file || sha256(file.bytes) !== Sha256 || !Buffer.from(file.bytes).subarray(0, 8).equals(pngSignature)) continue;
-    if (totalBytes + file.bytes.byteLength > 40 * megabyte) break;
     seen.add(File);
+    candidates.push({ File, Sha256 });
+  }
+  const loaded = await mapConcurrent(candidates, 16, ({ File }) => read(`source-colour/${File}`, 2 * megabyte).catch(() => null));
+  const textures = [];
+  let totalBytes = bindingsFile.bytes.byteLength;
+  for (let i = 0; i < candidates.length; i++) {
+    const file = loaded[i];
+    if (!file || verifiedSha256(file) !== candidates[i].Sha256 || !Buffer.from(file.bytes).subarray(0, 8).equals(pngSignature)) continue;
+    if (totalBytes + file.bytes.byteLength > 40 * megabyte) break;
     totalBytes += file.bytes.byteLength;
     textures.push(file);
   }
@@ -462,14 +521,18 @@ async function readSkyLayer(read, sky, isHaven) {
   };
   let pixelCount = pixels(primary[1]);
   const folders = new Set([path.posix.dirname(sky.mesh.file)]);
+  const extras = [];
   for (const [index, part] of sky.additional.entries()) {
     if (typeof part?.mesh?.file !== 'string' || typeof part?.texture?.file !== 'string') continue;
     const folder = path.posix.dirname(part.mesh.file);
     if (!/^sky\/part-\d{3}$/.test(folder) || folders.has(folder) || path.posix.dirname(part.texture.file) !== folder) continue;
-    const pair = await readSkyPart(read, part, false, index + 1).catch(() => []);
+    folders.add(folder);
+    extras.push({ part, index: index + 1 });
+  }
+  const loaded = await Promise.all(extras.map(({ part, index }) => readSkyPart(read, part, false, index).catch(() => [])));
+  for (const pair of loaded) {
     if (!pair.length || pixelCount + pixels(pair[1]) > 64_000_000) continue;
     pixelCount += pixels(pair[1]);
-    folders.add(folder);
     records.push(...pair);
   }
   return records;
@@ -482,7 +545,7 @@ async function readSkyPart(read, sky, isHaven, index) {
     !/^sky\/(?:part-[0-9]{3}\/)?[A-Za-z0-9_-]+\.glb$/.test(meshPath ?? '') ||
     !/^sky\/(?:part-[0-9]{3}\/)?[A-Za-z0-9_-]+\.png$/.test(texturePath ?? '')) return [];
   const [mesh, texture] = await Promise.all([read(meshPath, 2 * megabyte), read(texturePath, 2 * megabyte)]);
-  if (sha256(mesh.bytes) !== sky.mesh.sha256 || sha256(texture.bytes) !== sky.texture.sha256 ||
+  if (verifiedSha256(mesh) !== sky.mesh.sha256 || verifiedSha256(texture) !== sky.texture.sha256 ||
       Buffer.from(mesh.bytes).subarray(0, 4).toString() !== 'glTF' ||
       !Buffer.from(texture.bytes).subarray(0, 8).equals(pngSignature)) return [];
   mesh.skyPart = texture.skyPart = index;
@@ -569,7 +632,15 @@ async function compactStartupBank(bank, manifestRecord, paths) {
   } finally { await handle.close(); }
 }
 
-async function readDirectorArmory(documents) {
+const extraWeaponGroups = [
+  ['Carbine', extraWeaponFiles[0]],
+  ['BasePistol', extraWeaponFiles[1]],
+  ['MP5', extraWeaponFiles[2]],
+  ['Boltsniper', extraWeaponFiles[3]],
+];
+const slotToWeaponCode = Object.fromEntries(Object.entries(weaponCodeToSlot).map(([code, slot]) => [slot, code]));
+
+async function readDirectorArmory(documents, slots = null) {
   let root, required;
   try {
     root = await directorAssetRoot(documents);
@@ -577,33 +648,40 @@ async function readDirectorArmory(documents) {
   } catch (cause) {
     throw new Error('Could not find a complete prepared Director pack.', { cause });
   }
+  let allowedCodes = null;
+  if (Array.isArray(slots)) {
+    const valid = slots.filter(slot => Number.isInteger(slot) && slotToWeaponCode[slot]);
+    allowedCodes = new Set(valid.map(slot => slotToWeaponCode[slot]));
+    // Always keep AK and Revolver when loading a partial subset so fallback/required slots resolve cleanly.
+    allowedCodes.add('AK');
+    allowedCodes.add('Revolver');
+  }
+  const wantMelee = !allowedCodes || allowedCodes.has('Melee');
+  const wantedExtra = extraWeaponGroups.filter(([code]) => !allowedCodes || allowedCodes.has(code)).map(([, group]) => group);
+  const optionalTargets = [[animationsFile, 192 * megabyte], ...(wantMelee ? [[fireflyFile, 64 * megabyte]] : [])];
+  const pairedTargets = [...(wantMelee ? [butterflyCombFiles] : []), firstPersonHandFiles, ...wantedExtra];
   const [optional, paired, expansion] = await Promise.all([
-    Promise.all([[animationsFile, 192 * megabyte], [fireflyFile, 64 * megabyte]].map(([file, limit]) =>
-      inspectFile(root, file, limit).catch(() => null))),
-    Promise.all([butterflyCombFiles, firstPersonHandFiles, ...extraWeaponFiles].map(group =>
+    Promise.all(optionalTargets.map(([file, limit]) => inspectFile(root, file, limit).catch(() => null))),
+    Promise.all(pairedTargets.map(group =>
       Promise.all(group.map(([file, limit]) => inspectFile(root, file, limit))).catch(() => []))),
-    Promise.all([false, true].map(supplemental => optionalWeaponAssets(root, supplemental).catch(() => []))),
+    Promise.all([false, true].map(supplemental => optionalWeaponAssets(root, supplemental, allowedCodes).catch(() => []))),
   ]);
   const assets = [...required, ...optional.filter(Boolean), ...paired.flat(), ...expansion.flat()];
   const files = assets.filter(item => !item.relativePath.endsWith('/pov-animations.bin'));
-  const result = [];
-  // Keep I/O concurrent without opening the entire armory at once on slower disks.
-  for (let start = 0; start < files.length; start += 8) {
-    result.push(...await Promise.all(files.slice(start, start + 8).map(readBoundedFile)));
-  }
+  const result = await mapConcurrent(files, 16, readBoundedFile);
   const paths = new Map(result.map(record => [record.relativePath, record]));
-  for (const bank of assets.filter(item => item.relativePath.endsWith('/pov-animations.bin'))) {
+  const banks = assets.filter(item => item.relativePath.endsWith('/pov-animations.bin'));
+  const compacted = await Promise.all(banks.map(bank => {
     const manifest = paths.get(`${path.posix.dirname(bank.relativePath)}/pov-manifest.json`);
-    if (!manifest) continue;
-    const compact = await compactStartupBank(bank, manifest, paths);
-    if (compact) result.push(compact);
-  }
-  return result;
+    return manifest ? compactStartupBank(bank, manifest, paths) : null;
+  }));
+  for (const compact of compacted) if (compact) result.push(compact);
+  return result.map(({ filename, info, ...record }) => record);
 }
 
-async function readDirectorPack(documents, { includeHaven = true } = {}) {
-  if (!includeHaven) return readDirectorArmory(documents);
-  const [mapResult, armoryResult] = await Promise.allSettled([readPreparedMap(documents, maps[0]), readDirectorArmory(documents)]);
+async function readDirectorPack(documents, { includeHaven = true, slots = null } = {}) {
+  if (!includeHaven) return readDirectorArmory(documents, slots);
+  const [mapResult, armoryResult] = await Promise.allSettled([readPreparedMap(documents, maps[0]), readDirectorArmory(documents, slots)]);
   if (armoryResult.status === 'rejected') throw armoryResult.reason;
   if (mapResult.status === 'rejected') throw mapResult.reason;
   const map = mapResult.value;
@@ -613,7 +691,7 @@ async function readDirectorPack(documents, { includeHaven = true } = {}) {
       if (entry.relativePath.startsWith(prefix)) entry.relativePath = 'packs/maps/Triad/' + entry.relativePath.slice(prefix.length);
     }
   }
-  return [...map.records, ...armoryResult.value];
+  return [...map.records.map(({ filename, info, ...record }) => record), ...armoryResult.value];
 }
 
 function pickCosmeticDiffuse(textures) {
@@ -722,38 +800,35 @@ async function listCosmeticsAt(root, supplemental) {
     return inspected.get(key);
   };
   const routes = new Map((povManifest?.native_clip_routes ?? []).map(r => [`${r.weapon_code}:${r.variant_key}`, r]));
-  if (cosManifest?.schema === 'mvm-cosmetic-rigs-1' && Array.isArray(cosManifest.variants)) {
-    for (const variant of cosManifest.variants) {
-      const slot = weaponCodeToSlot[variant?.weapon_code];
-      if (!Number.isInteger(slot) || typeof variant.key !== 'string' || !/^[a-f0-9]{16,32}$/.test(variant.key)) continue;
-      if (supplemental && variant.weapon_code !== 'Melee') continue;
-      if (!safeCosmeticPath(variant.rig?.file, '.glb')) continue;
-      const matFiles = (variant.materials ?? []).map(cosmeticMaterial).filter(Boolean);
-      if (!matFiles.length) continue;
-      if (variant.weapon_code === 'Melee') {
-        const files = [[`source-cosmetics/${variant.rig.file}`, 64 * megabyte],
-          ...matFiles.filter(row => row.file).map(row => [`source-cosmetics/${row.file}`, 16 * megabyte])];
-        if (supplemental) files.push([`source-pov/${variant.key}/pov-manifest.json`, megabyte], [`source-pov/${variant.key}/pov-animations.bin`, 32 * megabyte]);
-        const available = await Promise.all(files.map(([file, limit]) => preparedFiles(file, limit)));
-        if (!available.every(Boolean)) continue;
-      }
-      const name = cosmeticDisplayName(variant);
-      const meleeType = variant.weapon_code === 'Melee' && typeof variant.melee_type === 'string' &&
-        /^[\p{L}\p{N} _/-]{1,80}$/u.test(variant.melee_type) ? variant.melee_type : null;
-      const source = variant.source_tuple;
-      const tuple = variant.weapon_code === 'Melee' && [source?.skin, source?.level, source?.chroma].every(part => typeof part === 'string' && part.length > 0)
-        ? JSON.stringify([source.skin, source.level, source.chroma]) : null;
-      const dedupeKey = `${slot}:${variant.weapon_code === 'Melee' ? variant.key : name}`;
-      if (seenLabels.has(dedupeKey)) continue;
-      seenLabels.add(dedupeKey);
-      const hasRoute = supplemental || routes.has(`${variant.weapon_code}:${variant.key}`);
-      let revision;
-      if (supplemental) {
-        const animations = await Promise.all([preparedFiles(`source-pov/${variant.key}/pov-manifest.json`, megabyte),
-          preparedFiles(`source-pov/${variant.key}/pov-animations.bin`, 32 * megabyte)]);
-        revision = createHash('sha256').update(JSON.stringify(variant)).update(animations.join('/')).digest('hex');
-      }
-      skins.push({
+  const variants = cosManifest?.schema === 'mvm-cosmetic-rigs-1' && Array.isArray(cosManifest.variants) ? cosManifest.variants : [];
+  const checkedVariants = await mapConcurrent(variants, 24, async variant => {
+    const slot = weaponCodeToSlot[variant?.weapon_code];
+    if (!Number.isInteger(slot) || typeof variant.key !== 'string' || !/^[a-f0-9]{16,32}$/.test(variant.key)) return null;
+    if (supplemental && variant.weapon_code !== 'Melee') return null;
+    if (!safeCosmeticPath(variant.rig?.file, '.glb')) return null;
+    const matFiles = (variant.materials ?? []).map(cosmeticMaterial).filter(Boolean);
+    if (!matFiles.length) return null;
+    let animations = null;
+    if (variant.weapon_code === 'Melee') {
+      const files = [[`source-cosmetics/${variant.rig.file}`, 64 * megabyte],
+        ...matFiles.filter(row => row.file).map(row => [`source-cosmetics/${row.file}`, 16 * megabyte])];
+      if (supplemental) files.push([`source-pov/${variant.key}/pov-manifest.json`, megabyte], [`source-pov/${variant.key}/pov-animations.bin`, 32 * megabyte]);
+      const available = await Promise.all(files.map(([file, limit]) => preparedFiles(file, limit)));
+      if (!available.every(Boolean)) return null;
+      if (supplemental) animations = available.slice(-2);
+    }
+    const name = cosmeticDisplayName(variant);
+    const meleeType = variant.weapon_code === 'Melee' && typeof variant.melee_type === 'string' &&
+      /^[\p{L}\p{N} _/-]{1,80}$/u.test(variant.melee_type) ? variant.melee_type : null;
+    const source = variant.source_tuple;
+    const tuple = variant.weapon_code === 'Melee' && [source?.skin, source?.level, source?.chroma].every(part => typeof part === 'string' && part.length > 0)
+      ? JSON.stringify([source.skin, source.level, source.chroma]) : null;
+    const hasRoute = supplemental || routes.has(`${variant.weapon_code}:${variant.key}`);
+    const revision = supplemental && animations
+      ? createHash('sha256').update(JSON.stringify(variant)).update(animations.join('/')).digest('hex') : undefined;
+    return {
+      dedupeKey: `${slot}:${variant.weapon_code === 'Melee' ? variant.key : name}`,
+      skin: {
         key: supplemental ? `melee:${variant.key}` : variant.key,
         slot,
         weaponCode: variant.weapon_code,
@@ -763,19 +838,21 @@ async function listCosmeticsAt(root, supplemental) {
         melee: variant.weapon_code === 'Melee',
         ...(meleeType && { meleeType }),
         tuple,
-      });
-    }
+      },
+    };
+  });
+  for (const item of checkedVariants) {
+    if (!item || seenLabels.has(item.dedupeKey)) continue;
+    seenLabels.add(item.dedupeKey);
+    skins.push(item.skin);
   }
 
-  const agents = [];
-  if (povManifest?.schema === 'mvm-pov-rigs-1' && Array.isArray(povManifest.agents)) {
-    for (const entry of povManifest.agents) {
-      const meta = agentCatalog.find(item => item.code === entry?.code);
-      if (!meta || typeof entry?.rig?.file !== 'string' || !/^agents\/[A-Za-z0-9_-]+\.glb$/.test(entry.rig.file)) continue;
-      const valid = await inspectFile(root, `source-pov/${entry.rig.file}`, 64 * megabyte).then(() => true).catch(() => false);
-      if (valid) agents.push(meta);
-    }
-  }
+  const rawAgents = povManifest?.schema === 'mvm-pov-rigs-1' && Array.isArray(povManifest.agents) ? povManifest.agents : [];
+  const agents = (await Promise.all(rawAgents.map(async entry => {
+    const meta = agentCatalog.find(item => item.code === entry?.code);
+    if (!meta || typeof entry?.rig?.file !== 'string' || !/^agents\/[A-Za-z0-9_-]+\.glb$/.test(entry.rig.file)) return null;
+    return await inspectFile(root, `source-pov/${entry.rig.file}`, 64 * megabyte).then(() => meta).catch(() => null);
+  }))).filter(Boolean);
 
   return { skins, agents };
 }

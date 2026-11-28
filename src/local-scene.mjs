@@ -338,16 +338,15 @@ export function loadHavenTerrainTexture(blob) {
 export async function loadHavenSky(model, image, parts) {
   const rows = Array.isArray(parts) && parts.length > 0 && parts.length <= 17 ? parts : [{ model, texture: image }]
   const multi = rows.length > 1
-  const base = await loadSkyPart(rows[0], multi)
-  if (!base || !multi) return base
+  if (!multi) return loadSkyPart(rows[0], false)
+  const [base, ...extras] = await Promise.all(rows.map((row, index) =>
+    index === 0 ? loadSkyPart(row, true) : loadSkyPart(row, true).catch(() => undefined)))
+  if (!base) return base
   const sky = new THREE.Group()
   sky.name = 'Prepared sky parts'
   sky.renderOrder = -10000
   sky.add(base)
-  for (const row of rows.slice(1)) {
-    const extra = await loadSkyPart(row, true).catch(() => undefined)
-    if (extra) sky.add(extra)
-  }
+  for (const extra of extras) if (extra) sky.add(extra)
   // Compare authored surfaces within the sky before allowing ordinary world depth
   // writes. This also works when the world is drawn into a private render target.
   let last
@@ -488,7 +487,7 @@ export async function loadHavenSourceColors(files, fromColourDirectory = false) 
   const prefix = manifestPath.slice(0, manifestPath.lastIndexOf('/') + 1)
   const byPath = new Map(files.map(file => [pathOf(file), file]))
   const images = new Map()
-  const colors = new Map()
+  const matched = []
   for (const entry of payload.Bindings) {
     const imageName = entry?.DiffuseReference?.match?.(/\.([A-Za-z0-9_-]+)$/)?.[1]
     if (typeof entry?.Material !== 'string' || entry.EffectiveBlendMode !== 0 || entry.IsTranslucent !== false ||
@@ -500,8 +499,16 @@ export async function loadHavenSourceColors(files, fromColourDirectory = false) 
     // These are straight RGB source textures; alpha does not encode opacity
     // for the authored opaque material, and must not premultiply away RGB.
     if (!images.has(blob)) images.set(blob, loadPreparedHavenPng(blob, imageName, 2048).catch(() => null))
-    const texture = await images.get(blob)
-    if (texture) colors.set(entry.Material, { imageName, texture })
+    matched.push({ material: entry.Material, imageName, blob })
+  }
+  const decoded = new Map()
+  const entries = [...images.entries()]
+  const textures = await Promise.all(entries.map(([, promise]) => promise))
+  for (let i = 0; i < entries.length; i++) decoded.set(entries[i][0], textures[i])
+  const colors = new Map()
+  for (const { material, imageName, blob } of matched) {
+    const texture = decoded.get(blob)
+    if (texture) colors.set(material, { imageName, texture })
   }
   return colors
 }
@@ -512,6 +519,7 @@ export async function loadHavenEmissive(manifest, masks) {
   const { Materials } = JSON.parse(await manifest.text())
   if (!Materials || Array.isArray(Materials) || typeof Materials !== 'object' || Object.keys(Materials).length > 32) return recovered
   const images = new Map(masks.map(file => [file.name, file]))
+  const pending = []
   for (const [name, entry] of Object.entries(Materials)) {
     // The off variant uses the same mask as its powered fixture in the prepared pack.
     if (entry?.Mode !== 1 || name.endsWith('_Off') || typeof entry.SourceTexture !== 'string' ||
@@ -519,8 +527,12 @@ export async function loadHavenEmissive(manifest, masks) {
         entry.Mult.some(value => !Number.isFinite(value) || value < 0 || value > 100)) continue
     const image = images.get(entry.Mask)
     if (!image) continue
-    const texture = await loadPreparedHavenPng(image, entry.Mask, 1024, THREE.NoColorSpace).catch(() => null)
-    if (texture) recovered.set(name, { source: entry.SourceTexture, multiplier: entry.Mult, texture })
+    pending.push({ name, entry, texture: loadPreparedHavenPng(image, entry.Mask, 1024, THREE.NoColorSpace).catch(() => null) })
+  }
+  const textures = await Promise.all(pending.map(item => item.texture))
+  for (let i = 0; i < pending.length; i++) {
+    const texture = textures[i]
+    if (texture) recovered.set(pending[i].name, { source: pending[i].entry.SourceTexture, multiplier: pending[i].entry.Mult, texture })
   }
   return recovered
 }

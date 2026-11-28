@@ -144,6 +144,25 @@ test('loads the shared armory without requiring or reading a Haven scene', async
   assert.deepEqual((await load()).map(row => row.relativePath), weaponPaths);
 });
 
+test('readDirectorPack slots filter loads only requested weapon groups for fast startup', async t => {
+  const { documents, root } = await fixture(t);
+  const phantom = [
+    'source-pov/weapons/Carbine.glb',
+    'source-pov/weapons/Carbine-Carbine_S0_MI.png',
+    'source-pov/attachments/GN_Carbine_Magazine_S0_Staticmesh.glb',
+    'source-pov/attachments/GN_Carbine_Magazine_S0_Staticmesh-Carbine_S0_MI.png',
+  ];
+  const firefly = 'source-pov/weapons/RGX-11z-Pro-Firefly.glb';
+  for (const name of [...weaponPaths, ...phantom, firefly]) await put(root, name);
+  const minimal = (await readDirectorPack(documents, { includeHaven: false, slots: [0, 1] })).map(r => r.relativePath);
+  assert.deepEqual(minimal, weaponPaths);
+  const withPhantom = (await readDirectorPack(documents, { includeHaven: false, slots: [0, 1, 13] })).map(r => r.relativePath);
+  assert.ok(withPhantom.includes(phantom[0]));
+  assert.ok(!withPhantom.includes(firefly));
+  const full = (await readDirectorPack(documents, { includeHaven: false })).map(r => r.relativePath);
+  assert.ok(full.includes(phantom[0]) && full.includes(firefly));
+});
+
 test('lists and loads legacy Haven independently of the armory and returns its authored spawn manifest', async t => {
   const { documents, root } = await fixture(t);
   const directory = 'packs/haven-20261117/maps/Triad';

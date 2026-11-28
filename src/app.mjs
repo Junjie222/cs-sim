@@ -704,8 +704,35 @@ function releaseUnusedMaps(loadingId) {
   }
 }
 
+const cachedSceneHashes = new Map();
+let fullArmoryLoaded = false;
+let fullArmoryLoading = null;
+const warmedMapCourses = new WeakSet();
+let pendingGraphicsWarmup = null;
+
+function cancelGraphicsWarmup() {
+  if (pendingGraphicsWarmup !== null) {
+    clearTimeout(pendingGraphicsWarmup);
+    pendingGraphicsWarmup = null;
+  }
+}
+
+function scheduleMapGraphicsWarmup(course) {
+  cancelGraphicsWarmup();
+  if (!course || warmedMapCourses.has(course)) return;
+  pendingGraphicsWarmup = setTimeout(() => {
+    pendingGraphicsWarmup = null;
+    if (atMenu && maps.get(chosenMap().id) === course && !warmedMapCourses.has(course)) {
+      prepareMapGraphics(course);
+    }
+  }, 16);
+}
+
 function prepareMap(definition, { manifest, model, ...layers }) {
-  return prepareLocalMap(definition, manifest, model, layers, renderer.extensions.has('WEBGL_multi_draw'));
+  const collisionCache = localLibrary?.getCollision && localLibrary?.putCollision
+    ? { get: id => localLibrary.getCollision(id), put: record => localLibrary.putCollision(record) }
+    : undefined;
+  return prepareLocalMap(definition, manifest, model, layers, renderer.extensions.has('WEBGL_multi_draw'), { collisionCache });
 }
 
 async function loadWeaponRecord(entry) {
@@ -807,7 +834,7 @@ async function applyCosmeticSkin(slot, skinKey) {
   if (!skinKey || skinKey === 'stock') {
     let stock = stockWeapons.get(slot);
     const record = stockWeaponRecords.get(slot);
-    if (activeAgentHands && (stock?.skinKey || record?.kind === 'director') && stock?.agentCode !== activeAgentHands.code) {
+    if ((!stock && record) || (activeAgentHands && (stock?.skinKey || record?.kind === 'director') && stock?.agentCode !== activeAgentHands.code)) {
       try {
         const refreshed = stock?.skinKey ? await loadCosmeticAsset(slot, stock.skinKey) : await loadWeaponRecord(record);
         if (skinRequests.get(slot) !== request) { refreshed.dispose?.(); return false; }
@@ -868,8 +895,14 @@ async function switchAgentHands(code, quiet = false) {
     if (selectedAgentCode !== code) return;
     activeAgentHands = hands;
     const activeSlot = (match ?? practiceLoadout)?.weapon;
-    const slotsToRefresh = new Set([activeSlot, 0, 1, FIREFLY_SLOT, ...stockWeaponRecords.keys()].filter(s => Number.isInteger(s)));
-    for (const slot of slotsToRefresh) {
+    const loadedSlots = new Set([activeSlot, 0, 1, FIREFLY_SLOT, ...localWeapons.keys()].filter(s => Number.isInteger(s)));
+    for (const [slot, asset] of [...stockWeapons]) {
+      if (!loadedSlots.has(slot)) {
+        asset.dispose?.();
+        stockWeapons.delete(slot);
+      }
+    }
+    for (const slot of loadedSlots) {
       if (activeAgentHands !== hands) return;
       const skinKey = selectedSkinBySlot.get(slot);
       if (skinKey) {
@@ -1005,6 +1038,7 @@ function openBuy() {
   unlock();
   refresh();
   void refreshArmoryCatalog();
+  void ensureFullArmory(true);
 }
 
 let refreshingArmory;
@@ -1487,6 +1521,7 @@ function openReplay(take) {
   if (trimOut <= 0) throw new Error('The take needs at least two frames.');
   const targetMap = maps.get(take.mapId);
   if (!targetMap) throw new Error(`Load map "${take.mapId}" before opening this take.`);
+  void ensureFullArmory(true);
   void ensureDirectorPlayerModels(take);
   map = targetMap;
   releaseUnusedMaps();
@@ -3130,15 +3165,19 @@ $('director-form').onsubmit = async event => {
 
 // ── Map & Asset Bootstrapping ──
 async function ensureMenuMap(definition) {
+  cancelGraphicsWarmup();
   startupError = '';
   releaseUnusedMaps(definition.id);
-  if (maps.has(definition.id)) { refresh(); return true; }
+  if (maps.has(definition.id)) {
+    refresh();
+    scheduleMapGraphicsWarmup(maps.get(definition.id));
+    return true;
+  }
   busy = true;
   startupError = `Loading ${definition.name}…`;
   refresh();
   try {
     await loadAdditionalMap(definition);
-    prepareMapGraphics(maps.get(definition.id));
     startupError = '';
     return true;
   } catch (error) {
@@ -3147,6 +3186,9 @@ async function ensureMenuMap(definition) {
   } finally {
     busy = false;
     refresh();
+    if (!startupError && atMenu && maps.has(definition.id)) {
+      scheduleMapGraphicsWarmup(maps.get(definition.id));
+    }
   }
 }
 const chosenMap = () => standardMaps.find(row => row.id === $('map-choice').value) ?? haven;
@@ -3177,15 +3219,20 @@ $('map-choice').onchange = () => {
 };
 $('play-haven').onclick = async () => {
   if (missingStartupAssets().length || busy || restoringLibrary) return;
+  cancelGraphicsWarmup();
   const definition = chosenMap();
   if (!maps.has(definition.id) && !await ensureMenuMap(definition)) return;
-  startSession(maps.get(definition.id), lobbyMode);
+  const course = maps.get(definition.id);
+  if (course && !warmedMapCourses.has(course)) prepareMapGraphics(course);
+  startSession(course, lobbyMode);
   lock();
 };
 
 function localFiles(selected) {
   return selected.map(({ relativePath, bytes, sceneSha256, skyPart, skyEmission }) => {
-    const file = new File([bytes], relativePath.split('/').at(-1));
+    const name = relativePath.split('/').at(-1);
+    const file = new File([bytes], name);
+    if (name.endsWith('.glb')) Object.defineProperty(file, 'rawBytes', { value: bytes });
     if (sceneSha256) Object.defineProperty(file, 'sceneSha256', { value: sceneSha256 });
     if (Number.isInteger(skyPart)) Object.defineProperties(file, {
       skyPart: { value: skyPart }, skyEmission: { value: skyEmission },
@@ -3227,7 +3274,11 @@ async function loadAdditionalMap(definition) {
     const entry = { id: definition.id, name: definition.name, model, manifest: metadata ? await metadata.text() : '', ...preparedLayers(files, model) };
     const { course, scene } = await prepareMap(definition, entry);
     installLocalScene(course, scene);
-    void localLibrary?.putScene(entry).catch(() => {});
+    if (!entry.sceneSha256 || cachedSceneHashes.get(definition.id) !== entry.sceneSha256) {
+      void localLibrary?.putScene(entry).then(() => {
+        if (entry.sceneSha256) cachedSceneHashes.set(definition.id, entry.sceneSha256);
+      }).catch(() => {});
+    }
     return;
   } catch (freshError) {
     const cached = await localLibrary?.getScene(definition.id).catch(() => null);
@@ -3242,46 +3293,129 @@ async function loadAdditionalMap(definition) {
   }
 }
 
-async function prepareDirectorAssets(files, library) {
+function startupWeaponSlots() {
+  return [...new Set([
+    ...requiredSlots,
+    FIREFLY_SLOT,
+    practiceWeapon, practicePrimary, practiceSidearm,
+    matchWeapon, matchPrimary, matchSidearm,
+  ].filter(slot => Number.isInteger(slot) && WEAPONS[slot] && slot !== KESTREL_SLOT))];
+}
+
+function updatePovDataFromFiles(files) {
   const povManifestFile = files.find(file => file.webkitRelativePath === 'source-pov/pov-manifest.json');
-  if (povManifestFile) {
-    try { povManifestData = JSON.parse((await povManifestFile.text()).replace(/^\uFEFF/, '')); } catch { /* Optional */ }
-  }
-  povAnimationsBlob = files.find(file => file.webkitRelativePath === 'source-pov/pov-animations.bin') ?? null;
+  const povAnim = files.find(file => file.webkitRelativePath === 'source-pov/pov-animations.bin') ?? null;
+  if (povAnim) povAnimationsBlob = povAnim;
+  if (!povManifestFile) return Promise.resolve();
+  return povManifestFile.text().then(text => {
+    try { povManifestData = JSON.parse(text.replace(/^\uFEFF/, '')); } catch { /* Optional */ }
+  }).catch(() => {});
+}
+
+async function prepareDirectorAssets(files, library, { skipStockSlots = new Set(), persist = true, afterRegister } = {}) {
+  await updatePovDataFromFiles(files);
 
   const records = await resolveDirectorWeaponFiles(files);
-  const weaponRecords = records.filter(entry => requiredSlots.includes(entry.slot));
-  const models = await Promise.all(weaponRecords.map(loadWeaponRecord));
-  for (const [index, entry] of weaponRecords.entries()) {
-    localWeapons.set(entry.slot, models[index]);
-    stockWeapons.set(entry.slot, models[index]);
-    stockWeaponRecords.set(entry.slot, entry);
-  }
-
-  for (const entry of records.filter(record => record.slot > FIREFLY_SLOT)) {
-    try {
-      const loaded = await loadWeaponRecord(entry);
-      localWeapons.set(entry.slot, loaded);
-      stockWeapons.set(entry.slot, loaded);
-      stockWeaponRecords.set(entry.slot, entry);
-      weaponRecords.push(entry);
-    } catch { /* A malformed optional weapon must not block playing. */ }
-  }
-
   const firefly = files.find(file => file.webkitRelativePath === 'source-pov/weapons/RGX-11z-Pro-Firefly.glb');
-  const meleeOptions = [firefly && { slot: FIREFLY_SLOT, filename: firefly.name, model: firefly },
-    records.find(entry => entry.slot === FIREFLY_SLOT)].filter(Boolean);
-  for (const entry of meleeOptions) {
-    try {
-      const loaded = await loadWeaponRecord(entry);
+  const meleeEntry = firefly ? { slot: FIREFLY_SLOT, filename: firefly.name, model: firefly } : records.find(entry => entry.slot === FIREFLY_SLOT);
+  const meleeFallback = firefly ? records.find(entry => entry.slot === FIREFLY_SLOT) : null;
+
+  const firearmRecords = records.filter(entry => entry.slot !== FIREFLY_SLOT);
+  for (const entry of firearmRecords) stockWeaponRecords.set(entry.slot, entry);
+  if (meleeEntry) stockWeaponRecords.set(FIREFLY_SLOT, meleeEntry);
+
+  const toLoad = firearmRecords.filter(entry => !skipStockSlots.has(entry.slot) && !localWeapons.has(entry.slot));
+  const weaponRecords = firearmRecords.filter(entry => requiredSlots.includes(entry.slot));
+  const requiredToLoad = toLoad.filter(entry => requiredSlots.includes(entry.slot));
+  const optionalToLoad = toLoad.filter(entry => !requiredSlots.includes(entry.slot));
+
+  const tasks = [];
+  if (afterRegister) tasks.push(...afterRegister());
+  if (requiredToLoad.length) {
+    tasks.push(Promise.all(requiredToLoad.map(loadWeaponRecord)).then(models => {
+      for (const [index, entry] of requiredToLoad.entries()) {
+        localWeapons.set(entry.slot, models[index]);
+        stockWeapons.set(entry.slot, models[index]);
+      }
+    }));
+  }
+  if (optionalToLoad.length) {
+    tasks.push(Promise.all(optionalToLoad.map(entry => loadWeaponRecord(entry).then(loaded => {
       localWeapons.set(entry.slot, loaded);
       stockWeapons.set(entry.slot, loaded);
-      stockWeaponRecords.set(entry.slot, entry);
       weaponRecords.push(entry);
-      break;
-    } catch { /* Skip malformed melee */ }
+    }).catch(() => { /* A malformed optional weapon must not block playing. */ }))));
   }
-  void library?.putWeapons(weaponRecords).catch(() => {});
+  if (meleeEntry && !skipStockSlots.has(FIREFLY_SLOT) && !localWeapons.has(FIREFLY_SLOT)) {
+    tasks.push((async () => {
+      for (const entry of [meleeEntry, meleeFallback].filter(Boolean)) {
+        try {
+          const loaded = await loadWeaponRecord(entry);
+          localWeapons.set(entry.slot, loaded);
+          stockWeapons.set(entry.slot, loaded);
+          stockWeaponRecords.set(entry.slot, entry);
+          weaponRecords.push(entry);
+          break;
+        } catch { /* Skip malformed melee */ }
+      }
+    })());
+  }
+  await Promise.all(tasks);
+  if (persist && weaponRecords.length >= 2) void library?.putWeapons(weaponRecords).catch(() => {});
+}
+
+let armoryUrgent = false;
+function ensureFullArmory(urgent = false) {
+  if (fullArmoryLoaded) return Promise.resolve();
+  if (urgent) armoryUrgent = true;
+  if (fullArmoryLoading) return fullArmoryLoading;
+  fullArmoryLoading = (async () => {
+    try {
+      const files = localFiles(await window.studio.readDirectorPack(false));
+      await updatePovDataFromFiles(files);
+      const records = await resolveDirectorWeaponFiles(files);
+      const firefly = files.find(file => file.webkitRelativePath === 'source-pov/weapons/RGX-11z-Pro-Firefly.glb');
+      const meleeEntry = firefly ? { slot: FIREFLY_SLOT, filename: firefly.name, model: firefly } : records.find(entry => entry.slot === FIREFLY_SLOT);
+      const allRecords = [...records.filter(entry => entry.slot !== FIREFLY_SLOT), ...(meleeEntry ? [meleeEntry] : [])];
+      const persisted = [];
+      for (const entry of allRecords) {
+        if (!stockWeaponRecords.has(entry.slot)) stockWeaponRecords.set(entry.slot, entry);
+        persisted.push(entry);
+      }
+      const missing = allRecords.filter(entry => !localWeapons.has(entry.slot) && !selectedSkinBySlot.has(entry.slot));
+      for (const entry of missing) {
+        if (!armoryUrgent) await new Promise(resolve => setTimeout(resolve, 12));
+        if (localWeapons.has(entry.slot) || selectedSkinBySlot.has(entry.slot)) continue;
+        const savedKey = savedSkins.get(entry.slot);
+        if (savedKey && skinsByKey.get(savedKey)?.slot === entry.slot) {
+          await applyCosmeticSkin(entry.slot, savedKey);
+        } else {
+          try {
+            const loaded = await loadWeaponRecord(entry);
+            if (!localWeapons.has(entry.slot) && !selectedSkinBySlot.has(entry.slot)) {
+              stockWeapons.set(entry.slot, loaded);
+              localWeapons.set(entry.slot, loaded);
+              if (overlay === 'buy') renderArmory();
+            } else {
+              loaded.dispose?.();
+            }
+          } catch { /* Skip malformed optional weapon */ }
+        }
+      }
+      for (const [slot, key] of savedSkins) {
+        if (!selectedSkinBySlot.has(slot) && skinsByKey.get(key)?.slot === slot) {
+          await applyCosmeticSkin(slot, key);
+        }
+      }
+      fullArmoryLoaded = true;
+      if (persisted.length >= 2) void localLibrary?.putWeapons(persisted).catch(() => {});
+    } catch {
+      /* Background armory warm-up is best-effort. */
+    } finally {
+      fullArmoryLoading = null;
+    }
+  })();
+  return fullArmoryLoading;
 }
 
 function prepareMapGraphics(course) {
@@ -3296,6 +3430,7 @@ function prepareMapGraphics(course) {
     const scale = Math.min(1, 640 / window.innerWidth);
     renderer.setSize(Math.max(1, Math.round(window.innerWidth * scale)), Math.max(1, Math.round(window.innerHeight * scale)), false);
     viewFor(course).draw(renderer, { ...spawn, weapon, health: 100 }, 'pov', 0);
+    warmedMapCourses.add(course);
   } catch (error) {
     console.warn(`${course.name} graphics warm-up failed.`, error);
   } finally {
@@ -3350,44 +3485,54 @@ function ensureDirectorPlayerModels(take = reviewing ? replay : undefined) {
 }
 
 async function bootstrapAssets() {
+  const initialSlots = startupWeaponSlots();
+  const initialSlotSet = new Set(initialSlots);
   const libraryPromise = openLocalLibrary().catch(() => null);
   const additionalMapsPromise = window.studio.listDirectorMaps().catch(() => []);
   const cosmeticsPromise = window.studio.listDirectorCosmetics?.().catch(() => ({ skins: [], agents: [] })) ?? Promise.resolve({ skins: [], agents: [] });
   const directorStatusPromise = window.studio.directorStatus?.().catch(() => ({ installed: false, projectCount: 0 })) ?? Promise.resolve({ installed: false, projectCount: 0 });
-  const armoryPromise = window.studio.readDirectorPack(false).then(files => ({ files: localFiles(files) })).catch(error => ({ error }));
+  const armoryPromise = window.studio.readDirectorPack(false, initialSlots).then(files => ({ files: localFiles(files) })).catch(error => ({ error }));
   const handsPromise = selectedAgentCode !== 'AggroBot' && window.studio.readDirectorAgentHands
     ? readAgentHands(selectedAgentCode).catch(() => null) : null;
 
-  const library = await libraryPromise;
+  const [library, installed] = await Promise.all([libraryPromise, additionalMapsPromise]);
   localLibrary = library;
-  const [installed, cachedMaps, armory] = await Promise.all([
-    additionalMapsPromise, library?.listScenes().catch(() => []), armoryPromise,
-  ]);
+  const cachedMaps = await library?.listScenes().catch(() => []);
   for (const id of installed) availableMapIds.add(id);
-  for (const entry of cachedMaps ?? []) availableMapIds.add(entry.id);
+  for (const entry of cachedMaps ?? []) {
+    availableMapIds.add(entry.id);
+    if (entry.sceneSha256) cachedSceneHashes.set(entry.id, entry.sceneSha256);
+  }
   setMapChoices(preferredMapId);
   const selected = chosenMap();
+  // Start reading & preparing the selected map immediately while startup weapons and cosmetics load in parallel.
   const mapLoad = availableMapIds.has(selected.id)
     ? loadAdditionalMap(selected).then(() => null, error => error) : null;
 
+  const [armory, cosmetics, hands] = await Promise.all([armoryPromise, cosmeticsPromise, handsPromise]);
+  indexCosmetics(cosmetics);
+  populateAgentSelectors(cosmeticCatalog.agents);
+  activeAgentHands = hands;
+
+  const startupSkins = [...savedSkins].filter(([slot, key]) => initialSlotSet.has(slot) && skinsByKey.get(key)?.slot === slot);
+  const skipStockSlots = new Set(startupSkins.map(([slot]) => slot));
+
   try {
-    // Assemble prepared weapons once with the saved agent's actual hand rig.
-    activeAgentHands = await handsPromise;
     if (armory.error) throw armory.error;
-    await prepareDirectorAssets(armory.files, library);
+    await prepareDirectorAssets(armory.files, library, {
+      skipStockSlots,
+      persist: false,
+      afterRegister: () => startupSkins.map(([slot, key]) => applyCosmeticSkin(slot, key)),
+    });
   } catch (error) {
     await restoreLocalLibrary(library);
     startupError = error.message;
+    fullArmoryLoaded = true;
   } finally {
-    indexCosmetics(await cosmeticsPromise);
-    populateAgentSelectors(cosmeticCatalog.agents);
     if (!activeAgentHands && selectedAgentCode !== 'AggroBot' && cosmeticCatalog.agents.some(a => a.code === selectedAgentCode)) {
       await switchAgentHands(selectedAgentCode, true);
     }
     const knives = skinsBySlot.get(FIREFLY_SLOT) ?? [];
-    for (const [slot, key] of savedSkins) {
-      if (skinsByKey.get(key)?.slot === slot) await applyCosmeticSkin(slot, key);
-    }
     if (!localWeapons.has(FIREFLY_SLOT) && knives.length) {
       const preferred = knives.find(skin => skin.name === 'Tactical Knife') ?? knives[0];
       if (savedSkins.has(FIREFLY_SLOT)) {
@@ -3403,13 +3548,18 @@ async function bootstrapAssets() {
       : 'Director unavailable';
 
     const mapError = await mapLoad;
+    const course = maps.get(selected.id);
     if (!missingStartupAssets().length) {
-      const course = maps.get(selected.id);
-      if (course) prepareMapGraphics(course);
       startupError = mapError?.message ?? '';
     }
     restoringLibrary = false;
     refresh();
+    if (!missingStartupAssets().length && course) {
+      scheduleMapGraphicsWarmup(course);
+    }
+    if (!fullArmoryLoaded) {
+      setTimeout(() => { void ensureFullArmory(false); }, 150);
+    }
   }
 }
 

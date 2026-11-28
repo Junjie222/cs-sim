@@ -196,15 +196,21 @@ export async function attachMapProps(course, scene, files, codename, hash) {
   if (d.schema!=='valorant-source-map-props-1' || d.codename!==codename || d.scene!==hash ||
       !Array.isArray(d.assets) || d.assets.length>32) return;
   const models = new Map();
-  for(const asset of d.assets) {
-    if (!/^[a-f0-9]{64}$/.test(asset.sha256) || asset.file!==asset.sha256+'.glb') return;
-    const file = files.find(f=>f.name===asset.file);
-    if (!file || file.size > 8*1024**2) return;
-    const bytes = await file.arrayBuffer();
-    const actual = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),n=>n.toString(16).padStart(2,'0')).join('');
-    if (actual!==asset.sha256) return;
-    models.set(actual,(await loadEmbeddedGlb(bytes)).scene);
+  const byName = new Map(files.map(f => [f.name, f]));
+  for (const asset of d.assets) {
+    if (!/^[a-f0-9]{64}$/.test(asset.sha256) || asset.file !== asset.sha256 + '.glb') return;
+    const file = byName.get(asset.file);
+    if (!file || file.size > 8 * 1024 ** 2) return;
   }
+  const loaded = await Promise.all(d.assets.map(async asset => {
+    const file = byName.get(asset.file);
+    const bytes = file.rawBytes ?? await file.arrayBuffer();
+    const actual = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), n => n.toString(16).padStart(2, '0')).join('');
+    if (actual !== asset.sha256) return null;
+    return [actual, (await loadEmbeddedGlb(bytes)).scene];
+  }));
+  if (loaded.some(item => !item)) return;
+  for (const [actual, model] of loaded) models.set(actual, model);
   const props=createMapProps(d.props,models,course.nearbySolids);
   course.mapProps=props; course.nearbySolids=props.nearby;
   scene.add(props.root);
