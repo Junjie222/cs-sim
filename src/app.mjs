@@ -40,7 +40,8 @@ const scenes = new Map();
 const [haven] = prepared.maps;
 const HAVEN_ID = haven.id;
 const availableMapIds = new Set();
-const mapsByCode = new Map(prepared.maps.map(map => [map.code, map]));
+const { standardMaps } = prepared;
+const mapsByCode = new Map(standardMaps.map(map => [map.code, map]));
 let renderedUpcomingMaps;
 let localLibrary;
 const maps = new Map();
@@ -194,7 +195,7 @@ const savedSkins = new Map(Object.entries(stored.weaponSkins ?? {})
 if (!stored.weaponSkins && typeof stored.selectedKnifeSkin === 'string' && !stored.selectedKnifeSkin.startsWith('csgo:')) {
   savedSkins.set(FIREFLY_SLOT, stored.selectedKnifeSkin);
 }
-let preferredMapId = prepared.maps.some(row => row.id === stored.mapId) ? stored.mapId : HAVEN_ID;
+let preferredMapId = standardMaps.some(row => row.id === stored.mapId) ? stored.mapId : HAVEN_ID;
 const preferredCheckpoints = { ...stored.checkpointByMap };
 const ALLOWED_IND_FONTS = ['Verdana', 'Tahoma', 'Segoe UI', 'Consolas'];
 const IND_FONT_STACKS = {
@@ -507,7 +508,7 @@ function viewFor(course) {
 }
 
 function missingStartupAssets() {
-  const missing = availableMapIds.size ? [] : ['prepared map'];
+  const missing = standardMaps.some(row => availableMapIds.has(row.id)) ? [] : ['prepared map'];
   for (const slot of requiredSlots) if (!localWeapons.has(slot)) missing.push(`${WEAPONS[slot].name} model`);
   return missing;
 }
@@ -1170,10 +1171,13 @@ function updateTimeline() {
     : 'Record or open a take to scrub and export it.';
 }
 
+function availableStandardMaps() {
+  return standardMaps.filter(row => availableMapIds.has(row.id));
+}
+
 function renderMapCards() {
   const selectedId = $('map-choice').value;
-  const available = prepared.maps.filter(row => availableMapIds.has(row.id));
-  $('map-cards').replaceChildren(...available.map(row => {
+  $('map-cards').replaceChildren(...availableStandardMaps().map(row => {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'map-tab';
@@ -1434,7 +1438,7 @@ function refresh() {
   elements.checkpoints.replaceChildren(...(map?.checkpoints ?? []).map(point => new Option(point.name, point.id)));
   elements.checkpoints.value = checkpoint?.id ?? '';
   elements['route-info'].textContent = checkpoint?.description ?? '';
-  const mapOptions = prepared.maps.filter(row => availableMapIds.has(row.id)).map(row => new Option(row.name, row.id));
+  const mapOptions = availableStandardMaps().map(row => new Option(row.name, row.id));
   $('live-map-switch').replaceChildren(...mapOptions);
   if (map) $('live-map-switch').value = map.id;
   elements['sensitivity-value'].textContent = Number(elements.sensitivity.value).toFixed(2);
@@ -2324,7 +2328,7 @@ for (const btn of document.querySelectorAll('[data-weapon-cat]')) {
 
 // Live map switcher inside Settings
 $('live-map-switch').onchange = async () => {
-  const def = prepared.maps.find(row => row.id === $('live-map-switch').value);
+  const def = standardMaps.find(row => row.id === $('live-map-switch').value);
   if (!def || def.id === map?.id || busy || recorder) return;
   if (!maps.has(def.id)) {
     tell(`Loading ${def.name}…`);
@@ -3145,12 +3149,13 @@ async function ensureMenuMap(definition) {
     refresh();
   }
 }
-const chosenMap = () => prepared.maps.find(row => row.id === $('map-choice').value) ?? haven;
+const chosenMap = () => standardMaps.find(row => row.id === $('map-choice').value) ?? haven;
 
 function setMapChoices(selected) {
   const select = $('map-choice');
-  select.replaceChildren(...prepared.maps.filter(row => availableMapIds.has(row.id)).map(row => new Option(row.name, row.id)));
-  if (availableMapIds.has(selected)) select.value = selected;
+  const available = availableStandardMaps();
+  select.replaceChildren(...available.map(row => new Option(row.name, row.id)));
+  if (available.some(row => row.id === selected)) select.value = selected;
 }
 
 async function refreshMenuMapChoices() {

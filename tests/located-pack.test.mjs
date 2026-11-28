@@ -197,9 +197,13 @@ test('discovers portable map packs without Director and verifies their scene has
   assert.equal(await directorSourceSceneManifest(documents, 'local-skirmish-a', oldHash), path.join(root, previous, 'map-manifest.json'));
   const codes = new Set(prepared.maps.map(map => map.code));
   assert.equal(codes.size, 27);
-  assert.equal(prepared.mapPreparationOrder.length, codes.size);
-  assert.deepEqual(new Set(prepared.mapPreparationOrder), codes);
-  assert.deepEqual(prepared.mapPreparationOrder.slice(0, 3), ['Ascent', 'Bonsai', 'Port']);
+  const standardCodes = new Set(['Triad', 'Duality', 'Rook', 'Jam', 'Plummet', 'Infinity',
+    'Ascent', 'Foxtrot', 'Canyon', 'Port', 'Pitt', 'Bonsai', 'Juliett']);
+  assert.deepEqual(new Set(prepared.standardMaps.map(map => map.code)), standardCodes);
+  assert.equal(prepared.mapPreparationOrder.length, standardCodes.size);
+  assert.deepEqual(new Set(prepared.mapPreparationOrder), standardCodes);
+  assert.deepEqual(prepared.mapPreparationOrder.slice(0, 7),
+    ['Ascent', 'Bonsai', 'Port', 'Infinity', 'Juliett', 'Canyon', 'Foxtrot']);
   for (const [id, code] of [['local-infinity', 'Infinity'], ['local-abyss', 'Plummet'], ['local-range', 'RangeV2'],
     ['local-district', 'HURM_Alley'], ['local-skirmish-e', 'Skirmish_E']]) {
     const [scene] = await readDirectorMap(documents, id);

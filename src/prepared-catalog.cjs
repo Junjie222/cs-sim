@@ -1,4 +1,4 @@
-const maps = [
+const standardMaps = [
   { id: 'local-haven', name: 'Haven', code: 'Triad', region: 'Thimphu, Bhutan', sites: '3 Sites · A / B / C', accent: '#d8b46c' },
   { id: 'local-bind', name: 'Bind', code: 'Duality', region: 'Rabat, Morocco', sites: '2 Sites · Teleporters', accent: '#e08e52',
     directory: 'packs/bind-20261026/maps/Duality' },
@@ -17,6 +17,10 @@ const maps = [
   { id: 'local-pearl', name: 'Pearl', code: 'Pitt' },
   { id: 'local-split', name: 'Split', code: 'Bonsai' },
   { id: 'local-sunset', name: 'Sunset', code: 'Juliett' },
+];
+
+const maps = [
+  ...standardMaps,
   { id: 'local-district', name: 'District', code: 'HURM_Alley', levelPath: 'HURM/HURM_Alley/HURM_Alley' },
   { id: 'local-kasbah', name: 'Kasbah', code: 'HURM_Bowl', levelPath: 'HURM/HURM_Bowl/HURM_Bowl' },
   { id: 'local-drift', name: 'Drift', code: 'HURM_Helix', levelPath: 'HURM/HURM_Helix/HURM_Helix' },
@@ -36,7 +40,7 @@ const maps = [
 // Keep the menu's upcoming list in the same order as the default preparation queue.
 const mapPreparationOrder = Object.freeze([...new Set([
   'Ascent', 'Bonsai', 'Port', 'Infinity', 'Juliett', 'Canyon', 'Foxtrot',
-  ...maps.map(map => map.code),
+  ...standardMaps.map(map => map.code),
 ])]);
 
 // Slots 0–17 are also used by older takes. Keep those IDs stable.
@@ -133,4 +137,4 @@ const meleeDisplayNames = Object.freeze({
 });
 
 const butterflyCombVariant = '3b8e5479cb7c8814bb69';
-module.exports = { maps, mapPreparationOrder, addedFirearms, weaponCodeToSlot, agentCatalog, skinDisplayNames, meleeDisplayNames, butterflyCombVariant };
+module.exports = { maps, standardMaps, mapPreparationOrder, addedFirearms, weaponCodeToSlot, agentCatalog, skinDisplayNames, meleeDisplayNames, butterflyCombVariant };
