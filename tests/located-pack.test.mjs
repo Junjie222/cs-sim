@@ -112,6 +112,26 @@ test('verified pack hashes persist across launches keyed by file identity', asyn
   assert.ok(saved.entries.some(([key, value]) => key.includes('scene.glb') && value === hash('cached map')));
 });
 
+test('Nuke installs as a second Counter-Strike map pack with its own armory and team models', async t => {
+  const { documents } = await fixture(t);
+  const root = path.join(documents, 'Valorant-Source', 'maps', 'de_nuke');
+  const hash = data => createHash('sha256').update(data).digest('hex');
+  await put(root, 'scene.glb', 'nuke map');
+  await put(root, 'source-armory/slot-0.glb', 'nuke ak');
+  await put(root, 'source-teams/ct.glb', 'nuke ct');
+  await put(root, 'map-manifest.json', JSON.stringify({schema: 'mvm-map-pack-1', name: 'Nuke', codename: 'de_nuke',
+    scene: {file: 'scene.glb', sha256: hash('nuke map')},
+    teamModels: {ct: {file: 'source-teams/ct.glb', sha256: hash('nuke ct')}},
+    armory: [{slot: 0, name: 'AK-47', file: 'source-armory/slot-0.glb', sha256: hash('nuke ak')}]}));
+  const nuke = prepared.standardMaps.find(map => map.id === 'local-nuke');
+  assert.equal(nuke?.code, 'de_nuke');
+  assert.equal(nuke.external, true);
+  assert.ok((await listDirectorMaps(documents)).includes('local-nuke'));
+  const records = await readDirectorMap(documents, 'local-nuke', { armorySlots: [0] });
+  assert.deepEqual(records.flatMap(record => record.weaponSlot == null ? [] : [record.weaponSlot]), [0]);
+  assert.deepEqual(records.flatMap(record => record.teamModel ? [record.teamModel] : []), ['ct']);
+});
+
 test('keeps Director and supplemental melee keys distinct and requires the supplemental animation bank', async t => {
   const { documents, root } = await fixture(t);
   const supplemental = path.join(documents, 'Valorant-Source', 'melee');
@@ -295,7 +315,7 @@ test('discovers portable map packs without Director and verifies their scene has
     codename: 'Skirmish_A', scene: { file: 'scene.glb', sha256: oldHash } }));
   assert.equal(await directorSourceSceneManifest(documents, 'local-skirmish-a', oldHash), path.join(root, previous, 'map-manifest.json'));
   const codes = new Set(prepared.maps.map(map => map.code));
-  assert.equal(codes.size, 28);
+  assert.equal(codes.size, 29);
   const standardCodes = new Set(['Triad', 'Duality', 'Rook', 'Jam', 'Plummet', 'Infinity',
     'Ascent', 'Foxtrot', 'Canyon', 'Port', 'Pitt', 'Bonsai', 'Juliett']);
   assert.deepEqual(new Set(prepared.standardMaps.filter(map => !map.external).map(map => map.code)), standardCodes);

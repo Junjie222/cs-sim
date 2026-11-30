@@ -1,0 +1,255 @@
+"""Pack a Source2Viewer CS2 world export into a cs-sim scene.glb under the 256 MiB pack limit.
+
+usage: python pack-cs-map.py <export world.glb> <output scene.glb> [--budget-mib 250]
+
+- Drops TANGENT attributes (the renderer derives normal-map frames; lightmapped surfaces ignore them).
+- Embeds every exported texture. Opaque colour maps become JPEG; normal, occlusion and other data maps
+  are downscaled to 1024 and re-encoded. If the scene is still too large, colour maps step down to 2048,
+  then 1024, and data maps to 512.
+"""
+import argparse
+import io
+import json
+import struct
+from pathlib import Path
+
+from PIL import Image
+
+Image.MAX_IMAGE_PIXELS = None
+parser = argparse.ArgumentParser()
+parser.add_argument('source', type=Path)
+parser.add_argument('target', type=Path)
+parser.add_argument('--budget-mib', type=float, default=250)
+args = parser.parse_args()
+
+payload = args.source.read_bytes()
+assert payload[:4] == b'glTF' and struct.unpack_from('<I', payload, 4)[0] == 2
+json_size = struct.unpack_from('<I', payload, 12)[0]
+doc = json.loads(payload[20:20 + json_size])
+bin_start = 20 + json_size + 8
+binary = memoryview(payload)[bin_start:]
+folder = args.source.parent
+
+# 1. Drop tangents.
+for mesh in doc['meshes']:
+    for primitive in mesh['primitives']:
+        primitive['attributes'].pop('TANGENT', None)
+
+# 1b. Source2Viewer writes each aggregate fragment as an index range into the whole aggregate's vertex
+# buffer. Give every such primitive its own compact vertex set, so its bounds (collision, culling and
+# batching) cover only the fragment instead of the whole map.
+import numpy as np
+
+COMPONENTS = {'SCALAR': 1, 'VEC2': 2, 'VEC3': 3, 'VEC4': 4, 'MAT4': 16}
+DTYPES = {5120: np.int8, 5121: np.uint8, 5122: np.int16, 5123: np.uint16, 5125: np.uint32, 5126: np.float32}
+extra = bytearray()
+extra_base = len(binary)
+
+
+def read_accessor(index):
+    accessor = doc['accessors'][index]
+    view = doc['bufferViews'][accessor['bufferView']]
+    dtype = np.dtype(DTYPES[accessor['componentType']])
+    width = COMPONENTS[accessor['type']]
+    stride = view.get('byteStride', 0) or dtype.itemsize * width
+    start = view.get('byteOffset', 0) + accessor.get('byteOffset', 0)
+    count = accessor['count']
+    raw = np.frombuffer(binary, dtype=np.uint8, count=stride * (count - 1) + dtype.itemsize * width, offset=start)
+    rows = np.lib.stride_tricks.as_strided(raw, shape=(count, dtype.itemsize * width), strides=(stride, 1))
+    return np.ascontiguousarray(rows).view(dtype).reshape(count, width)
+
+
+def write_accessor(template, array):
+    global extra
+    data = np.ascontiguousarray(array).tobytes()
+    while len(extra) % 4:
+        extra.append(0)
+    doc['bufferViews'].append({'buffer': 0, 'byteOffset': extra_base + len(extra), 'byteLength': len(data)})
+    extra.extend(data)
+    accessor = {k: v for k, v in template.items() if k not in ('bufferView', 'byteOffset', 'min', 'max', 'sparse')}
+    accessor['bufferView'] = len(doc['bufferViews']) - 1
+    accessor['count'] = int(array.shape[0])
+    if template['type'] in ('VEC3',) and template.get('componentType') == 5126 and 'min' in template:
+        accessor['min'] = array.min(axis=0).astype(float).tolist()
+        accessor['max'] = array.max(axis=0).astype(float).tolist()
+    doc['accessors'].append(accessor)
+    return len(doc['accessors']) - 1
+
+
+compacted = 0
+for mesh in doc['meshes']:
+    for primitive in mesh['primitives']:
+        if 'indices' not in primitive or 'POSITION' not in primitive['attributes']:
+            continue
+        vertex_count = doc['accessors'][primitive['attributes']['POSITION']]['count']
+        indices = read_accessor(primitive['indices']).reshape(-1).astype(np.int64)
+        used = np.unique(indices)
+        if len(used) >= vertex_count * 0.9:
+            continue
+        remap = np.full(vertex_count, -1, dtype=np.int64)
+        remap[used] = np.arange(len(used))
+        for name, index in list(primitive['attributes'].items()):
+            primitive['attributes'][name] = write_accessor(doc['accessors'][index], read_accessor(index)[used])
+        new_indices = remap[indices].astype(np.uint16 if len(used) < 65536 else np.uint32)
+        template = dict(doc['accessors'][primitive['indices']])
+        template['componentType'] = 5123 if new_indices.dtype == np.uint16 else 5125
+        primitive['indices'] = write_accessor(template, new_indices.reshape(-1, 1))
+        compacted += 1
+if extra:
+    binary = memoryview(bytes(binary) + bytes(extra))
+print(f'compacted {compacted} fragment primitives (+{len(extra) / 1024 ** 2:.1f} MiB before pruning)')
+
+# 2. Find which accessors and buffer views geometry still needs.
+used_accessors = set()
+for mesh in doc['meshes']:
+    for primitive in mesh['primitives']:
+        used_accessors.update(primitive['attributes'].values())
+        if 'indices' in primitive:
+            used_accessors.add(primitive['indices'])
+        for target in primitive.get('targets', []):
+            used_accessors.update(target.values())
+for skin in doc.get('skins', []):
+    if 'inverseBindMatrices' in skin:
+        used_accessors.add(skin['inverseBindMatrices'])
+for animation in doc.get('animations', []):
+    for sampler in animation['samplers']:
+        used_accessors.update((sampler['input'], sampler['output']))
+accessor_map = {old: new for new, old in enumerate(sorted(used_accessors))}
+accessors = [doc['accessors'][old] for old in sorted(used_accessors)]
+geometry_views = sorted({a['bufferView'] for a in accessors if 'bufferView' in a})
+
+# 3. Texture roles.
+roles = {}
+
+
+def collect(value):
+    if isinstance(value, dict):
+        for key, field in value.items():
+            if key.endswith('Texture') and isinstance(field, dict) and isinstance(field.get('index'), int):
+                source = doc['textures'][field['index']].get('source')
+                if source is not None:
+                    roles.setdefault(source, set()).add(key)
+            else:
+                collect(field)
+    elif isinstance(value, list):
+        for item in value:
+            collect(item)
+
+
+collect(doc['materials'])
+sources = {}
+for index, image in enumerate(doc['images']):
+    if 'uri' in image:
+        sources[index] = (folder / image['uri']).read_bytes()
+    else:
+        view = doc['bufferViews'][image['bufferView']]
+        start = view.get('byteOffset', 0)
+        sources[index] = bytes(binary[start:start + view['byteLength']])
+
+
+def encode(index, colour_limit, data_limit):
+    data = sources[index]
+    kind = roles.get(index, set())
+    is_colour = 'baseColorTexture' in kind or 'emissiveTexture' in kind or not kind
+    with Image.open(io.BytesIO(data)) as image:
+        image.load()
+        alpha = 'A' in image.getbands() and image.getchannel('A').getextrema() != (255, 255)
+        limit = colour_limit if is_colour else data_limit
+        if max(image.size) > limit:
+            scale = limit / max(image.size)
+            image = image.resize((max(1, round(image.width * scale)), max(1, round(image.height * scale))), Image.LANCZOS)
+        out = io.BytesIO()
+        if alpha:
+            image.save(out, format='PNG', optimize=True)
+            mime = 'image/png'
+        else:
+            image.convert('RGB').save(out, format='JPEG', quality=92 if is_colour else 88, subsampling=0, optimize=True)
+            mime = 'image/jpeg'
+    encoded = out.getvalue()
+    if len(encoded) >= len(data) and limit >= 8192 and data[:8] == b'\x89PNG\r\n\x1a\n':
+        return data, 'image/png'
+    return encoded, mime
+
+
+geometry_bytes = sum(doc['bufferViews'][v]['byteLength'] for v in geometry_views)
+budget = args.budget_mib * 1024 ** 2
+attempts = [(8192, 1024), (2048, 1024), (2048, 512), (1024, 512), (1024, 256)]
+for colour_limit, data_limit in attempts:
+    images = {index: encode(index, colour_limit, data_limit) for index in sources}
+    total = geometry_bytes + sum(len(data) for data, _ in images.values()) + 4 * 1024 ** 2
+    print(f'colour<= {colour_limit}, data<= {data_limit}: {total / 1024 ** 2:.1f} MiB')
+    if total <= budget:
+        break
+else:
+    raise SystemExit('Scene does not fit the pack budget.')
+
+# 4. Rebuild the binary chunk: geometry views first, then images.
+chunks = []
+offset = 0
+views = []
+view_map = {}
+
+
+def append(data):
+    global offset
+    start = offset
+    chunks.append(bytes(data))
+    padding = (-len(data)) % 4
+    if padding:
+        chunks.append(b'\0' * padding)
+    offset += len(data) + padding
+    return start
+
+
+for old in geometry_views:
+    view = dict(doc['bufferViews'][old])
+    start = view.get('byteOffset', 0)
+    view['byteOffset'] = append(binary[start:start + view['byteLength']])
+    view['buffer'] = 0
+    view_map[old] = len(views)
+    views.append(view)
+for accessor in accessors:
+    if 'bufferView' in accessor:
+        accessor['bufferView'] = view_map[accessor['bufferView']]
+for index, image in enumerate(doc['images']):
+    data, mime = images[index]
+    views.append({'buffer': 0, 'byteOffset': append(data), 'byteLength': len(data)})
+    image.pop('uri', None)
+    image['bufferView'] = len(views) - 1
+    image['mimeType'] = mime
+
+
+def remap(primitive):
+    primitive['attributes'] = {k: accessor_map[v] for k, v in primitive['attributes'].items()}
+    if 'indices' in primitive:
+        primitive['indices'] = accessor_map[primitive['indices']]
+    if 'targets' in primitive:
+        primitive['targets'] = [{k: accessor_map[v] for k, v in t.items()} for t in primitive['targets']]
+
+
+for mesh in doc['meshes']:
+    for primitive in mesh['primitives']:
+        remap(primitive)
+for skin in doc.get('skins', []):
+    if 'inverseBindMatrices' in skin:
+        skin['inverseBindMatrices'] = accessor_map[skin['inverseBindMatrices']]
+for animation in doc.get('animations', []):
+    for sampler in animation['samplers']:
+        sampler['input'] = accessor_map[sampler['input']]
+        sampler['output'] = accessor_map[sampler['output']]
+doc['accessors'] = accessors
+doc['bufferViews'] = views
+doc['buffers'] = [{'byteLength': offset}]
+meta = json.dumps(doc, separators=(',', ':')).encode('utf8')
+meta += b' ' * ((-len(meta)) % 4)
+total = 12 + 8 + len(meta) + 8 + offset
+assert total <= 256 * 1024 ** 2, total
+args.target.parent.mkdir(parents=True, exist_ok=True)
+with args.target.open('xb') as file:
+    file.write(struct.pack('<4sII', b'glTF', 2, total))
+    file.write(struct.pack('<I4s', len(meta), b'JSON'))
+    file.write(meta)
+    file.write(struct.pack('<I4s', offset, b'BIN\0'))
+    for chunk in chunks:
+        file.write(chunk)
+print(f'Wrote {args.target} ({total / 1024 ** 2:.1f} MiB, {len(images)} images)')

@@ -18,6 +18,7 @@ const standardMaps = [
   { id: 'local-split', name: 'Split', code: 'Bonsai', region: 'Tokyo, Japan', sites: '2 Sites · Elevated Ropes', accent: '#59b59d' },
   { id: 'local-sunset', name: 'Sunset', code: 'Juliett', region: 'Los Angeles, California', sites: '2 Sites · Mechanical Door', accent: '#e2845b' },
   { id: 'local-mirage', name: 'Mirage', code: 'de_mirage', region: 'Counter-Strike 2', sites: 'Movement practice', accent: '#c28b57', external: true },
+  { id: 'local-nuke', name: 'Nuke', code: 'de_nuke', region: 'Counter-Strike 2', sites: 'Movement practice', accent: '#7fa1b5', external: true },
 ];
 
 const maps = [

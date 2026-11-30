@@ -140,26 +140,26 @@ export const WEAPONS = Object.freeze([
 
 export const usesScope = slot => Boolean(WEAPONS[slot]?.zoom?.length);
 
-const MAP_WEAPON_SPECS = Object.freeze({
-  'local-mirage': Object.freeze({
-    0: Object.freeze({
-      ...WEAPONS[0],
-      name: 'AK-47', magazine: 30, reserve: 90,
-      damage: 36, headDamage: 144, legDamage: 27,
-      interval: 0.1, reload: 2.43, automatic: true,
-    }),
-    1: Object.freeze({
-      ...WEAPONS[1],
-      name: 'Glock-18', magazine: 20, reserve: 120,
-      damage: 28, headDamage: 112, legDamage: 21,
-      interval: 0.15, reload: 2.2, automatic: false,
-    }),
-    12: Object.freeze({
-      ...WEAPONS[12],
-      name: 'Karambit',
-    }),
+// Counter-Strike map packs share the CS2 armory, so they share its weapon specs.
+const CS_WEAPON_SPECS = Object.freeze({
+  0: Object.freeze({
+    ...WEAPONS[0],
+    name: 'AK-47', magazine: 30, reserve: 90,
+    damage: 36, headDamage: 144, legDamage: 27,
+    interval: 0.1, reload: 2.43, automatic: true,
+  }),
+  1: Object.freeze({
+    ...WEAPONS[1],
+    name: 'Glock-18', magazine: 20, reserve: 120,
+    damage: 28, headDamage: 112, legDamage: 21,
+    interval: 0.15, reload: 2.2, automatic: false,
+  }),
+  12: Object.freeze({
+    ...WEAPONS[12],
+    name: 'Karambit',
   }),
 });
+const MAP_WEAPON_SPECS = Object.freeze({ 'local-mirage': CS_WEAPON_SPECS, 'local-nuke': CS_WEAPON_SPECS });
 
 export function weaponFor(mapOrLoadout, slot) {
   const mapId = mapOrLoadout?.map?.id ?? mapOrLoadout?.id;
@@ -1937,7 +1937,7 @@ function publishWeapon(loadout) {
 
 export function equipWeapon(loadout, index) {
   if (!Number.isInteger(index) || index < 0 || index >= WEAPONS.length) return false;
-  if (index >= P250_SLOT && (loadout.map?.id !== 'local-mirage' || !loadout.map.weapons?.has(index))) return false;
+  if (index >= P250_SLOT && !loadout.map?.weapons?.has(index)) return false;
   const weapon = weaponFor(loadout, index);
   if (index !== loadout.weapon) loadout.inventory[loadout.weapon].reloadUntil = 0;
   if (weapon.category === 'Pistol') loadout.sidearmWeapon = index;

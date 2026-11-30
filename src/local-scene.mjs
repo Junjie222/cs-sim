@@ -335,11 +335,14 @@ export function loadHavenTerrainTexture(blob) {
   return loadPreparedHavenPng(blob, 'Stone_M1_RoughStoneTiles_DF', 4096)
 }
 
+// Lightmap UV scale of each exported CS map's irradiance atlas.
+const IRRADIANCE_REPEAT = Object.freeze({ de_mirage: 1.14284, de_nuke: 1 })
+
 export async function loadMapIrradiance(blob, code) {
-  if (code !== 'de_mirage' || !(blob instanceof Blob)) return undefined
-  const texture = await loadPreparedHavenPng(blob, 'Mirage irradiance', 4096)
+  if (!IRRADIANCE_REPEAT[code] || !(blob instanceof Blob)) return undefined
+  const texture = await loadPreparedHavenPng(blob, `${code} irradiance`, 4096)
   texture.channel = 1
-  texture.repeat.setScalar(1.14284)
+  texture.repeat.setScalar(IRRADIANCE_REPEAT[code])
   texture.wrapS = texture.wrapT = THREE.ClampToEdgeWrapping
   return texture
 }
@@ -610,6 +613,7 @@ const MAP_LIGHTING = Object.freeze({
   'local-split': { hemiSky: '#eef5ff', hemiGround: '#686d78', hemiIntensity: 1.72, sunIntensity: 2.08 },
   'local-sunset': { hemiSky: '#ffe2c2', hemiGround: '#7a5d52', hemiIntensity: 1.64, sunIntensity: 2.05 },
   'local-mirage': { hemiSky: '#f1f5ff', hemiGround: '#856948', hemiIntensity: 0.95, sunIntensity: 1.25 },
+  'local-nuke': { hemiSky: '#eef4ff', hemiGround: '#6f7478', hemiIntensity: 0.95, sunIntensity: 1.25 },
 })
 
 const BIND_FLOOR_FIXES = Object.freeze({

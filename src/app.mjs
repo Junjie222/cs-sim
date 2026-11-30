@@ -3610,8 +3610,8 @@ const CS_ARMORY = Object.freeze([...new Set([0, 1, FIREFLY_SLOT, P250_SLOT, ...p
 async function loadMapWeapon(definition, file, pov, weaponAudio, lightWeapon) {
   const isP250 = file.weaponSlot === P250_SLOT;
   const nativeExtra = file.weaponSlot >= P250_SLOT;
-  if (nativeExtra && (definition.id !== 'local-mirage' || !pov)) return null;
-  if (isP250 && (definition.id !== 'local-mirage' || !pov || !['fire', 'equip', 'reload'].every(action =>
+  if (nativeExtra && (!definition.external || !pov)) return null;
+  if (isP250 && (!definition.external || !pov || !['fire', 'equip', 'reload'].every(action =>
     weaponAudio.some(clip => clip.slot === P250_SLOT && clip.action === action)))) return null;
   const loadModel = loadLocalWeapon(file.rawBytes, { maxTextureSize: definition.external ? 2048 : undefined, lightWeapon });
   const [asset, firstPerson] = await Promise.all([nativeExtra ? loadModel.catch(() => undefined) : loadModel,
@@ -3665,7 +3665,7 @@ async function loadAdditionalMap(definition) {
     const weaponAudio = files
       .filter(file => Number.isInteger(file.audioSlot) && file.audioAction && file.rawBytes)
       .map(file => ({ slot: file.audioSlot, action: file.audioAction, name: file.name, bytes: file.rawBytes }));
-    const lightWeapon = definition.id === 'local-mirage' ? createNativeWeaponLighting() : undefined;
+    const lightWeapon = definition.external ? createNativeWeaponLighting() : undefined;
     // Weapons and team rigs parse alongside the map scene.
     const armoryPromise = Promise.all(mapWeaponFiles(files).map(([file, pov]) =>
       loadMapWeapon(definition, file, pov, weaponAudio, lightWeapon)));
