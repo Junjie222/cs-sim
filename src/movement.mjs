@@ -57,9 +57,9 @@ export const MOVEMENT_PRESETS = Object.freeze({
   'csgo-kz': Object.freeze({
     id: 'csgo-kz',
     name: 'CS:GO KZ (128t)',
-    summary: 'Authentic 128-tick KZTimer air-strafe, 300 u/s cap, jumpbug & edgebug.',
+    summary: 'Authentic 128-tick KZTimer air-strafe (100 AA, 450 u/s air), jumpbug, edgebug & edgejump.',
     autoHop: true,
-    physics: { ...MOVEMENT },
+    physics: { ...MOVEMENT, maxHorizontalSpeed: 11.25 },
   }),
   'csgo-standard': Object.freeze({
     id: 'csgo-standard',
@@ -334,25 +334,47 @@ function slide(position, velocity, height, solids, allowWallGlide = true) {
   return { position, velocity, impactSpeed, hitWall };
 }
 
+const STAIR_JUMP_CLEARANCE = 0.26;
+
 function movePlayer(player, height, solids, onGround, physics, allowWallGlide = true) {
   const origin = { x: player.x, y: player.y, z: player.z };
   const velocity = { x: player.vx, y: player.vy, z: player.vz };
   const direct = slide({ ...origin }, { ...velocity }, height, solids, allowWallGlide);
-  if (!onGround || !direct.hitWall) return direct;
+  if (!direct.hitWall) return direct;
 
-  const rise = { x: 0, y: physics.stepHeight, z: 0 };
+  // On ground: step up walkable steps up to physics.stepHeight.
+  // While rising right after a jump (e.g. jumping up discrete stair AABBs instead of a
+  // Source playerclip ramp): smoothly clear low stair risers (<= 26 cm) without losing
+  // horizontal speed or upward jump impulse.
+  const canStepRise = !onGround && velocity.y > 0;
+  if (!onGround && !canStepRise) return direct;
+  const maxLift = onGround ? physics.stepHeight : Math.min(physics.stepHeight, STAIR_JUMP_CLEARANCE);
+
+  const rise = { x: 0, y: maxLift, z: 0 };
   const ceiling = sweep(origin, rise, height, solids);
   const lift = rise.y * (ceiling?.time ?? 1);
   if (lift <= EPSILON) return direct;
 
   const raised = { ...origin, y: origin.y + lift };
-  const step = slide(raised, velocity, height, solids, allowWallGlide);
+  const stepVel = canStepRise ? { x: velocity.x, y: 0, z: velocity.z } : { ...velocity };
+  const step = slide(raised, stepVel, height, solids, allowWallGlide);
   const stepFloor = floorBetween(step.position, origin.y, solids);
   if (stepFloor === null || stepFloor <= origin.y + EPSILON) return direct;
+  if (canStepRise && stepFloor > origin.y + maxLift + EPSILON) return direct;
 
   const directDistance = Math.hypot(direct.position.x - origin.x, direct.position.z - origin.z);
   const stepDistance = Math.hypot(step.position.x - origin.x, step.position.z - origin.z);
   if (stepDistance <= directDistance + EPSILON) return direct;
+
+  if (canStepRise) {
+    const clearedY = Math.max(stepFloor, direct.position.y);
+    const settle = { x: 0, y: clearedY - step.position.y, z: 0 };
+    const obstruction = sweep(step.position, settle, height, solids);
+    if (obstruction && obstruction.time < 1 - EPSILON) return direct;
+    step.position.y = clearedY;
+    step.velocity.y = velocity.y;
+    return step;
+  }
 
   const settle = { x: 0, y: stepFloor - step.position.y, z: 0 };
   const obstruction = sweep(step.position, settle, height, solids);
@@ -406,7 +428,8 @@ function accelerate(player, input, onGround, crouched, physics, competitive) {
   if (!wish) return;
   const along = player.vx * wish.x + player.vz * wish.z;
   const reach = Math.min(1, wish.magnitude);
-  const goal = reach * (crouched ? physics.crouchSpeed : physics.runSpeed * (input.walk ? 0.52 : 1));
+  // Crouching lowers the wanted speed only on the ground; in the air a crouched strafe keeps the full run speed.
+  const goal = reach * (onGround && crouched ? physics.crouchSpeed : physics.runSpeed * (input.walk ? 0.52 : 1));
   const missing = (onGround ? goal : Math.min(physics.airSpeedCap, goal)) - along;
   if (missing <= 0) return;
   const gain = (onGround ? physics.groundAcceleration : physics.airAcceleration) * goal * TICK;
@@ -470,8 +493,12 @@ export function stepPlayer(player, input, solids, { autoHop = false, physics: cu
 
   // Like raising the standable normal above 1, keep solid contacts but refuse
   // to settle onto a ground plane while the player holds the bind.
+  // When already grounded (e.g. running over stairs or sloped ramp facets),
+  // look about 6 cm down for the ground, so running over
+  // stairs never counts as airborne for a single tick.
   const noStand = Boolean(input.edgebugAssist);
-  const support = !noStand && player.vy <= 0 ? floorBetween(player, player.y, solids) : null;
+  const groundTolerance = player.grounded ? 0.06 : 0;
+  const support = !noStand && player.vy <= 0 ? floorBetween(player, player.y - groundTolerance, solids) : null;
   let onGround = support !== null;
   if (onGround) player.y = support;
 
@@ -524,8 +551,11 @@ export function stepPlayer(player, input, solids, { autoHop = false, physics: cu
 
   const probe = onGround ? physics.stepHeight : 0;
   const floor = velocity.y <= 0 ? floorBetween(position, position.y - probe, solids) : null;
-  const exactSupport = onGround && velocity.y <= 0 ? floorBetween(position, position.y - 0.02, solids) : floor;
-  const edgeJumped = onGround && !jumped && !noStand && Boolean(input.edgejump) && exactSupport === null;
+  // Only fire EdgeJump on genuine ledge drops (>= 32 cm / ~13 units), never on
+  // individual stair treads (15-24 cm) or voxelized ramp facets (5-15 cm).
+  const EDGEJUMP_MIN_DROP = 0.32;
+  const edgeSupport = onGround && velocity.y <= 0 ? floorBetween(position, position.y - EDGEJUMP_MIN_DROP, solids) : floor;
+  const edgeJumped = onGround && !jumped && !noStand && Boolean(input.edgejump) && edgeSupport === null;
   const landing = noStand || edgeJumped ? null : floor;
   const skidImpact = noStand && impactSpeed > EPSILON;
   const edged = !edgeJumped && floor === null && (skidImpact || impactSpeed >= physics.edgebugFallSpeed);

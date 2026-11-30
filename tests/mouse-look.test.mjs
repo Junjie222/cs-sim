@@ -74,3 +74,17 @@ test('catch-up ticks get their own turns while the camera can preview newer inpu
   look.apply(pose, 0.5, 1 / 128, false, 32);
   assert.deepEqual(display, pose);
 });
+
+test('multi-tick sub-stepping splits buffered 180-degree yaw evenly across sub-ticks', () => {
+  const look = createMouseLook();
+  const pose = { yaw: 0, pitch: 0 };
+  look.add(120, 0, 16);
+  look.apply(pose, 1, 1 / 128, false, 16, 0, 3);
+  const step1 = pose.yaw;
+  look.apply(pose, 1, 1 / 128, false, 16, 0, 2);
+  const step2 = pose.yaw - step1;
+  look.apply(pose, 1, 1 / 128, false, 16, 0, 1);
+  const step3 = pose.yaw - step1 - step2;
+  assert.ok(Math.abs(step1 - step2) < 1e-10 && Math.abs(step2 - step3) < 1e-10);
+  assert.ok(Math.abs(pose.yaw + 0.24) < 1e-10);
+});

@@ -484,3 +484,51 @@ test('edgejump triggers a tick-perfect jump on the exact tick the hull steps off
   assert.ok(player.vy > 6.5, 'edgejump must launch with full upward jump impulse');
   assert.ok(Math.abs(player.vz) >= 6.2, 'edgejump must preserve full takeoff horizontal speed');
 });
+
+test('edgejump ignores stair treads and low ramps while jumping on stairs preserves full speed', () => {
+  // 4-step staircase going up along -Z (each tread 20 cm high, 50 cm deep)
+  const stairs = [
+    floor,
+    { x: 0, y: 0.10, z: -1.0, w: 4, h: 0.20, d: 0.5 },
+    { x: 0, y: 0.20, z: -1.5, w: 4, h: 0.40, d: 0.5 },
+    { x: 0, y: 0.30, z: -2.0, w: 4, h: 0.60, d: 0.5 },
+    { x: 0, y: 0.40, z: -2.5, w: 4, h: 0.80, d: 0.5 },
+  ];
+
+  // Walking DOWN stairs while holding edgejump must NOT fire false edgejumps on each step
+  const down = createPlayer({ x: 0, y: 0.80, z: -2.5, yaw: Math.PI });
+  down.vz = 5.0;
+  const downEvents = [];
+  for (let i = 0; i < 90; i++) {
+    downEvents.push(...tick(down, { forward: 1, yaw: Math.PI, edgejump: true }, stairs));
+  }
+  assert.deepEqual(downEvents, [], 'stairs treads (20 cm) must not falsely trigger edgejump');
+  assert.ok(down.grounded && Math.abs(down.y) < 0.01, 'player should descend stairs smoothly onto floor');
+
+  // Jumping while running UP stairs must launch cleanly without slamming into the next riser
+  const up = createPlayer({ x: 0, y: 0.20, z: -1.24, yaw: 0 });
+  up.vz = -6.25;
+  up.grounded = true;
+  const upEvents = tick(up, { forward: 1, jump: true }, stairs);
+  assert.ok(upEvents.includes('jump') || upEvents.includes('bhop'), 'jump on stairs must fire');
+  for (let i = 0; i < 8; i++) tick(up, { forward: 1 }, stairs);
+  assert.ok(Math.abs(up.vz) >= 6.0, `jumping up stairs must keep horizontal speed (got ${Math.abs(up.vz)})`);
+  assert.ok(up.y > 0.5, `jumping up stairs must clear upcoming risers smoothly (got y=${up.y})`);
+});
+
+test('smooth 180-degree air-strafe gains speed both standing and crouched', () => {
+  for (const crouched of [false, true]) {
+    const player = createPlayer({ x: 0, y: 12, z: 0, yaw: 0 });
+    player.vz = -MOVEMENT.runSpeed;
+    const startSpeed = speed(player);
+    // Smooth 180° left air-strafe over 50 ticks (~0.39s, ~3.6°/tick)
+    const ticks = 50;
+    for (let i = 1; i <= ticks; i++) {
+      const yaw = (Math.PI * i) / ticks;
+      tick(player, { strafe: -1, crouch: crouched, yaw }, []);
+    }
+    const endSpeed = speed(player);
+    assert.ok(endSpeed > startSpeed + 0.5,
+      `smooth 180° air-strafe (crouched=${crouched}) must gain speed (start=${startSpeed.toFixed(2)}, end=${endSpeed.toFixed(2)})`);
+  }
+});

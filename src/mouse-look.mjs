@@ -39,7 +39,7 @@ export function createMouseLook() {
       queuedY += y;
     },
 
-    apply(pose, sensitivity, seconds, smooth = true, until = Infinity, recoilPitch = 0) {
+    apply(pose, sensitivity, seconds, smooth = true, until = Infinity, recoilPitch = 0, subTicks = 1) {
       while (next < events.length && events[next].time <= until) {
         const { x, y } = events[next++];
         queuedX -= x;
@@ -55,6 +55,17 @@ export function createMouseLook() {
         next = 0;
       }
       if (pendingX === 0 && pendingY === 0) return;
+      // On multi-tick frames (e.g. 60Hz render running 2-3 128Hz ticks), distribute
+      // buffered mouse turn evenly across the frame's sub-ticks so fast 180° air-strafes
+      // get smooth per-tick yaw velocity instead of chunked overshoots.
+      if (subTicks > 1) {
+        const stepX = pendingX / subTicks;
+        const stepY = pendingY / subTicks;
+        rotate(pose, stepX, stepY, sensitivity, recoilPitch);
+        pendingX -= stepX;
+        pendingY -= stepY;
+        return;
+      }
       const remainder = smooth && seconds > 0 ? Math.exp(-seconds / smoothingSeconds) : 0;
       const nextX = carry(pendingX, remainder);
       const nextY = carry(pendingY, remainder);

@@ -7,7 +7,7 @@ import { loadDirectorCosmeticWeapon, loadDirectorWeapon, preparedKnifeKey, resol
 import { selectDirectorClipSlices } from './director-clips.mjs';
 import { loadDirectorPlayerModel } from './director-players.mjs';
 import { MOVEMENT_PRESETS, SOURCE_UNITS_PER_METER, STAND_HEIGHT, TICK, TICK_RATE, createPlayer, mirageMovement, standingPosition, stepPlayer, toggleNoclip } from './movement.mjs';
-import { loadMovementBindings, mouseButtonInput, movementActionForInput, movementKeyLabel, movementKeyPressed, rebindMovementKey, wheelInput } from './movement-bindings.mjs';
+import { bindingKeys, loadMovementBindings, mouseButtonInput, movementActionsForInput, movementKeyLabel, movementKeyPressed, rebindMovementKey, wheelInput } from './movement-bindings.mjs';
 import { AIM_ASSIST_PRESETS, aimAssistSlowdown, applyAimAssist, botAgentCodeForSlot, createMatch, createPracticeRange, equipWeapon, FIREFLY_SLOT, KESTREL_SLOT, MAX_PRACTICE_BOTS, matchSnapshot, placePracticeBot, resetRound, selectCourseTeam, setMatchSite, shotAim, stepMatch, stepPracticeRange, tracePracticeShot, usesScope, visibleAgentCodes, weaponFor, WEAPONS, weaponReadySeconds } from './match.mjs';
 import { createRecorder, parseReplay, replayDuration, sampleReplay, TRACER_SECONDS } from './replay.mjs';
 import { aimWithRecoil, cameraRecoilPitch, cameraWithRecoil, createRecoil, stepRecoil } from './recoil.mjs';
@@ -1529,6 +1529,7 @@ function refresh() {
   elements['take-ready'].hidden = !reviewing || reviewDetails;
   const hideRec = hudStyle === 'valorant' && $('clean-rec-hud').checked;
   $('mirage-hud').hidden = atMenu || reviewing || !map?.team || (Boolean(recorder) && $('clean-rec-hud').checked);
+  $('val-hud').hidden = atMenu || reviewing || Boolean(map?.team) || (hudStyle !== 'valorant' && !match);
   if (match ?? practiceLoadout) renderMirageHud(match ?? practiceLoadout);
   elements['stage-map'].textContent = map?.name ?? 'Haven';
   elements['stage-mode'].textContent = reviewing
@@ -1596,10 +1597,20 @@ function refresh() {
   elements['sensitivity-value'].textContent = Number(elements.sensitivity.value).toFixed(2);
   $('strafe-tilt-val').textContent = Number($('strafe-tilt').value).toFixed(2);
   $('sfx-volume-val').textContent = `${Math.round($('sfx-volume').valueAsNumber * 100)}%`;
-  for (const [action, code] of Object.entries(bindings)) {
-    const button = $(`${action}-bind`);
-    button.textContent = binding === action ? '…' : movementKeyLabel(code);
-    button.setAttribute('aria-pressed', String(binding === action));
+  for (const [action, bound] of Object.entries(bindings)) {
+    const keys = bindingKeys(bound);
+    const primaryBtn = $(`${action}-bind`);
+    const capturingPrimary = binding?.action === action && binding?.slot === 0;
+    primaryBtn.textContent = capturingPrimary ? '…' : movementKeyLabel(keys[0]);
+    primaryBtn.setAttribute('aria-pressed', String(capturingPrimary));
+    const altBtn = $(`${action}-bind-alt`);
+    if (altBtn) {
+      const capturingAlt = binding?.action === action && binding?.slot === 1;
+      altBtn.textContent = capturingAlt ? '…' : (keys[1] ? movementKeyLabel(keys[1]) : '+');
+      altBtn.classList.toggle('has-alt', Boolean(keys[1]));
+      altBtn.setAttribute('aria-pressed', String(capturingAlt));
+      altBtn.title = keys[1] ? 'Click to change alternate key (Right-click or Backspace to clear)' : 'Add a second key for this action';
+    }
   }
   syncPhysicsReadouts();
   syncCrosshairControls();
@@ -2581,9 +2592,42 @@ $('save-fps-log').onclick = async () => {
 };
 
 for (const action of Object.keys(bindings)) {
-  $(`${action}-bind`).onclick = () => {
-    binding = binding === action ? null : action;
-    $('binding-status').textContent = binding ? 'Press a key, click a mouse button, or scroll. Esc cancels.' : 'Select a binding to change it.';
+  const primaryBtn = $(`${action}-bind`);
+  const pair = document.createElement('div');
+  pair.className = 'bind-pair';
+  primaryBtn.replaceWith(pair);
+  pair.append(primaryBtn);
+  const altBtn = document.createElement('button');
+  altBtn.id = `${action}-bind-alt`;
+  altBtn.type = 'button';
+  altBtn.className = 'bind-alt';
+  altBtn.setAttribute('aria-labelledby', `${action}-bind-label ${action}-bind-alt`);
+  pair.append(altBtn);
+
+  primaryBtn.onclick = () => {
+    const same = binding?.action === action && binding?.slot === 0;
+    binding = same ? null : { action, slot: 0 };
+    $('binding-status').textContent = binding
+      ? 'Press a key, click a mouse button, or scroll (can share keys across actions). Esc cancels.'
+      : 'Select a binding to change it.';
+    refresh();
+  };
+  altBtn.onclick = () => {
+    const same = binding?.action === action && binding?.slot === 1;
+    binding = same ? null : { action, slot: 1 };
+    $('binding-status').textContent = binding
+      ? 'Press a second key, click a mouse button, or scroll. Backspace clears, Esc cancels.'
+      : 'Select a binding to change it.';
+    refresh();
+  };
+  altBtn.oncontextmenu = event => {
+    event.preventDefault();
+    const update = rebindMovementKey(bindings, action, null, { slot: 1 });
+    if (!update) return;
+    bindings = update.bindings;
+    if (binding?.action === action && binding?.slot === 1) binding = null;
+    saveSettings();
+    $('binding-status').textContent = `Cleared alternate key for ${$(`${action}-bind-label`).textContent}.`;
     refresh();
   };
 }
@@ -2612,19 +2656,29 @@ function captureBinding(code) {
   const status = $('binding-status');
   if (code === 'Escape') {
     status.textContent = 'Binding canceled.';
+  } else if (binding?.slot === 1 && (code === 'Backspace' || code === 'Delete')) {
+    const update = rebindMovementKey(bindings, binding.action, null, { slot: 1 });
+    if (update) {
+      bindings = update.bindings;
+      saveSettings();
+      status.textContent = `Cleared alternate key for ${$(`${binding.action}-bind-label`).textContent}.`;
+    } else {
+      status.textContent = 'No alternate key to clear.';
+    }
   } else {
-    const update = rebindMovementKey(bindings, binding, code);
+    const update = rebindMovementKey(bindings, binding.action, code, { slot: binding.slot });
     if (!update) {
       status.textContent = 'That input is reserved. Choose another input, or press Esc.';
       return;
     }
-    const label = $(`${binding}-bind-label`).textContent;
+    const label = $(`${binding.action}-bind-label`).textContent;
     bindings = update.bindings;
     saveSettings();
-    const assigned = `${label} uses ${movementKeyLabel(code)}.`;
-    status.textContent = update.exchanged
-      ? `${assigned} ${$(`${update.exchanged}-bind-label`).textContent} uses ${movementKeyLabel(bindings[update.exchanged])}.`
-      : assigned;
+    const keys = bindingKeys(bindings[binding.action]).map(movementKeyLabel).join(' / ');
+    const sharedNames = (update.sharedWith ?? []).map(other => $(`${other}-bind-label`)?.textContent ?? other);
+    status.textContent = sharedNames.length
+      ? `${label} uses ${keys} (shared with ${sharedNames.join(', ')}).`
+      : `${label} uses ${keys}.`;
   }
   binding = null;
   refresh();
@@ -2652,10 +2706,10 @@ document.addEventListener('wheel', event => {
   }
   if (!active()) return;
   consumeInput(event);
-  const action = movementActionForInput(bindings, code);
-  if (action) {
+  const matched = movementActionsForInput(bindings, code);
+  if (matched.length) {
     inputPulses.add(code);
-    pulseBinding(action, code);
+    for (const act of matched) pulseBinding(act, code);
   } else jumpPulse = true;
 }, { capture: true, passive: false });
 
@@ -2671,11 +2725,11 @@ document.addEventListener('mousedown', event => {
   }
   if (!active()) return;
   consumeInput(event);
-  const action = movementActionForInput(bindings, code);
-  if (action) {
+  const matched = movementActionsForInput(bindings, code);
+  if (matched.length) {
     if (inputKeys.has(code)) return;
     inputKeys.add(code);
-    pulseBinding(action, code);
+    for (const act of matched) pulseBinding(act, code);
   } else if (event.button === 2 && usesScope(weapon ?? (match ?? practiceLoadout).weapon)) {
     scopeRequested = true;
   } else if (event.button === 0 || (event.button === 2 && WEAPONS[weapon ?? (match ?? practiceLoadout).weapon].melee)) {
@@ -2735,9 +2789,11 @@ document.addEventListener('keydown', event => {
   if (event.code !== 'Escape') event.preventDefault();
   inputKeys.add(event.code);
   if (event.repeat) return;
-  const boundAction = movementActionForInput(bindings, event.code);
-  pulseBinding(boundAction, event.code);
-  if (boundAction) return;
+  const boundActions = movementActionsForInput(bindings, event.code);
+  if (boundActions.length) {
+    for (const act of boundActions) pulseBinding(act, event.code);
+    return;
+  }
 
   if (event.code === 'KeyR') reload = true;
   else if (event.code === 'Digit1') weapon = (match ?? practiceLoadout).primaryWeapon;
@@ -4040,6 +4096,7 @@ function frame(now) {
     const smoothMouse = $('mouse-smoothing').checked;
     accumulator = Math.min(accumulator + elapsed, TICK * MAX_TICKS_PER_FRAME);
     while (accumulator >= TICK && active() && ticks < MAX_TICKS_PER_FRAME) {
+      const ticksRemaining = Math.min(MAX_TICKS_PER_FRAME - ticks, Math.floor((accumulator + 1e-9) / TICK));
       accumulator -= TICK;
       previousPose = { x: player.x, y: player.y, z: player.z, vx: player.vx, vz: player.vz,
         eyeY: crouchView.eyeY, stanceBlend: crouchView.stanceBlend,
@@ -4049,8 +4106,12 @@ function frame(now) {
       const assistWorld = !routePlayback.active ? activeAimAssistWorld() : null;
       const assistSlowdown = assistWorld ? aimAssistSlowdown(assistWorld, basePose(), aimAssistConfig, crouchView.eyeY) : 1;
       if (!routePlayback.active) {
+        const subTicks = firePulse ? 1 : ticksRemaining;
+        const lookUntil = firePulse
+          ? firePressedAt
+          : (subTicks > 1 ? now : now - accumulator * 1000);
         mouseLook.apply(player, sensitivity * zoomSensitivity() * assistSlowdown, TICK, smoothMouse && !firePulse,
-          firePulse ? firePressedAt : now - accumulator * 1000, cameraRecoilPitch(recoil));
+          lookUntil, cameraRecoilPitch(recoil), subTicks);
         if (assistWorld) {
           applyAimAssist(assistWorld, player, aimAssistConfig, TICK, crouchView.eyeY);
         }

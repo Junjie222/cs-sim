@@ -955,11 +955,18 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       const melee = WEAPONS[index].category === 'Melee';
       const kick = weaponFireKick(pose, WEAPONS[index]);
       const authored = Boolean(model.userData.local?.eye || model.userData.local?.source.cameraSpace);
+      const cameraSpace = Boolean(model.userData.local?.source.cameraSpace);
       const [offsetX, offsetY, offsetZ] = pose.viewmodelOffset ?? defaultViewmodelOffset;
       const [gripX, gripY, gripZ] = model.userData.local?.source.firstPersonOffset ?? [0, 0, 0];
-      model.position.set((authored ? 0 : 0.23) + gripX + motion.x + kick.x + localOffset(offsetX),
-        (authored ? 0 : melee ? -0.21 : -0.29) + gripY + motion.y + kick.y + localOffset(offsetY),
-        (authored ? 0 : melee ? -0.52 : -0.41) + gripZ + (motion.z ?? 0) + kick.z - localOffset(offsetZ));
+      // Compensate CS2 POV rig's baked wrapper translation [0, -0.10, -0.09] so CS:GO
+      // Classic (fov 68, x 2.5, y 0, z -1.5) frames identically to real CS:GO without
+      // double-shifting weapons (like Glock-18) that already supply a manifest firstPersonOffset.
+      const baseX = authored ? (cameraSpace && !gripX ? -0.015 : 0) : 0.23;
+      const baseY = authored ? (cameraSpace ? (gripY ? 0.015 : 0.092) : 0) : (melee ? -0.21 : -0.29);
+      const baseZ = authored ? (cameraSpace ? (gripZ ? 0.045 : 0.088) : 0) : (melee ? -0.52 : -0.41);
+      model.position.set(baseX + gripX + motion.x + kick.x + localOffset(offsetX),
+        baseY + gripY + motion.y + kick.y + localOffset(offsetY),
+        baseZ + gripZ + (motion.z ?? 0) + kick.z - localOffset(offsetZ));
       const local = model.userData.local;
       const inspect = (index === KESTREL_SLOT || (local && !local.clips.inspect)) && pose.inspectAge >= 0 && pose.inspectAge < fallbackInspectSeconds
         ? Math.sin(Math.PI * pose.inspectAge / fallbackInspectSeconds) : 0;
@@ -983,6 +990,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
 
     const { autoClear } = renderer;
     const authored = Boolean(held.userData.local?.eye);
+    const cameraSpace = Boolean(held.userData.local?.source.cameraSpace);
     const leftHand = Boolean(pose.leftHand);
     const { category } = WEAPONS[pose.weapon];
     const baseShift = authored && category !== 'Melee' ? 0.045 : 0;
@@ -990,7 +998,12 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     const distance = authored && category !== 'Pistol' ? 0.1 : 0;
     viewmodelCamera.position.z = distance;
     viewmodelCamera.near = viewmodelNear + distance;
-    viewmodelCamera.fov = Number.isFinite(pose.viewmodelFov) ? THREE.MathUtils.clamp(pose.viewmodelFov, 46, 68) : defaultViewmodelFov;
+    const requestedFov = Number.isFinite(pose.viewmodelFov) ? THREE.MathUtils.clamp(pose.viewmodelFov, 46, 68) : defaultViewmodelFov;
+    // CS:GO viewmodel_fov (54..68) is 4:3 horizontal FOV -> convert to Three.js vertical FOV
+    // (68 -> 53.67°, 60 -> 46.83°, 54 -> 41.80°) so CS2 rigs match real CS:GO framing.
+    viewmodelCamera.fov = cameraSpace
+      ? (2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(requestedFov) * 0.5) * 0.75)) * (180 / Math.PI)
+      : requestedFov;
     viewmodelCamera.setViewOffset(width, height, width * shift, 0, width, height);
     viewmodelScene.scale.x = leftHand ? -1 : 1;
     try {
