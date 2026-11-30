@@ -77,6 +77,7 @@ const eventNames = { jump: 'Jump', bhop: 'Bunny Hop', jumpbug: 'Jumpbug', edgebu
 const HUD_STYLES = ['indicators', 'valorant', 'clean'];
 const WEAPON_SLOT_CODES = Object.fromEntries(Object.entries(prepared.weaponCodeToSlot).map(([code, slot]) => [slot, code]));
 const MAX_TICKS_PER_FRAME = 4;
+const PHYSICS_REVISION = 2;
 const MAX_SIM_MS_PER_FRAME = 10;
 
 // The settings a new profile starts with
@@ -177,6 +178,13 @@ const routeStore = createRouteStore(storedRoutes);
 let bindings = loadMovementBindings(stored, loadMovementBindings(USER_DEFAULT_SETTINGS));
 let physicsPreset = MOVEMENT_PRESETS[stored.physicsPreset] ? stored.physicsPreset : USER_DEFAULT_SETTINGS.physicsPreset;
 const customPhysics = { ...MOVEMENT_PRESETS[physicsPreset].physics, ...(stored.customPhysics ?? {}) };
+// Revision 2 (0.29.17) corrected stop speed, step height and the KZTimer speed rules against
+// CS:GO and GOKZ; refresh those fields once while keeping the player's own slider choices.
+if ((stored.physicsRevision ?? 1) < PHYSICS_REVISION) {
+  const preset = MOVEMENT_PRESETS[physicsPreset].physics;
+  for (const key of ['stopSpeed', 'stepHeight', 'perfSpeedCap', 'prestrafe', 'ladderScale']) customPhysics[key] = preset[key];
+  if (physicsPreset === 'csgo-kz') customPhysics.maxHorizontalSpeed = preset.maxHorizontalSpeed;
+}
 customPhysics.jumpbugBoost = resolvePhysics(customPhysics).jumpbugBoost;
 const migrateHudStyle = value => {
   if (HUD_STYLES.includes(value)) return value;
@@ -456,6 +464,7 @@ function settingsSnapshot() {
     practicePrimary,
     practiceSidearm,
     physicsPreset,
+    physicsRevision: PHYSICS_REVISION,
     customPhysics,
     hudStyle,
     lobbyMode,
@@ -2021,7 +2030,8 @@ function advance(yawDelta = 0) {
       : { autoHop, physics: customPhysics };
     const climbing = canMove && (player.ascender
       ? stepAscender(player, forwardInput, jump, map.nearbySolids)
-      : stepLadder(player, { forward: forwardInput, strafe: strafeInput, jump, walk: pressed('walk') }, map.traversal?.ladders, map.nearbySolids));
+      : stepLadder(player, { forward: forwardInput, strafe: strafeInput, jump, walk: pressed('walk'),
+        ladderScale: resolvePhysics(movement.physics).ladderScale }, map.traversal?.ladders, map.nearbySolids));
     events = canMove && !climbing ? stepPlayer(player, {
       forward: forwardInput, strafe: strafeInput, yaw: player.yaw, pitch: player.pitch,
       jump, crouch: pressed('crouch'), walk: pressed('walk'),

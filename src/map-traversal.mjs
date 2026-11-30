@@ -118,7 +118,7 @@ function leaveLadderAtTop(player, contact, nearbySolids, exitSpeed = LADDER_SPEE
   return true;
 }
 
-export function stepLadder(player, { forward = 0, strafe = 0, jump = false, walk = false }, ladders, nearbySolids) {
+export function stepLadder(player, { forward = 0, strafe = 0, jump = false, walk = false, ladderScale = 1 }, ladders, nearbySolids) {
   if (!ladders?.length || player.noclipOrigin || player.ascender) {
     player.ladder = null;
     player.ladderExit = null;
@@ -132,7 +132,7 @@ export function stepLadder(player, { forward = 0, strafe = 0, jump = false, walk
   // climbs at about 283 u/s (the fast ladder).
   const sinY = Math.sin(player.yaw), cosY = Math.cos(player.yaw);
   const pitch = player.pitch ?? 0;
-  const scale = walk ? 0.52 : (player.crouched ? 0.34 : 1);
+  const scale = (walk ? 0.52 : (player.crouched ? 0.34 : 1)) * ladderScale;
   const ahead = Math.max(-1, Math.min(1, forward)) * scale, aside = Math.max(-1, Math.min(1, strafe)) * scale;
   const level = ahead * Math.cos(pitch) * LADDER_SPEED;
   const wishX = cosY * aside * LADDER_SPEED - sinY * level, wishZ = -sinY * aside * LADDER_SPEED - cosY * level;

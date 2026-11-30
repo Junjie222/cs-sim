@@ -120,3 +120,14 @@ test('ladder can catch a player just above the top within normal front reach', (
   assert.equal(stepLadder(createPlayer({ ...pose, x: 0.58 }), { forward: 1 }, ladders), false);
   assert.equal(stepLadder(createPlayer({ ...pose, y: 4.45 }), { forward: 1 }, ladders), false);
 });
+
+test('ladder climb speed follows sv_ladder_scale_speed', async () => {
+  const scene = 'f'.repeat(64);
+  const { ladders } = await loadMapTraversal(new Blob([JSON.stringify({
+    schema: 'valorant-source-traversal-1', codename: 'de_mirage', scene, portals: [],
+    ladders: [{ bottom: [0, 0, 0], top: [0, 10, 0], width: 1.2, normal: [1, 0] }],
+  })]), 'de_mirage', scene);
+  const player = createPlayer({ x: 0.38, y: 0, z: 0, yaw: Math.PI / 2 });
+  for (let i = 0; i < 64; i++) stepLadder(player, { forward: 1, ladderScale: 0.78 }, ladders, () => []);
+  assert.ok(Math.abs(player.vy * 40 - 156) < 1, `Expected 156 u/s, got ${player.vy * 40}`);
+});

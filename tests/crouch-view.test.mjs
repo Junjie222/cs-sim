@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createCrouchView, stepCrouchView } from '../src/crouch-view.mjs';
-import { CROUCH_HEIGHT, MOVEMENT, STAND_HEIGHT, TICK, createPlayer, stepPlayer } from '../src/movement.mjs';
+import { createCrouchView, defaultEyeY, stepCrouchView } from '../src/crouch-view.mjs';
+import { AIR_DUCK_LIFT, CROUCH_HEIGHT, MOVEMENT, STAND_HEIGHT, TICK, createPlayer, stepPlayer } from '../src/movement.mjs';
 
 const floor = { x: 0, y: -1, z: 0, w: 10, h: 2, d: 10 };
 
@@ -22,25 +22,32 @@ test('smooths a grounded crouch and release while the movement hull changes on i
     stepCrouchView(camera, player, [floor]);
     assert.ok(camera.eyeY <= before);
   }
-  assert.ok(Math.abs(camera.eyeY - (CROUCH_HEIGHT - 0.13)) < 0.001);
+  assert.ok(Math.abs(camera.eyeY - (CROUCH_HEIGHT - 0.2)) < 0.001);
   stepPlayer(player, {}, [floor]);
   stepCrouchView(camera, player, [floor]);
   assert.ok(!player.crouched);
-  assert.ok(camera.eyeY > CROUCH_HEIGHT - 0.13 && camera.eyeY < stand);
+  assert.ok(camera.eyeY > CROUCH_HEIGHT - 0.2 && camera.eyeY < stand);
   assert.ok(camera.stanceBlend > 0 && camera.stanceBlend < 1);
 });
 
-test('airborne crouch and release follow vertical motion without double-counting the shifted feet', () => {
+test('airborne crouch and release ease the head by what the 9-unit feet lift leaves over', () => {
   const player = createPlayer({ x: 0, y: 5, z: 0 });
   player.vy = -1.5;
   const camera = createCrouchView(player);
+  const headTravel = STAND_HEIGHT - CROUCH_HEIGHT - AIR_DUCK_LIFT;
   for (const crouch of [true, false]) {
     const before = camera.eyeY;
     const travel = (player.vy - MOVEMENT.gravity * TICK / 2) * TICK;
     stepPlayer(player, { crouch }, []);
     stepCrouchView(camera, player, []);
     assert.equal(player.crouched, crouch);
-    assert.ok(Math.abs(camera.eyeY - before - travel) < 1e-10);
+    // The first frame moves only a small part of the head travel, then settles on the hull eye.
+    assert.ok(Math.abs(camera.eyeY - before - travel) < headTravel * 0.2);
+    for (let i = 0; i < 128; i++) {
+      stepPlayer(player, { crouch }, []);
+      stepCrouchView(camera, player, []);
+    }
+    assert.ok(Math.abs(camera.eyeY - defaultEyeY(player)) < 1e-4);
   }
 });
 
@@ -112,4 +119,9 @@ test('eases grounded wall seam shifts on either axis while keeping the hull clea
     }
     assert.ok(Math.abs(camera[key]) < 0.001);
   }
+});
+
+test('eye heights match CS:GO: 64 units standing and 46 crouched', () => {
+  assert.ok(Math.abs(defaultEyeY({ y: 0, crouched: false }) * 40 - 64) < 1e-9);
+  assert.ok(Math.abs(defaultEyeY({ y: 0, crouched: true }) * 40 - 46) < 1e-9);
 });

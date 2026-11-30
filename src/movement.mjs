@@ -3,8 +3,11 @@ import prepared from './prepared-catalog.cjs';
 export const TICK_RATE = 128;
 export const TICK = 1 / TICK_RATE;
 export const PLAYER_RADIUS = 0.32;
-export const STAND_HEIGHT = 1.78;
-export const CROUCH_HEIGHT = 1.15;
+// CS:GO hull: 72 units standing, 54 crouched (VDC CS:GO Mapper's Reference). Ducking in the air
+// raises the feet 9 units: 128-tick blocks of 55 (standing) and 64 (jump, then crouch) are reachable.
+export const STAND_HEIGHT = 72 / 40;
+export const CROUCH_HEIGHT = 54 / 40;
+export const AIR_DUCK_LIFT = 9 / 40;
 
 export const MOVEMENT = Object.freeze({
   runSpeed: 6.25,
@@ -15,12 +18,15 @@ export const MOVEMENT = Object.freeze({
   airAcceleration: 100,
   airSpeedCap: 30 / 40,
   friction: 5,
-  stopSpeed: 2.25,
+  stopSpeed: 80 / 40, // sv_stopspeed 80
   gravity: 20,
   jumpSpeed: 301.993377 / 40,
   jumpbugBoost: 0.95,
-  stepHeight: 0.42,
+  stepHeight: 18 / 40, // sv_stepsize 18
   edgebugFallSpeed: 4,
+  perfSpeedCap: 0, // 0 = no takeoff cap on perfect bhops
+  prestrafe: false,
+  ladderScale: 1, // sv_ladder_scale_speed
 });
 
 export const SOURCE_UNITS_PER_METER = 40;
@@ -33,6 +39,7 @@ const standardPhysics = Object.freeze({
   stopSpeed: 80 / SOURCE_UNITS_PER_METER,
   stepHeight: 18 / SOURCE_UNITS_PER_METER,
   maxHorizontalSpeed: 30,
+  ladderScale: 0.78,
 });
 
 const standardLoadouts = new Map([[0, 215], [1, 240], [12, 250], [prepared.p250Slot, 240]].map(([slot, units]) => {
@@ -60,9 +67,11 @@ export const MOVEMENT_PRESETS = Object.freeze({
   'csgo-kz': Object.freeze({
     id: 'csgo-kz',
     name: 'CS:GO KZ (128t)',
-    summary: 'Authentic 128-tick KZTimer air-strafe (100 AA, 450 u/s air), jumpbug, edgebug & edgejump.',
+    summary: 'GOKZ KZTimer at 128 tick: 6.5 accel, 100 AA, 276 u/s prestrafe, 380 u/s perfect-bhop cap.',
     autoHop: true,
-    physics: { ...MOVEMENT, maxHorizontalSpeed: 11.25 },
+    // GOKZ KZTimer mode: sv_accelerate 6.5, sv_airaccelerate 100, sv_friction 5, no stamina,
+    // prestrafe to 276 u/s and PERF_SPEED_CAP 380 on perfect bhops.
+    physics: { ...MOVEMENT, maxHorizontalSpeed: 30, perfSpeedCap: 380 / 40, prestrafe: true },
   }),
   'csgo-standard': Object.freeze({
     id: 'csgo-standard',
@@ -121,12 +130,14 @@ export function resolvePhysics(physics) {
     jumpbugBoost: pick('jumpbugBoost', 0.85, 1.25),
     stepHeight: pick('stepHeight', 0.1, 0.8),
     edgebugFallSpeed: pick('edgebugFallSpeed', 1, 12),
+    perfSpeedCap: pick('perfSpeedCap', 0, 30),
+    prestrafe: typeof physics.prestrafe === 'boolean' ? physics.prestrafe : MOVEMENT.prestrafe,
+    ladderScale: pick('ladderScale', 0.5, 1.5),
   };
 }
 
 const EPSILON = 1e-7;
 const AXES = ['x', 'y', 'z'];
-const CROUCH_DELTA = STAND_HEIGHT - CROUCH_HEIGHT;
 const CROUCH_BRAKE = 36;
 const PIXEL_SURF_GAP = 0.025;
 const PIXEL_SURF_FOLLOW_GAP = 0.14;
@@ -479,13 +490,13 @@ function movePlayer(player, height, solids, onGround, physics, wallGlide = true)
 
 function adjustStance(player, crouch, onGround, solids) {
   if (crouch && !player.crouched) {
-    if (!onGround) player.y += CROUCH_DELTA;
+    if (!onGround) player.y += AIR_DUCK_LIFT;
     player.crouched = true;
     return false;
   }
   if (crouch || !player.crouched) return false;
 
-  const standingFeet = onGround ? player.y : player.y - CROUCH_DELTA;
+  const standingFeet = onGround ? player.y : player.y - AIR_DUCK_LIFT;
   const reachableFloor = onGround ? player.y : floorBetween(player, standingFeet, solids);
   const position = { ...player, y: reachableFloor ?? standingFeet };
   if (!fits(position, STAND_HEIGHT, solids)) return false;
@@ -517,13 +528,14 @@ function wishDirection(player, input) {
   return { x: (-forward * sin + strafe * cos) / magnitude, z: (-forward * cos - strafe * sin) / magnitude, magnitude };
 }
 
-function accelerate(player, input, onGround, crouched, physics, competitive) {
+function accelerate(player, input, onGround, crouched, physics, competitive, velocityModifier = 1) {
   const wish = wishDirection(player, input);
   if (!wish) return;
   const along = player.vx * wish.x + player.vz * wish.z;
   const reach = Math.min(1, wish.magnitude);
   // Crouching lowers the wanted speed only on the ground; in the air a crouched strafe keeps the full run speed.
-  const goal = reach * (onGround && crouched ? physics.crouchSpeed : physics.runSpeed * (input.walk ? 0.52 : 1));
+  // Prestrafe counts on the ground only.
+  const goal = reach * (onGround && crouched ? physics.crouchSpeed : physics.runSpeed * ((input.walk ? 0.52 : 1) * (onGround ? velocityModifier : 1)));
   const missing = (onGround ? goal : Math.min(physics.airSpeedCap, goal)) - along;
   if (missing <= 0) return;
   const gain = (onGround ? physics.groundAcceleration : physics.airAcceleration) * goal * TICK;
@@ -533,6 +545,13 @@ function accelerate(player, input, onGround, crouched, physics, competitive) {
 }
 
 function jump(player, event, events, physics, competitive = false) {
+  if (physics.perfSpeedCap > 0 && player.ticksSinceLanding === 0) {
+    const speed = Math.hypot(player.vx, player.vz);
+    if (speed > physics.perfSpeedCap) {
+      player.vx *= physics.perfSpeedCap / speed;
+      player.vz *= physics.perfSpeedCap / speed;
+    }
+  }
   if (competitive) {
     const speed = Math.hypot(player.vx, player.vz);
     const cap = physics.runSpeed * 1.1;
@@ -552,6 +571,44 @@ function jump(player, event, events, physics, competitive = false) {
 function hopEvent(player, physics) {
   const speed = Math.hypot(player.vx, player.vz);
   return player.ticksSinceLanding <= 1 && speed >= physics.runSpeed * 0.8 ? 'bhop' : 'jump';
+}
+
+// Turning into the held strafe key on the ground lifts the running speed from 250 to 276 u/s.
+// A clock runs through one wave (climb, crest, sink) and starts over; the bonus is the height of the wave.
+// All times are in ticks of 1/128 s.
+const CLIMB = 56, CREST = 19, SINK = 43, WAVE = CLIMB + CREST + SINK;
+const GAIN = 0.104, FULL_SPEED = 249;
+const LOSS = 11; // clock ticks lost per tick of turning away: at most 6 ticks from anywhere
+const KEEP = 26; // how long the bonus outlives the last turn that counted
+const GAP = 2; // a slow mouse skips ticks: this many quiet ones still belong to the last turn
+
+const waveHeight = clock => Math.min(clock / CLIMB, 1, (WAVE - clock) / SINK);
+
+// Out by the nearer end of the wave, so that a flick away can never restart the crest.
+const loseTicks = clock => (clock < CLIMB ? Math.max(0, clock - LOSS) : (clock + LOSS < WAVE ? clock + LOSS : 0));
+
+/** One tick of it. `state` is the player: copies of a player keep their own. Returns the factor for the running speed. */
+function prestrafe(state, { strafe, turn, speed, forwards, onGround }) {
+  if (!onGround) return state.preFactor ?? 1;
+  let { preClock: clock = 0, preQuiet: quiet = 0 } = state;
+  const running = strafe !== 0 && speed >= FULL_SPEED;
+  if (running && turn) {
+    quiet = 0;
+    // Kept as a verdict, not a direction: a key changed between two mouse moves is not a wrong turn.
+    state.preGaining = !forwards || (turn > 0) === (strafe < 0);
+  } else quiet += 1;
+  if (quiet > KEEP) clock = 0;
+  else if (running && quiet <= GAP) clock = state.preGaining ? (clock + 1) % WAVE : loseTicks(clock);
+  state.preClock = clock;
+  state.preQuiet = quiet;
+  state.preFactor = running ? 1 + GAIN * waveHeight(clock) : 1;
+  return state.preFactor;
+}
+
+function prestrafeFactor(player, { strafe = 0 }, onGround, turn) {
+  return prestrafe(player, { strafe, turn: Math.abs(turn) > 1e-9 ? turn : 0, onGround,
+    speed: Math.hypot(player.vx, player.vz) * SOURCE_UNITS_PER_METER,
+    forwards: -Math.sin(player.yaw) * player.vx - Math.cos(player.yaw) * player.vz > 0 });
 }
 
 function touchingSurfWall(position, velocity, height, solids, previous) {
@@ -584,7 +641,9 @@ function touchingSurfWall(position, velocity, height, solids, previous) {
 export function stepPlayer(player, input, solids, { autoHop = false, physics: customPhysics, competitive = false } = {}) {
   const physics = customPhysics ? resolvePhysics(customPhysics) : MOVEMENT;
   const events = [];
+  const previousYaw = player.yaw;
   player.yaw = input.yaw ?? player.yaw;
+  const turnDelta = Math.atan2(Math.sin(player.yaw - previousYaw), Math.cos(player.yaw - previousYaw));
   player.pitch = input.pitch ?? player.pitch;
   player.stepOffset = 0;
   player.wallGlideX = player.wallGlideZ = 0;
@@ -609,7 +668,7 @@ export function stepPlayer(player, input, solids, { autoHop = false, physics: cu
   if (onGround) player.y = support;
 
   const jumpbugAssist = !noStand && input.jumpbugAssist && !onGround && player.vy < 0;
-  const assistRange = player.crouched ? CROUCH_DELTA : Math.max(0.06, (-player.vy + physics.gravity * TICK) * TICK * 2);
+  const assistRange = player.crouched ? AIR_DUCK_LIFT : Math.max(0.06, (-player.vy + physics.gravity * TICK) * TICK * 2);
   const timedAssist = jumpbugAssist
     && floorBetween(player, player.y - assistRange, solids) !== null;
   const assistRelease = timedAssist && player.crouched;
@@ -647,7 +706,8 @@ export function stepPlayer(player, input, solids, { autoHop = false, physics: cu
   const lockedWall = creativeSurf && surfContact;
   if (lockedWall) player.vy = 0;
   else if (!onGround) player.vy -= halfGravity;
-  accelerate(player, input, onGround, player.crouched && (input.crouch || !jumpbugAssist), physics, competitive);
+  const velocityModifier = physics.prestrafe ? prestrafeFactor(player, input, onGround, turnDelta) : 1;
+  accelerate(player, input, onGround, player.crouched && (input.crouch || !jumpbugAssist), physics, competitive, velocityModifier);
   if (lockedWall) player[`v${lockedWall.axis}`] = 0;
   const horizontalSpeed = Math.hypot(player.vx, player.vz);
   if (horizontalSpeed > physics.maxHorizontalSpeed) {
@@ -699,7 +759,7 @@ export function stepPlayer(player, input, solids, { autoHop = false, physics: cu
 
   if (edgeJumped) {
     if (input.edgejumpCrouch && !player.crouched) {
-      player.y += CROUCH_DELTA;
+      player.y += AIR_DUCK_LIFT;
       player.crouched = true;
     }
     jump(player, 'edgejump', events, physics, competitive);

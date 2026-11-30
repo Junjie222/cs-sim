@@ -836,7 +836,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     camera.fov = mode === 'wide' ? 53 : scopedFov[magnification] ?? povFov;
     camera.far = pose.reducedDistance ? 95 : 450;
     camera.updateProjectionMatrix();
-    origin.set(x, pose.eyeY ?? y + (crouched ? CROUCH_HEIGHT : STAND_HEIGHT) - 0.13, z);
+    origin.set(x, pose.eyeY ?? y + (crouched ? CROUCH_HEIGHT : STAND_HEIGHT) - 0.2, z);
     if (mode === 'pov') {
       camera.position.copy(origin);
       camera.position.y = THREE.MathUtils.lerp(origin.y, y + 0.28, fall);

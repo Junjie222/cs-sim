@@ -1,6 +1,7 @@
-import { CROUCH_HEIGHT, STAND_HEIGHT, TICK } from './movement.mjs';
+import { AIR_DUCK_LIFT, CROUCH_HEIGHT, STAND_HEIGHT, TICK } from './movement.mjs';
 
-const EYE_CLEARANCE = 0.13;
+// CS:GO eye heights: 64 units standing and 46 crouched, 8 units below the 72- and 54-unit hulls.
+const EYE_CLEARANCE = 8 / 40;
 const CAMERA_CLEARANCE = 0.07;
 const SNAP_EPSILON = 0.00001;
 const CROUCH_RESPONSE = Math.exp(-19 * TICK);
@@ -34,10 +35,11 @@ export function stepCrouchView(view, player, solids, smoothWallGlide = true) {
   const response = crouched ? CROUCH_RESPONSE : STAND_RESPONSE;
   const targetStance = Number(crouched);
 
-  // Air crouches already shift the feet to preserve the head position. Apply a
-  // visual correction only when the stance change actually moved the head.
-  if (view.grounded && view.crouched !== crouched) {
-    view.correction += (crouched ? 1 : -1) * (STAND_HEIGHT - CROUCH_HEIGHT);
+  // Ease the head through stance changes. An air crouch lifts the feet only part of
+  // the hull difference, so the head still drops by the remainder.
+  if (view.crouched !== crouched) {
+    const headTravel = STAND_HEIGHT - CROUCH_HEIGHT - (view.grounded ? 0 : AIR_DUCK_LIFT);
+    view.correction += (crouched ? 1 : -1) * headTravel;
   }
   view.correction *= response;
   if (Math.abs(view.correction) < SNAP_EPSILON) view.correction = 0;

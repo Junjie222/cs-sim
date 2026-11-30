@@ -3,7 +3,7 @@ import test from 'node:test';
 
 import {
   createPlayer, stepPlayer, stepThrownGrenade, toggleNoclip, TICK, TICK_RATE, MOVEMENT,
-  PLAYER_RADIUS, STAND_HEIGHT, CROUCH_HEIGHT, mirageMovement,
+  PLAYER_RADIUS, STAND_HEIGHT, CROUCH_HEIGHT, AIR_DUCK_LIFT, MOVEMENT_PRESETS, mirageMovement,
 } from '../src/movement.mjs';
 
 const floor = { x: 0, y: -0.5, z: 0, w: 160, h: 1, d: 160 };
@@ -207,9 +207,9 @@ test('a walkable stair raises the grounded hull while a higher wall blocks it', 
 });
 
 test('crouching fits a low clearance and a stand attempt remains crouched until clear', () => {
-  const roof = { x: 0, y: 1.4, z: -2, w: 3, h: 0.2, d: 2 };
+  const roof = { x: 0, y: 1.6, z: -2, w: 3, h: 0.2, d: 2 };
   const player = createPlayer({ x: 0, y: 0, z: 0 });
-  assert.ok(CROUCH_HEIGHT < 1.3 && STAND_HEIGHT > 1.3);
+  assert.ok(CROUCH_HEIGHT < 1.5 && STAND_HEIGHT > 1.5);
   for (let frame = 0; frame < 140; frame++) tick(player, { crouch: true, forward: 1 }, [floor, roof]);
   assert.ok(player.z < -1 && player.z > -3);
   tick(player, {}, [floor, roof]);
@@ -222,7 +222,7 @@ test('crouching fits a low clearance and a stand attempt remains crouched until 
 test('jumpbug requires a descending crouch release and jump at reachable ground', () => {
   const player = createPlayer({ x: 0, y: 4, z: 0 });
   player.vz = 7;
-  for (let frame = 0; frame < 150 && player.y > STAND_HEIGHT - CROUCH_HEIGHT; frame++) {
+  for (let frame = 0; frame < 150 && player.y > AIR_DUCK_LIFT; frame++) {
     tick(player, { crouch: true });
   }
   assert.ok(player.y > 0 && player.vy < -4);
@@ -657,4 +657,94 @@ test('smooth 180-degree air-strafe gains speed both standing and crouched', () =
     assert.ok(endSpeed > startSpeed + 0.5,
       `smooth 180° air-strafe (crouched=${crouched}) must gain speed (start=${startSpeed.toFixed(2)}, end=${endSpeed.toFixed(2)})`);
   }
+});
+
+// Reference values: CS:GO hull 32x32x72 standing / 54 crouched (VDC CS:GO Mapper's Reference),
+// 128-tick reachable blocks: 55 standing, 64 jump-then-crouch; GOKZ KZTimer and Vanilla mode cvars.
+const U = 40;
+const kz = { physics: MOVEMENT_PRESETS['csgo-kz'].physics };
+
+function apexUnits(script, options = kz) {
+  const player = createPlayer({ x: 0, y: 0, z: 0 });
+  let apex = 0;
+  for (let t = 0; t < 300; t++) {
+    tick(player, script(t), [floor], options);
+    apex = Math.max(apex, player.y);
+  }
+  return apex * U;
+}
+
+test('player hull matches CS:GO: 72 units standing, 54 crouched, 9-unit mid-air duck lift', () => {
+  assert.ok(Math.abs(STAND_HEIGHT * U - 72) < 1e-9);
+  assert.ok(Math.abs(CROUCH_HEIGHT * U - 54) < 1e-9);
+  assert.ok(Math.abs(AIR_DUCK_LIFT * U - 9) < 1e-9);
+});
+
+test('jump heights match CS:GO 128 tick: 57-unit apex, +9 units for jump-then-crouch', () => {
+  const standing = apexUnits(t => ({ jump: t === 5 }));
+  const jumpCrouch = apexUnits(t => ({ jump: t === 5, crouch: t > 5 }));
+  const crouchedJump = apexUnits(t => ({ crouch: true, jump: t === 60 }));
+  assert.ok(Math.abs(standing - 57) < 0.5, `standing apex ${standing}`);
+  assert.ok(Math.abs(jumpCrouch - 66) < 0.5, `jump-then-crouch apex ${jumpCrouch}`);
+  assert.ok(Math.abs(crouchedJump - 57) < 0.5, `crouched jump apex ${crouchedJump}`);
+});
+
+test('a mid-air unduck lowers the feet by the duck lift and keeps the head clear', () => {
+  const player = createPlayer({ x: 0, y: 3, z: 0 });
+  tick(player, { crouch: true }, []);
+  const ducked = player.y;
+  tick(player, {}, []);
+  assert.equal(player.crouched, false);
+  assert.ok(Math.abs(ducked - player.y - AIR_DUCK_LIFT + player.vy * TICK) < 0.02);
+});
+
+test('KZTimer and CS:GO share stop speed 80 and step height 18 units', () => {
+  for (const id of ['csgo-kz', 'csgo-standard']) {
+    const physics = MOVEMENT_PRESETS[id].physics;
+    assert.ok(Math.abs(physics.stopSpeed * U - 80) < 1e-9, id);
+    assert.ok(Math.abs(physics.stepHeight * U - 18) < 1e-9, id);
+  }
+  assert.equal(MOVEMENT_PRESETS['csgo-kz'].physics.friction, 5);
+  assert.equal(MOVEMENT_PRESETS['csgo-kz'].physics.groundAcceleration, 6.5);
+  assert.equal(MOVEMENT_PRESETS['csgo-standard'].physics.friction, 5.2);
+});
+
+test('KZTimer prestrafe builds toward 276 u/s only while turning into the strafe', () => {
+  const run = (turn) => {
+    const player = createPlayer({ x: 0, y: 0, z: 0 });
+    let yaw = 0;
+    for (let i = 0; i < 128; i++) tick(player, { forward: 1, yaw }, [floor], kz);
+    for (let i = 0; i < 90; i++) {
+      yaw += turn;
+      tick(player, { forward: 1, strafe: -1, yaw }, [floor], kz);
+    }
+    return speed(player) * U;
+  };
+  // About 33 degrees per second of turn, a typical prestrafe.
+  const turned = run(0.0045);
+  const straight = run(0);
+  assert.ok(turned > 270 && turned < 280, `prestrafe ${turned}`);
+  assert.ok(Math.abs(straight - 250) < 0.5, `no-turn ${straight}`);
+  // Turning against the strafe key does not build speed.
+  assert.ok(run(-0.0045) < 252);
+});
+
+test('KZTimer caps perfect-bhop takeoff at 380 u/s and leaves air speed uncapped', () => {
+  const player = createPlayer({ x: 0, y: 0.02, z: 0 });
+  player.vx = 500 / U;
+  player.vy = -1;
+  let jumped = false;
+  for (let i = 0; i < 4 && !jumped; i++) jumped = tick(player, { jump: true }, [floor], { ...kz, autoHop: true }).length > 0;
+  assert.ok(jumped);
+  assert.ok(Math.abs(speed(player) * U - 380) < 0.01, `takeoff ${speed(player) * U}`);
+
+  const flying = createPlayer({ x: 0, y: 20, z: 0 });
+  flying.vx = 520 / U;
+  tick(flying, {}, [], kz);
+  assert.ok(speed(flying) * U > 519, 'air speed above the old 450 cap is preserved');
+});
+
+test('Competitive ladders climb at 0.78 scale (sv_ladder_scale_speed)', () => {
+  assert.equal(MOVEMENT_PRESETS['csgo-standard'].physics.ladderScale, 0.78);
+  assert.equal(MOVEMENT_PRESETS['csgo-kz'].physics.ladderScale, 1);
 });
