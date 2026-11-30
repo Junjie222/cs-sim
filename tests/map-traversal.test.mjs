@@ -86,3 +86,24 @@ test('a pinned ladder catches movement toward its front, climbs, reverses and re
   assert.ok(player.vx > 0 && player.vy > 0);
   assert.equal(stepLadder(player, forward, ladders, nearby), false);
 });
+
+test('CS:GO fast ladder climbs at 200 u/s straight and ~282.8 u/s (~1.414x) diagonally with W+A or W+D', async () => {
+  const scene = 'e'.repeat(64);
+  const { ladders } = await loadMapTraversal(new Blob([JSON.stringify({
+    schema: 'valorant-source-traversal-1', codename: 'de_mirage', scene, portals: [],
+    ladders: [{ bottom: [0, 0, 0], top: [0, 10, 0], width: 1.2, normal: [1, 0] }],
+  })]), 'de_mirage', scene);
+  const nearby = () => [];
+
+  // Straight W facing ladder normal (-X -> yaw = +PI/2): 200 u/s = 5.0 m/s
+  const straight = createPlayer({ x: 0.38, y: 0, z: 0, yaw: Math.PI / 2 });
+  for (let i = 0; i < 64; i++) assert.equal(stepLadder(straight, { forward: 1, strafe: 0, jump: false }, ladders, nearby), true);
+  assert.ok(Math.abs(straight.vy - 5.0) < 0.05, `Expected 5.0 m/s straight climb, got ${straight.vy}`);
+
+  // Fast ladder: yaw rotated 45° left (3*PI/4) + W+D (or 45° right PI/4 + W+A): ~282.84 u/s = 7.071 m/s!
+  const fast = createPlayer({ x: 0.38, y: 0, z: 0, yaw: Math.PI / 4 });
+  for (let i = 0; i < 64; i++) assert.equal(stepLadder(fast, { forward: 1, strafe: -1, jump: false }, ladders, nearby), true);
+  assert.ok(fast.vy > 7.0 && fast.vy < 7.15, `Expected ~7.07 m/s fast ladder, got ${fast.vy}`);
+  assert.ok(fast.y > straight.y * 1.38, 'fast ladder must climb ~1.414x higher than straight W');
+  assert.ok(Math.abs(fast.z) < 0.01, '45-degree W+A fast ladder cancels sideways drift cleanly');
+});

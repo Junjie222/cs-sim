@@ -19,7 +19,7 @@ import { renderVideo } from './video.mjs';
 import { createReplayKnifeCache } from './replay-knife.mjs';
 import { buildDirectorProject, createStandaloneDirectorProject, forStockDirector, inspectDirectorProject } from './director.mjs';
 import { captureThumbnail, thumbnailTime } from './project-thumbnail.mjs';
-import { createViewmodelState, DEFAULT_VIEWMODEL_MOTION, readCustomViewmodel, resetViewmodelState, stepViewmodelState, VIEWMODEL_PRESETS } from './viewmodel-motion.mjs';
+import { createViewmodelState, csgoOffsetToMeters, DEFAULT_VIEWMODEL_MOTION, metersToCsgoOffset, readCustomViewmodel, resetViewmodelState, stepViewmodelState, VIEWMODEL_PRESETS } from './viewmodel-motion.mjs';
 import {
   clearCheckpoints, createCheckpointStack, createRoutePlayback, createRouteStore, createStrafeTracker,
   CROSSHAIR_PRESETS, deleteMovementRoute, exportMovementRoute, importMovementRoute, resetStrafeTracker,
@@ -72,7 +72,7 @@ const sfx = createSoundEngine();
 const strafeTracker = createStrafeTracker();
 const checkpointsByMap = new Map();
 const routePlayback = createRoutePlayback();
-const eventNames = { jump: 'Jump', bhop: 'Bunny Hop', jumpbug: 'Jumpbug', edgebug: 'Edgebug' };
+const eventNames = { jump: 'Jump', bhop: 'Bunny Hop', jumpbug: 'Jumpbug', edgebug: 'Edgebug', edgejump: 'Edgejump' };
 const HUD_STYLES = ['indicators', 'valorant', 'clean'];
 const WEAPON_SLOT_CODES = Object.fromEntries(Object.entries(prepared.weaponCodeToSlot).map(([code, slot]) => [slot, code]));
 const MAX_TICKS_PER_FRAME = 4;
@@ -89,6 +89,8 @@ const USER_DEFAULT_SETTINGS = Object.freeze({
   walk: 'ShiftLeft',
   jumpbug: 'MouseMiddle',
   edgebug: 'Mouse5',
+  edgejump: 'AltLeft',
+  ejCrouch: true,
   inspect: 'KeyF',
   noclip: 'KeyZ',
   pixelSurf: 'Mouse4',
@@ -98,9 +100,9 @@ const USER_DEFAULT_SETTINGS = Object.freeze({
   mouseSmoothing: true,
   rawMouse: true,
   pixelSurfMode: 'creative',
-  viewmodelFov: 47,
-  viewmodelOffset: [0.06, -0.02, -0.01],
-  viewmodelMotion: [0.05, 0.05, 1.5, 0.3],
+  viewmodelFov: 68,
+  viewmodelOffset: csgoOffsetToMeters(2.5, 0, -1.5),
+  viewmodelMotion: [...DEFAULT_VIEWMODEL_MOTION],
   liveBotFire: false,
   showFps: true,
   reducedDistance: true,
@@ -218,6 +220,7 @@ elements.sensitivity.value = stored.sensitivity ?? USER_DEFAULT_SETTINGS.sensiti
 $('mouse-smoothing').checked = stored.mouseSmoothing ?? USER_DEFAULT_SETTINGS.mouseSmoothing;
 $('raw-mouse').checked = stored.rawMouse ?? USER_DEFAULT_SETTINGS.rawMouse;
 $('allow-surf-jump').checked = stored.allowSurfJump === true;
+$('ej-crouch').checked = stored.ejCrouch ?? USER_DEFAULT_SETTINGS.ejCrouch;
 $('pixel-surf-mode').value = stored.pixelSurfMode === 'realistic' ? 'realistic' : USER_DEFAULT_SETTINGS.pixelSurfMode;
 $('render-scale').value = ['0.5', '0.65', '0.85', '1'].includes(stored.renderScale) ? stored.renderScale : USER_DEFAULT_SETTINGS.renderScale;
 $('viewmodel-fov').value = Number.isFinite(stored.viewmodelFov) ? stored.viewmodelFov : USER_DEFAULT_SETTINGS.viewmodelFov;
@@ -254,12 +257,20 @@ $('max-speed').value = Math.round(customPhysics.maxHorizontalSpeed * SOURCE_UNIT
 $('gravity-scale').value = customPhysics.gravity;
 
 const viewmodelControls = ['x', 'y', 'z'].map(axis => $(`viewmodel-${axis}`));
-const viewmodelOffset = viewmodelControls.map((control, axis) => {
+const viewmodelOffset = [0, 1, 2].map(axis => {
   const value = stored.viewmodelOffset?.[axis];
-  control.value = Number.isFinite(value) ? value : USER_DEFAULT_SETTINGS.viewmodelOffset[axis];
-  return control.valueAsNumber;
+  return Number.isFinite(value) ? value : USER_DEFAULT_SETTINGS.viewmodelOffset[axis];
 });
-const motionControls = ['cl_bobamt_lat', 'cl_bobamt_vert', 'cl_bobcycle', 'cl_wpn_sway_scale'].map($);
+function syncViewmodelOffsetControls() {
+  const csgo = metersToCsgoOffset(viewmodelOffset);
+  viewmodelControls.forEach((control, index) => {
+    control.value = csgo[index];
+    control.nextElementSibling.value = csgo[index].toFixed(1);
+  });
+}
+syncViewmodelOffsetControls();
+const motionControls = ['cl_bobamt_lat', 'cl_bobamt_vert', 'cl_bobcycle', 'cl_wpn_sway_scale', 'cl_bob_lower_amt'].map($);
+const formatMotionValue = (index, val) => (index === 4 ? String(Math.round(val)) : val.toFixed(2));
 const viewmodelMotion = motionControls.map((control, index) => {
   const value = stored.viewmodelMotion?.[index];
   control.value = Number.isFinite(value) ? value : USER_DEFAULT_SETTINGS.viewmodelMotion[index] ?? DEFAULT_VIEWMODEL_MOTION[index];
@@ -356,6 +367,7 @@ let killBannerHeadshot = false;
 let killBannerStreak = 0;
 let lastEbHitAt = -Infinity;
 let lastJbHitAt = -Infinity;
+let lastEjHitAt = -Infinity;
 let lastPxHitAt = -Infinity;
 let takeoffSpeed = 0;
 let takeoffAt = -Infinity;
@@ -427,6 +439,7 @@ function settingsSnapshot() {
     mouseSmoothing: $('mouse-smoothing').checked,
     rawMouse: $('raw-mouse').checked,
     allowSurfJump: $('allow-surf-jump').checked,
+    ejCrouch: $('ej-crouch').checked,
     pixelSurfMode: $('pixel-surf-mode').value,
     viewmodelFov: Number($('viewmodel-fov').value),
     viewmodelOffset,
@@ -1008,7 +1021,7 @@ function startSession(course, requestedMode = lobbyMode) {
   mode = requestedMode === 'match' && course.matchSpawns ? 'match' : 'practice';
   overlay = 'settings';
   simulated = 0;
-  lastEbHitAt = lastJbHitAt = lastPxHitAt = takeoffAt = -Infinity;
+  lastEbHitAt = lastJbHitAt = lastEjHitAt = lastPxHitAt = takeoffAt = -Infinity;
   wasGroundedInd = true;
   fakeKillStreak = 0;
   killfeedEntries.length = 0;
@@ -1028,6 +1041,13 @@ function goMenu() {
   }
   if (moveRecorder) stopMoveRecorder(false);
   stopRoutePlayback(routePlayback);
+  if (map) {
+    const def = standardMaps.find(row => row.id === map.id);
+    if (def) {
+      lobbyGame = def.external ? 'cs2' : 'valorant';
+      lastMapByGame[lobbyGame] = def.id;
+    }
+  }
   atMenu = true;
   reviewing = playing = false;
   replayKnives.clear();
@@ -1235,13 +1255,47 @@ function updateTimeline() {
     : 'Record or open a take to scrub and export it.';
 }
 
-function availableStandardMaps() {
-  return standardMaps.filter(row => availableMapIds.has(row.id));
+let lobbyGame = standardMaps.find(row => row.id === preferredMapId)?.external ? 'cs2' : 'valorant';
+const lastMapByGame = {
+  valorant: standardMaps.find(row => !row.external && row.id === preferredMapId)?.id ?? HAVEN_ID,
+  cs2: standardMaps.find(row => row.external && row.id === preferredMapId)?.id ?? 'local-mirage',
+};
+
+function availableStandardMaps(game = null) {
+  return standardMaps.filter(row => availableMapIds.has(row.id) &&
+    (game === null || (game === 'cs2' ? Boolean(row.external) : !row.external)));
+}
+
+function syncLobbyGameTabs() {
+  for (const tab of document.querySelectorAll('[data-lobby-game]')) {
+    const isActive = tab.dataset.lobbyGame === lobbyGame;
+    tab.classList.toggle('active', isActive);
+    if (isActive) tab.setAttribute('aria-current', 'page');
+    else tab.removeAttribute('aria-current');
+  }
+}
+
+function selectLobbyGame(nextGame) {
+  if (nextGame !== 'valorant' && nextGame !== 'cs2') return;
+  lobbyGame = nextGame;
+  syncLobbyGameTabs();
+  const gameMaps = availableStandardMaps(lobbyGame);
+  const preferred = lastMapByGame[lobbyGame];
+  const target = gameMaps.find(row => row.id === preferred) ?? gameMaps[0];
+  if (target && $('map-choice').value !== target.id) {
+    $('map-choice').value = target.id;
+    $('map-choice').dispatchEvent(new Event('change'));
+  } else {
+    renderMapCards();
+    refresh();
+  }
 }
 
 function renderMapCards() {
+  syncLobbyGameTabs();
   const selectedId = $('map-choice').value;
-  $('map-cards').replaceChildren(...availableStandardMaps().map(row => {
+  const gameMaps = availableStandardMaps(lobbyGame);
+  $('map-cards').replaceChildren(...gameMaps.map(row => {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'map-tab';
@@ -1256,8 +1310,10 @@ function renderMapCards() {
   }));
 
   const upcoming = $('upcoming-maps');
-  const queued = prepared.mapPreparationOrder.map(code => mapsByCode.get(code))
-    .filter(row => !availableMapIds.has(row.id));
+  const queued = lobbyGame === 'cs2'
+    ? []
+    : prepared.mapPreparationOrder.map(code => mapsByCode.get(code))
+      .filter(row => !availableMapIds.has(row.id));
   upcoming.hidden = restoringLibrary || queued.length === 0;
   const signature = queued.map(row => row.id).join(',');
   if (upcoming.hidden || renderedUpcomingMaps === signature) return;
@@ -1914,18 +1970,21 @@ function advance(yawDelta = 0) {
       : { autoHop, physics: customPhysics };
     const climbing = canMove && (player.ascender
       ? stepAscender(player, forwardInput, jump, map.nearbySolids)
-      : stepLadder(player, { forward: forwardInput, strafe: strafeInput, jump }, map.traversal?.ladders, map.nearbySolids));
+      : stepLadder(player, { forward: forwardInput, strafe: strafeInput, jump, walk: pressed('walk') }, map.traversal?.ladders, map.nearbySolids));
     events = canMove && !climbing ? stepPlayer(player, {
       forward: forwardInput, strafe: strafeInput, yaw: player.yaw, pitch: player.pitch,
       jump, crouch: pressed('crouch'), walk: pressed('walk'),
-      jumpbugAssist: pressed('jumpbug'), edgebugAssist, pixelSurf: pressed('pixelSurf'),
+      jumpbugAssist: pressed('jumpbug'), edgebugAssist,
+      edgejump: pressed('edgejump'), edgejumpCrouch: $('ej-crouch').checked,
+      pixelSurf: pressed('pixelSurf'),
       allowSurfJump: $('allow-surf-jump').checked,
       pixelSurfMode: $('pixel-surf-mode').value,
     }, solids, movement) : [];
     if (events.includes('edgebug')) lastEbHitAt = simulated;
     if (events.includes('jumpbug')) lastJbHitAt = simulated;
+    if (events.includes('edgejump')) lastEjHitAt = simulated;
     if (player.pixelSurfing) lastPxHitAt = simulated;
-    if (events.includes('jump') || events.includes('bhop') || events.includes('jumpbug')) {
+    if (events.includes('jump') || events.includes('bhop') || events.includes('jumpbug') || events.includes('edgejump')) {
       takeoffSpeed = Math.round(preJumpSpeed * SOURCE_UNITS_PER_METER);
       takeoffAt = simulated;
     } else if (!player.grounded && wasGroundedInd && player.vy > 0) {
@@ -2189,6 +2248,7 @@ elements.checkpoints.onchange = () => {
 elements.sensitivity.oninput = () => { $('sensitivity-value').textContent = Number(elements.sensitivity.value).toFixed(2); saveSettings(); };
 $('auto-hop').onchange = saveSettings;
 $('allow-surf-jump').onchange = saveSettings;
+$('ej-crouch').onchange = saveSettings;
 $('pixel-surf-mode').onchange = saveSettings;
 $('mouse-smoothing').onchange = saveSettings;
 $('raw-mouse').onchange = saveSettings;
@@ -2396,15 +2456,13 @@ $('ch-dynamic').onchange = () => { crosshairConfig.dynamic = $('ch-dynamic').che
 function applyViewmodelPreset(preset) {
   $('viewmodel-fov').value = preset.fov;
   refreshViewmodelFov();
-  viewmodelControls.forEach((control, index) => {
-    control.value = preset.offset[index];
-    viewmodelOffset[index] = control.valueAsNumber;
-    control.nextElementSibling.value = viewmodelOffset[index].toFixed(2);
-  });
+  for (let i = 0; i < 3; i++) viewmodelOffset[i] = preset.offset[i];
+  syncViewmodelOffsetControls();
   motionControls.forEach((control, index) => {
-    control.value = preset.motion[index];
+    const val = preset.motion[index] ?? DEFAULT_VIEWMODEL_MOTION[index];
+    control.value = val;
     viewmodelMotion[index] = control.valueAsNumber;
-    control.nextElementSibling.textContent = viewmodelMotion[index].toFixed(2);
+    control.nextElementSibling.textContent = formatMotionValue(index, viewmodelMotion[index]);
   });
   $('left-hand').checked = preset.leftHand;
   $('strafe-tilt').value = preset.strafeTilt;
@@ -2494,22 +2552,23 @@ $('render-scale').onchange = () => { resized = true; saveSettings(); };
 function refreshViewmodelFov() { $('viewmodel-fov-value').textContent = `${$('viewmodel-fov').value}°`; }
 refreshViewmodelFov();
 $('viewmodel-fov').oninput = () => { refreshViewmodelFov(); needsDraw = true; saveSettings(); };
-for (const [axis, control] of viewmodelControls.entries()) {
+for (const control of viewmodelControls) {
   const update = () => {
-    viewmodelOffset[axis] = control.valueAsNumber;
-    control.nextElementSibling.value = control.valueAsNumber.toFixed(2);
+    const [x, y, z] = viewmodelControls.map(ctrl => ctrl.valueAsNumber);
+    const meters = csgoOffsetToMeters(x, y, z);
+    for (let i = 0; i < 3; i++) viewmodelOffset[i] = meters[i];
+    control.nextElementSibling.value = control.valueAsNumber.toFixed(1);
   };
-  update();
   control.oninput = () => { update(); needsDraw = true; saveSettings(); };
 }
 for (const [index, control] of motionControls.entries()) {
   control.oninput = () => {
     viewmodelMotion[index] = control.valueAsNumber;
-    control.nextElementSibling.textContent = viewmodelMotion[index].toFixed(2);
+    control.nextElementSibling.textContent = formatMotionValue(index, viewmodelMotion[index]);
     saveSettings();
     needsDraw = true;
   };
-  control.nextElementSibling.textContent = viewmodelMotion[index].toFixed(2);
+  control.nextElementSibling.textContent = formatMotionValue(index, viewmodelMotion[index]);
 }
 $('show-fps').onchange = saveSettings;
 $('reduced-distance').onchange = () => { needsDraw = true; saveSettings(); };
@@ -3300,6 +3359,16 @@ function setMapChoices(selected) {
   const available = availableStandardMaps();
   select.replaceChildren(...available.map(row => new Option(row.name, row.id)));
   if (available.some(row => row.id === selected)) select.value = selected;
+  const active = chosenMap();
+  lobbyGame = active.external ? 'cs2' : 'valorant';
+  lastMapByGame[lobbyGame] = active.id;
+}
+
+for (const tab of document.querySelectorAll('[data-lobby-game]')) {
+  tab.onclick = () => {
+    if (busy || restoringLibrary) return;
+    selectLobbyGame(tab.dataset.lobbyGame);
+  };
 }
 
 async function refreshMenuMapChoices() {
@@ -3315,9 +3384,12 @@ async function refreshMenuMapChoices() {
 window.addEventListener('focus', refreshMenuMapChoices);
 
 $('map-choice').onchange = () => {
-  preferredMapId = chosenMap().id;
+  const active = chosenMap();
+  preferredMapId = active.id;
+  lobbyGame = active.external ? 'cs2' : 'valorant';
+  lastMapByGame[lobbyGame] = active.id;
   saveSettings();
-  void ensureMenuMap(chosenMap());
+  void ensureMenuMap(active);
 };
 $('play-haven').onclick = async () => {
   if (missingStartupAssets().length || busy || restoringLibrary) return;
@@ -3903,9 +3975,11 @@ function renderIndicators(pose, isLive) {
   const showTech = $('ind-show-tech').checked;
   const ebHeld = movementKeyPressed(inputKeys, bindings.edgebug, inputPulses);
   const jbHeld = movementKeyPressed(inputKeys, bindings.jumpbug, inputPulses);
+  const ejHeld = movementKeyPressed(inputKeys, bindings.edgejump, inputPulses);
   const pxHeld = movementKeyPressed(inputKeys, bindings.pixelSurf, inputPulses);
   const ebGlow = simulated - lastEbHitAt < 0.55;
   const jbGlow = simulated - lastJbHitAt < 0.55;
+  const ejGlow = simulated - lastEjHitAt < 0.55;
   const pxGlow = Boolean(player?.pixelSurfing) || (simulated - lastPxHitAt < 0.4);
 
   // Shown only while the key is held; brighter on a landing or a trigger.
@@ -3918,8 +3992,9 @@ function renderIndicators(pose, isLive) {
   };
   setToken('ind-eb', ebHeld, ebGlow);
   setToken('ind-jb', jbHeld, jbGlow);
+  setToken('ind-ej', ejHeld, ejGlow);
   setToken('ind-px', pxHeld, pxGlow);
-  $('ih-tech').hidden = !showTech || ($('ind-eb').hidden && $('ind-jb').hidden && $('ind-px').hidden);
+  $('ih-tech').hidden = !showTech || ($('ind-eb').hidden && $('ind-jb').hidden && $('ind-ej').hidden && $('ind-px').hidden);
 
   const showSpeed = $('ind-show-speed').checked;
   const speedEl = $('ind-speed');

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createViewmodelState, readCustomViewmodel, stepViewmodelState, stepViewmodelSway, viewmodelMotion, weaponFireKick } from '../src/viewmodel-motion.mjs';
+import { createViewmodelState, csgoOffsetToMeters, metersToCsgoOffset, readCustomViewmodel, stepViewmodelState, stepViewmodelSway, viewmodelMotion, weaponFireKick } from '../src/viewmodel-motion.mjs';
 import { FIREFLY_SLOT, WEAPONS } from '../src/match.mjs';
 
 test('a saved viewmodel owns a copy of its sliders and handedness', () => {
@@ -59,4 +59,15 @@ test('weaponFireKick punches rearward and pitches up smoothly on shots and stays
   assert.ok(sustained.z > 0.01 && sustained.pitch > 0.01 && sustained.yaw > 0);
   const melee = weaponFireKick({ fireAge: 0.02, recoilPitch: 0.1 }, WEAPONS[FIREFLY_SLOT]);
   assert.ok(Object.values(melee).every(value => value === 0));
+});
+
+test('CS:GO offset units convert accurately and cl_bob_lower_amt pulls weapon back while running', () => {
+  const meters = csgoOffsetToMeters(2.5, 2.0, -2.0);
+  assert.deepEqual(metersToCsgoOffset(meters), [2.5, 2.0, -2.0]);
+  const runningHigh = viewmodelMotion({ grounded: true, vx: 6.25, viewmodelMotion: [0.4, 0.25, 0.98, 0.65, 21] }, 0.2);
+  const runningLow = viewmodelMotion({ grounded: true, vx: 6.25, viewmodelMotion: [0.1, 0.1, 0.98, 0.3, 5] }, 0.2);
+  const airborne = viewmodelMotion({ grounded: false, vx: 6.25, viewmodelMotion: [0.4, 0.25, 0.98, 0.65, 21] }, 0.2);
+  assert.ok(runningHigh.z > 0.035, 'cl_bob_lower_amt 21 must pull weapon back along +Z while running');
+  assert.ok(runningLow.z > 0.005 && runningLow.z < runningHigh.z * 0.4, 'cl_bob_lower_amt 5 must pull back proportionally less');
+  assert.equal(airborne.z, 0, 'pull-back must return to 0 while airborne');
 });

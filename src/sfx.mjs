@@ -278,6 +278,9 @@ export function createSoundEngine() {
       } else if (kind === 'edgebug') {
         tone(460, 880, 0.11, 'sine', 0.15);
         tone(1100, 1480, 0.09, 'triangle', 0.12, 0.05);
+      } else if (kind === 'edgejump') {
+        tone(420, 740, 0.08, 'triangle', 0.12);
+        tone(740, 1080, 0.07, 'sine', 0.1, 0.035);
       } else if (kind === 'bhop') {
         noise(0.04, 700, 'bandpass', 0.09, 1.5);
         tone(340, 460, 0.055, 'sine', 0.08);

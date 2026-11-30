@@ -264,11 +264,47 @@ function sweep(position, delta, height, solids) {
   return hit;
 }
 
-function slide(position, velocity, height, solids) {
+const WALL_GLIDE_OFFSETS = [0.01, 0.025, 0.05, 0.085];
+
+function tryWallGlide(position, velocity, hitAxis, remTime, height, solids) {
+  if (Math.abs(velocity[hitAxis]) <= 0.25) return false;
+  const sideAxis = hitAxis === 'x' ? 'z' : 'x';
+  const sideVel = velocity[sideAxis];
+  const dirs = Math.abs(sideVel) > 0.05
+    ? [Math.sign(sideVel), -Math.sign(sideVel)]
+    : [1, -1];
+  const remDelta = {
+    x: velocity.x * remTime,
+    y: velocity.y * remTime,
+    z: velocity.z * remTime,
+  };
+  for (const dist of WALL_GLIDE_OFFSETS) {
+    for (const dir of dirs) {
+      const shift = dir * dist;
+      const sideDelta = {
+        x: sideAxis === 'x' ? shift : 0,
+        y: 0,
+        z: sideAxis === 'z' ? shift : 0,
+      };
+      if (sweep(position, sideDelta, height, solids)) continue;
+      const cand = { ...position, [sideAxis]: position[sideAxis] + shift };
+      if (!fits(cand, height, solids)) continue;
+      const fwdHit = sweep(cand, remDelta, height, solids);
+      if (!fwdHit || (fwdHit.axis !== hitAxis && fwdHit.time > 0.2) || fwdHit.time > 0.7) {
+        position[sideAxis] = cand[sideAxis];
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function slide(position, velocity, height, solids, allowWallGlide = true) {
   let remaining = TICK;
   let impactSpeed = 0;
   let hitWall = false;
-  for (let contact = 0; contact < 3 && remaining > EPSILON; contact++) {
+  let glided = false;
+  for (let contact = 0; contact < 4 && remaining > EPSILON; contact++) {
     const delta = {
       x: velocity.x * remaining,
       y: velocity.y * remaining,
@@ -282,17 +318,26 @@ function slide(position, velocity, height, solids) {
     if (!hit) break;
 
     if (hit.axis === 'y' && hit.normal === 1) impactSpeed = -velocity.y;
-    if (hit.axis !== 'y') hitWall = true;
+    if (hit.axis !== 'y') {
+      const remAfter = remaining * (1 - time);
+      if (allowWallGlide && !glided && remAfter > EPSILON &&
+          tryWallGlide(position, velocity, hit.axis, remAfter, height, solids)) {
+        glided = true;
+        remaining = remAfter;
+        continue;
+      }
+      hitWall = true;
+    }
     velocity[hit.axis] = 0;
     remaining *= 1 - time;
   }
   return { position, velocity, impactSpeed, hitWall };
 }
 
-function movePlayer(player, height, solids, onGround, physics) {
+function movePlayer(player, height, solids, onGround, physics, allowWallGlide = true) {
   const origin = { x: player.x, y: player.y, z: player.z };
   const velocity = { x: player.vx, y: player.vy, z: player.vz };
-  const direct = slide({ ...origin }, { ...velocity }, height, solids);
+  const direct = slide({ ...origin }, { ...velocity }, height, solids, allowWallGlide);
   if (!onGround || !direct.hitWall) return direct;
 
   const rise = { x: 0, y: physics.stepHeight, z: 0 };
@@ -301,7 +346,7 @@ function movePlayer(player, height, solids, onGround, physics) {
   if (lift <= EPSILON) return direct;
 
   const raised = { ...origin, y: origin.y + lift };
-  const step = slide(raised, velocity, height, solids);
+  const step = slide(raised, velocity, height, solids, allowWallGlide);
   const stepFloor = floorBetween(step.position, origin.y, solids);
   if (stepFloor === null || stepFloor <= origin.y + EPSILON) return direct;
 
@@ -475,13 +520,15 @@ export function stepPlayer(player, input, solids, { autoHop = false, physics: cu
     player.vx *= scale;
     player.vz *= scale;
   }
-  const { position, velocity, impactSpeed } = movePlayer(player, height, solids, onGround, physics);
+  const { position, velocity, impactSpeed } = movePlayer(player, height, solids, onGround, physics, !pixelSurf);
 
   const probe = onGround ? physics.stepHeight : 0;
   const floor = velocity.y <= 0 ? floorBetween(position, position.y - probe, solids) : null;
-  const landing = noStand ? null : floor;
+  const exactSupport = onGround && velocity.y <= 0 ? floorBetween(position, position.y - 0.02, solids) : floor;
+  const edgeJumped = onGround && !jumped && !noStand && Boolean(input.edgejump) && exactSupport === null;
+  const landing = noStand || edgeJumped ? null : floor;
   const skidImpact = noStand && impactSpeed > EPSILON;
-  const edged = floor === null && (skidImpact || impactSpeed >= physics.edgebugFallSpeed);
+  const edged = !edgeJumped && floor === null && (skidImpact || impactSpeed >= physics.edgebugFallSpeed);
   const surfWall = pixelSurf && !onGround && !edged && floor === null && (velocity.y < 0 || lockedWall)
     ? touchingSurfWall(position, velocity, height, solids) : null;
   let holdHeight = false;
@@ -504,6 +551,13 @@ export function stepPlayer(player, input, solids, { autoHop = false, physics: cu
   player.pixelSurfing = Boolean(surfWall);
   player.edgebugSkid = floor !== null && skidImpact && Math.hypot(player.vx, player.vz) > EPSILON;
 
+  if (edgeJumped) {
+    if (input.edgejumpCrouch && !player.crouched) {
+      player.y += CROUCH_DELTA;
+      player.crouched = true;
+    }
+    jump(player, 'edgejump', events, physics, competitive);
+  }
   if (edged) events.push('edgebug');
   if (!onGround && player.grounded) {
     player.ticksSinceLanding = 0;

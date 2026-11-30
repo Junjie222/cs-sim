@@ -53,8 +53,18 @@ export async function loadMapTraversal(file, code, sceneHash) {
   return { portals: data.portals, ascenders, ladders };
 }
 
-const ladderSpeed = 2.8;
+const LADDER_SPEED = 200 / 40;
+const JUMP = 270 / 40, KICK = 200 / 40; // jumping off: away from the ladder and up
 const ladderReach = PLAYER_RADIUS + 0.42;
+
+// The push of the keys is split into a part into the ladder, which becomes height, and a part along it.
+function climb({ forward, strafe, yaw, pitch, nx, nz, speed }) {
+  const sin = Math.sin(yaw), cos = Math.cos(yaw), level = forward * Math.cos(pitch);
+  const px = strafe * cos - level * sin, pz = -strafe * sin - level * cos;
+  const into = -(px * nx + pz * nz);
+  const along = px * nz - pz * nx; // on the level tangent (nz, -nx)
+  return { lift: (into + forward * Math.sin(pitch)) * speed, along: along * speed };
+}
 
 function ladderCenter(ladder, y) {
   const { bottom, top } = ladder;
@@ -62,10 +72,10 @@ function ladderCenter(ladder, y) {
   return [bottom[0] + t * (top[0] - bottom[0]), bottom[2] + t * (top[2] - bottom[2])];
 }
 
-function approachLadder(player, ladders, moveX, moveZ) {
+function approachLadder(player, ladders, wishX, wishZ) {
   for (const ladder of ladders) {
     const [nx, nz] = ladder.normal;
-    if (moveX * nx + moveZ * nz >= -0.12 ||
+    if (wishX * nx + wishZ * nz >= -0.25 ||
         player.y < ladder.bottom[1] - 0.28 || player.y > ladder.top[1] + 0.16) continue;
     const [x, z] = ladderCenter(ladder, player.y);
     const dx = player.x - x, dz = player.z - z;
@@ -76,7 +86,7 @@ function approachLadder(player, ladders, moveX, moveZ) {
   }
 }
 
-function leaveLadderAtTop(player, contact, nearbySolids) {
+function leaveLadderAtTop(player, contact, nearbySolids, exitSpeed = LADDER_SPEED) {
   const { ladder } = contact;
   if (!ladder.landing || !nearbySolids) return false;
   const [x, y, z] = ladder.landing;
@@ -86,21 +96,26 @@ function leaveLadderAtTop(player, contact, nearbySolids) {
   const dx = x - player.x, dz = z - player.z;
   const distance = Math.hypot(dx, dz);
   const height = player.crouched ? CROUCH_HEIGHT : STAND_HEIGHT;
-  const travel = Math.min(1, ladderSpeed * TICK / Math.max(distance, 1e-6));
+  const speed = Math.max(LADDER_SPEED, exitSpeed);
+  const travel = Math.min(1, speed * TICK / Math.max(distance, 1e-6));
   const nextX = player.x + dx * travel, nextZ = player.z + dz * travel;
-  const step = ladderSpeed * TICK;
+  const step = speed * TICK;
   const heightChange = Math.max(-step, Math.min(step, floor.y - player.y));
   const nextY = distance < 1e-6 ? player.y + heightChange : player.y;
   if (blockedAt(nearbySolids, nextX, nextY, nextZ, height)) return false;
   contact.exitFloor = floor;
   const landed = distance < 1e-6 && Math.abs(nextY - floor.y) < 1e-6;
-  Object.assign(player, { x: nextX, y: nextY, z: nextZ, vx: dx * travel / TICK, vz: dz * travel / TICK,
+  const vx = dx * travel / TICK;
+  const vz = dz * travel / TICK;
+  Object.assign(player, { x: nextX, y: nextY, z: nextZ, vx, vz,
     vy: landed || distance >= 1e-6 ? 0 : heightChange / TICK });
-  if (landed) Object.assign(player, { ladder: null, ladderExit: ladder, vx: 0, vz: 0, grounded: true, ticksSinceLanding: 0 });
+  if (landed) {
+    Object.assign(player, { ladder: null, ladderExit: ladder, grounded: true, ticksSinceLanding: 0 });
+  }
   return true;
 }
 
-export function stepLadder(player, { forward, strafe, jump }, ladders, nearbySolids) {
+export function stepLadder(player, { forward = 0, strafe = 0, jump = false, walk = false }, ladders, nearbySolids) {
   if (!ladders?.length || player.noclipOrigin || player.ascender) {
     player.ladder = null;
     player.ladderExit = null;
@@ -110,42 +125,53 @@ export function stepLadder(player, { forward, strafe, jump }, ladders, nearbySol
     player.ladderCooldown -= TICK;
     return false;
   }
-  const sin = Math.sin(player.yaw), cos = Math.cos(player.yaw);
-  const moveX = -sin * forward + cos * strafe;
-  const moveZ = -cos * forward - sin * strafe;
+  // Forward and strafe each push at the climb speed, so looking about 45 degrees off the ladder while holding W+A or W+D
+  // climbs at about 283 u/s (the fast ladder).
+  const sinY = Math.sin(player.yaw), cosY = Math.cos(player.yaw);
+  const pitch = player.pitch ?? 0;
+  const scale = walk ? 0.52 : (player.crouched ? 0.34 : 1);
+  const ahead = Math.max(-1, Math.min(1, forward)) * scale, aside = Math.max(-1, Math.min(1, strafe)) * scale;
+  const level = ahead * Math.cos(pitch) * LADDER_SPEED;
+  const wishX = cosY * aside * LADDER_SPEED - sinY * level, wishZ = -sinY * aside * LADDER_SPEED - cosY * level;
   if (player.ladderExit) {
     const [x, y, z] = player.ladderExit.landing;
     if (player.y >= y - 0.3 && Math.hypot(player.x - x, player.z - z) < 1.25) return false;
     player.ladderExit = null;
   }
-  const contact = player.ladder ?? approachLadder(player, ladders, moveX, moveZ);
+  const contact = player.ladder ?? approachLadder(player, ladders, wishX, wishZ);
   if (!contact) return false;
 
   const { ladder, gap } = contact;
   const [nx, nz] = ladder.normal;
   if (jump) {
-    Object.assign(player, { ladder: null, ladderCooldown: 0.3, grounded: false, previousJump: true,
-      vx: nx * 3.3, vy: 3, vz: nz * 3.3 });
+    Object.assign(player, { ladder: null, ladderCooldown: 0.25, grounded: false, previousJump: true,
+      vx: nx * JUMP, vy: KICK, vz: nz * JUMP });
     return true;
   }
 
-  const climb = Math.max(-1, Math.min(1, -(moveX * nx + moveZ * nz)));
-  const y = player.y + climb * ladderSpeed * TICK;
-  if ((contact.exitFloor || (climb > 0 && player.y >= ladder.top[1])) && leaveLadderAtTop(player, contact, nearbySolids)) return true;
+  const { lift, along } = climb({ forward: ahead, strafe: aside, yaw: player.yaw, pitch, nx, nz, speed: LADDER_SPEED });
+  const away = wishX * nx + wishZ * nz, sideways = along;
+  const y = player.y + lift * TICK;
+  if ((contact.exitFloor || (lift > 0 && player.y >= ladder.top[1])) &&
+      leaveLadderAtTop(player, contact, nearbySolids, Math.abs(lift))) return true;
   if (y < ladder.bottom[1] - 0.08 || y > ladder.top[1] + 0.12) {
     player.ladder = null;
     player.ladderCooldown = 0.22;
-    player.vx = moveX * MOVEMENT.runSpeed;
-    player.vz = moveZ * MOVEMENT.runSpeed;
+    player.vx = wishX;
+    player.vy = y > ladder.top[1] ? Math.max(0, lift * 0.65) : 0;
+    player.vz = wishZ;
     return false;
   }
   const [priorX, priorZ] = ladderCenter(ladder, player.y);
   const [centerX, centerZ] = ladderCenter(ladder, y);
   const side = (player.x - priorX) * nz - (player.z - priorZ) * nx;
-  const slide = side + (moveX * nz - moveZ * nx) * ladderSpeed * TICK;
+  const slide = side + sideways * TICK;
   if (Math.abs(slide) > ladder.width / 2 + PLAYER_RADIUS) {
     player.ladder = null;
     player.ladderCooldown = 0.18;
+    player.vx = nz * sideways + nx * Math.max(0, away);
+    player.vy = Math.max(0, lift * 0.75);
+    player.vz = -nx * sideways + nz * Math.max(0, away);
     return false;
   }
   let x = centerX + nx * gap + nz * slide;
@@ -165,7 +191,9 @@ export function stepLadder(player, { forward, strafe, jump }, ladders, nearbySol
     contact.gap += clearance;
   }
   const vy = (y - player.y) / TICK;
-  Object.assign(player, { x, y, z, ladder: contact, vx: 0, vy, vz: 0, grounded: false,
+  const vx = (x - player.x) / TICK;
+  const vz = (z - player.z) / TICK;
+  Object.assign(player, { x, y, z, ladder: contact, vx, vy, vz, grounded: false,
     pixelSurfing: false, edgebugSkid: false, stepOffset: 0 });
   return true;
 }

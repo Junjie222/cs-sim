@@ -6,7 +6,7 @@ test('loads legacy assists alongside the movement defaults', () => {
   const bindings = loadMovementBindings({ jumpbug: 'KeyJ', edgebug: 'KeyK', autoHop: false });
   assert.deepEqual(bindings, {
     forward: 'KeyW', backward: 'KeyS', left: 'KeyA', right: 'KeyD', jump: 'Space', crouch: 'Control', walk: 'ShiftLeft',
-    jumpbug: 'KeyJ', edgebug: 'KeyK', inspect: 'KeyF', noclip: 'KeyV', pixelSurf: 'KeyX',
+    jumpbug: 'KeyJ', edgebug: 'KeyK', edgejump: 'AltLeft', inspect: 'KeyF', noclip: 'KeyV', pixelSurf: 'KeyX',
   });
 });
 

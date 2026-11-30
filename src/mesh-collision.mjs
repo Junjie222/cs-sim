@@ -10,10 +10,11 @@ const MAX_OCCUPIED_COLUMNS = 1_200_000;
 const MAX_FLAT_GRID_CELLS = 6_000_000;
 const MAX_COORDINATE = 100_000;
 const EPSILON = 1e-6;
-export const COLLISION_CACHE_VERSION = 2;
+export const COLLISION_CACHE_VERSION = 3;
 const FLOOR_NAME = /(?:floor|ground|terrain|walkway|platform)/i;
 const SPAWN_NAME = /(?:atk|attack(?:er)?)[_\s-]*spawn/i;
-const DECORATION = /(?:^|[_\s])(?:sky(?:box|dome)?|fog|decal|floater|puddle|tiretrack|graffiti|mural|billboard|leaves|foliage|canopy|plant|bush|vine|ivy|flower|grass|papers?|poster|banner|flag|cloth|curtain|cobweb|trash|debris|wires?|cables?|ropes?|chains?|cloud|vfx|fx|water|vista|background|snowpile)(?:$|[_\s\d])/i;
+const DECORATION = /(?:^|[_\s])(?:sky(?:box|dome)?|fog|decal|floater|puddle|tiretrack|graffiti|mural|billboard|leaves|foliage|canopy|plant|bush|vine|ivy|flower|grass|papers?|poster|banner|flag|cloth|curtain|cobweb|trash|debris|wires?|cables?|ropes?|chains?|cloud|vfx|fx|water|vista|background|snowpile)(?:$|[_\s\d])|mesh_overlay/i;
+const OVERLAY_MATERIAL = /(?:overlay|decal|poster|graffiti|stain|puddle|tiretrack|mural)/i;
 const GLASS_MATERIAL = /(?:glass|window|pane|tank|pod|aquarium|shield|screen|barrier)/i;
 const SOLID_MASK = /(?:fence|grate|rail|chainlink|walkway|gate|vent|cage|bar|mesh|grid|ladder|stair|bridge|platform)/i;
 const NON_SOLID_MASK = /(?:decal|floater|foliage|leaf|leaves|grass|plant|bush|tree|vine|ivy|flower|paper|poster|cloth|flag|banner|curtain|tape|cable|wire|rope|trash|debris|sign|snow.*(?:alpha|blend))/i;
@@ -23,8 +24,9 @@ const MARKER_OWNER = /^(?:BombSpawnLocation|BombDestination|BP_PlayerKillVolume)
 
 function isNonSolidMaterial(material) {
   if (!material) return false;
-  if (material.visible === false) return true;
+  if (material.visible === false || material.polygonOffset === true) return true;
   const name = material.name ?? '';
+  if (OVERLAY_MATERIAL.test(name) && !SOLID_MASK.test(name)) return true;
   if (material.transparent) {
     if (material.opacity < 0.05) return true;
     return !GLASS_MATERIAL.test(name);

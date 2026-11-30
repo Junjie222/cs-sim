@@ -85,7 +85,7 @@ app.whenReady().then(() => {
 
   const { ipcMain } = require('electron');
   let readingDirectorPack = false;
-  let readingDirectorMap = false;
+  let directorMapQueue = Promise.resolve();
   const fromStudio = event => event.senderFrame === event.sender.mainFrame && event.senderFrame?.url === entry;
   let settingsStore;
   ipcMain.on('profile-settings', (event, operation, values) => {
@@ -142,10 +142,10 @@ app.whenReady().then(() => {
     return listDirectorMaps(app.getPath('documents'));
   });
   ipcMain.handle('read-director-map', async (event, id) => {
-    if (!fromStudio(event) || readingDirectorMap) throw new Error('Prepared Director maps are unavailable.');
-    readingDirectorMap = true;
-    try { return await readDirectorMap(app.getPath('documents'), id); }
-    finally { readingDirectorMap = false; }
+    if (!fromStudio(event)) throw new Error('Prepared Director maps are unavailable.');
+    const task = directorMapQueue.catch(() => {}).then(() => readDirectorMap(app.getPath('documents'), id));
+    directorMapQueue = task;
+    return task;
   });
   ipcMain.handle('list-director-cosmetics', (event, previousSignature) => {
     if (!fromStudio(event)) throw new Error('Prepared Director cosmetics are unavailable.');

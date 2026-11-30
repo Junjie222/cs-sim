@@ -959,7 +959,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       const [gripX, gripY, gripZ] = model.userData.local?.source.firstPersonOffset ?? [0, 0, 0];
       model.position.set((authored ? 0 : 0.23) + gripX + motion.x + kick.x + localOffset(offsetX),
         (authored ? 0 : melee ? -0.21 : -0.29) + gripY + motion.y + kick.y + localOffset(offsetY),
-        (authored ? 0 : melee ? -0.52 : -0.41) + gripZ + kick.z - localOffset(offsetZ));
+        (authored ? 0 : melee ? -0.52 : -0.41) + gripZ + (motion.z ?? 0) + kick.z - localOffset(offsetZ));
       const local = model.userData.local;
       const inspect = (index === KESTREL_SLOT || (local && !local.clips.inspect)) && pose.inspectAge >= 0 && pose.inspectAge < fallbackInspectSeconds
         ? Math.sin(Math.PI * pose.inspectAge / fallbackInspectSeconds) : 0;

@@ -1,6 +1,6 @@
 const defaults = Object.freeze({
   forward: 'KeyW', backward: 'KeyS', left: 'KeyA', right: 'KeyD', jump: 'Space', crouch: 'Control', walk: 'ShiftLeft',
-  jumpbug: 'KeyQ', edgebug: 'Mouse5', inspect: 'KeyF', noclip: 'KeyV', pixelSurf: 'KeyX',
+  jumpbug: 'KeyQ', edgebug: 'Mouse5', edgejump: 'AltLeft', inspect: 'KeyF', noclip: 'KeyV', pixelSurf: 'KeyX',
 });
 const actions = Object.keys(defaults);
 const mouseInputs = ['MouseLeft', 'MouseMiddle', 'MouseRight', 'Mouse4', 'Mouse5'];

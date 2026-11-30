@@ -458,3 +458,29 @@ test('noclip flies through geometry and restores the start when disabled inside 
   tick(player, {}, [floor, wall]);
   assert.ok(player.y < exit.y, 'gravity resumes when exiting in open air');
 });
+
+test('wall corner-glide prevents dead-stop snagging on small wall seams while keeping flat walls solid', () => {
+  // Wall running along -Z with a 2 cm seam lip sticking out at z = -2
+  const wallA = { x: 1.5, y: 1.5, z: 0, w: 1, h: 3, d: 4 };
+  const wallB = { x: 1.48, y: 1.5, z: -4, w: 1, h: 3, d: 4 };
+  const player = createPlayer({ x: 1.0 - PLAYER_RADIUS - 0.002, y: 0, z: -1.9 });
+  player.vz = -6.25;
+  for (let i = 0; i < 20; i++) tick(player, { forward: 1 }, [floor, wallA, wallB]);
+  assert.ok(player.z < -2.3, 'player must smoothly glide past the 2 cm wall seam without snagging');
+  assert.ok(Math.abs(player.vz) > 5.5, 'forward velocity must be preserved past the seam');
+});
+
+test('edgejump triggers a tick-perfect jump on the exact tick the hull steps off a ledge', () => {
+  const block = { x: 0, y: 0.5, z: 0, w: 4, h: 1, d: 4 };
+  const player = createPlayer({ x: 0, y: 1, z: -1.8 });
+  player.vz = -6.25;
+  const events = [];
+  for (let i = 0; i < 30 && !events.includes('edgejump'); i++) {
+    events.push(...tick(player, { forward: 1, edgejump: true, edgejumpCrouch: true }, [floor, block]));
+  }
+  assert.deepEqual(events, ['edgejump']);
+  assert.equal(player.grounded, false);
+  assert.equal(player.crouched, true, 'edgejumpCrouch should duck-jump for max longjump clearance');
+  assert.ok(player.vy > 6.5, 'edgejump must launch with full upward jump impulse');
+  assert.ok(Math.abs(player.vz) >= 6.2, 'edgejump must preserve full takeoff horizontal speed');
+});
