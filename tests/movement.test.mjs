@@ -3,7 +3,7 @@ import test from 'node:test';
 
 import {
   createPlayer, stepPlayer, stepThrownGrenade, toggleNoclip, TICK, TICK_RATE, MOVEMENT,
-  PLAYER_RADIUS, STAND_HEIGHT, CROUCH_HEIGHT, AIR_DUCK_LIFT, MOVEMENT_PRESETS, mirageMovement,
+  PLAYER_RADIUS, STAND_HEIGHT, CROUCH_HEIGHT, AIR_DUCK_LIFT, MOVEMENT_PRESETS, SOURCE_UNITS_PER_METER, mirageMovement,
 } from '../src/movement.mjs';
 
 const floor = { x: 0, y: -0.5, z: 0, w: 160, h: 1, d: 160 };
@@ -27,13 +27,13 @@ test('Mirage uses weapon-limited run and walk speeds and 12 air acceleration', (
   for (const [options, units] of [[ak, 215], [pistol, 240], [knife, 250]]) {
     const player = createPlayer({ x: 0, y: 0, z: 0 });
     for (let i = 0; i < TICK_RATE; i++) tick(player, { forward: 1 }, [floor], options);
-    assert.ok(Math.abs(speed(player) * 40 - units) < 0.01);
+    assert.ok(Math.abs(speed(player) * SOURCE_UNITS_PER_METER - units) < 0.01);
     for (let i = 0; i < TICK_RATE; i++) tick(player, { forward: 1, walk: true }, [floor], options);
-    assert.ok(Math.abs(speed(player) * 40 - units * 0.52) < 0.01);
+    assert.ok(Math.abs(speed(player) * SOURCE_UNITS_PER_METER - units * 0.52) < 0.01);
   }
   const airborne = createPlayer({ x: 0, y: 8, z: 0 });
   tick(airborne, { strafe: 1 }, [], ak);
-  assert.equal(airborne.vx, 12 * (215 / 40) * TICK);
+  assert.equal(airborne.vx, 12 * (215 / SOURCE_UNITS_PER_METER) * TICK);
 });
 
 test('Mirage limits takeoff momentum and treats held jump as a single press', () => {
@@ -46,7 +46,7 @@ test('Mirage limits takeoff momentum and treats held jump as a single press', ()
   player.vx = 8;
   tick(player, {}, [floor], options);
   tick(player, { jump: true }, [floor], options);
-  assert.ok(Math.abs(speed(player) * 40 - 215 * 1.1) < 0.01);
+  assert.ok(Math.abs(speed(player) * SOURCE_UNITS_PER_METER - 215 * 1.1) < 0.01);
 });
 
 test('Mirage preserves competitive settings with auto bhop enabled', () => {
@@ -54,7 +54,7 @@ test('Mirage preserves competitive settings with auto bhop enabled', () => {
   player.vx = 8;
   const options = mirageMovement(0, true);
   tick(player, { jump: true }, [floor], options);
-  assert.ok(Math.abs(speed(player) * 40 - 215 * 1.1) < 0.01);
+  assert.ok(Math.abs(speed(player) * SOURCE_UNITS_PER_METER - 215 * 1.1) < 0.01);
   const events = Array.from({ length: 2 * TICK_RATE }, () => tick(player, { jump: true }, [floor], options)).flat();
   assert.ok(events.some(event => event === 'jump' || event === 'bhop'));
   assert.equal(options.physics.airAcceleration, 12);
@@ -116,28 +116,29 @@ test('KZTimer air acceleration uses uncapped wish speed and a 30 unit projection
   player.vx = -6;
 
   tick(player, { strafe: 1 }, []);
-  assert.equal(player.vx, -6 + 100 * (250 / 40) / 128);
+  assert.equal(player.vx, -6 + 100 * (250 / SOURCE_UNITS_PER_METER) / 128);
 
   tick(player, { strafe: 1 }, []);
-  assert.equal(player.vx, 30 / 40);
+  assert.equal(player.vx, 30 / SOURCE_UNITS_PER_METER);
 
   player.vx = -3;
   tick(player, { strafe: 0.5 }, []);
-  assert.equal(player.vx, -3 + 100 * (125 / 40) / 128);
+  assert.equal(player.vx, -3 + 100 * (125 / SOURCE_UNITS_PER_METER) / 128);
 });
 
 test('the hard cap limits diagonal travel without changing heading or vertical speed', () => {
   const player = createPlayer({ x: 0, y: 8, z: 0 });
   Object.assign(player, { vx: 12, vz: -16, vy: 11 });
-  assert.equal(MOVEMENT.maxHorizontalSpeed, 7.5);
+  assert.ok(Math.abs(MOVEMENT.maxHorizontalSpeed * SOURCE_UNITS_PER_METER - 300) < 1e-9);
 
   tick(player, {}, []);
 
-  assert.equal(player.vx, 4.5);
-  assert.equal(player.vz, -6);
+  const cap = MOVEMENT.maxHorizontalSpeed;
+  assert.ok(Math.abs(player.vx - cap * 0.6) < 1e-12);
+  assert.ok(Math.abs(player.vz + cap * 0.8) < 1e-12);
   assert.equal(player.x, player.vx * TICK);
   assert.equal(player.z, player.vz * TICK);
-  assert.equal(player.vy, 11 - MOVEMENT.gravity * TICK);
+  assert.ok(Math.abs(player.vy - (11 - MOVEMENT.gravity * TICK)) < 1e-12);
 });
 
 test('continuous air strafing reaches the speed cap and cannot exceed it', () => {
@@ -237,7 +238,7 @@ test('jumpbug requires a descending crouch release and jump at reachable ground'
   const boosted = { ...player };
   assert.deepEqual(tick(player, { jump: true }), ['jumpbug']);
   assert.deepEqual(tick(boosted, { jump: true }, [floor], { physics: { jumpbugBoost: 1.2 } }), ['jumpbug']);
-  assert.equal(player.vy, MOVEMENT.jumpSpeed * MOVEMENT.jumpbugBoost - MOVEMENT.gravity * TICK);
+  assert.ok(Math.abs(player.vy - (MOVEMENT.jumpSpeed * MOVEMENT.jumpbugBoost - MOVEMENT.gravity * TICK)) < 1e-12);
   assert.ok(player.vy < MOVEMENT.jumpSpeed && player.vz === 7);
   assert.ok(boosted.vy > MOVEMENT.jumpSpeed && boosted.vz === 7);
   assert.equal(player.grounded, false);
@@ -661,7 +662,7 @@ test('smooth 180-degree air-strafe gains speed both standing and crouched', () =
 
 // Reference values: CS:GO hull 32x32x72 standing / 54 crouched (VDC CS:GO Mapper's Reference),
 // 128-tick reachable blocks: 55 standing, 64 jump-then-crouch; GOKZ KZTimer and Vanilla mode cvars.
-const U = 40;
+const U = SOURCE_UNITS_PER_METER;
 const kz = { physics: MOVEMENT_PRESETS['csgo-kz'].physics };
 
 function apexUnits(script, options = kz) {

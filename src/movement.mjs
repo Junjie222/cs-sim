@@ -1,35 +1,38 @@
 import prepared from './prepared-catalog.cjs';
 
 export const TICK_RATE = 128;
+// One Source unit is one inch (2.54 cm). CS map packs are exported at this scale, so the
+// hull, speeds and gravity must use it too or the player is 1.6% small relative to the map.
+export const SOURCE_UNITS_PER_METER = 1 / 0.0254;
+const U = SOURCE_UNITS_PER_METER;
 export const TICK = 1 / TICK_RATE;
-export const PLAYER_RADIUS = 0.32;
+export const PLAYER_RADIUS = 0.32; // CS:GO is 32 units wide (0.41 m); see README
 // CS:GO hull: 72 units standing, 54 crouched (VDC CS:GO Mapper's Reference). Ducking in the air
 // raises the feet 9 units: 128-tick blocks of 55 (standing) and 64 (jump, then crouch) are reachable.
-export const STAND_HEIGHT = 72 / 40;
-export const CROUCH_HEIGHT = 54 / 40;
-export const AIR_DUCK_LIFT = 9 / 40;
+export const STAND_HEIGHT = 72 / U;
+export const CROUCH_HEIGHT = 54 / U;
+export const AIR_DUCK_LIFT = 9 / U;
 
 export const MOVEMENT = Object.freeze({
-  runSpeed: 6.25,
-  maxHorizontalSpeed: 7.5, // 300 Source units per second at 40 units per metre.
-  crouchSpeed: 2.6,
-  // CS:GO KZTimer coefficients, with speed and impulse converted at 40 units/metre.
+  runSpeed: 250 / U,
+  maxHorizontalSpeed: 300 / U,
+  crouchSpeed: 250 * 0.34 / U, // CS:GO duck speed modifier 0.34
+  // CS:GO KZTimer coefficients; distances and speeds converted at one Source unit per inch.
   groundAcceleration: 6.5,
   airAcceleration: 100,
-  airSpeedCap: 30 / 40,
+  airSpeedCap: 30 / U,
   friction: 5,
-  stopSpeed: 80 / 40, // sv_stopspeed 80
-  gravity: 20,
-  jumpSpeed: 301.993377 / 40,
+  stopSpeed: 80 / U, // sv_stopspeed 80
+  gravity: 800 / U, // sv_gravity 800
+  jumpSpeed: 301.993377 / U,
   jumpbugBoost: 0.95,
-  stepHeight: 18 / 40, // sv_stepsize 18
+  stepHeight: 18 / U, // sv_stepsize 18
   edgebugFallSpeed: 4,
   perfSpeedCap: 0, // 0 = no takeoff cap on perfect bhops
   prestrafe: false,
   ladderScale: 1, // sv_ladder_scale_speed
 });
 
-export const SOURCE_UNITS_PER_METER = 40;
 
 const standardPhysics = Object.freeze({
   ...MOVEMENT,
@@ -71,7 +74,7 @@ export const MOVEMENT_PRESETS = Object.freeze({
     autoHop: true,
     // GOKZ KZTimer mode: sv_accelerate 6.5, sv_airaccelerate 100, sv_friction 5, no stamina,
     // prestrafe to 276 u/s and PERF_SPEED_CAP 380 on perfect bhops.
-    physics: { ...MOVEMENT, maxHorizontalSpeed: 30, perfSpeedCap: 380 / 40, prestrafe: true },
+    physics: { ...MOVEMENT, maxHorizontalSpeed: 30, perfSpeedCap: 380 / U, prestrafe: true },
   }),
   'csgo-standard': Object.freeze({
     id: 'csgo-standard',
@@ -92,14 +95,14 @@ export const MOVEMENT_PRESETS = Object.freeze({
     name: 'CS:S Classic',
     summary: 'Floaty Counter-Strike: Source bhop feel with higher air gain.',
     autoHop: true,
-    physics: { ...MOVEMENT, airAcceleration: 120, airSpeedCap: 34 / 40, maxHorizontalSpeed: 16.5, friction: 4.0, groundAcceleration: 5.5 },
+    physics: { ...MOVEMENT, airAcceleration: 120, airSpeedCap: 34 / U, maxHorizontalSpeed: 16.5, friction: 4.0, groundAcceleration: 5.5 },
   }),
   'csgo-surf': Object.freeze({
     id: 'csgo-surf',
     name: 'CS:GO Surf',
     summary: 'High air control (180 AA) and smooth momentum preservation.',
     autoHop: true,
-    physics: { ...MOVEMENT, airAcceleration: 180, airSpeedCap: 32 / 40, maxHorizontalSpeed: 18, friction: 4.2 },
+    physics: { ...MOVEMENT, airAcceleration: 180, airSpeedCap: 32 / U, maxHorizontalSpeed: 18, friction: 4.2 },
   }),
   'valorant': Object.freeze({
     id: 'valorant',

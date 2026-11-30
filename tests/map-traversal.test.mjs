@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { loadMapTraversal, portalArrival, stepAscender, stepLadder, toggleAscender } from '../src/map-traversal.mjs';
-import { createPlayer } from '../src/movement.mjs';
+import { SOURCE_UNITS_PER_METER, createPlayer } from '../src/movement.mjs';
 
 const portal = { min: [5, 0, -1], max: [7, 3, 0], destination: [30, 3, -18] };
 const prior = { x: 6, y: 0, z: 0.03 };
@@ -101,12 +101,12 @@ test('CS:GO fast ladder climbs at 200 u/s straight and ~282.8 u/s (~1.414x) diag
   // Straight W facing ladder normal (-X -> yaw = +PI/2): 200 u/s = 5.0 m/s
   const straight = createPlayer({ x: 0.38, y: 0, z: 0, yaw: Math.PI / 2 });
   for (let i = 0; i < 64; i++) assert.equal(stepLadder(straight, { forward: 1, strafe: 0, jump: false }, ladders, nearby), true);
-  assert.ok(Math.abs(straight.vy - 5.0) < 0.05, `Expected 5.0 m/s straight climb, got ${straight.vy}`);
+  assert.ok(Math.abs(straight.vy * SOURCE_UNITS_PER_METER - 200) < 2, `Expected 200 u/s straight climb, got ${straight.vy * SOURCE_UNITS_PER_METER}`);
 
   // Fast ladder: yaw rotated 45° left (3*PI/4) + W+D (or 45° right PI/4 + W+A): ~282.84 u/s = 7.071 m/s!
   const fast = createPlayer({ x: 0.38, y: 0, z: 0, yaw: Math.PI / 4 });
   for (let i = 0; i < 64; i++) assert.equal(stepLadder(fast, { forward: 1, strafe: -1, jump: false }, ladders, nearby), true);
-  assert.ok(fast.vy > 7.0 && fast.vy < 7.15, `Expected ~7.07 m/s fast ladder, got ${fast.vy}`);
+  assert.ok(Math.abs(fast.vy * SOURCE_UNITS_PER_METER - 282.84) < 4, `Expected ~282.8 u/s fast ladder, got ${fast.vy * SOURCE_UNITS_PER_METER}`);
   assert.ok(fast.y > straight.y * 1.38, 'fast ladder must climb ~1.414x higher than straight W');
   assert.ok(Math.abs(fast.z) < 0.01, '45-degree W+A fast ladder cancels sideways drift cleanly');
 });
@@ -129,5 +129,5 @@ test('ladder climb speed follows sv_ladder_scale_speed', async () => {
   })]), 'de_mirage', scene);
   const player = createPlayer({ x: 0.38, y: 0, z: 0, yaw: Math.PI / 2 });
   for (let i = 0; i < 64; i++) stepLadder(player, { forward: 1, ladderScale: 0.78 }, ladders, () => []);
-  assert.ok(Math.abs(player.vy * 40 - 156) < 1, `Expected 156 u/s, got ${player.vy * 40}`);
+  assert.ok(Math.abs(player.vy * SOURCE_UNITS_PER_METER - 156) < 1, `Expected 156 u/s, got ${player.vy * SOURCE_UNITS_PER_METER}`);
 });

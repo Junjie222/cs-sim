@@ -3,7 +3,7 @@ import { clone as cloneRig } from 'three/addons/utils/SkeletonUtils.js';
 import { directorArmBone, directorHandsAnchor } from './director-clips.mjs';
 import { applyTeamRimTint, setBotGlowActive } from './director-players.mjs';
 import { mountCosmeticPart } from './cosmetic-components.mjs';
-import { CROUCH_HEIGHT, STAND_HEIGHT } from './movement.mjs';
+import { CROUCH_HEIGHT, SOURCE_UNITS_PER_METER, STAND_HEIGHT } from './movement.mjs';
 import { BOT_FALL_SECONDS, botAgentCodeForSlot, FIREFLY_SLOT, KESTREL_SLOT, OPERATOR_SLOT, P250_SLOT, operatorSteady, usesScope, weaponEquipSeconds, WEAPONS } from './match.mjs';
 import { TRACER_SECONDS } from './replay.mjs';
 import { viewmodelMotion, weaponFireKick } from './viewmodel-motion.mjs';
@@ -836,7 +836,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     camera.fov = mode === 'wide' ? 53 : scopedFov[magnification] ?? povFov;
     camera.far = pose.reducedDistance ? 95 : 450;
     camera.updateProjectionMatrix();
-    origin.set(x, pose.eyeY ?? y + (crouched ? CROUCH_HEIGHT : STAND_HEIGHT) - 0.2, z);
+    origin.set(x, pose.eyeY ?? y + (crouched ? CROUCH_HEIGHT : STAND_HEIGHT) - 8 / SOURCE_UNITS_PER_METER, z);
     if (mode === 'pov') {
       camera.position.copy(origin);
       camera.position.y = THREE.MathUtils.lerp(origin.y, y + 0.28, fall);

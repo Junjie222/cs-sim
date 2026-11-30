@@ -1,7 +1,7 @@
-import { AIR_DUCK_LIFT, CROUCH_HEIGHT, STAND_HEIGHT, TICK } from './movement.mjs';
+import { AIR_DUCK_LIFT, CROUCH_HEIGHT, SOURCE_UNITS_PER_METER, STAND_HEIGHT, TICK } from './movement.mjs';
 
 // CS:GO eye heights: 64 units standing and 46 crouched, 8 units below the 72- and 54-unit hulls.
-const EYE_CLEARANCE = 8 / 40;
+const EYE_CLEARANCE = 8 / SOURCE_UNITS_PER_METER;
 const CAMERA_CLEARANCE = 0.07;
 const SNAP_EPSILON = 0.00001;
 const CROUCH_RESPONSE = Math.exp(-19 * TICK);

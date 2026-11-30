@@ -52,7 +52,7 @@ test('strafe tracker computes CS units/s, sync %, and last jump summary', () => 
   const tracker = createStrafeTracker();
   const player = createPlayer({ x: 0, y: 0, z: 0, yaw: 0, pitch: 0 });
   player.grounded = true;
-  player.vz = -6.25;
+  player.vz = -250 / SOURCE_UNITS_PER_METER;
   stepStrafeTracker(tracker, player, { strafe: 0 }, 0, []);
   assert.equal(Math.round(tracker.unitsSpeed), 250);
 

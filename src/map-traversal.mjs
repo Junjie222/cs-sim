@@ -1,4 +1,4 @@
-import { CROUCH_HEIGHT, MOVEMENT, PLAYER_RADIUS, STAND_HEIGHT, TICK, standingPosition } from './movement.mjs';
+import { CROUCH_HEIGHT, MOVEMENT, PLAYER_RADIUS, SOURCE_UNITS_PER_METER, STAND_HEIGHT, TICK, standingPosition } from './movement.mjs';
 
 const coordinate = point => Array.isArray(point) && point.length === 3 &&
   point.every(n => Number.isFinite(n) && Math.abs(n) <= 10000);
@@ -53,8 +53,8 @@ export async function loadMapTraversal(file, code, sceneHash) {
   return { portals: data.portals, ascenders, ladders };
 }
 
-const LADDER_SPEED = 200 / 40;
-const JUMP = 270 / 40, KICK = 200 / 40; // jumping off: away from the ladder and up
+const LADDER_SPEED = 200 / SOURCE_UNITS_PER_METER;
+const JUMP = 270 / SOURCE_UNITS_PER_METER, KICK = 200 / SOURCE_UNITS_PER_METER; // jumping off: away from the ladder and up
 const ladderReach = PLAYER_RADIUS + 0.10;
 const ladderSideReach = PLAYER_RADIUS * 0.5;
 const LADDER_TOP_REACH = 0.40;
