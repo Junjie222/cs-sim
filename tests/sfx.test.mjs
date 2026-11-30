@@ -133,6 +133,11 @@ test('map-exclusive CS2 weapon audio overrides Valorant catalog for fire, second
     sfx.reload({ name: 'AK-47', category: 'Rifle' }, 0);
     assert.equal(played.at(-1).buffer.decodedTag, 49);
 
+    const countBeforeMissing = played.length;
+    sfx.shot({ name: 'P250', category: 'Pistol' }, false, 32);
+    sfx.reload({ name: 'P250', category: 'Pistol' }, 32);
+    assert.equal(played.length, countBeforeMissing);
+
     sfx.shot({ name: 'Karambit', category: 'Melee', melee: true }, true, 12);
     assert.equal(played.at(-1).buffer.decodedTag, 62);
 

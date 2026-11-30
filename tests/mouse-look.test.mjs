@@ -46,14 +46,16 @@ test('large turns leave less than one raw count for subsequent frames', () => {
   assert.ok(Math.abs(pose.pitch - 0.1) < 1e-10);
 });
 
-test('raw capture retries ordinary pointer lock only when unsupported', async () => {
-  const attempts = [];
-  const element = { async requestPointerLock(options) {
-    attempts.push(options);
-    if (options) throw Object.assign(new Error('raw mouse unavailable'), { name: 'NotSupportedError' });
-  } };
-  await lockMouse(element, true);
-  assert.deepEqual(attempts, [{ unadjustedMovement: true }, undefined]);
+test('raw capture retries ordinary pointer lock when unsupported or refused', async () => {
+  for (const name of ['NotSupportedError', 'NotAllowedError']) {
+    const attempts = [];
+    const element = { async requestPointerLock(options) {
+      attempts.push(options);
+      if (options) throw Object.assign(new Error('raw mouse unavailable'), { name });
+    } };
+    await lockMouse(element, true);
+    assert.deepEqual(attempts, [{ unadjustedMovement: true }, undefined]);
+  }
 });
 
 test('catch-up ticks get their own turns while the camera can preview newer input', () => {

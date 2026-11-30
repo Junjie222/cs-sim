@@ -1,4 +1,4 @@
-import { Box3 } from 'three'
+import { Box3, DataTexture, EquirectangularReflectionMapping } from 'three'
 import { loadEmbeddedGlb } from './local-scene.mjs'
 
 export const MAX_LOCAL_WEAPON_GLB_BYTES = 64 * 1024 ** 2
@@ -60,12 +60,67 @@ function nameAnimationTargets(scene, animations) {
   }
 }
 
-export async function loadLocalWeapon(bytes) {
+async function limitTextureSize(scene, size) {
+  const sources = new Set()
+  scene.traverse(node => {
+    for (const material of Array.isArray(node.material) ? node.material : [node.material]) {
+      if (!material) continue
+      for (const texture of Object.values(material)) {
+        if (texture?.isTexture) sources.add(texture.source)
+      }
+    }
+  })
+  for (const source of sources) {
+    const image = source.data
+    const dimension = Math.max(image?.width, image?.height)
+    if (!(dimension > size) || typeof image.close !== 'function') continue
+    const ratio = size / dimension
+    const resized = await createImageBitmap(image, {
+      resizeWidth: Math.max(1, Math.round(image.width * ratio)),
+      resizeHeight: Math.max(1, Math.round(image.height * ratio)),
+      resizeQuality: 'high', premultiplyAlpha: 'none', colorSpaceConversion: 'none',
+    }).catch(() => null)
+    if (!resized) continue
+    source.data = resized
+    image.close()
+  }
+}
+
+const DARK_NATIVE_METALS = /^weapon_(?:knife_m9|knife_default_ct|knife_butterfly|smokegrenade)$/
+
+export function createNativeWeaponLighting() {
+  const width = 64, height = 32
+  const pixels = new Uint8Array(width * height * 4)
+  for (let y = 0; y < height; y++) {
+    const sky = Math.sin(Math.PI * (y + 0.5) / height)
+    for (let x = 0; x < width; x++) {
+      const panel = Math.max(0, Math.cos(2 * Math.PI * (x + 0.5) / width)) ** 8
+      const value = Math.round(35 + 65 * sky + 140 * panel * sky)
+      pixels.set([value, value, value, 255], 4 * (y * width + x))
+    }
+  }
+  const environment = new DataTexture(pixels, width, height)
+  environment.mapping = EquirectangularReflectionMapping
+  environment.needsUpdate = true
+  return scene => {
+    scene.traverse(node => {
+      for (const material of Array.isArray(node.material) ? node.material : [node.material]) {
+        if (material?.isMeshStandardMaterial && material.metalnessMap && DARK_NATIVE_METALS.test(material.name)) {
+          material.envMap = environment
+        }
+      }
+    })
+  }
+}
+
+export async function loadLocalWeapon(bytes, { maxTextureSize, lightWeapon } = {}) {
   if (!(bytes instanceof ArrayBuffer) || bytes.byteLength > MAX_LOCAL_WEAPON_GLB_BYTES) {
     throw new Error('Choose a weapon GLB file up to 64 MiB.')
   }
   const { scene, animations } = await loadEmbeddedGlb(bytes, { maxAccessorElements: MAX_WEAPON_ACCESSOR_ELEMENTS })
   validateMeshBounds(scene)
   nameAnimationTargets(scene, animations)
+  if (maxTextureSize) await limitTextureSize(scene, maxTextureSize)
+  lightWeapon?.(scene)
   return { scene, animations }
 }

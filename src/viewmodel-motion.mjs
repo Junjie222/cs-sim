@@ -12,7 +12,7 @@ export const csgoOffsetToMeters = (x, y, z) => [
   y * CSGO_OFFSET_UNIT_METERS,
 ];
 export const metersToCsgoOffset = ([rightM = 0, upM = 0, forwardM = 0]) => [
-  clamp(Math.round((rightM / CSGO_OFFSET_UNIT_METERS) * 10) / 10, -2.5, 2.5),
+  clamp(Math.round((rightM / CSGO_OFFSET_UNIT_METERS) * 10) / 10, -2.5, 4),
   clamp(Math.round((forwardM / CSGO_OFFSET_UNIT_METERS) * 10) / 10, -2, 2),
   clamp(Math.round((upM / CSGO_OFFSET_UNIT_METERS) * 10) / 10, -2, 2),
 ];
@@ -125,13 +125,12 @@ export function stepViewmodelTravel(state, player, seconds) {
   if (state.bobBlend < 1e-4) state.bobBlend = 0;
 
   if (!state.wasGrounded && grounded) {
-    state.airVelocity -= clamp(Math.abs(player?.vy ?? 0) * 0.022, 0.045, 0.19);
+    state.airVelocity -= clamp(Math.abs(player?.vy ?? 0) * 0.010, 0.025, 0.075);
   }
-  const airTarget = grounded ? 0 : clamp(-(player?.vy ?? 0) * 0.0022, -0.016, 0.016);
-  const stiffness = 190;
-  const damping = 27.6;
-  state.airVelocity += (stiffness * (airTarget - state.airY) - damping * state.airVelocity) * seconds;
-  state.airY = clamp(state.airY + state.airVelocity * seconds, -0.032, 0.022);
+  const stiffness = 240;
+  const damping = 31;
+  state.airVelocity += (stiffness * (0 - state.airY) - damping * state.airVelocity) * seconds;
+  state.airY = clamp(state.airY + state.airVelocity * seconds, -0.012, 0.004);
   if (grounded && Math.abs(state.airY) < 1e-4 && Math.abs(state.airVelocity) < 1e-3) {
     state.airY = state.airVelocity = 0;
   }
@@ -155,24 +154,24 @@ export function viewmodelMotion(pose, time) {
     ? pose.bobPhase
     : time * 2 * Math.PI / clamp(cycle, 0.1, 2.0);
   const [yaw, pitch] = pose.sway ?? [0, 0];
-  const airScale = Math.max(vertical, scale) > 0 ? clamp(Math.max(vertical, scale), 0, 1.5) : 0;
+  const airScale = Math.max(vertical, scale) > 0 ? clamp(Math.max(vertical, scale), 0, 1.0) : 0;
   const airY = Number.isFinite(pose.airY) ? pose.airY * airScale : 0;
 
   // Bob and sway in the manner of CS:GO:
-  // - cl_bob_lower_amt pulls weapon back along +Z (toward camera) while running on ground
-  // - cl_bobamt_lat swings smoothly side-to-side (sin(phase)) with subtle roll coupling
-  // - cl_bobamt_vert oscillates at 2x frequency per footstep (0.5 - 0.5*cos(2*phase)) with subtle pitch
+  // - cl_bob_lower_amt smoothly pulls the weapon back along +Z while running on ground
+  // - cl_bobamt_lat / cl_bobamt_vert produce tight, crisp CS:GO figure-8 bob with zero roll
+  // - cl_wpn_sway_scale applies subtle positional/angular lag (no exaggerated left-right whip or roll)
   const latWave = Math.sin(phase) * speed * lateral;
   const vertWave = (0.5 - 0.5 * Math.cos(2 * phase)) * speed * vertical;
-  const pullBack = (lowerAmt / 21) * 0.044 * speed;
+  const pullBack = (lowerAmt / 21) * 0.038 * speed;
 
   return {
-    x: latWave * 0.024 - yaw * scale * 0.10,
-    y: vertWave * 0.030 - pitch * scale * 0.085 + airY,
-    z: pullBack + Math.sin(2 * phase) * speed * vertical * 0.004,
-    yaw: -yaw * scale * 0.65,
-    pitch: -pitch * scale * 0.65 - vertWave * 0.025 + airY * 1.0,
-    roll: latWave * 0.028 - yaw * scale * 0.34,
+    x: latWave * 0.010 - yaw * scale * 0.015,
+    y: vertWave * 0.012 - pitch * scale * 0.012 + airY,
+    z: pullBack,
+    yaw: -yaw * scale * 0.06,
+    pitch: -pitch * scale * 0.05 + airY * 0.25,
+    roll: 0,
   };
 }
 
@@ -188,7 +187,7 @@ const fireKickProfiles = {
 const heavyAuthoredKick = new Set(['Shorty', 'Bucky', 'Operator', 'Marshal', 'Outlaw']);
 
 export function weaponFireKick(pose, definition) {
-  if (!definition || definition.melee || definition.category === 'Melee') {
+  if (!definition || definition.melee || definition.category === 'Melee' || definition.category === 'Grenade') {
     return { x: 0, y: 0, z: 0, pitch: 0, yaw: 0, roll: 0 };
   }
   const profile = fireKickProfiles[definition.category] ?? fireKickProfiles.Rifle;

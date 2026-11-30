@@ -154,22 +154,16 @@
           <i class="hm-tl"></i><i class="hm-tr"></i><i class="hm-bl"></i><i class="hm-br"></i>
         </div>
 
-        <!-- Minimal Hold-Only Movement Indicators directly under crosshair -->
+        <!-- Movement indicators under the crosshair: speed, takeoff speed and held binds -->
         <div id="ih-indicators" class="ih-indicators" aria-hidden="true" hidden>
+          <span id="ind-speed" class="ih-speed">0</span>
+          <span id="ind-takeoff" class="ih-takeoff" hidden></span>
           <div id="ih-tech" class="ih-tech">
             <span id="ind-eb" class="ih-tok" hidden>eb</span>
             <span id="ind-jb" class="ih-tok" hidden>jb</span>
             <span id="ind-ej" class="ih-tok" hidden>ej</span>
             <span id="ind-px" class="ih-tok" hidden>px</span>
           </div>
-          <span id="ind-speed" class="ih-speed">0</span>
-          <span id="ind-takeoff" class="ih-takeoff" hidden></span>
-        </div>
-
-        <div id="mirage-hud" class="mirage-hud" hidden>
-          <div class="mirage-round"><strong id="mirage-side"></strong><span id="mirage-round-status"></span></div>
-          <div class="mirage-vitals"><strong id="mirage-health"></strong><span>Health</span></div>
-          <div class="mirage-loadout"><span id="mirage-weapon"></span><strong id="mirage-ammo"></strong></div>
         </div>
 
         <!-- In-Game HUD -->
@@ -424,6 +418,7 @@
             <label class="look" for="air-accel"><span>Air accel</span><input id="air-accel" type="range" min="10" max="250" step="1" value="100"><output id="air-accel-val">100</output></label>
             <label class="look" for="max-speed"><span>Speed cap</span><input id="max-speed" type="range" min="250" max="1200" step="10" value="300"><output id="max-speed-val">300</output></label>
             <label class="look" for="gravity-scale"><span>Gravity</span><input id="gravity-scale" type="range" min="10" max="28" step="0.5" value="20"><output id="gravity-scale-val">20.0</output></label>
+            <label class="look" for="jumpbug-boost"><span>Jumpbug boost</span><input id="jumpbug-boost" type="range" min="0.85" max="1.25" step="0.01" value="0.95"><output id="jumpbug-boost-val">0.95x</output></label>
             <label class="check"><input id="allow-surf-jump" type="checkbox"> Allow jumping on pixel surfs</label>
             <label class="check"><input id="ej-crouch" type="checkbox" checked> Crouch on edgejump (LJ)</label>
             <label class="look setting-select" for="pixel-surf-mode"><span>Pixel surf</span><select id="pixel-surf-mode">
@@ -565,7 +560,7 @@
             <label class="check"><input id="left-hand" type="checkbox"> Left-handed viewmodel</label>
             <label class="look" for="viewmodel-fov"><span>viewmodel_fov</span><input id="viewmodel-fov" type="range" min="46" max="68" value="68"><output id="viewmodel-fov-value">68°</output></label>
             <div class="viewmodel-position">
-              <label class="look" for="viewmodel-x"><span>offset_x (Right)</span><input id="viewmodel-x" type="range" min="-2.5" max="2.5" step="0.1" value="2.5"><output>2.5</output></label>
+              <label class="look" for="viewmodel-x"><span>offset_x (Right)</span><input id="viewmodel-x" type="range" min="-2.5" max="4" step="0.1" value="2.5"><output>2.5</output></label>
               <label class="look" for="viewmodel-y"><span>offset_y (Forward)</span><input id="viewmodel-y" type="range" min="-2" max="2" step="0.1" value="0.0"><output>0.0</output></label>
               <label class="look" for="viewmodel-z"><span>offset_z (Up)</span><input id="viewmodel-z" type="range" min="-2" max="2" step="0.1" value="-1.5"><output>-1.5</output></label>
             </div>
@@ -633,6 +628,7 @@
         <button type="button" data-weapon-cat="SMG" aria-pressed="false">SMGs</button>
         <button type="button" data-weapon-cat="Sniper" aria-pressed="false">Snipers</button>
         <button type="button" data-weapon-cat="Shotgun" aria-pressed="false">Heavy</button>
+        <button type="button" data-weapon-cat="Grenade" aria-pressed="false" hidden>Grenades</button>
       </nav>
 
       <div class="drawer-scroll armory-scroll">

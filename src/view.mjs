@@ -4,7 +4,7 @@ import { directorArmBone, directorHandsAnchor } from './director-clips.mjs';
 import { applyTeamRimTint, setBotGlowActive } from './director-players.mjs';
 import { mountCosmeticPart } from './cosmetic-components.mjs';
 import { CROUCH_HEIGHT, STAND_HEIGHT } from './movement.mjs';
-import { BOT_FALL_SECONDS, botAgentCodeForSlot, FIREFLY_SLOT, KESTREL_SLOT, OPERATOR_SLOT, operatorSteady, usesScope, weaponEquipSeconds, WEAPONS } from './match.mjs';
+import { BOT_FALL_SECONDS, botAgentCodeForSlot, FIREFLY_SLOT, KESTREL_SLOT, OPERATOR_SLOT, P250_SLOT, operatorSteady, usesScope, weaponEquipSeconds, WEAPONS } from './match.mjs';
 import { TRACER_SECONDS } from './replay.mjs';
 import { viewmodelMotion, weaponFireKick } from './viewmodel-motion.mjs';
 
@@ -150,7 +150,7 @@ function weaponModel(parent, definition, firstPerson = false) {
     parent.add(weapon);
     return weapon;
   }
-  if (category === 'Melee') {
+  if (category === 'Melee' || category === 'Grenade' || definition === WEAPONS[P250_SLOT]) {
     weapon.userData = { flash: new THREE.Object3D(), fallback };
     parent.add(weapon);
     return weapon;
@@ -348,10 +348,11 @@ function useLocalActor(actor, source, team, { outline = false } = {}) {
 
 const HP_BAR_WIDTH = 0.62;
 
-function setActorKnife(actor, asset) {
+function setActorHeldWeapon(actor, asset, melee = true) {
   const state = actor.userData.localActor;
-  const socket = state?.knifeSocket ?? state?.weaponSocket;
-  if (!socket || state.knifeAsset === asset) return;
+  const socket = melee ? state?.knifeSocket ?? state?.weaponSocket : state?.weaponSocket;
+  if (!state || state.heldAsset === asset || (asset && !socket)) return;
+  const knifeAsset = melee ? asset : undefined;
   for (const old of [state.knife, state.offhand, ...(state.actorParts ?? [])]) {
     if (!old) continue;
     old.removeFromParent();
@@ -372,8 +373,8 @@ function setActorKnife(actor, asset) {
       if (holder) state.actorParts.push(holder);
     }
   }
-  if (Boolean(asset) !== Boolean(state.knifeAsset) && state.actions) {
-    if (asset && !state.knifeActions) {
+  if (Boolean(knifeAsset) !== Boolean(state.knifeAsset) && state.actions) {
+    if (knifeAsset && !state.knifeActions) {
       const animations = state.source.knifeAnimations?.();
       if (animations) {
         state.knifeActions = Object.fromEntries(Object.entries(animations).filter(([, clip]) => clip).map(([name, clip]) => {
@@ -386,13 +387,14 @@ function setActorKnife(actor, asset) {
     if (state.knifeActions) {
       for (const key of ['idle', 'run', 'crouch', 'equip']) {
         const standard = state.actions[key], melee = state.knifeActions[key];
-        (asset ? standard : melee)?.stop();
-        const next = asset ? melee : standard;
+        (knifeAsset ? standard : melee)?.stop();
+        const next = knifeAsset ? melee : standard;
         if (next) { next.play(); next.paused = true; }
       }
     }
   }
-  state.knifeAsset = asset;
+  state.heldAsset = asset;
+  state.knifeAsset = knifeAsset;
   if (state.knife) {
     const holder = asset.actorPrimaryMount?.socket && mountCosmeticPart(state.model, asset.actorPrimaryMount, state.knife);
     if (holder) state.actorParts.push(holder);
@@ -787,10 +789,11 @@ export function createRenderer(canvas, pixelRatio = 1) {
 }
 
 export function createView(scene, map, { localWeapons = new Map(), localPlayers = new Map() } = {}) {
-  const weaponAt = (slot, recorded) => map.weapons?.get(slot) ?? recorded ?? localWeapons.get(slot);
+  const weaponAt = (slot, recorded) => map.weapons?.get(slot) ?? (slot >= P250_SLOT ? undefined : recorded ?? localWeapons.get(slot));
   const camera = new THREE.PerspectiveCamera(62, 1, 0.027, 450);
   scene.add(camera);
   const updateShotEffects = createShotEffects(scene);
+  const grenadeModels = new Map();
   const stillView = scene.userData.staticScenery ? createStillView() : null;
   const scopeView = createScopeView();
   const viewmodelScene = new THREE.Scene();
@@ -872,7 +875,9 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
         useLocalWeapon(playerModel.userData.weapon, weaponAt(pose.weapon, pose.weaponAsset));
         playerModel.userData.weapon.visible = Number.isInteger(pose.weapon);
       } else {
-        setActorKnife(playerModel, pose.weapon === FIREFLY_SLOT ? weaponAt(FIREFLY_SLOT, pose.weaponAsset) : undefined);
+        const melee = Boolean(WEAPONS[pose.weapon]?.melee);
+        const useArmoryAsset = melee || pose.weapon >= P250_SLOT;
+        setActorHeldWeapon(playerModel, useArmoryAsset ? weaponAt(pose.weapon, pose.weaponAsset) : undefined, melee);
         playerModel.userData.weapon.visible = false;
       }
       poseActor(playerModel, pose, time, speed);
@@ -981,8 +986,29 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       poseWeapon(model, pose, time);
     }
     updateShotEffects(pose.tracers);
+    const grenades = pose.thrownGrenades ?? [];
+    for (const [grenade, model] of grenadeModels) {
+      if (grenades.includes(grenade)) continue;
+      model.removeFromParent();
+      model.traverse(node => { if (node.isSkinnedMesh) node.skeleton.dispose(); });
+      grenadeModels.delete(grenade);
+    }
+    for (const grenade of grenades) {
+      if (grenade.age < 0) continue;
+      let model = grenadeModels.get(grenade);
+      if (!model) {
+        const asset = weaponAt(grenade.slot);
+        if (!asset) continue;
+        model = cloneRig(asset.scene);
+        grenadeModels.set(grenade, model);
+        scene.add(model);
+      }
+      model.position.set(grenade.x, grenade.y + .055, grenade.z);
+      model.rotation.set(grenade.age * 9, grenade.age * 5, 0.3);
+    }
     if (stillView && renderer.copyFramebufferToTexture) {
-      const stillWorld = !thumbnailSize && mode === 'pov' && !propsChanged && !pose.bots?.length && !pose.tracers?.length && !renderer.getRenderTarget();
+      const stillWorld = !thumbnailSize && mode === 'pov' && !propsChanged && !pose.bots?.length && !pose.tracers?.length &&
+        !grenades.length && !renderer.getRenderTarget();
       stillView.draw(renderer, scene, camera, stillWorld);
     } else renderer.render(scene, camera);
     if (scopeLevel) scopeView.draw(renderer, camera.aspect, pose.weapon === OPERATOR_SLOT || operatorSteady(pose));
@@ -1017,6 +1043,11 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
   }
 
   function dispose() {
+    for (const model of grenadeModels.values()) {
+      model.removeFromParent();
+      model.traverse(node => { if (node.isSkinnedMesh) node.skeleton.dispose(); });
+    }
+    grenadeModels.clear();
     // Detach cloned rigs first. Their geometry, textures and team materials belong to the shared armory.
     for (const weapon of viewWeapons) useLocalWeapon(weapon);
     for (const actor of [playerModel, ...bots]) {
@@ -1052,5 +1083,31 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     for (const geometry of geometries) geometry.dispose();
   }
 
-  return { draw, dispose };
+  // Compiles map shaders on the driver's parallel path and uploads map textures a few at a time,
+  // so the first drawn frame doesn't stall on hundreds of uploads. Stops early when cancelled.
+  async function prewarm(renderer, { budgetMs = 6, cancelled = () => false } = {}) {
+    await renderer.compileAsync(scene, camera)
+    if (cancelled()) return false
+    const textures = new Set()
+    scene.traverse(node => {
+      for (const material of node.material ? [node.material].flat() : []) {
+        for (const value of Object.values(material)) if (value?.isTexture) textures.add(value)
+        for (const uniform of Object.values(material.uniforms ?? {})) {
+          for (const value of [uniform?.value].flat()) if (value?.isTexture) textures.add(value)
+        }
+      }
+    })
+    let sliceStart = performance.now()
+    for (const texture of textures) {
+      if (texture.isRenderTargetTexture || texture.isVideoTexture) continue
+      renderer.initTexture(texture)
+      if (performance.now() - sliceStart < budgetMs) continue
+      await new Promise(resolve => setTimeout(resolve, 0))
+      if (cancelled()) return false
+      sliceStart = performance.now()
+    }
+    return true
+  }
+
+  return { draw, dispose, prewarm };
 }

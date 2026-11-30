@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   AIM_ASSIST_PRESETS, aimAssistSlowdown, applyAimAssist, BOT_FALL_SECONDS, createMatch, createPracticeLoadout, createPracticeRange, equipWeapon, findAimAssistTarget, FIREFLY_SLOT, MAP_SITES, matchSnapshot, OPERATOR_SLOT,
-  placePracticeBot, resetRound, selectCourseTeam, setMatchSite, shotAim, stepMatch, stepPracticeLoadout, stepPracticeRange, tracePracticeShot, visibleAgentCodes, weaponFor, WEAPONS, weaponReadySeconds,
+  P250_SLOT, cycleGrenade, placePracticeBot, resetRound, selectCourseTeam, setMatchSite, shotAim, stepMatch, stepPracticeLoadout, stepPracticeRange, tracePracticeShot, visibleAgentCodes, weaponFor, WEAPONS, weaponReadySeconds,
 } from '../src/match.mjs';
 import { TICK_RATE } from '../src/movement.mjs';
 
@@ -31,6 +31,15 @@ test('Mirage uses authentic CS2 AK-47 (30/90) and Glock-18 (20/120) weapon specs
   assert.equal(weaponFor(range, 1).name, 'Glock-18');
   assert.equal(range.ammo, 20);
   assert.equal(range.reserve, 120);
+  assert.equal(equipWeapon(range, P250_SLOT), false);
+  mirage.weapons = new Map([[P250_SLOT, {}]]);
+  assert.equal(equipWeapon(range, P250_SLOT), true);
+  assert.equal(weaponFor(range, range.weapon).name, 'P250');
+  assert.equal(range.sidearmWeapon, P250_SLOT);
+  assert.equal(range.ammo, 13);
+  assert.equal(range.reserve, 26);
+  equipWeapon(range, 0);
+  assert.equal(range.sidearmWeapon, P250_SLOT);
 
   const haven = { id: 'local-haven', spawn: player, solids: [ground] };
   const valRange = createPracticeRange(haven);
@@ -39,6 +48,7 @@ test('Mirage uses authentic CS2 AK-47 (30/90) and Glock-18 (20/120) weapon specs
   equipWeapon(valRange, 1);
   assert.equal(weaponFor(valRange, 1).name, 'Sheriff');
   assert.equal(valRange.ammo, 6);
+  assert.equal(equipWeapon(valRange, P250_SLOT), false);
 });
 
 test('third-person rig loading follows actual practice, match and replay lineups', () => {
@@ -150,25 +160,43 @@ test('the buy menu can equip every category without discarding magazine state', 
   const match = createMatch(arena());
   assert.equal(FIREFLY_SLOT, 12);
   assert.deepEqual(WEAPONS.slice(FIREFLY_SLOT + 1, 18).map(weapon => weapon.name), ['Phantom', 'Classic', 'Spectre', 'Operator', 'Kestrel Bolt']);
-  assert.deepEqual(WEAPONS.slice(18).map(weapon => weapon.name), [
+  assert.deepEqual(WEAPONS.slice(18, P250_SLOT).map(weapon => weapon.name), [
     'Frenzy', 'Ghost', 'Shorty', 'Bulldog', 'Guardian', 'Marshal', 'Ares', 'Warden',
     'Bandit', 'Stinger', 'Bucky', 'Judge', 'Outlaw', 'Odin',
   ]);
   assert.deepEqual(WEAPONS.slice(0, 2).map(({ name, magazine }) => [name, magazine]), [['Vandal', 25], ['Sheriff', 6]]);
-  assert.deepEqual(new Set(WEAPONS.map(weapon => weapon.category)), new Set(['Pistol', 'SMG', 'Rifle', 'Shotgun', 'Sniper', 'Heavy', 'Melee']));
-  for (const [index, weapon] of WEAPONS.entries()) {
+  assert.deepEqual(new Set(WEAPONS.map(weapon => weapon.category)), new Set(['Pistol', 'SMG', 'Rifle', 'Shotgun', 'Sniper', 'Heavy', 'Melee', 'Grenade']));
+  for (const [index, weapon] of WEAPONS.slice(0, P250_SLOT).entries()) {
     assert.equal(equipWeapon(match, index), true);
     assert.equal(match.weapon, index);
     assert.equal(match.ammo, weapon.magazine);
   }
   assert.equal(equipWeapon(match, -1), false);
   assert.equal(equipWeapon(match, WEAPONS.length), false);
-  assert.equal(match.weapon, WEAPONS.length - 1);
+  assert.equal(match.weapon, P250_SLOT - 1);
   equipWeapon(match, FIREFLY_SLOT - 1);
   stepMatch(match, player, { fire: true });
   equipWeapon(match, FIREFLY_SLOT);
   equipWeapon(match, FIREFLY_SLOT - 1);
   assert.equal(match.ammo, WEAPONS[FIREFLY_SLOT - 1].magazine - 1);
+});
+
+test('Mirage stocks the team knife and cycles available grenades without replacing either gun', () => {
+  const map = { id: 'local-mirage', team: 'ct', spawn: player, solids: [ground],
+    weapons: new Map([33, 35, 37, 39].map(slot => [slot, {}])) };
+  const range = createPracticeRange(map);
+  assert.equal(range.meleeWeapon, 35);
+  assert.equal(equipWeapon(range, 33), true);
+  assert.equal(range.meleeWeapon, 33);
+  assert.equal(cycleGrenade(range), 37);
+  assert.equal(equipWeapon(range, 37), true);
+  assert.equal(cycleGrenade(range), 39);
+  assert.equal(equipWeapon(range, 39), true);
+  assert.equal(cycleGrenade(range), 37);
+  assert.equal(equipWeapon(range, 38), false);
+  assert.equal(range.primaryWeapon, 0);
+  assert.equal(range.sidearmWeapon, 1);
+  assert.equal(range.meleeWeapon, 33);
 });
 
 test('sustained fire and movement widen the deterministic tracer direction', () => {
@@ -304,24 +332,29 @@ test('a compatible clip can set reload duration within sandbox limits', () => {
   }
 });
 
-test('the Firefly swing has click and cooldown timing without ammo or reload', () => {
-  const loadout = createPracticeLoadout();
+test('holding either knife attack repeats it at its own cooldown until release', () => {
   assert.equal(WEAPONS[FIREFLY_SLOT].name, 'RGX 11z Pro Firefly');
-  stepPracticeLoadout(loadout, { weapon: FIREFLY_SLOT, fire: true });
-  assert.equal(loadout.shot, true);
-  for (let tick = 0; tick < 130; tick += 1) {
-    stepPracticeLoadout(loadout, { fire: true });
-    assert.equal(loadout.shot, false);
+  for (const secondary of [false, true]) {
+    const loadout = createPracticeLoadout();
+    const weapon = WEAPONS[FIREFLY_SLOT];
+    const interval = Math.ceil((secondary ? weapon.secondary : weapon).interval * TICK_RATE);
+    const attack = secondary ? { secondaryAttack: true } : { fire: true };
+    stepPracticeLoadout(loadout, { weapon: FIREFLY_SLOT, ...attack });
+    assert.equal(loadout.shot, true);
+    assert.equal(loadout.shotSecondary, secondary);
+    for (let tick = 1; tick <= 2 * interval; tick++) {
+      stepPracticeLoadout(loadout, attack);
+      assert.equal(loadout.shot, tick % interval === 0);
+      assert.equal(loadout.shotSecondary, secondary && loadout.shot);
+    }
+    for (let tick = 0; tick <= interval; tick++) {
+      stepPracticeLoadout(loadout, { reload: true });
+      assert.equal(loadout.shot, false);
+    }
+    assert.equal(loadout.reloading, false);
+    assert.equal(loadout.ammo, 0);
+    assert.equal(loadout.reserve, 0);
   }
-  stepPracticeLoadout(loadout, { reload: true });
-  assert.equal(loadout.reloading, false);
-  stepPracticeLoadout(loadout, { fire: true });
-  assert.equal(loadout.shot, true);
-  stepPracticeLoadout(loadout);
-  stepPracticeLoadout(loadout, { fire: true });
-  assert.equal(loadout.shot, false);
-  assert.equal(loadout.ammo, 0);
-  assert.equal(loadout.reserve, 0);
 });
 
 test('a match swing uses short range', () => {

@@ -11,6 +11,69 @@ function box(scene, name, position, size) {
   scene.add(mesh);
 }
 
+test('Mirage removes decorative scaffold and tree collision while keeping the path and wall', () => {
+  const scene = new Scene();
+  box(scene, 'Ground', [0, -0.2, 0], [14, 0.4, 14]);
+  box(scene, 'n0_lr0_agg_merge_aztec_scaffolding_system_0_fragment1', [1, 1, 0], [0.2, 2, 0.2]);
+  box(scene, 'Props', [2, 1, 0], [0.3, 2, 0.3]);
+  scene.children.at(-1).material.name = 'mall_trees_barks01';
+  box(scene, 'CatwalkWall', [3, 1, 0], [0.2, 2, 1.5]);
+  const player = createPlayer({ x: 0, y: 0, z: 0, yaw: -Math.PI / 2 });
+  const { nearbySolids } = deriveMeshCollision(scene, [], [], 'local-mirage');
+  for (let i = 0; i < 140; i++) stepPlayer(player, { forward: 1 }, nearbySolids(player.x, player.z, 1));
+  assert.ok(player.x > 2.4 && player.x < 2.6);
+  assert.ok(player.grounded);
+});
+
+test('Mirage clears the Catwalk sign and pole while keeping the parapet solid', () => {
+  const scene = new Scene();
+  box(scene, 'Ground', [-12, -4.6, -22], [14, 0.4, 14]);
+  box(scene, 'Catwalk parapet', [-13.1, -3.8, -22], [0.4, 1, 4]);
+  box(scene, 'B sign panel', [-12.4, -3.3, -22.1], [0.05, 1.8, 1]);
+  scene.children.at(-1).material.name = 'metal_corrugated03a';
+  box(scene, 'Unrelated corrugated wall', [-12.4, -3.3, -24], [0.05, 1.8, 1]);
+  scene.children.at(-1).material.name = 'metal_corrugated03a';
+  box(scene, 'Catwalk pole', [-13.15, -2.8, -20.22], [0.08, 3, 0.08]);
+  scene.children.at(-1).material.name = 'fence001';
+  box(scene, 'Unrelated railing', [-13.15, -2.8, -23.45], [0.08, 2, 0.08]);
+  scene.children.at(-1).material.name = 'fence001';
+
+  const mirageGrid = deriveMeshCollision(scene, [], [], 'local-mirage');
+  const mirage = restoreMeshCollision(structuredClone(mirageGrid.cacheData)).nearbySolids;
+  const otherMap = deriveMeshCollision(scene).nearbySolids;
+  assert.ok(mirage(-12.4, -22, 0.1, -4.1, -2.35).every(solid => solid.landingEdges));
+  assert.ok(otherMap(-12.4, -22, 0.1, -4.1, -2.35).length > 0);
+  assert.ok(mirage(-13.1, -22, 0.1, -4.1, -2.35).length > 0);
+  assert.ok(mirage(-12.4, -24, 0.1, -4.1, -2.35).length > 0);
+  assert.equal(mirage(-13.15, -20.22, 0.1, -2.7, -1.4).length, 0);
+  assert.ok(otherMap(-13.15, -20.22, 0.1, -2.7, -1.4).length > 0);
+  assert.ok(mirage(-13.15, -23.45, 0.1, -2.7, -1.4).length > 0);
+
+  const sign = { x: -12.4, z: -22.1 };
+  const landing = createPlayer({ ...sign, y: -2 });
+  const below = createPlayer({ ...sign, y: -3.5 });
+  below.vy = 6;
+  for (let tick = 0; tick < 18; tick++) {
+    stepPlayer(below, {}, mirage(below.x, below.z, 1));
+  }
+  assert.ok(below.y > -2.9 && below.vy > 0, 'can rise through the underside of the sign');
+  for (let tick = 0; tick < 64; tick++) {
+    stepPlayer(landing, {}, mirage(landing.x, landing.z, 1));
+  }
+  assert.ok(landing.grounded && Math.abs(landing.y + 2.4) < 1e-5, 'lands on the sign top');
+});
+
+test('vertically overlapping faces in one cell do not pull an overhead edge down to player height', () => {
+  const scene = new Scene();
+  box(scene, 'Ground', [0, -0.2, 0], [12, 0.4, 12]);
+  box(scene, 'Tall Wall', [0.25, 1.25, 0.75], [0.02, 2.5, 0.2]);
+  box(scene, 'Overhang', [0.06, 2.75, 0.75], [0.02, 0.9, 0.2]);
+  const { nearbySolids } = deriveMeshCollision(scene);
+  const player = createPlayer({ x: -0.16, y: 0, z: 0, yaw: Math.PI });
+  for (let i = 0; i < 52; i++) stepPlayer(player, { forward: 1 }, nearbySolids(player.x, player.z, 1));
+  assert.ok(player.z > 1.5, `The path beside the lower wall must stay open, stopped at ${player.z}`);
+});
+
 test('derived collision places the player on a walkable spawn and sustains bunny hops', () => {
   const scene = new Scene();
   box(scene, 'Floor_AttackerSpawn', [20, 1.5, 10], [18, 1, 30]);

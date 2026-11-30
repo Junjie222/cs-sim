@@ -138,4 +138,17 @@ const meleeDisplayNames = Object.freeze({
 });
 
 const butterflyCombVariant = '3b8e5479cb7c8814bb69';
-module.exports = { maps, standardMaps, mapPreparationOrder, addedFirearms, weaponCodeToSlot, agentCatalog, skinDisplayNames, meleeDisplayNames, butterflyCombVariant };
+const p250Slot = 32;
+const mirageEquipment = Object.freeze([
+  { slot: 33, name: 'M9 Bayonet', category: 'Melee' },
+  { slot: 34, name: 'T Default Knife', category: 'Melee' },
+  { slot: 35, name: 'CT Default Knife', category: 'Melee' },
+  { slot: 36, name: 'Butterfly Knife', category: 'Melee' },
+  { slot: 37, name: 'HE Grenade', category: 'Grenade' },
+  { slot: 38, name: 'Flashbang', category: 'Grenade' },
+  { slot: 39, name: 'Smoke Grenade', category: 'Grenade' },
+  { slot: 40, name: 'Molotov', category: 'Grenade' },
+  { slot: 41, name: 'Incendiary Grenade', category: 'Grenade' },
+  { slot: 42, name: 'Decoy Grenade', category: 'Grenade' },
+]);
+module.exports = { maps, standardMaps, mapPreparationOrder, addedFirearms, weaponCodeToSlot, agentCatalog, skinDisplayNames, meleeDisplayNames, butterflyCombVariant, p250Slot, mirageEquipment };

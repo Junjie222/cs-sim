@@ -262,31 +262,7 @@ body:not(.screen-menu) .lobby,
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.92);
 }
 
-/* ── In-Game HUD ── */
-.mirage-hud {
-  position: absolute;
-  inset: 0;
-  color: #fbf4e6;
-  font: 600 14px/1.15 var(--font-ui);
-  pointer-events: none;
-  text-shadow: 0 1px 3px #090909;
-}
-.mirage-round, .mirage-vitals, .mirage-loadout {
-  position: absolute;
-  display: flex;
-  align-items: baseline;
-  gap: 9px;
-  padding: 7px 11px;
-  background: #17191bde;
-  border-radius: 4px;
-}
-.mirage-round { left: 20px; top: 38px; }
-.mirage-round strong { color: #f5ce8e; }
-.mirage-hud[data-team="ct"] .mirage-round strong { color: #b3d8f8; }
-.mirage-vitals { left: 20px; bottom: 20px; }
-.mirage-loadout { right: 20px; bottom: 20px; }
-.mirage-vitals strong, .mirage-loadout strong { font: 700 19px/1 var(--font-mono); }
-
+/* ── Valorant-map in-game HUD ── */
 .val-hud {
   position: absolute;
   inset: 0;

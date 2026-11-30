@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { BOT_FALL_SECONDS, OPERATOR_SLOT } from '../src/match.mjs';
+import { BOT_FALL_SECONDS, OPERATOR_SLOT, P250_SLOT } from '../src/match.mjs';
 import { createReplayKnifeCache } from '../src/replay-knife.mjs';
 import { createViewmodelState, stepViewmodelState, viewmodelMotion } from '../src/viewmodel-motion.mjs';
 import {
@@ -326,11 +326,13 @@ test('round-trips expanded weapon indices without a replay version change', () =
   const take = recorder();
   take.capture(pose, [], { weapon: 0 });
   take.capture(pose, [], { weapon: 31 });
+  take.capture(pose, [], { weapon: P250_SLOT });
   const replay = parseReplay(JSON.stringify(take.finish()), ['harbor']);
 
   assert.equal(replay.version, 1);
   assert.equal(sampleReplay(replay, 0).weapon, 0);
   assert.equal(sampleReplay(replay, 1 / 128).weapon, 31);
+  assert.equal(sampleReplay(replay, 2 / 128).weapon, P250_SLOT);
 });
 
 test('interpolates bot motion and holds a shot long enough to show up during video export', () => {
@@ -509,7 +511,7 @@ test('rejects malformed optional combat fields during import', () => {
     { bots: [[0, 0, 0, 0, 0, 110, false]] },
     { weapon: -1 },
     { weapon: 0.5 },
-    { weapon: 32 },
+    { weapon: 100 },
     { health: 150 },
     { shot: 1 },
     { reloading: 1 },

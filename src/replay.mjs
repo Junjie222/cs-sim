@@ -1,5 +1,5 @@
 import { defaultEyeY } from './crouch-view.mjs';
-import { BOT_FALL_SECONDS, FIREFLY_SLOT, WEAPONS } from './match.mjs';
+import { BOT_FALL_SECONDS, WEAPONS } from './match.mjs';
 import { checkedMapProps, createMapPropRecorder, sampledMapProps } from './map-prop-replay.mjs';
 import { TICK_RATE } from './movement.mjs';
 import { createViewmodelState, resetViewmodelState, stepViewmodelTravel } from './viewmodel-motion.mjs';
@@ -12,7 +12,7 @@ const IDENTIFIER = /^[a-z0-9][a-z0-9_-]{0,79}$/i;
 const EVENT_TYPES = new Set(['jump', 'bhop', 'jumpbug', 'edgebug', 'edgejump']);
 const COMBAT_FLAGS = ['shot', 'reloading', 'equip', 'inspect', 'secondaryShot', 'scoped', 'practiceBots'];
 const MAX_BOTS = 9;
-const MAX_WEAPON_INDEX = 31;
+const MAX_WEAPON_INDEX = WEAPONS.length - 1;
 const SHOT_FLASH_SECONDS = 0.065;
 const BOT_YAW_LIMIT = Math.floor(Math.PI * 1000) / 1000;
 const BOT_PITCH_LIMIT = Math.floor(Math.PI * 500) / 1000;
@@ -196,7 +196,7 @@ function validateIdentifiers(mapId, checkpointId) {
  * Positions are feet in world coordinates (metres, Y up). View angles are radians.
  * Frames may store the absolute camera height and visual crouch blend (0 to 1).
  * Events are sorted tick/type markers, with at most one of each type per tick.
- * Match frames may also store player weapon index (0–31), health, reload state,
+ * Match frames may also store player weapon index, health, reload state,
  * one-tick shot, equip and inspect pulses, and bot tuples
  * [x, y, z, yaw, pitch, health, shot] in ally-then-enemy order.
  * A shot may also store its world tracer or mark a secondary knife attack.
@@ -475,7 +475,7 @@ export function sampleReplay(replay, seconds) {
   const inspectStart = inspectTicks[index];
   const fireAge = lastShotTick < 0 ? Infinity : (tick - lastShotTick) / replay.tickRate;
   const weapon = WEAPONS[a.weapon];
-  const longAttack = a.weapon === FIREFLY_SLOT || (weapon?.category === 'Sniper' && weapon.zoom);
+  const longAttack = weapon?.melee || (weapon?.category === 'Sniper' && weapon.zoom);
   const maxActionAge = longAttack ? 2.5 : 1;
   sample.fireAge = fireAge <= maxActionAge ? fireAge : Infinity;
   sample.reloadAge = reloadStart < 0 ? Infinity : (tick - reloadStart) / replay.tickRate;

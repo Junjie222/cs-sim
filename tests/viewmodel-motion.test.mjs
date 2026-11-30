@@ -21,6 +21,8 @@ test('bob and sway controls can zero the viewmodel motion without editing aim', 
   const pose = { yaw: 1.2, grounded: true, vx: 6.25, sway };
   const motion = viewmodelMotion(pose, 0.2);
   assert.ok(motion.x > 0 && motion.y > 0 && motion.yaw < 0);
+  assert.equal(motion.roll, 0);
+  assert.ok(Math.abs(motion.x) < 0.006 && Math.abs(motion.yaw) < 0.01);
   const disabled = viewmodelMotion({ ...pose, viewmodelMotion: [0, 0, 0.78, 0] }, 0.2);
   assert.ok(Object.values(disabled).every(value => value === 0));
   assert.equal(pose.yaw, 1.2);
@@ -40,7 +42,7 @@ test('viewmodel state smooths airborne bob transitions, turn sway, and landing d
   // Landing triggers a smooth downward dip that settles back to rest.
   stepViewmodelState(state, { grounded: true, vx: 0, vy: -5, vz: 0 }, 0, 0, 1 / 128);
   for (let i = 0; i < 6; i++) stepViewmodelState(state, { grounded: true, vx: 0, vy: 0, vz: 0 }, 0, 0, 1 / 128);
-  assert.ok(state.airY < -0.002);
+  assert.ok(state.airY < -0.0005 && state.airY > -0.003);
   for (let i = 0; i < 128; i++) stepViewmodelState(state, { grounded: true, vx: 0, vy: 0, vz: 0 }, 0, 0, 1 / 128);
   assert.equal(state.airY, 0);
   assert.equal(state.bobBlend, 0);
@@ -64,6 +66,7 @@ test('weaponFireKick punches rearward and pitches up smoothly on shots and stays
 test('CS:GO offset units convert accurately and cl_bob_lower_amt pulls weapon back while running', () => {
   const meters = csgoOffsetToMeters(2.5, 2.0, -2.0);
   assert.deepEqual(metersToCsgoOffset(meters), [2.5, 2.0, -2.0]);
+  assert.deepEqual(metersToCsgoOffset(csgoOffsetToMeters(4, 2.0, -2.0)), [4, 2.0, -2.0]);
   const runningHigh = viewmodelMotion({ grounded: true, vx: 6.25, viewmodelMotion: [0.4, 0.25, 0.98, 0.65, 21] }, 0.2);
   const runningLow = viewmodelMotion({ grounded: true, vx: 6.25, viewmodelMotion: [0.1, 0.1, 0.98, 0.3, 5] }, 0.2);
   const airborne = viewmodelMotion({ grounded: false, vx: 6.25, viewmodelMotion: [0.4, 0.25, 0.98, 0.65, 21] }, 0.2);

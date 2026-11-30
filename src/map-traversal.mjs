@@ -55,7 +55,10 @@ export async function loadMapTraversal(file, code, sceneHash) {
 
 const LADDER_SPEED = 200 / 40;
 const JUMP = 270 / 40, KICK = 200 / 40; // jumping off: away from the ladder and up
-const ladderReach = PLAYER_RADIUS + 0.42;
+const ladderReach = PLAYER_RADIUS + 0.10;
+const ladderSideReach = PLAYER_RADIUS * 0.5;
+const LADDER_TOP_REACH = 0.40;
+const MAX_LADDER_SIDE_SPEED = 2.2;
 
 // The push of the keys is split into a part into the ladder, which becomes height, and a part along it.
 function climb({ forward, strafe, yaw, pitch, nx, nz, speed }) {
@@ -75,12 +78,12 @@ function ladderCenter(ladder, y) {
 function approachLadder(player, ladders, wishX, wishZ) {
   for (const ladder of ladders) {
     const [nx, nz] = ladder.normal;
-    if (wishX * nx + wishZ * nz >= -0.25 ||
-        player.y < ladder.bottom[1] - 0.28 || player.y > ladder.top[1] + 0.16) continue;
+    if (wishX * nx + wishZ * nz >= -0.42 * Math.hypot(wishX, wishZ) ||
+        player.y < ladder.bottom[1] - 0.16 || player.y > ladder.top[1] + LADDER_TOP_REACH) continue;
     const [x, z] = ladderCenter(ladder, player.y);
     const dx = player.x - x, dz = player.z - z;
     const gap = dx * nx + dz * nz;
-    if (gap >= 0.02 && gap <= ladderReach && Math.abs(dx * nz - dz * nx) <= ladder.width / 2 + PLAYER_RADIUS) {
+    if (gap >= 0.02 && gap <= ladderReach && Math.abs(dx * nz - dz * nx) <= ladder.width / 2 + ladderSideReach) {
       return { ladder, gap };
     }
   }
@@ -138,23 +141,24 @@ export function stepLadder(player, { forward = 0, strafe = 0, jump = false, walk
     if (player.y >= y - 0.3 && Math.hypot(player.x - x, player.z - z) < 1.25) return false;
     player.ladderExit = null;
   }
-  const contact = player.ladder ?? approachLadder(player, ladders, wishX, wishZ);
+  const contact = player.ladder ?? (!jump && approachLadder(player, ladders, wishX, wishZ));
   if (!contact) return false;
 
   const { ladder, gap } = contact;
   const [nx, nz] = ladder.normal;
-  if (jump) {
+  if (jump && !player.previousJump) {
     Object.assign(player, { ladder: null, ladderCooldown: 0.25, grounded: false, previousJump: true,
       vx: nx * JUMP, vy: KICK, vz: nz * JUMP });
     return true;
   }
+  player.previousJump = jump;
 
   const { lift, along } = climb({ forward: ahead, strafe: aside, yaw: player.yaw, pitch, nx, nz, speed: LADDER_SPEED });
-  const away = wishX * nx + wishZ * nz, sideways = along;
+  const away = wishX * nx + wishZ * nz, sideways = Math.max(-MAX_LADDER_SIDE_SPEED, Math.min(MAX_LADDER_SIDE_SPEED, along));
   const y = player.y + lift * TICK;
-  if ((contact.exitFloor || (lift > 0 && player.y >= ladder.top[1])) &&
+  if (lift > 0 && (contact.exitFloor || player.y >= ladder.top[1]) &&
       leaveLadderAtTop(player, contact, nearbySolids, Math.abs(lift))) return true;
-  if (y < ladder.bottom[1] - 0.08 || y > ladder.top[1] + 0.12) {
+  if (y < ladder.bottom[1] - 0.08 || y > ladder.top[1] + LADDER_TOP_REACH) {
     player.ladder = null;
     player.ladderCooldown = 0.22;
     player.vx = wishX;
@@ -166,7 +170,7 @@ export function stepLadder(player, { forward = 0, strafe = 0, jump = false, walk
   const [centerX, centerZ] = ladderCenter(ladder, y);
   const side = (player.x - priorX) * nz - (player.z - priorZ) * nx;
   const slide = side + sideways * TICK;
-  if (Math.abs(slide) > ladder.width / 2 + PLAYER_RADIUS) {
+  if (Math.abs(slide) > ladder.width / 2 + ladderSideReach) {
     player.ladder = null;
     player.ladderCooldown = 0.18;
     player.vx = nz * sideways + nx * Math.max(0, away);
@@ -180,7 +184,7 @@ export function stepLadder(player, { forward = 0, strafe = 0, jump = false, walk
   if (blockedAt(nearbySolids, x, y, z, height)) {
     // Treads can protrude in front of the compiled plane. Only move outward
     // enough to clear them, and only while the corrected pose remains in reach.
-    const clearance = Math.min(0.16, ladderReach - gap);
+    const clearance = Math.min(0.04, ladderReach - gap);
     x += nx * clearance;
     z += nz * clearance;
     if (clearance <= 0 || blockedAt(nearbySolids, x, y, z, height)) {
@@ -200,7 +204,7 @@ export function stepLadder(player, { forward = 0, strafe = 0, jump = false, walk
 
 function blockedAt(nearbySolids, x, y, z, height) {
   return nearbySolids?.(x, z, PLAYER_RADIUS + .1, y, y + height).some(s =>
-    Math.abs(x - s.x) < s.w / 2 + PLAYER_RADIUS - 1e-5 && Math.abs(z - s.z) < s.d / 2 + PLAYER_RADIUS - 1e-5 &&
+    !s.landingEdges && Math.abs(x - s.x) < s.w / 2 + PLAYER_RADIUS - 1e-5 && Math.abs(z - s.z) < s.d / 2 + PLAYER_RADIUS - 1e-5 &&
     y + height > s.y - s.h / 2 + 1e-4 && y < s.y + s.h / 2 - 1e-4);
 }
 

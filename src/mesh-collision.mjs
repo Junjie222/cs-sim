@@ -10,7 +10,7 @@ const MAX_OCCUPIED_COLUMNS = 1_200_000;
 const MAX_FLAT_GRID_CELLS = 6_000_000;
 const MAX_COORDINATE = 100_000;
 const EPSILON = 1e-6;
-export const COLLISION_CACHE_VERSION = 3;
+export const COLLISION_CACHE_VERSION = 7;
 const FLOOR_NAME = /(?:floor|ground|terrain|walkway|platform)/i;
 const SPAWN_NAME = /(?:atk|attack(?:er)?)[_\s-]*spawn/i;
 const DECORATION = /(?:^|[_\s])(?:sky(?:box|dome)?|fog|decal|floater|puddle|tiretrack|graffiti|mural|billboard|leaves|foliage|canopy|plant|bush|vine|ivy|flower|grass|papers?|poster|banner|flag|cloth|curtain|cobweb|trash|debris|wires?|cables?|ropes?|chains?|cloud|vfx|fx|water|vista|background|snowpile)(?:$|[_\s\d])|mesh_overlay/i;
@@ -21,6 +21,18 @@ const NON_SOLID_MASK = /(?:decal|floater|foliage|leaf|leaves|grass|plant|bush|tr
 const COLLISION_HELPER = /blocking[_ ]?volume|player[_ ]?clip|collision[_ ]?(?:proxy|volume)|invisible[_ ]?wall/i;
 const SCENERY_LEVEL = /(?:vista|background|skybox|skydome)/i;
 const MARKER_OWNER = /^(?:BombSpawnLocation|BombDestination|BP_PlayerKillVolume)(?:_|\d|$)/i;
+const MIRAGE_SCENERY = /(?:^|_)(?:aztec_scaffolding_system|(?:mall|urban)_trees_(?:barks|branches)\d*|urban_palm_trunkdust|telephone_pole\d*)(?:_|$)/i;
+// The B sign and nearby pole share merged render meshes with other panels
+// and railings. Keep only their individual triangles out of player collision.
+const MIRAGE_CATWALK_DECORATION = new Map([
+  ['metal_corrugated03a', new Box3(new Vector3(-12.86, -4.28, -23.12), new Vector3(-11.27, -2.37, -21.53))],
+  ['fence001', new Box3(new Vector3(-13.22, -4.50, -20.28), new Vector3(-13.05, -1.20, -20.16))],
+]);
+
+function landingEdge(ax, az, bx, bz) {
+  const x = bz - az, z = ax - bx;
+  return [x, z, x * ax + z * az];
+}
 
 function isNonSolidMaterial(material) {
   if (!material) return false;
@@ -37,7 +49,7 @@ function isNonSolidMaterial(material) {
   return false;
 }
 
-function inspectMeshes(scene) {
+function inspectMeshes(scene, mapId) {
   const meshes = [];
   const markers = [];
   const matrix = new Matrix4();
@@ -57,7 +69,13 @@ function inspectMeshes(scene) {
         DECORATION.test(mvmSourceOwner ?? '') ||
         [node.name, mvmSourceOwner, mvmSourceComponent].some(name => COLLISION_HELPER.test(name ?? ''))) return;
     const materials = Array.isArray(node.material) ? node.material : [node.material];
+    if (mapId === 'local-mirage' && (MIRAGE_SCENERY.test(node.name) ||
+        materials.every(material => MIRAGE_SCENERY.test(material?.name ?? '')))) return;
     if (materials.every(isNonSolidMaterial)) return;
+    const materialName = materials[0]?.name;
+    const catwalkDecoration = mapId === 'local-mirage' && materials.every(material => material?.name === materialName)
+      ? MIRAGE_CATWALK_DECORATION.get(materialName)
+      : undefined;
     const attackerLevel = SPAWN_NAME.test(level) || /_Art_Atk\.umap$/i.test(level);
     const floor = FLOOR_NAME.test(node.name) || FLOOR_NAME.test(mvmSourceOwner ?? '') ||
       (attackerLevel && materials.some(material => FLOOR_NAME.test(material?.name ?? '')));
@@ -70,7 +88,9 @@ function inspectMeshes(scene) {
       if ((size.x > 280 || size.z > 280) && !floor) return;
       if (Math.min(box.min.x, box.min.y, box.min.z) < -MAX_COORDINATE ||
           Math.max(box.max.x, box.max.y, box.max.z) > MAX_COORDINATE) return;
-      meshes.push({ geometry: node.geometry, transform: transform.clone(), bounds: box.clone() });
+      meshes.push({ geometry: node.geometry, transform: transform.clone(), bounds: box.clone(),
+        ignoredBounds: catwalkDecoration && box.intersectsBox(catwalkDecoration) ? catwalkDecoration : undefined,
+        landOnTop: materialName === 'metal_corrugated03a' });
       if (size.x < 1.6 || size.z < 1.6 || size.y > Math.min(size.x, size.z) * 0.7) return;
       box.getCenter(center);
       const area = Math.min(size.x, 40) * Math.min(size.z, 40);
@@ -110,6 +130,7 @@ function clipPolygon(input, output, count, axis, plane, direction) {
 
 function buildGridQuery(gridData) {
   const { startX, startZ, width, depth, lowY, columnKeys, offsets, solidBounds, solidXY } = gridData;
+  const landingSurfaces = gridData.landingSurfaces ?? [];
   const numCols = columnKeys.length;
   const numSolids = solidBounds.length >> 1;
   const useFlat = width * depth <= MAX_FLAT_GRID_CELLS;
@@ -163,8 +184,9 @@ function buildGridQuery(gridData) {
       const end = offsets[c + 1];
       for (let i = offsets[c]; i < end; i++) out[i] = boxAt(i, cellMinX, cellMinZ);
     }
+    for (const surface of landingSurfaces) out.push(surface);
     allSolids = out;
-    return out;
+    return allSolids;
   }
 
   function nearbySolids(x, z, radius, minY = -Infinity, maxY = Infinity, limit = Infinity) {
@@ -191,6 +213,13 @@ function buildGridQuery(gridData) {
         }
       }
     }
+    for (const surface of landingSurfaces) {
+      if (surface.y < minY || surface.y > maxY ||
+          Math.abs(x - surface.x) > radius + surface.w / 2 ||
+          Math.abs(z - surface.z) > radius + surface.d / 2) continue;
+      nearby.push(surface);
+      if (nearby.length >= limit) break;
+    }
     return nearby;
   }
 
@@ -198,6 +227,7 @@ function buildGridQuery(gridData) {
 }
 
 function collisionGrid(meshes) {
+  const landingSurfaces = [];
   const world = new Box3();
   for (const mesh of meshes) world.union(mesh.bounds);
   const startX = Math.floor(world.min.x / CELL) * CELL;
@@ -222,7 +252,7 @@ function collisionGrid(meshes) {
   let cellVisits = 0;
 
   for (let mIdx = 0; mIdx < meshes.length; mIdx++) {
-    const { geometry, transform } = meshes[mIdx];
+    const { geometry, transform, ignoredBounds, landOnTop } = meshes[mIdx];
     const position = geometry.attributes.position;
     const index = geometry.index;
     const needed = position.count * 3;
@@ -267,6 +297,21 @@ function collisionGrid(meshes) {
       const maxX = ax > bx ? (ax > cx ? ax : cx) : (bx > cx ? bx : cx);
       const minZ = az < bz ? (az < cz ? az : cz) : (bz < cz ? bz : cz);
       const maxZ = az > bz ? (az > cz ? az : cz) : (bz > cz ? bz : cz);
+      if (ignoredBounds) {
+        const { min, max } = ignoredBounds;
+        if (minX >= min.x && maxX <= max.x && triMinY >= min.y && triMaxY <= max.y &&
+            minZ >= min.z && maxZ <= max.z) {
+          const area = (bz - az) * (cx - ax) - (bx - ax) * (cz - az);
+          if (landOnTop && triMaxY - triMinY <= EPSILON && area > EPSILON) {
+            landingSurfaces.push({
+              x: (minX + maxX) / 2, y: ay, z: (minZ + maxZ) / 2,
+              w: maxX - minX, h: 0, d: maxZ - minZ,
+              landingEdges: [landingEdge(ax, az, bx, bz), landingEdge(bx, bz, cx, cz), landingEdge(cx, cz, ax, az)],
+            });
+          }
+          continue;
+        }
+      }
       let fromX = Math.floor((minX - startX) * invCell);
       if (fromX < 0) fromX = 0;
       let toX = Math.floor((maxX - startX - EPSILON) * invCell);
@@ -489,9 +534,14 @@ function collisionGrid(meshes) {
     solidCount++;
   }
 
-  // Separate thin horizontal slabs (floors, crate tops, ceilings) from taller wall/box
-  // spans during column merging so a full-cell floor slab never widens an adjacent box edge,
-  // while overlapping triangles of the same wall/crate merge into a single tight solid.
+  function containsFootprint(outer, inner) {
+    return (outer & 0xff) <= (inner & 0xff)
+      && ((outer >>> 8) & 0xff) >= ((inner >>> 8) & 0xff)
+      && ((outer >>> 16) & 0xff) <= ((inner >>> 16) & 0xff)
+      && (outer >>> 24) >= (inner >>> 24);
+  }
+
+  const merged = [];
   function mergeIntervalList(list) {
     if (!list.length) return;
     if (list.length === 2) {
@@ -499,34 +549,47 @@ function collisionGrid(meshes) {
       appendSolid(Math.floor(encoded / heightStride), encoded % heightStride, list[1]);
       return;
     }
+    // Compact duplicates and vertical joins without pulling an overhead
+    // face down into a path beside a narrower wall.
+    merged.length = 0;
     const count = list.length >> 1;
     const order = new Int32Array(count);
     for (let i = 0; i < count; i++) order[i] = i;
-    order.sort((a, b) => list[a * 2] - list[b * 2]);
+    order.sort((a, b) => list[a * 2 + 1] - list[b * 2 + 1] || list[a * 2] - list[b * 2]);
     let low = -Infinity;
     let high = -Infinity;
-    let x0 = 255, x1 = 0, z0 = 255, z1 = 0;
+    let footprint;
     for (let k = 0; k < count; k++) {
       const idx = order[k] * 2;
       const encoded = list[idx];
       const xy = list[idx + 1];
       const bottom = Math.floor(encoded / heightStride);
       const top = encoded % heightStride;
-      const lx0 = xy & 0xff, lx1 = (xy >>> 8) & 0xff, lz0 = (xy >>> 16) & 0xff, lz1 = (xy >>> 24) & 0xff;
-      if (bottom > high) {
-        if (high > low) appendSolid(low, high, (x0 | (x1 << 8) | (z0 << 16) | (z1 << 24)) >>> 0);
+      if (xy !== footprint || bottom > high) {
+        if (high > low) merged.push(low, high, footprint);
         low = bottom;
         high = top;
-        x0 = lx0; x1 = lx1; z0 = lz0; z1 = lz1;
+        footprint = xy;
       } else {
-        if (top > high) high = top;
-        if (lx0 < x0) x0 = lx0;
-        if (lx1 > x1) x1 = lx1;
-        if (lz0 < z0) z0 = lz0;
-        if (lz1 > z1) z1 = lz1;
+        high = Math.max(high, top);
       }
     }
-    if (high > low) appendSolid(low, high, (x0 | (x1 << 8) | (z0 << 16) | (z1 << 24)) >>> 0);
+    if (high > low) merged.push(low, high, footprint);
+
+    // Overlapping render meshes often contribute extra boxes entirely inside
+    // another solid. Skip them so each physics query visits fewer boxes.
+    for (let i = 0; i < merged.length; i += 3) {
+      const bottom = merged[i], top = merged[i + 1], xy = merged[i + 2];
+      let contained = false;
+      for (let j = 0; j < merged.length; j += 3) {
+        if (i === j || merged[j] > bottom || merged[j + 1] < top) continue;
+        if (containsFootprint(merged[j + 2], xy)) {
+          contained = true;
+          break;
+        }
+      }
+      if (!contained) appendSolid(bottom, top, xy);
+    }
   }
 
   const slabs = [];
@@ -555,7 +618,8 @@ function collisionGrid(meshes) {
 
   const trimmedBounds = solidBounds.slice(0, solidCount * 2);
   const trimmedXY = solidXY.slice(0, solidCount);
-  return buildGridQuery({ startX, startZ, width, depth, lowY, columnKeys, offsets, solidBounds: trimmedBounds, solidXY: trimmedXY });
+  return buildGridQuery({ startX, startZ, width, depth, lowY, columnKeys, offsets,
+    solidBounds: trimmedBounds, solidXY: trimmedXY, landingSurfaces });
 }
 
 function findStandingHeight(x, z, expectedY, below, above, nearbySolids) {
@@ -867,7 +931,7 @@ export function restoreMeshCollision(cached) {
   const g = cached.grid;
   if (!g || !(g.columnKeys instanceof Float64Array) || !(g.offsets instanceof Uint32Array) ||
       !(g.solidBounds instanceof Int32Array) || !(g.solidXY instanceof Uint32Array) ||
-      g.solidXY.length * 2 !== g.solidBounds.length) {
+      g.solidXY.length * 2 !== g.solidBounds.length || !Array.isArray(g.landingSurfaces)) {
     return null;
   }
   if (!Number.isFinite(g.startX) || !Number.isFinite(g.startZ) || !Number.isInteger(g.width) || g.width < 1 ||
@@ -886,8 +950,8 @@ export function restoreMeshCollision(cached) {
 }
 
 /** Approximate movement collision from a locally supplied static visual scene. */
-export function deriveMeshCollision(scene, sites = [], areaEntrances = []) {
-  const { meshes, markers } = inspectMeshes(scene);
+export function deriveMeshCollision(scene, sites = [], areaEntrances = [], mapId) {
+  const { meshes, markers } = inspectMeshes(scene, mapId);
   if (!markers.length) throw new Error('No walkable floor was found in the scene. Choose a collision manifest.');
   const { materializeSolids, nearbySolids, gridData } = collisionGrid(meshes);
   const authored = [];

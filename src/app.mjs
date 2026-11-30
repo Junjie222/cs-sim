@@ -1,14 +1,14 @@
 import { MAX_LOCAL_SCENE_TEXT_BYTES } from './local-scene.mjs';
 import { openLocalLibrary } from './local-library.mjs';
-import { loadLocalWeapon } from './local-weapon.mjs';
+import { createNativeWeaponLighting, loadLocalWeapon } from './local-weapon.mjs';
 import { prepareLocalMap } from './map-load.mjs';
 import { portalArrival, stepAscender, stepLadder, toggleAscender } from './map-traversal.mjs';
 import { loadDirectorCosmeticWeapon, loadDirectorWeapon, preparedKnifeKey, resolveDirectorWeaponFiles } from './director-weapons.mjs';
 import { selectDirectorClipSlices } from './director-clips.mjs';
 import { loadDirectorPlayerModel } from './director-players.mjs';
-import { MOVEMENT_PRESETS, SOURCE_UNITS_PER_METER, STAND_HEIGHT, TICK, TICK_RATE, createPlayer, mirageMovement, standingPosition, stepPlayer, toggleNoclip } from './movement.mjs';
+import { MOVEMENT_PRESETS, SOURCE_UNITS_PER_METER, STAND_HEIGHT, TICK, TICK_RATE, createPlayer, mirageMovement, resolvePhysics, standingPosition, stepPlayer, stepThrownGrenade, toggleNoclip } from './movement.mjs';
 import { bindingKeys, loadMovementBindings, mouseButtonInput, movementActionsForInput, movementKeyLabel, movementKeyPressed, rebindMovementKey, wheelInput } from './movement-bindings.mjs';
-import { AIM_ASSIST_PRESETS, aimAssistSlowdown, applyAimAssist, botAgentCodeForSlot, createMatch, createPracticeRange, equipWeapon, FIREFLY_SLOT, KESTREL_SLOT, MAX_PRACTICE_BOTS, matchSnapshot, placePracticeBot, resetRound, selectCourseTeam, setMatchSite, shotAim, stepMatch, stepPracticeRange, tracePracticeShot, usesScope, visibleAgentCodes, weaponFor, WEAPONS, weaponReadySeconds } from './match.mjs';
+import { AIM_ASSIST_PRESETS, aimAssistSlowdown, applyAimAssist, botAgentCodeForSlot, createMatch, createPracticeRange, cycleGrenade, equipWeapon, FIREFLY_SLOT, KESTREL_SLOT, MAX_PRACTICE_BOTS, P250_SLOT, matchSnapshot, placePracticeBot, resetRound, selectCourseTeam, setMatchSite, shotAim, stepMatch, stepPracticeRange, tracePracticeShot, usesScope, visibleAgentCodes, weaponFor, WEAPONS, weaponReadySeconds } from './match.mjs';
 import { createRecorder, parseReplay, replayDuration, sampleReplay, TRACER_SECONDS } from './replay.mjs';
 import { aimWithRecoil, cameraRecoilPitch, cameraWithRecoil, createRecoil, stepRecoil } from './recoil.mjs';
 import { createFrameLog } from './frame-log.mjs';
@@ -69,6 +69,7 @@ const requiredSlots = [0, 1];
 const frameLog = createFrameLog();
 const mouseLook = createMouseLook();
 const sfx = createSoundEngine();
+const thrownGrenades = [];
 const strafeTracker = createStrafeTracker();
 const checkpointsByMap = new Map();
 const routePlayback = createRoutePlayback();
@@ -176,6 +177,7 @@ const routeStore = createRouteStore(storedRoutes);
 let bindings = loadMovementBindings(stored, loadMovementBindings(USER_DEFAULT_SETTINGS));
 let physicsPreset = MOVEMENT_PRESETS[stored.physicsPreset] ? stored.physicsPreset : USER_DEFAULT_SETTINGS.physicsPreset;
 const customPhysics = { ...MOVEMENT_PRESETS[physicsPreset].physics, ...(stored.customPhysics ?? {}) };
+customPhysics.jumpbugBoost = resolvePhysics(customPhysics).jumpbugBoost;
 const migrateHudStyle = value => {
   if (HUD_STYLES.includes(value)) return value;
   if (value === 'valorant') return 'valorant';
@@ -255,6 +257,7 @@ $('lobby-physics').value = physicsPreset;
 $('air-accel').value = customPhysics.airAcceleration;
 $('max-speed').value = Math.round(customPhysics.maxHorizontalSpeed * SOURCE_UNITS_PER_METER);
 $('gravity-scale').value = customPhysics.gravity;
+$('jumpbug-boost').value = customPhysics.jumpbugBoost;
 
 const viewmodelControls = ['x', 'y', 'z'].map(axis => $(`viewmodel-${axis}`));
 const viewmodelOffset = [0, 1, 2].map(axis => {
@@ -325,6 +328,7 @@ let firePulse = false;
 let fireBufferUntil = -Infinity;
 let firePressedAt = 0;
 let secondaryAttack = false;
+let secondaryAttackHeld = false;
 let scopeRequested = false;
 let scopeLevel = 0;
 let attackBeforeSwitch = false;
@@ -735,19 +739,29 @@ const warmedMapCourses = new WeakSet();
 let pendingGraphicsWarmup = null;
 
 function cancelGraphicsWarmup() {
+  graphicsWarmupRun++;
   if (pendingGraphicsWarmup !== null) {
     clearTimeout(pendingGraphicsWarmup);
     pendingGraphicsWarmup = null;
   }
 }
 
+let graphicsWarmupRun = 0;
+
 function scheduleMapGraphicsWarmup(course) {
   cancelGraphicsWarmup();
   if (!course || warmedMapCourses.has(course)) return;
-  pendingGraphicsWarmup = setTimeout(() => {
+  const run = ++graphicsWarmupRun;
+  const current = () => run === graphicsWarmupRun && atMenu && maps.get(chosenMap().id) === course && !warmedMapCourses.has(course);
+  pendingGraphicsWarmup = setTimeout(async () => {
     pendingGraphicsWarmup = null;
-    if (atMenu && maps.get(chosenMap().id) === course && !warmedMapCourses.has(course)) {
+    if (!current()) return;
+    // Shaders and textures first, off the critical path; the final warm-up draw is then short.
+    const view = viewFor(course);
+    const ready = await view?.prewarm?.(renderer, { cancelled: () => !current() }).catch(() => true);
+    if (ready !== false && current()) {
       prepareMapGraphics(course);
+      startDeferredArmory(course);
     }
   }, 16);
 }
@@ -955,25 +969,45 @@ function resetInputs() {
   resetViewmodelState(viewmodelState, player?.grounded ?? true);
   previousPose = null;
   scopeLevel = 0;
-  scopeRequested = noclipPulse = jumpPulse = fire = firePulse = secondaryAttack = attackBeforeSwitch = reload = inspectRequested = false;
+  scopeRequested = noclipPulse = jumpPulse = fire = firePulse = secondaryAttack = secondaryAttackHeld = attackBeforeSwitch = reload = inspectRequested = false;
   weapon = undefined;
   accumulator = 0;
   inspectQueuedUntil = -Infinity;
   fireBufferUntil = -Infinity;
 }
 
-function lock() {
-  overlay = null;
-  refresh();
-  lockMouse(elements.arena, $('raw-mouse').checked).catch(() => {
-    if (atMenu || reviewing) return;
-    overlay = 'settings';
-    tell('Mouse capture is unavailable. Click Resume to try again.');
-    refresh();
+let windowedMouseLook = false;
+let pointerRequest = null;
+function captureMouse() {
+  if (pointerRequest) return;
+  pointerRequest = lockMouse(elements.arena, $('raw-mouse').checked).catch(() => {}).finally(() => {
+    pointerRequest = null;
   });
 }
-function unlock() { if (document.pointerLockElement) document.exitPointerLock(); resetInputs(); }
-function active() { return document.pointerLockElement === elements.arena && !atMenu && !reviewing && !overlay; }
+
+function lock() {
+  windowedMouseLook = true;
+  overlay = null;
+  refresh();
+  captureMouse();
+}
+function unlock() {
+  windowedMouseLook = false;
+  if (document.pointerLockElement) document.exitPointerLock();
+  resetInputs();
+}
+function active() {
+  return !atMenu && !reviewing && !overlay &&
+    (document.pointerLockElement === elements.arena || (windowedMouseLook && document.hasFocus()));
+}
+function canResumeFromEscape() {
+  return overlay === 'settings' && !document.pointerLockElement && !atMenu && !reviewing && !busy &&
+    !binding && !document.querySelector('dialog[open]');
+}
+
+window.addEventListener('studio-resume-from-escape', () => {
+  if (canResumeFromEscape()) lock();
+});
 
 function applyHudStyle(next) {
   if (!HUD_STYLES.includes(next)) return;
@@ -993,6 +1027,7 @@ function applyPhysicsPreset(presetId) {
   $('air-accel').value = customPhysics.airAcceleration;
   $('max-speed').value = Math.round(customPhysics.maxHorizontalSpeed * SOURCE_UNITS_PER_METER);
   $('gravity-scale').value = customPhysics.gravity;
+  $('jumpbug-boost').value = customPhysics.jumpbugBoost;
   $('lobby-physics').value = presetId;
   syncPhysicsReadouts();
   saveSettings();
@@ -1007,6 +1042,7 @@ function syncPhysicsReadouts() {
   $('air-accel-val').textContent = String(Math.round(customPhysics.airAcceleration));
   $('max-speed-val').textContent = String(Math.round(customPhysics.maxHorizontalSpeed * SOURCE_UNITS_PER_METER));
   $('gravity-scale-val').textContent = Number(customPhysics.gravity).toFixed(1);
+  $('jumpbug-boost-val').textContent = `${customPhysics.jumpbugBoost.toFixed(2)}x`;
   for (const btn of document.querySelectorAll('[data-physics-preset]')) {
     btn.setAttribute('aria-pressed', String(btn.dataset.physicsPreset === physicsPreset));
   }
@@ -1074,6 +1110,7 @@ function openBuy() {
   armoryFocusedSlot = (match ?? practiceLoadout)?.weapon ?? 0;
   unlock();
   refresh();
+  startDeferredArmory(map);
   if (!mapExclusiveArmory()) {
     void refreshArmoryCatalog();
     void ensureFullArmory(true);
@@ -1199,6 +1236,7 @@ function selectMap(course, waypoint = course.checkpoints.find(point => point.id 
   scopeLevel = 0;
   deathAt = Infinity;
   recentTracers.length = 0;
+  thrownGrenades.length = 0;
   equipAt = simulated;
   weaponReadyAt = simulated + weaponReadySeconds((match ?? practiceLoadout).weapon);
   inspectAt = -Infinity;
@@ -1289,6 +1327,7 @@ function selectLobbyGame(nextGame) {
     renderMapCards();
     refresh();
   }
+  if (nextGame === 'valorant' && !restoringLibrary) void ensureFullArmory();
 }
 
 function renderMapCards() {
@@ -1347,7 +1386,7 @@ function renderArmory() {
   for (const tab of document.querySelectorAll('#armory-tabs [data-weapon-cat]')) {
     const cat = tab.dataset.weaponCat;
     const hasMatches = cat === 'all' || slots.some(index => categoryMatches(index, cat));
-    tab.hidden = exclusive && !hasMatches;
+    tab.hidden = !hasMatches && (exclusive || cat === 'Grenade');
   }
   if (armoryCategory !== 'all' && !slots.some(index => categoryMatches(index, armoryCategory))) {
     armoryCategory = 'all';
@@ -1364,7 +1403,7 @@ function renderArmory() {
     title.textContent = exclusive ? weaponName(index) : (index === FIREFLY_SLOT ? 'Melee' : item.name);
     const category = document.createElement('small');
     if (exclusive) {
-      category.textContent = item.melee ? 'Melee' : `${item.category} · ${item.magazine}/${item.reserve}`;
+      category.textContent = item.melee || item.category === 'Grenade' ? item.category : `${item.category} · ${item.magazine}/${item.reserve}`;
     } else {
       const riotSkinCount = skinsBySlot.get(index)?.length ?? 0;
       category.textContent = index === KESTREL_SLOT ? 'Sniper · Bolt-action' : `${item.category}${riotSkinCount ? ` · ${riotSkinCount} skins` : ''}`;
@@ -1388,8 +1427,9 @@ function renderArmory() {
           shotAt = reloadAt = -Infinity;
           fireBufferUntil = -Infinity;
           secondaryShot = false;
-          equipAt = index === FIREFLY_SLOT ? simulated : -Infinity;
-          weaponReadyAt = index === FIREFLY_SLOT ? simulated + weaponReadySeconds(index) : simulated;
+          const animateEquip = item.melee || item.category === 'Grenade';
+          equipAt = animateEquip ? simulated : -Infinity;
+          weaponReadyAt = animateEquip ? simulated + weaponReadySeconds(index) : simulated;
           inspectAt = -Infinity;
           scopeLevel = 0;
           recoil = createRecoil(loadout.weapon);
@@ -1528,9 +1568,7 @@ function refresh() {
   elements.buy.classList.toggle('dock-right', dockRight);
   elements['take-ready'].hidden = !reviewing || reviewDetails;
   const hideRec = hudStyle === 'valorant' && $('clean-rec-hud').checked;
-  $('mirage-hud').hidden = atMenu || reviewing || !map?.team || (Boolean(recorder) && $('clean-rec-hud').checked);
   $('val-hud').hidden = atMenu || reviewing || Boolean(map?.team) || (hudStyle !== 'valorant' && !match);
-  if (match ?? practiceLoadout) renderMirageHud(match ?? practiceLoadout);
   elements['stage-map'].textContent = map?.name ?? 'Haven';
   elements['stage-mode'].textContent = reviewing
     ? 'Replay'
@@ -1650,9 +1688,9 @@ function openReplay(take) {
   if (trimOut <= 0) throw new Error('The take needs at least two frames.');
   const targetMap = maps.get(take.mapId);
   if (!targetMap) throw new Error(`Load map "${take.mapId}" before opening this take.`);
+  map = take.team ? selectCourseTeam(targetMap, take.team) : targetMap;
   void ensureFullArmory(true);
   void ensureDirectorPlayerModels(take);
-  map = take.team ? selectCourseTeam(targetMap, take.team) : targetMap;
   releaseUnusedMaps();
   checkpoint = map.checkpoints.find(point => point.id === take.checkpointId) ?? map.checkpoints[0];
   const bhopCount = replay.events.filter(e => e.type === 'bhop').length;
@@ -1752,7 +1790,7 @@ function combatSnapshot(equip = false, inspect = false, tracer) {
     ...(practiceLoadout?.bots.length > 0 && { practiceBots: true }),
     ...(sway.some(Boolean) && { sway }), health: loadout.health,
     ...(recoil.pitch && { recoilPitch: recoil.pitch }), ...(recoil.yaw && { recoilYaw: recoil.yaw }),
-    weapon: loadout.weapon, skin: equippedSkin(loadout.weapon), shot: Boolean(loadout.shot), reloading: loadout.reloading,
+    weapon: loadout.weapon, skin: equippedSkin(loadout.weapon), shot: Boolean(loadout.shot || loadout.grenadeThrown), reloading: loadout.reloading,
     ...(equip && { equip }), ...(inspect && { inspect }), ...(scopeLevel > 0 && { scoped: true }),
     ...(scopeLevel === 2 && { scopeLevel }),
     ...(loadout.shotSecondary && { secondaryShot: true }), ...(tracer && { tracer }),
@@ -1898,6 +1936,7 @@ function resetPosition() {
   scopeLevel = 0;
   deathAt = Infinity;
   recentTracers.length = 0;
+  thrownGrenades.length = 0;
   equipAt = simulated;
   weaponReadyAt = simulated + weaponReadySeconds((match ?? practiceLoadout).weapon);
   inspectAt = -Infinity;
@@ -1943,6 +1982,7 @@ function advance(yawDelta = 0) {
       player.grounded = Boolean(p.grounded);
       crouchView.eyeY = p.eyeY ?? (p.y + (p.crouched ? 1.02 : 1.52));
       crouchView.stanceBlend = p.stanceBlend ?? Number(Boolean(p.crouched));
+      crouchView.wallCorrectionX = crouchView.wallCorrectionZ = 0;
     }
     if (step?.finished) {
       const shouldFinishTake = routePlayback.recordToTake && Boolean(recorder);
@@ -2010,7 +2050,7 @@ function advance(yawDelta = 0) {
       previousPose = null;
       crouchView = createCrouchView(player);
     } else {
-      stepCrouchView(crouchView, player, solids);
+      stepCrouchView(crouchView, player, solids, canMove && !climbing);
     }
     stepStrafeTracker(strafeTracker, player, { forward: forwardInput, strafe: strafeInput }, yawDelta, events);
 
@@ -2048,7 +2088,8 @@ function advance(yawDelta = 0) {
     sfx.scope(scopeLevel);
   }
   const bufferedPress = firePulse || simulated <= fireBufferUntil;
-  const input = { fire: drawn && (fire || bufferedPress), firePressed: drawn && bufferedPress, secondaryAttack: drawn && secondaryAttack,
+  const input = { fire: drawn && (fire || bufferedPress), firePressed: drawn && bufferedPress,
+    secondaryAttack: drawn && (secondaryAttack || secondaryAttackHeld),
     reload: drawn && reload, weapon: requestedWeapon, canAttack: drawn, reloadSeconds: reloadDuration };
   const rawAim = basePose();
   const aim = gameplayPose();
@@ -2094,33 +2135,48 @@ function advance(yawDelta = 0) {
     sfx.equip(weaponFor(loadout, loadout.weapon), loadout.weapon);
   }
   let tracer;
-  if (loadout.shot) {
+  if (loadout.shot || loadout.grenadeThrown) {
     shotAt = simulated + TICK;
     fireBufferUntil = -Infinity;
     equipAt = -Infinity;
     secondaryShot = Boolean(loadout.shotSecondary);
     const usedWeapon = weaponFor(loadout, loadout.weapon);
     sfx.shot(usedWeapon, secondaryShot, loadout.weapon);
-    const shotResult = match?.shot ?? practiceLoadout?.shotTrace ?? null;
-    if (shotResult?.hit) {
-      sfx.hit(Boolean(shotResult.headshot), { melee: Boolean(usedWeapon.melee), slot: loadout.weapon });
-      triggerHitmarker(Boolean(shotResult.headshot || shotResult.killed));
+    if (usedWeapon.category === 'Grenade') {
+      const direction = Math.cos(shotPose.pitch);
+      if (thrownGrenades.length >= 6) thrownGrenades.shift();
+      thrownGrenades.push({ slot: loadout.weapon, x: player.x, y: crouchView.eyeY - .1, z: player.z,
+        vx: player.vx - Math.sin(shotPose.yaw) * direction * 12,
+        vy: Math.sin(shotPose.pitch) * 12 + 2,
+        vz: player.vz - Math.cos(shotPose.yaw) * direction * 12, age: -.18 });
+    } else {
+      const shotResult = match?.shot ?? practiceLoadout?.shotTrace ?? null;
+      if (shotResult?.hit) {
+        sfx.hit(Boolean(shotResult.headshot), { melee: Boolean(usedWeapon.melee), slot: loadout.weapon });
+        triggerHitmarker(Boolean(shotResult.headshot || shotResult.killed));
+      }
+      const attack = secondaryShot && usedWeapon.secondary ? usedWeapon.secondary : usedWeapon;
+      const shot = shotResult ?? tracePracticeShot(map, shotAim(shotPose, loadout, aimAssistConfig), attack.range);
+      map.mapProps?.damage(shot, attack.damage);
+      if (!usedWeapon.melee) {
+        tracer = shotTracer(shot, aim.yaw);
+        if (shot.headshot) tracer.headshot = true;
+        recentTracers.push({ tracer, seconds: shotAt });
+      }
     }
-    const attack = secondaryShot && usedWeapon.secondary ? usedWeapon.secondary : usedWeapon;
-    const shot = shotResult ?? tracePracticeShot(map, shotAim(shotPose, loadout, aimAssistConfig), attack.range);
-    map.mapProps?.damage(shot, attack.damage);
-    if (!usedWeapon.melee) {
-      tracer = shotTracer(shot, aim.yaw);
-      if (shot.headshot) tracer.headshot = true;
-      recentTracers.push({ tracer, seconds: shotAt });
-    }
+  }
+  for (let i = thrownGrenades.length - 1; i >= 0; i--) {
+    const grenade = thrownGrenades[i];
+    if (grenade.age < 0) grenade.age += TICK;
+    else stepThrownGrenade(grenade, map);
+    if (grenade.age > 2.2) thrownGrenades.splice(i, 1);
   }
   if ((loadout.shot && WEAPONS[loadout.weapon].unzoomOnShot) || loadout.reloading || !canMove || loadout.health <= 0) scopeLevel = 0;
   if (scopeLevel) {
     inspectAt = -Infinity;
     equipAt = -Infinity;
   }
-  stepRecoil(recoil, loadout.weapon, Boolean(loadout.shot));
+  stepRecoil(recoil, loadout.weapon, Boolean(loadout.shot && WEAPONS[loadout.weapon].category !== 'Grenade'));
   if (equipped || loadout.shot || input.reload) inspectQueuedUntil = -Infinity;
   if (inspectRequested && !loadout.shot && !input.reload) inspectQueuedUntil = simulated + 0.35;
   const interruptInspect = equipped || loadout.reloading || loadout.shot;
@@ -2370,6 +2426,7 @@ for (const btn of document.querySelectorAll('[data-physics-preset]')) {
 $('air-accel').oninput = () => { customPhysics.airAcceleration = $('air-accel').valueAsNumber; syncPhysicsReadouts(); saveSettings(); };
 $('max-speed').oninput = () => { customPhysics.maxHorizontalSpeed = $('max-speed').valueAsNumber / SOURCE_UNITS_PER_METER; syncPhysicsReadouts(); saveSettings(); };
 $('gravity-scale').oninput = () => { customPhysics.gravity = $('gravity-scale').valueAsNumber; syncPhysicsReadouts(); saveSettings(); };
+$('jumpbug-boost').oninput = () => { customPhysics.jumpbugBoost = $('jumpbug-boost').valueAsNumber; syncPhysicsReadouts(); saveSettings(); };
 
 // Checkpoints & Movement Route Recorder UI buttons
 $('cp-save').onclick = handleSaveCp;
@@ -2536,6 +2593,7 @@ for (const btn of document.querySelectorAll('[data-weapon-cat]')) {
 $('live-map-switch').onchange = async () => {
   const def = standardMaps.find(row => row.id === $('live-map-switch').value);
   if (!def || def.id === map?.id || busy || recorder) return;
+  if (!def.external) await ensureStartupDirectorArmory();
   if (!maps.has(def.id)) {
     tell(`Loading ${def.name}…`);
     const ok = await ensureMenuMap(def);
@@ -2632,6 +2690,11 @@ for (const action of Object.keys(bindings)) {
   };
 }
 document.addEventListener('pointerlockchange', () => {
+  windowedMouseLook = false;
+  if (document.pointerLockElement === elements.arena && (atMenu || reviewing || overlay)) {
+    document.exitPointerLock();
+    return;
+  }
   if (!document.pointerLockElement) {
     resetInputs();
     if (!atMenu && !reviewing && !overlay) overlay = 'settings';
@@ -2640,6 +2703,11 @@ document.addEventListener('pointerlockchange', () => {
 });
 window.addEventListener('blur', () => {
   resetInputs();
+  if (windowedMouseLook && !atMenu && !reviewing && !overlay) {
+    windowedMouseLook = false;
+    overlay = 'settings';
+    refresh();
+  }
   if (binding) {
     binding = null;
     $('binding-status').textContent = 'Binding canceled.';
@@ -2725,6 +2793,7 @@ document.addEventListener('mousedown', event => {
   }
   if (!active()) return;
   consumeInput(event);
+  if (windowedMouseLook && event.isTrusted) captureMouse();
   const matched = movementActionsForInput(bindings, code);
   if (matched.length) {
     if (inputKeys.has(code)) return;
@@ -2738,7 +2807,7 @@ document.addEventListener('mousedown', event => {
       fire = firePulse = true;
       fireBufferUntil = simulated + 0.14;
       firePressedAt = event.timeStamp;
-    } else secondaryAttack = true;
+    } else secondaryAttack = secondaryAttackHeld = true;
   }
 }, true);
 
@@ -2747,6 +2816,7 @@ document.addEventListener('mouseup', event => {
   if (!code) return;
   inputKeys.delete(code);
   if (event.button === 0) fire = false;
+  if (event.button === 2) secondaryAttackHeld = false;
   if (active() || capturedMouseButtons.has(code)) consumeInput(event);
 }, true);
 document.addEventListener('click', event => {
@@ -2784,7 +2854,21 @@ document.addEventListener('keydown', event => {
     if (event.shiftKey && recorder) scrapActiveRecording();
     else record();
   }
-  if (!active() && event.code === 'Escape' && overlay === 'buy') { overlay = 'settings'; refresh(); return; }
+  if (event.code === 'Escape' && !event.repeat && !document.querySelector('dialog[open]')) {
+    if (active()) { event.preventDefault(); overlay = 'settings'; unlock(); refresh(); return; }
+    if (overlay === 'buy') { event.preventDefault(); overlay = 'settings'; refresh(); return; }
+    if (canResumeFromEscape()) {
+      event.preventDefault();
+      if (event.isTrusted && window.studio?.resumeFromEscape) {
+        void window.studio.resumeFromEscape().catch(() => false).then(handled => {
+          if (!handled && canResumeFromEscape()) lock();
+        });
+      } else {
+        lock();
+      }
+      return;
+    }
+  }
   if (!active()) return;
   if (event.code !== 'Escape') event.preventDefault();
   inputKeys.add(event.code);
@@ -2798,7 +2882,8 @@ document.addEventListener('keydown', event => {
   if (event.code === 'KeyR') reload = true;
   else if (event.code === 'Digit1') weapon = (match ?? practiceLoadout).primaryWeapon;
   else if (event.code === 'Digit2') weapon = (match ?? practiceLoadout).sidearmWeapon;
-  else if (event.code === 'Digit3' && weaponAvailable(FIREFLY_SLOT)) weapon = FIREFLY_SLOT;
+  else if (event.code === 'Digit3' && weaponAvailable((match ?? practiceLoadout).meleeWeapon)) weapon = (match ?? practiceLoadout).meleeWeapon;
+  else if (event.code === 'Digit4') weapon = cycleGrenade(match ?? practiceLoadout, weapon ?? (match ?? practiceLoadout).weapon);
   else if (event.code === 'KeyE') {
     const usable = !routePlayback.active && (match ?? practiceLoadout).health > 0;
     if (usable && map.mapProps) {
@@ -2854,6 +2939,7 @@ $('take-file').onchange = async () => {
     const text = await file.text();
     const parsed = parseReplay(text, [...availableMapIds]);
     const def = prepared.maps.find(row => row.id === parsed.mapId);
+    if (def && !def.external) await ensureStartupDirectorArmory();
     if (def && !maps.has(def.id)) {
       const ok = await ensureMenuMap(def);
       if (!ok) throw new Error(startupError || `Could not load ${def.name}.`);
@@ -3446,6 +3532,7 @@ $('map-choice').onchange = () => {
   lastMapByGame[lobbyGame] = active.id;
   saveSettings();
   void ensureMenuMap(active);
+  if (!active.external && !restoringLibrary) void ensureFullArmory();
 };
 $('play-haven').onclick = async () => {
   if (missingStartupAssets().length || busy || restoringLibrary) return;
@@ -3456,12 +3543,15 @@ $('play-haven').onclick = async () => {
   if (course && !warmedMapCourses.has(course)) prepareMapGraphics(course);
   startSession(course, lobbyMode);
   lock();
+  setTimeout(() => startDeferredArmory(course), 1500);
 };
 
-function localFiles(selected) {
+function localFiles(selected, rawMapAssets = false) {
   return selected.map(({ relativePath, bytes, sceneSha256, skyPart, skyEmission, weaponSlot, weaponName, weaponOffset, weaponPovSlot, audioSlot, audioAction, teamModel }) => {
     const name = relativePath.split('/').at(-1);
-    const file = new File([bytes], name);
+    const useRawBytes = rawMapAssets && (name === 'scene.glb' || Number.isInteger(weaponSlot) ||
+      Number.isInteger(weaponPovSlot) || Number.isInteger(audioSlot) || teamModel);
+    const file = useRawBytes ? { name, size: bytes.byteLength } : new File([bytes], name);
     if (name.endsWith('.glb') || name.endsWith('.wav')) Object.defineProperty(file, 'rawBytes', { value: bytes });
     if (sceneSha256) Object.defineProperty(file, 'sceneSha256', { value: sceneSha256 });
     if (Number.isInteger(weaponSlot)) Object.defineProperties(file, {
@@ -3503,40 +3593,93 @@ function preparedLayers(files, model) {
   return { sceneSha256: model.sceneSha256, terrainBase, colourFiles, skyModel, skyTexture, skyParts, fogFile, emissiveManifest, emissiveMasks, sunFile, sitesFile, traversalFile, propFiles, lightmapFile };
 }
 
+// CS maps start with the loadout weapons and knives; the rest of the armory loads after the map is playable.
+const CS_STARTING_ARMORY = Object.freeze([0, 1, FIREFLY_SLOT, 34, 35]);
+const CS_ARMORY = Object.freeze([...new Set([0, 1, FIREFLY_SLOT, P250_SLOT, ...prepared.mirageEquipment.map(item => item.slot)])]);
+
+async function loadMapWeapon(definition, file, pov, weaponAudio, lightWeapon) {
+  const isP250 = file.weaponSlot === P250_SLOT;
+  const nativeExtra = file.weaponSlot >= P250_SLOT;
+  if (nativeExtra && (definition.id !== 'local-mirage' || !pov)) return null;
+  if (isP250 && (definition.id !== 'local-mirage' || !pov || !['fire', 'equip', 'reload'].every(action =>
+    weaponAudio.some(clip => clip.slot === P250_SLOT && clip.action === action)))) return null;
+  const loadModel = loadLocalWeapon(file.rawBytes, { maxTextureSize: definition.external ? 2048 : undefined, lightWeapon });
+  const [asset, firstPerson] = await Promise.all([nativeExtra ? loadModel.catch(() => undefined) : loadModel,
+    pov && loadLocalWeapon(pov.rawBytes, { lightWeapon }).catch(() => undefined)]);
+  if (isP250 && (!asset || !firstPerson || !['idle', 'equip', 'fire', 'reload'].every(name =>
+    firstPerson.animations.some(clip => clip.name === name)))) return null;
+  if (nativeExtra && (!asset || !firstPerson || !['idle', 'equip'].every(name =>
+    firstPerson.animations.some(clip => clip.name === name)))) return null;
+  asset.displayName = file.weaponName;
+  if (firstPerson) {
+    asset.firstPerson = firstPerson;
+    asset.cameraSpace = true;
+  } else asset.firstPersonOffset = file.weaponOffset;
+  return [file.weaponSlot, asset];
+}
+
+function mapWeaponFiles(files) {
+  return files.filter(file => Number.isInteger(file.weaponSlot)).map(file =>
+    [file, files.find(candidate => candidate.weaponPovSlot === file.weaponSlot)]);
+}
+
+// Started once the map's graphics are warm, when the armory opens, or shortly after the session begins.
+const deferredArmory = new WeakMap();
+const startDeferredArmory = course => course && deferredArmory.get(course)?.();
+
+// Adds the deferred weapons one at a time so a session that has already started keeps its frame rate.
+async function loadDeferredArmory(definition, course, weaponAudio, lightWeapon) {
+  const missing = CS_ARMORY.filter(slot => !course.weapons?.has(slot));
+  if (!missing.length || !window.studio.readDirectorMapArmory) return;
+  const files = localFiles(await window.studio.readDirectorMapArmory(definition.id, missing), true);
+  for (const [file, pov] of mapWeaponFiles(files)) {
+    if (maps.get(definition.id) !== course) return;
+    const loaded = await loadMapWeapon(definition, file, pov, weaponAudio, lightWeapon).catch(() => null);
+    if (!loaded || maps.get(definition.id) !== course) continue;
+    course.weapons ??= new Map();
+    course.weapons.set(...loaded);
+    if (map === course && overlay === 'buy') renderArmory();
+    await new Promise(resolve => setTimeout(resolve, 0));
+  }
+}
+
 async function loadAdditionalMap(definition) {
   try {
-    const files = localFiles(await window.studio.readDirectorMap(definition.id));
+    const armorySlots = definition.external ? CS_STARTING_ARMORY : undefined;
+    const files = localFiles(await window.studio.readDirectorMap(definition.id, armorySlots && { armorySlots: [...armorySlots] }), definition.external);
     const model = files.find(file => file.name === 'scene.glb');
     if (!model) throw new Error(`The prepared ${definition.name} scene could not be found.`);
     const metadata = definition.id === HAVEN_ID ? files.find(file => file.name === 'haven.scene.json') : undefined;
     if (metadata?.size > MAX_LOCAL_SCENE_TEXT_BYTES) throw new Error('The Haven manifest exceeds 1 MiB.');
     const entry = { id: definition.id, name: definition.name, model, manifest: metadata ? await metadata.text() : '', ...preparedLayers(files, model) };
-    const { course, scene } = await prepareMap(definition, entry);
-    const armory = await Promise.all(files.filter(file => Number.isInteger(file.weaponSlot)).map(async file => {
-      const pov = files.find(candidate => candidate.weaponPovSlot === file.weaponSlot);
-      const [asset, firstPerson] = await Promise.all([loadLocalWeapon(file.rawBytes),
-        pov && loadLocalWeapon(pov.rawBytes).catch(() => undefined)]);
-      asset.displayName = file.weaponName;
-      if (firstPerson) {
-        asset.firstPerson = firstPerson;
-        asset.cameraSpace = true;
-      } else asset.firstPersonOffset = file.weaponOffset;
-      return [file.weaponSlot, asset];
-    }));
-    if (armory.length) course.weapons = new Map(armory);
     const weaponAudio = files
       .filter(file => Number.isInteger(file.audioSlot) && file.audioAction && file.rawBytes)
       .map(file => ({ slot: file.audioSlot, action: file.audioAction, name: file.name, bytes: file.rawBytes }));
+    const lightWeapon = definition.id === 'local-mirage' ? createNativeWeaponLighting() : undefined;
+    // Weapons and team rigs parse alongside the map scene.
+    const armoryPromise = Promise.all(mapWeaponFiles(files).map(([file, pov]) =>
+      loadMapWeapon(definition, file, pov, weaponAudio, lightWeapon)));
+    const teamsPromise = definition.external ? Promise.all(files.filter(file => file.teamModel).map(async file => {
+      const { scene, animations } = await loadLocalWeapon(file.rawBytes);
+      return [file.teamModel, { scene, native: true, skinned: true,
+        animations: Object.fromEntries(animations.map(clip => [clip.name, clip])) }];
+    })) : null;
+    armoryPromise.catch(() => {});
+    teamsPromise?.catch(() => {});
+    const { course, scene } = await prepareMap(definition, entry);
+    const usableArmory = (await armoryPromise).filter(Boolean);
+    if (usableArmory.length) course.weapons = new Map(usableArmory);
     if (weaponAudio.length) course.weaponAudio = weaponAudio;
-    if (definition.external) {
-      const teams = await Promise.all(files.filter(file => file.teamModel).map(async file => {
-        const { scene, animations } = await loadLocalWeapon(file.rawBytes);
-        return [file.teamModel, { scene, native: true, skinned: true,
-          animations: Object.fromEntries(animations.map(clip => [clip.name, clip])) }];
-      }));
-      course.teamModels = new Map(teams);
-    }
+    if (teamsPromise) course.teamModels = new Map(await teamsPromise);
     installLocalScene(course, scene);
+    if (definition.external) {
+      let started = false;
+      deferredArmory.set(course, () => {
+        if (started) return;
+        started = true;
+        void loadDeferredArmory(definition, course, weaponAudio, lightWeapon).catch(() => {});
+      });
+    }
     if (!definition.external && (!entry.sceneSha256 || cachedSceneHashes.get(definition.id) !== entry.sceneSha256)) {
       void localLibrary?.putScene(entry).then(() => {
         if (entry.sceneSha256) cachedSceneHashes.set(definition.id, entry.sceneSha256);
@@ -3630,13 +3773,20 @@ async function prepareDirectorAssets(files, library, { skipStockSlots = new Set(
 }
 
 let armoryUrgent = false;
+function canPrepareFullArmory() {
+  return atMenu ? lobbyGame === 'valorant' : !mapExclusiveArmory() && !active();
+}
+
 function ensureFullArmory(urgent = false) {
-  if (fullArmoryLoaded) return Promise.resolve();
+  if (fullArmoryLoaded || !canPrepareFullArmory()) return Promise.resolve();
   if (urgent) armoryUrgent = true;
   if (fullArmoryLoading) return fullArmoryLoading;
   fullArmoryLoading = (async () => {
     try {
+      await ensureStartupDirectorArmory();
+      if (fullArmoryLoaded || !canPrepareFullArmory()) return;
       const files = localFiles(await window.studio.readDirectorPack(false));
+      if (!canPrepareFullArmory()) return;
       await updatePovDataFromFiles(files);
       const records = await resolveDirectorWeaponFiles(files);
       const firefly = files.find(file => file.webkitRelativePath === 'source-pov/weapons/RGX-11z-Pro-Firefly.glb');
@@ -3650,6 +3800,7 @@ function ensureFullArmory(urgent = false) {
       const missing = allRecords.filter(entry => !localWeapons.has(entry.slot) && !selectedSkinBySlot.has(entry.slot));
       for (const entry of missing) {
         if (!armoryUrgent) await new Promise(resolve => setTimeout(resolve, 12));
+        if (!canPrepareFullArmory()) return;
         if (localWeapons.has(entry.slot) || selectedSkinBySlot.has(entry.slot)) continue;
         const savedKey = savedSkins.get(entry.slot);
         if (savedKey && skinsByKey.get(savedKey)?.slot === entry.slot) {
@@ -3668,12 +3819,13 @@ function ensureFullArmory(urgent = false) {
         }
       }
       for (const [slot, key] of savedSkins) {
+        if (!canPrepareFullArmory()) return;
         if (!selectedSkinBySlot.has(slot) && skinsByKey.get(key)?.slot === slot) {
           await applyCosmeticSkin(slot, key);
         }
       }
       fullArmoryLoaded = true;
-      if (persisted.length >= 2) void localLibrary?.putWeapons(persisted).catch(() => {});
+      if (persisted.length >= 2 && canPrepareFullArmory()) void localLibrary?.putWeapons(persisted).catch(() => {});
     } catch {
       /* Background armory warm-up is best-effort. */
     } finally {
@@ -3750,56 +3902,36 @@ function ensureDirectorPlayerModels(take = reviewing ? replay : undefined) {
   return playerModelQueue;
 }
 
-async function bootstrapAssets() {
+let startupArmoryPromise;
+
+function ensureStartupDirectorArmory() {
+  startupArmoryPromise ??= prepareStartupDirectorArmory();
+  return startupArmoryPromise;
+}
+
+async function prepareStartupDirectorArmory() {
   const initialSlots = startupWeaponSlots();
   const initialSlotSet = new Set(initialSlots);
-  const libraryPromise = openLocalLibrary().catch(() => null);
-  const additionalMapsPromise = window.studio.listDirectorMaps().catch(() => []);
-  const cosmeticsPromise = window.studio.listDirectorCosmetics?.().catch(() => ({ skins: [], agents: [] })) ?? Promise.resolve({ skins: [], agents: [] });
-  const weaponAudioPromise = window.studio.listWeaponAudio?.().catch(() => ({ weapons: {} })) ?? Promise.resolve({ weapons: {} });
-  const directorStatusPromise = window.studio.directorStatus?.().catch(() => ({ installed: false, projectCount: 0 })) ?? Promise.resolve({ installed: false, projectCount: 0 });
   const armoryPromise = window.studio.readDirectorPack(false, initialSlots).then(files => ({ files: localFiles(files) })).catch(error => ({ error }));
   const handsPromise = selectedAgentCode !== 'AggroBot' && window.studio.readDirectorAgentHands
     ? readAgentHands(selectedAgentCode).catch(() => null) : null;
-
-  const [library, installed] = await Promise.all([libraryPromise, additionalMapsPromise]);
-  localLibrary = library;
-  const cachedMaps = await library?.listScenes().catch(() => []);
-  for (const id of installed) availableMapIds.add(id);
-  for (const entry of cachedMaps ?? []) {
-    availableMapIds.add(entry.id);
-    if (entry.sceneSha256) cachedSceneHashes.set(entry.id, entry.sceneSha256);
-  }
-  setMapChoices(preferredMapId);
-  const selected = chosenMap();
-  // Start reading & preparing the selected map immediately while startup weapons and cosmetics load in parallel.
-  const mapLoad = availableMapIds.has(selected.id)
-    ? loadAdditionalMap(selected).then(() => null, error => error) : null;
-
-  const [armory, cosmetics, hands, weaponAudioCatalog] = await Promise.all([armoryPromise, cosmeticsPromise, handsPromise, weaponAudioPromise]);
-  indexCosmetics(cosmetics);
-  populateAgentSelectors(cosmeticCatalog.agents);
+  const [armory, hands] = await Promise.all([armoryPromise, handsPromise]);
   activeAgentHands = hands;
-  if (weaponAudioCatalog?.weapons && window.studio.readWeaponAudioClip) {
-    sfx.setWeaponAudioCatalog(weaponAudioCatalog, clipPath => window.studio.readWeaponAudioClip(clipPath));
-    for (const slot of initialSlots) {
-      void sfx.preloadWeapon(WEAPONS[slot]);
-    }
-  }
+  for (const slot of initialSlots) void sfx.preloadWeapon(WEAPONS[slot]);
 
   const startupSkins = [...savedSkins].filter(([slot, key]) => initialSlotSet.has(slot) && skinsByKey.get(key)?.slot === slot);
   const skipStockSlots = new Set(startupSkins.map(([slot]) => slot));
 
   try {
     if (armory.error) throw armory.error;
-    await prepareDirectorAssets(armory.files, library, {
+    await prepareDirectorAssets(armory.files, localLibrary, {
       skipStockSlots,
       persist: false,
       afterRegister: () => startupSkins.map(([slot, key]) => applyCosmeticSkin(slot, key)),
     });
   } catch (error) {
-    await restoreLocalLibrary(library);
-    startupError = error.message;
+    await restoreLocalLibrary(localLibrary);
+    if (!atMenu || !chosenMap().external) startupError = error.message;
     fullArmoryLoaded = true;
   } finally {
     if (!activeAgentHands && selectedAgentCode !== 'AggroBot' && cosmeticCatalog.agents.some(a => a.code === selectedAgentCode)) {
@@ -3815,24 +3947,49 @@ async function bootstrapAssets() {
       } else await applyCosmeticSkin(FIREFLY_SLOT, preferred.key);
     }
 
-    const dirStatus = await directorStatusPromise;
-    $('director-pill-text').textContent = dirStatus.installed
-      ? (dirStatus.actorPov ? 'Director linked · Runner POV' : 'Director linked')
-      : 'Director unavailable';
+    if (!restoringLibrary) refresh();
+  }
+}
 
-    const mapError = await mapLoad;
-    const course = maps.get(selected.id);
-    if (!missingStartupAssets().length) {
-      startupError = mapError?.message ?? '';
-    }
-    restoringLibrary = false;
-    refresh();
-    if (!missingStartupAssets().length && course) {
-      scheduleMapGraphicsWarmup(course);
-    }
-    if (!fullArmoryLoaded) {
-      setTimeout(() => { void ensureFullArmory(false); }, 150);
-    }
+async function bootstrapAssets() {
+  const libraryPromise = openLocalLibrary().catch(() => null);
+  const additionalMapsPromise = window.studio.listDirectorMaps().catch(() => []);
+  const cosmeticsPromise = window.studio.listDirectorCosmetics?.().catch(() => ({ skins: [], agents: [] })) ?? Promise.resolve({ skins: [], agents: [] });
+  const weaponAudioPromise = window.studio.listWeaponAudio?.().catch(() => ({ weapons: {} })) ?? Promise.resolve({ weapons: {} });
+  const directorStatusPromise = window.studio.directorStatus?.().catch(() => ({ installed: false, projectCount: 0 })) ?? Promise.resolve({ installed: false, projectCount: 0 });
+
+  const [library, installed] = await Promise.all([libraryPromise, additionalMapsPromise]);
+  localLibrary = library;
+  const cachedMaps = await library?.listScenes().catch(() => []);
+  for (const id of installed) availableMapIds.add(id);
+  for (const entry of cachedMaps ?? []) {
+    availableMapIds.add(entry.id);
+    if (entry.sceneSha256) cachedSceneHashes.set(entry.id, entry.sceneSha256);
+  }
+  setMapChoices(preferredMapId);
+  const selected = chosenMap();
+  const mapLoad = availableMapIds.has(selected.id)
+    ? loadAdditionalMap(selected).then(() => null, error => error) : null;
+
+  const [cosmetics, weaponAudioCatalog, dirStatus] = await Promise.all([cosmeticsPromise, weaponAudioPromise, directorStatusPromise]);
+  indexCosmetics(cosmetics);
+  populateAgentSelectors(cosmeticCatalog.agents);
+  if (weaponAudioCatalog?.weapons && window.studio.readWeaponAudioClip) {
+    sfx.setWeaponAudioCatalog(weaponAudioCatalog, clipPath => window.studio.readWeaponAudioClip(clipPath));
+  }
+  $('director-pill-text').textContent = dirStatus.installed
+    ? (dirStatus.actorPov ? 'Director linked · Runner POV' : 'Director linked')
+    : 'Director unavailable';
+
+  if (!chosenMap().external) await ensureStartupDirectorArmory();
+  const mapError = await mapLoad;
+  if (chosenMap() === selected && !missingStartupAssets().length) startupError = mapError?.message ?? '';
+  restoringLibrary = false;
+  refresh();
+  const course = maps.get(chosenMap().id);
+  if (!missingStartupAssets().length && course) scheduleMapGraphicsWarmup(course);
+  if (!fullArmoryLoaded && !chosenMap().external) {
+    setTimeout(() => { void ensureFullArmory(false); }, 150);
   }
 }
 
@@ -4009,22 +4166,9 @@ function renderValorantHud(loadout, pose) {
   renderKillfeed();
 }
 
-function renderMirageHud(loadout) {
-  const hud = $('mirage-hud');
-  if (hud.hidden) return;
-  const team = map.team.toUpperCase();
-  hud.dataset.team = map.team;
-  $('mirage-side').textContent = team;
-  $('mirage-round-status').textContent = match
-    ? `Round ${match.round} · ${match.bots.filter(bot => bot.team === 1 && bot.alive).length} ${team === 'T' ? 'CT' : 'T'} alive`
-    : 'Mirage Practice';
-  $('mirage-health').textContent = String(Math.ceil(Math.max(0, loadout.health)));
-  $('mirage-weapon').textContent = weaponName(loadout.weapon);
-  $('mirage-ammo').textContent = WEAPONS[loadout.weapon].melee ? '' : `${loadout.ammo} / ${loadout.reserve}`;
-}
-
 function renderIndicators(pose, isLive) {
-  const showInd = !reviewing && isLive && hudStyle === 'indicators' && pose.health > 0;
+  // CS maps show nothing but these indicators; Valorant maps follow the HUD setting.
+  const showInd = !reviewing && isLive && (hudStyle === 'indicators' || Boolean(map?.team)) && pose.health > 0;
   $('ih-indicators').hidden = !showInd;
   if (!showInd) return;
 
@@ -4066,7 +4210,7 @@ function renderIndicators(pose, isLive) {
   const showTakeoff = $('ind-show-takeoff').checked && simulated - takeoffAt < 0.85 && takeoffSpeed > 0;
   const takeoffEl = $('ind-takeoff');
   takeoffEl.hidden = !showTakeoff;
-  if (showTakeoff) takeoffEl.textContent = String(takeoffSpeed);
+  if (showTakeoff) takeoffEl.textContent = `(${takeoffSpeed})`;
 }
 
 function frame(now) {
@@ -4098,7 +4242,8 @@ function frame(now) {
     while (accumulator >= TICK && active() && ticks < MAX_TICKS_PER_FRAME) {
       const ticksRemaining = Math.min(MAX_TICKS_PER_FRAME - ticks, Math.floor((accumulator + 1e-9) / TICK));
       accumulator -= TICK;
-      previousPose = { x: player.x, y: player.y, z: player.z, vx: player.vx, vz: player.vz,
+      previousPose = { x: player.x + (crouchView.wallCorrectionX ?? 0), y: player.y,
+        z: player.z + (crouchView.wallCorrectionZ ?? 0), vx: player.vx, vz: player.vz,
         eyeY: crouchView.eyeY, stanceBlend: crouchView.stanceBlend,
         bobBlend: viewmodelState.bobBlend, bobPhase: viewmodelState.bobPhase, airY: viewmodelState.airY,
         swayX: sway[0], swayY: sway[1], bots: accumulator < TICK ? matchSnapshot(match ?? practiceLoadout) : null };
@@ -4149,6 +4294,8 @@ function frame(now) {
   const lerp = (from, to) => from + (to - from) * alpha;
   const fireAge = renderTime - shotAt;
   const livePose = gameplayPose();
+  livePose.x += crouchView.wallCorrectionX ?? 0;
+  livePose.z += crouchView.wallCorrectionZ ?? 0;
   if (alpha < 1 && previousPose) {
     livePose.x = lerp(previousPose.x, livePose.x);
     livePose.y = lerp(previousPose.y, livePose.y);
@@ -4160,6 +4307,7 @@ function frame(now) {
   }
   const sampled = reviewing ? playbackPose ?? sampleReplay(replay, time) : {
     ...livePose, ...combatSnapshot(), shot: fireAge <= 0.065, fireAge,
+    thrownGrenades,
     deathAge: renderTime - deathAt,
     secondaryShot, tracers: recentTracers.map(({ tracer, seconds }) => ({ ...tracer, age: renderTime - seconds })),
     reloadAge: renderTime - reloadAt, equipAge: renderTime - equipAt, inspectAge: renderTime - inspectAt,
@@ -4235,7 +4383,7 @@ function frame(now) {
   }
   const hmEl = $('hitmarker');
   if (hmEl) {
-    const showHm = !reviewing && running && pose.health > 0 && simulated < hitmarkerUntil;
+    const showHm = !reviewing && running && !map?.team && pose.health > 0 && simulated < hitmarkerUntil;
     hmEl.hidden = !showHm;
     if (showHm) hmEl.classList.toggle('hs', hitmarkerHeadshot);
   }
@@ -4253,7 +4401,6 @@ function frame(now) {
 
   const loadout = match ?? practiceLoadout;
   if (loadout) {
-    renderMirageHud(loadout);
     renderValorantHud(loadout, pose);
   }
 

@@ -6,9 +6,9 @@ const { once } = require('node:events');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const {
-  directorCapabilities, directorLaunchEnvironment, directorSourceSceneManifest, findDirectorExecutable, findDirectorMapDemo, inspectLocalVrfDemo,
+  directorCapabilities, directorLaunchEnvironment, flushHashCache, useHashCache, directorSourceSceneManifest, findDirectorExecutable, findDirectorMapDemo, inspectLocalVrfDemo,
   listDirectorCosmetics, listDirectorMaps, listDirectorPlayers, listWeaponAudio,
-  readDirectorAgentHands, readDirectorCosmetic, readDirectorMap, readDirectorPack,
+  readDirectorAgentHands, readDirectorCosmetic, readDirectorMap, readDirectorMapArmory, readDirectorPack,
   readDirectorPlayerAgent, readDirectorPlayerShared, readWeaponAudioClip,
 } = require('./located-pack.cjs');
 const { saveDirectorPair, saveDirectorThumbnail, sidecarFor } = require('./director-files.cjs');
@@ -141,9 +141,19 @@ app.whenReady().then(() => {
     if (!fromStudio(event)) throw new Error('Prepared Director maps are unavailable.');
     return listDirectorMaps(app.getPath('documents'));
   });
-  ipcMain.handle('read-director-map', async (event, id) => {
+  useHashCache(path.join(app.getPath('userData'), 'pack-hashes.json'));
+  app.on('before-quit', () => { void flushHashCache(); });
+  const slotList = slots => Array.isArray(slots) && slots.length <= 64 && slots.every(Number.isInteger) ? slots : null;
+  ipcMain.handle('read-director-map', async (event, id, options) => {
     if (!fromStudio(event)) throw new Error('Prepared Director maps are unavailable.');
-    const task = directorMapQueue.catch(() => {}).then(() => readDirectorMap(app.getPath('documents'), id));
+    const armorySlots = slotList(options?.armorySlots);
+    const task = directorMapQueue.catch(() => {}).then(() => readDirectorMap(app.getPath('documents'), id, { armorySlots }));
+    directorMapQueue = task;
+    return task;
+  });
+  ipcMain.handle('read-director-map-armory', async (event, id, slots) => {
+    if (!fromStudio(event) || !slotList(slots)) throw new Error('Prepared Director weapons are unavailable.');
+    const task = directorMapQueue.catch(() => {}).then(() => readDirectorMapArmory(app.getPath('documents'), id, slots));
     directorMapQueue = task;
     return task;
   });
@@ -303,6 +313,20 @@ app.whenReady().then(() => {
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), sandbox: true },
   });
   window.removeMenu();
+  let escapePressedAt = -Infinity;
+  window.webContents.on('before-input-event', (_event, input) => {
+    if (input.type === 'keyDown' && input.code === 'Escape' && !input.isAutoRepeat && !input.isComposing) {
+      escapePressedAt = performance.now();
+    }
+  });
+  ipcMain.handle('resume-from-escape', async event => {
+    if (!fromStudio(event) || event.sender !== window.webContents || !window.isFocused() ||
+        performance.now() - escapePressedAt > 1000) return false;
+    escapePressedAt = -Infinity;
+    // Escape is delivered to the page, but Chromium excludes it from pointer-lock activation.
+    await event.sender.executeJavaScript("window.dispatchEvent(new Event('studio-resume-from-escape'))", true);
+    return true;
+  });
   window.on('page-title-updated', event => event.preventDefault());
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', event => event.preventDefault());

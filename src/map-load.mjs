@@ -44,7 +44,7 @@ export async function prepareLocalMap(definition, manifest, model, {
     const restored = cachedCollision && cachedCollision.version === COLLISION_CACHE_VERSION &&
       cachedCollision.sceneSha256 === sceneSha256 && cachedCollision.sitesKey === sitesKey
       ? restoreMeshCollision(cachedCollision) : null;
-    const derived = restored ?? deriveMeshCollision(geometry, effectiveSites, checkpoints);
+    const derived = restored ?? deriveMeshCollision(geometry, effectiveSites, checkpoints, definition.id);
     if (!restored && sceneSha256 && collisionCache && derived.cacheData) {
       void collisionCache.put({ id: definition.id, sceneSha256, sitesKey, ...derived.cacheData }).catch(() => {});
     }

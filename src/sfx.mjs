@@ -1,8 +1,7 @@
 /**
  * Native Web Audio weapon & movement sound engine.
- * Plays extracted native WAV clips for all Valorant & CS2 weapons with non-repeating
- * variation selection, falling back cleanly to lightweight synth only when native
- * clips are absent (e.g. headless unit tests without audio assets).
+ * Plays local weapon WAVs with non-repeating variations and generates movement
+ * and interface cues.
  */
 const WEAPON_AUDIO_ALIASES = Object.freeze({
   'Kestrel Bolt': 'Operator',
@@ -96,7 +95,8 @@ export function createSoundEngine() {
     const name = resolveCatalogKey(weapon);
     const entry = name ? catalogWeapons[name] : null;
     if (!entry) return Promise.resolve(false);
-    const paths = [...(entry.first ?? []), ...(entry.secondary ?? []), ...(entry.hit ?? [])];
+    const paths = [...(entry.first ?? []), ...(entry.secondary ?? []), ...(entry.hit ?? []),
+      ...(entry.equip ?? []), ...(entry.reload ?? [])];
     if (!paths.length) return Promise.resolve(false);
     return Promise.all(paths.map(ensureClipLoaded)).then(buffers => buffers.some(Boolean));
   }
@@ -219,51 +219,27 @@ export function createSoundEngine() {
         const gainScale = (entry.gain ?? 1) * (isMelee ? 0.85 : 0.78);
         if (playBufferList(`val:${catKey}:${secondary ? 'sec' : 'pri'}`, keys, { gainScale, rate })) return;
       }
-      // 3. Fallback procedural synth only when native clips are absent or still decoding.
-      if (isMelee) {
-        noise(secondary ? 0.14 : 0.095, secondary ? 1500 : 2400, 'bandpass', secondary ? 0.22 : 0.16, 2.2);
-        tone(secondary ? 310 : 480, secondary ? 120 : 210, secondary ? 0.13 : 0.08, 'triangle', 0.1);
-        return;
-      }
-      const suppressed = weapon.name === 'Ghost' || weapon.name === 'Phantom' || weapon.name === 'Spectre';
-      if (suppressed) {
-        noise(0.085, 1900, 'bandpass', 0.22, 1.4);
-        tone(220, 75, 0.06, 'sine', 0.15);
-      } else if (weapon.category === 'Sniper') {
-        noise(0.28, 900, 'lowpass', 0.42, 0.7);
-        noise(0.14, 2400, 'highpass', 0.26, 0.8);
-        tone(175, 38, 0.24, 'sawtooth', 0.24);
-      } else if (weapon.category === 'Shotgun') {
-        noise(0.22, 1100, 'lowpass', 0.4, 0.8);
-        tone(140, 42, 0.18, 'triangle', 0.26);
-      } else if (weapon.category === 'Pistol') {
-        const heavy = weapon.name === 'Sheriff';
-        noise(heavy ? 0.16 : 0.1, heavy ? 1400 : 2200, 'bandpass', heavy ? 0.34 : 0.22, 0.9);
-        tone(heavy ? 210 : 290, 58, heavy ? 0.13 : 0.075, 'triangle', heavy ? 0.22 : 0.14);
-      } else if (weapon.category === 'SMG') {
-        noise(0.07, 2500, 'bandpass', 0.2, 1.2);
-        tone(260, 95, 0.055, 'square', 0.09);
-      } else {
-        noise(0.13, 1750, 'bandpass', 0.32, 0.85);
-        noise(0.07, 3600, 'highpass', 0.16, 1);
-        tone(195, 56, 0.11, 'sawtooth', 0.16);
-      }
     },
     equip(weapon, slot = null) {
       if (Number.isInteger(slot) && mapAudioSlots.has(slot)) {
         const keys = mapAudioSlots.get(slot)?.equip;
         if (playBufferList(`map:${slot}:equip`, keys, { gainScale: 0.72 })) return;
       }
-      if (weapon) void preloadWeapon(weapon);
+      const name = resolveCatalogKey(weapon);
+      if (name) {
+        const entry = catalogWeapons[name];
+        playBufferList(`val:${name}:equip`, entry?.equip, { gainScale: (entry?.gain ?? 1) * 0.72 });
+        void preloadWeapon(weapon);
+      }
     },
     reload(weapon = null, slot = null) {
       if (Number.isInteger(slot) && mapAudioSlots.has(slot)) {
         const keys = mapAudioSlots.get(slot)?.reload;
         if (playBufferList(`map:${slot}:reload`, keys, { gainScale: 0.72 })) return;
       }
-      noise(0.045, 3200, 'highpass', 0.12, 2);
-      tone(620, 410, 0.05, 'square', 0.06);
-      tone(840, 960, 0.04, 'triangle', 0.07, 0.09);
+      const name = resolveCatalogKey(weapon);
+      const entry = name && catalogWeapons[name];
+      if (entry) playBufferList(`val:${name}:reload`, entry.reload, { gainScale: (entry.gain ?? 1) * 0.72 });
     },
     scope(level) {
       tone(level > 0 ? 920 : 640, level > 0 ? 1240 : 480, 0.045, 'sine', 0.07);

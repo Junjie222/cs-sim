@@ -2,12 +2,19 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  createPlayer, stepPlayer, toggleNoclip, TICK, TICK_RATE, MOVEMENT,
+  createPlayer, stepPlayer, stepThrownGrenade, toggleNoclip, TICK, TICK_RATE, MOVEMENT,
   PLAYER_RADIUS, STAND_HEIGHT, CROUCH_HEIGHT, mirageMovement,
 } from '../src/movement.mjs';
 
 const floor = { x: 0, y: -0.5, z: 0, w: 160, h: 1, d: 160 };
 const speed = (player) => Math.hypot(player.vx, player.vz);
+
+test('a practice grenade bounces from solid geometry', () => {
+  const wall = { x: 0, y: 1.5, z: -0.2, w: 3, h: 3, d: 0.1 };
+  const grenade = { x: 0, y: 1.5, z: 0, vx: 0, vy: 0, vz: -12, age: 0 };
+  for (let i = 0; i < 4; i++) stepThrownGrenade(grenade, { solids: [floor, wall] });
+  assert.ok(grenade.vz > 0 && grenade.z > wall.z + wall.d / 2);
+});
 
 function tick(player, commands = {}, solids = [floor], options) {
   return stepPlayer(player, commands, solids, options);
@@ -227,8 +234,12 @@ test('jumpbug requires a descending crouch release and jump at reachable ground'
   assert.deepEqual(tick(noJump), []);
   assert.ok(noJump.grounded);
 
+  const boosted = { ...player };
   assert.deepEqual(tick(player, { jump: true }), ['jumpbug']);
-  assert.ok(player.vy > MOVEMENT.jumpSpeed && player.vz === 7);
+  assert.deepEqual(tick(boosted, { jump: true }, [floor], { physics: { jumpbugBoost: 1.2 } }), ['jumpbug']);
+  assert.equal(player.vy, MOVEMENT.jumpSpeed * MOVEMENT.jumpbugBoost - MOVEMENT.gravity * TICK);
+  assert.ok(player.vy < MOVEMENT.jumpSpeed && player.vz === 7);
+  assert.ok(boosted.vy > MOVEMENT.jumpSpeed && boosted.vz === 7);
   assert.equal(player.grounded, false);
   assert.equal(player.crouched, false);
 });
@@ -468,6 +479,121 @@ test('wall corner-glide prevents dead-stop snagging on small wall seams while ke
   for (let i = 0; i < 20; i++) tick(player, { forward: 1 }, [floor, wallA, wallB]);
   assert.ok(player.z < -2.3, 'player must smoothly glide past the 2 cm wall seam without snagging');
   assert.ok(Math.abs(player.vz) > 5.5, 'forward velocity must be preserved past the seam');
+});
+
+test('a grounded wall slide carries speed across a shallow change in the wall face', () => {
+  const wall = { x: 1.5, y: 1.5, z: 0, w: 1, h: 3, d: 4 };
+  const lip = { ...wall, x: 1.375, z: -4 };
+  const perpendicular = { x: 0, y: 1.5, z: -4.5, w: 5, h: 3, d: 0.2 };
+  const solids = [floor, wall, lip, perpendicular];
+  const player = createPlayer({ x: 1 - PLAYER_RADIUS, y: 0, z: -1.45 });
+  player.vz = -6.25;
+  for (let i = 0; i < 22; i++) tick(player, { forward: 1, strafe: 0.25 }, solids);
+  assert.ok(player.z < -2.42 && player.vz < -5.9);
+  assert.ok(player.x <= 0.875 - PLAYER_RADIUS + 1e-7);
+  for (let i = 0; i < 64; i++) tick(player, { forward: 1, strafe: 0.25 }, solids);
+  assert.ok(player.z >= -4.4 + PLAYER_RADIUS - 1e-7);
+  assert.equal(player.vz, 0);
+});
+
+test('holding W and A into a wall continues across a thin lip', () => {
+  const wall = { x: -1.5, y: 1.5, z: 0, w: 1, h: 3, d: 4 };
+  const lip = { ...wall, x: -1.375, z: -4 };
+  const end = { x: 0, y: 1.5, z: -4.5, w: 5, h: 3, d: 0.2 };
+  const options = mirageMovement(1, true);
+  const player = createPlayer({ x: -1 + PLAYER_RADIUS, y: 0, z: -0.8, yaw: 35 * Math.PI / 180 });
+  player.vz = -options.physics.runSpeed;
+  const solids = [floor, wall, lip, end];
+  for (let i = 0; i < 80; i++) tick(player, { forward: 1, strafe: -1 }, solids, options);
+  assert.ok(player.z < -2, 'keeps moving past the protrusion');
+  assert.ok(player.x >= -0.875 + PLAYER_RADIUS - 1e-7, 'stays clear of the face');
+  for (let i = 0; i < 280; i++) tick(player, { forward: 1, strafe: -1 }, solids, options);
+  assert.ok(player.z >= -4.4 + PLAYER_RADIUS - 1e-7, 'perpendicular wall still blocks');
+});
+
+test('a step at the entrance of an overhang preserves speed with just enough lift for the tread', () => {
+  const stair = { x: 1, y: 0.10, z: 0, w: 2, h: 0.20, d: 4 };
+  const ceiling = { x: 1, y: 2.665, z: 0, w: 2, h: 1.20, d: 4 };
+  const player = createPlayer({ x: -0.35, y: 0, z: 0, yaw: -Math.PI / 2 });
+  player.vx = MOVEMENT.runSpeed;
+  tick(player, { forward: 1 }, [floor, stair, ceiling]);
+  assert.ok(player.grounded && Math.abs(player.y - 0.20) < 1e-7);
+  assert.ok(player.vx > 6 && player.x > -PLAYER_RADIUS);
+});
+
+test('touching a walkable riser at the end of a tick keeps momentum for the next step', () => {
+  const stair = { x: 1, y: 0.10, z: 0, w: 2, h: 0.20, d: 4 };
+  const player = createPlayer({ x: -PLAYER_RADIUS - MOVEMENT.runSpeed * TICK, y: 0, z: 0, yaw: -Math.PI / 2 });
+  player.vx = MOVEMENT.runSpeed;
+  const solids = [floor, stair];
+  tick(player, { forward: 1 }, solids);
+  assert.ok(player.vx > 6);
+  tick(player, { forward: 1 }, solids);
+  assert.ok(player.x > -PLAYER_RADIUS && Math.abs(player.y - .2) < 1e-7 && player.vx > 6);
+});
+
+test('pixel surfing carries tangential speed over a small wall lip and stops at a perpendicular wall', () => {
+  const wallA = { x: 1.5, y: 4, z: 0, w: 1, h: 8, d: 4 };
+  const wallB = { x: 1.48, y: 4, z: -4, w: 1, h: 8, d: 4 };
+  const blocker = { x: 0, y: 4, z: -4.5, w: 8, h: 8, d: 0.2 };
+  for (const pixelSurfMode of ['realistic', 'creative']) {
+    const player = createPlayer({ x: 1 - PLAYER_RADIUS, y: 4, z: -1.3 });
+    player.vz = -6;
+    player.vy = -2;
+    const solids = [wallA, wallB, blocker];
+    for (let i = 0; i < 26; i++) tick(player, { pixelSurf: true, pixelSurfMode }, solids);
+    assert.ok(player.pixelSurfing && player.vz < -5.9, pixelSurfMode);
+    assert.ok(player.z < -2.45, pixelSurfMode);
+    for (let i = 0; i < 60; i++) tick(player, { pixelSurf: true, pixelSurfMode }, solids);
+    assert.ok(player.z >= blocker.z + blocker.d / 2 + PLAYER_RADIUS - 1e-6, pixelSurfMode);
+    assert.equal(player.vz, 0);
+  }
+});
+
+test('an established pixel surf follows a shallow wall recess and releases at the actual end', () => {
+  const wall = { x: 1.5, y: 4, z: 0, w: 1, h: 8, d: 4 };
+  const recessed = { ...wall, x: 1.565, z: -4 };
+  for (const pixelSurfMode of ['realistic', 'creative']) {
+    const player = createPlayer({ x: 1 - PLAYER_RADIUS, y: 4, z: -1.5 });
+    player.vz = -6;
+    player.vy = -2;
+    const inputs = { pixelSurf: true, pixelSurfMode };
+    const solids = [wall, recessed];
+    tick(player, inputs, solids);
+    assert.equal(player.pixelSurfing, true);
+    for (let i = 0; i < 36; i++) {
+      tick(player, inputs, solids);
+      assert.equal(player.pixelSurfing, true, `${pixelSurfMode} released at tick ${i}`);
+    }
+    const unlatched = { ...player, x: 1 - PLAYER_RADIUS, pixelSurfing: false, vy: -2 };
+    tick(unlatched, inputs, solids);
+    assert.equal(unlatched.pixelSurfing, false);
+    for (let i = 0; i < 94; i++) tick(player, inputs, solids);
+    assert.equal(player.pixelSurfing, false);
+    assert.ok(player.z < -6.32 && player.vy < -0.5);
+  }
+});
+
+test('a hull at wall contact cannot cross the wall due to floating-point overlap', () => {
+  const wall = { x: 1.5, y: 1.5, z: 0, w: 1, h: 3, d: 40 };
+  const x = 1 - PLAYER_RADIUS + 5e-8;
+  const player = createPlayer({ x, y: 0, z: 0 });
+  tick(player, { strafe: 1 }, [floor, wall]);
+  assert.ok(player.x <= x + 1e-10);
+  assert.equal(player.vx, 0);
+  tick(player, { strafe: -1 }, [floor, wall]);
+  assert.ok(player.x < x);
+});
+
+test('tiny inward velocity does not accumulate into wall penetration during an air slide', () => {
+  const wall = { x: 1.5, y: 4, z: 0, w: 1, h: 8, d: 40 };
+  const x = 1 - PLAYER_RADIUS;
+  const player = createPlayer({ x, y: 4, z: 0 });
+  player.vx = 1e-5;
+  player.vz = -5;
+  for (let i = 0; i < 30; i++) tick(player, {}, [floor, wall]);
+  assert.ok(player.x <= x + 1e-10);
+  assert.ok(player.z < -1);
 });
 
 test('edgejump triggers a tick-perfect jump on the exact tick the hull steps off a ledge', () => {

@@ -4,6 +4,7 @@ import prepared from './prepared-catalog.cjs';
 export const FIREFLY_SLOT = 12;
 export const OPERATOR_SLOT = 16;
 export const KESTREL_SLOT = 17;
+export const P250_SLOT = prepared.p250Slot;
 export const MAX_PRACTICE_BOTS = 9;
 export const BOT_FALL_SECONDS = 1.2;
 
@@ -121,6 +122,12 @@ export const WEAPONS = Object.freeze([
   ...prepared.addedFirearms.map(({ name, category, magazine, reserve, damage, rate, reload, ready, automatic = false,
     pellets, spread, zoom, unzoomOnShot }) => ({ name, category, magazine, reserve, damage, interval: 1 / rate, reload, ready,
     automatic, pellets, spread, zoom, unzoomOnShot, range: pellets ? 18 : category === 'Pistol' ? 45 : 140 })),
+  { name: 'P250', category: 'Pistol', magazine: 13, reserve: 26, damage: 38,
+    range: 45, interval: 0.15, reload: 2.2, ready: 0.85, automatic: false },
+  ...prepared.mirageEquipment.map(({ name, category }) => category === 'Melee' ? {
+    name, category, magazine: 0, reserve: 0, damage: 38, range: 1.85, interval: 0.48, equip: 0.45,
+    automatic: false, melee: true, secondary: Object.freeze({ damage: 70, range: 1.65, interval: 0.85 }),
+  } : { name, category, magazine: 0, reserve: 0, damage: 0, range: 0, interval: 1, automatic: false }),
 ].map(weapon => {
   const category = weapon.pellets ? 'Shotgun' : weapon.category;
   const recoilRecovery = weapon.recoilRecovery ?? categoryRecovery[category] ??
@@ -1474,7 +1481,9 @@ export function createPracticeLoadout(map) {
     return { ammo: weapon.magazine, reserve: weapon.reserve,
       ready: 0, reloadUntil: 0, shotCount: 0, burst: 0, lastShot: -Infinity };
   });
-  const loadout = { inventory, weapon: 0, primaryWeapon: 0, sidearmWeapon: 1,
+  const defaultKnife = map?.team === 'ct' ? 35 : 34;
+  const meleeWeapon = map?.weapons?.has(defaultKnife) ? defaultKnife : FIREFLY_SLOT;
+  const loadout = { inventory, weapon: 0, primaryWeapon: 0, sidearmWeapon: 1, meleeWeapon, grenadeWeapon: null,
     tick: 0, fireWasHeld: false, shot: false, shotSecondary: false };
   publishWeapon(loadout);
   return loadout;
@@ -1502,7 +1511,9 @@ export function stepPracticeRange(range, player, input, enemyFire, options = {})
   }
   Object.assign(range.player, player, { health: range.health, team: 0 });
   stepPracticeLoadout(range, { ...input, canAttack: input.canAttack !== false && range.health > 0 });
-  range.shotTrace = range.shot && range.bots.length ? shootWeapon(range, weaponFor(range, range.weapon), range.shotSecondary, options?.aimAssist) : null;
+  const weapon = weaponFor(range, range.weapon);
+  range.shotTrace = range.shot && range.bots.length && weapon.category !== 'Grenade'
+    ? shootWeapon(range, weapon, range.shotSecondary, options?.aimAssist) : null;
   for (const bot of range.bots) {
     if (!bot.alive || range.health <= 0) continue;
     const distance = horizontalDistance(bot, range.player);
@@ -1912,6 +1923,7 @@ export function resetRound(match) {
   });
   Object.assign(match, createPracticeLoadout(match.map));
   match.shot = null;
+  match.grenadeThrown = false;
   match.botTracers = [];
   assignSiteSetupSpots(match);
 }
@@ -1925,18 +1937,30 @@ function publishWeapon(loadout) {
 
 export function equipWeapon(loadout, index) {
   if (!Number.isInteger(index) || index < 0 || index >= WEAPONS.length) return false;
+  if (index >= P250_SLOT && (loadout.map?.id !== 'local-mirage' || !loadout.map.weapons?.has(index))) return false;
   const weapon = weaponFor(loadout, index);
   if (index !== loadout.weapon) loadout.inventory[loadout.weapon].reloadUntil = 0;
   if (weapon.category === 'Pistol') loadout.sidearmWeapon = index;
-  else if (!weapon.melee) loadout.primaryWeapon = index;
+  else if (weapon.melee) loadout.meleeWeapon = index;
+  else if (weapon.category === 'Grenade') loadout.grenadeWeapon = index;
+  else loadout.primaryWeapon = index;
   loadout.weapon = index;
   publishWeapon(loadout);
   return true;
 }
 
+export function cycleGrenade(loadout, queued = loadout.weapon) {
+  const slots = prepared.mirageEquipment.filter(item => item.category === 'Grenade' && loadout.map?.weapons?.has(item.slot))
+    .map(item => item.slot);
+  if (!slots.length) return undefined;
+  if (!slots.includes(queued) && slots.includes(loadout.grenadeWeapon)) return loadout.grenadeWeapon;
+  return slots[(slots.indexOf(queued) + 1) % slots.length];
+}
+
 function updateWeapon(loadout, input, canAttack) {
   if (input.weapon !== undefined && input.weapon !== loadout.weapon) equipWeapon(loadout, input.weapon);
   const weapon = weaponFor(loadout, loadout.weapon);
+  const grenade = weapon.category === 'Grenade';
   const state = loadout.inventory[loadout.weapon];
   const secondary = Boolean(weapon.secondary && input.secondaryAttack);
   const attack = secondary ? weapon.secondary : weapon;
@@ -1953,8 +1977,8 @@ function updateWeapon(loadout, input, canAttack) {
 
   let shot = null;
   if (canAttack && state.reloadUntil === 0) {
-    const primary = input.fire && (weapon.melee || state.ammo > 0) &&
-      (weapon.automatic || input.firePressed || !loadout.fireWasHeld);
+    const primary = input.fire && (grenade || weapon.melee || state.ammo > 0) &&
+      (weapon.melee || weapon.automatic || input.firePressed || !loadout.fireWasHeld);
     const emptyReloadReady = loadout.tick >= state.ready &&
       loadout.tick - state.lastShot >= Math.ceil(Math.max(attack.interval, 0.28) * TICK_RATE);
     if (!weapon.melee && (input.reload || (input.fire && state.ammo === 0 && emptyReloadReady)) && state.ammo < weapon.magazine && state.reserve > 0) {
@@ -1964,7 +1988,7 @@ function updateWeapon(loadout, input, canAttack) {
         : weapon.reload;
       state.reloadUntil = loadout.tick + Math.ceil(duration * TICK_RATE);
     } else if ((secondary || primary) && loadout.tick >= state.ready) {
-      if (!weapon.melee) state.ammo -= 1;
+      if (!weapon.melee && !grenade) state.ammo -= 1;
       state.burst = loadout.tick - state.lastShot < weapon.recoilRecovery * TICK_RATE ? state.burst + 1 : 1;
       state.lastShot = loadout.tick;
       state.shotCount++;
@@ -2584,7 +2608,8 @@ export function stepMatch(match, player, input = {}, options = {}) {
   Object.assign(match.player, player, { health: match.health, team: 0 });
   match.tick += 1;
   const weapon = updateWeapon(match, input, match.health > 0 && input.canAttack !== false);
-  if (weapon) {
+  match.grenadeThrown = weapon?.category === 'Grenade';
+  if (weapon && weapon.category !== 'Grenade') {
     match.shot = shootWeapon(match, weapon, match.shotSecondary, options?.aimAssist);
     if (match.shot.hit && match.activeSite) {
       const victim = match.bots.find(b => b.id === match.shot.victimId);

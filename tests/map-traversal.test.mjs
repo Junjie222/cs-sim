@@ -76,6 +76,9 @@ test('a pinned ladder catches movement toward its front, climbs, reverses and re
   const forward = { forward: 1, strafe: 0, jump: false };
   assert.equal(stepLadder(player, { ...forward, forward: 0 }, ladders, nearby), false);
   assert.equal(stepLadder({ ...player, x: -0.38 }, forward, ladders, nearby), false);
+  assert.equal(stepLadder({ ...player, x: 0.58 }, forward, ladders, nearby), false);
+  assert.equal(stepLadder({ ...player, z: 0.75 }, forward, ladders, nearby), false);
+  assert.equal(stepLadder({ ...player }, { ...forward, jump: true }, ladders, nearby), false);
   for (let i = 0; i < 48; i++) assert.equal(stepLadder(player, forward, ladders, nearby), true);
   assert.ok(player.y > 0.8);
   const height = player.y;
@@ -106,4 +109,14 @@ test('CS:GO fast ladder climbs at 200 u/s straight and ~282.8 u/s (~1.414x) diag
   assert.ok(fast.vy > 7.0 && fast.vy < 7.15, `Expected ~7.07 m/s fast ladder, got ${fast.vy}`);
   assert.ok(fast.y > straight.y * 1.38, 'fast ladder must climb ~1.414x higher than straight W');
   assert.ok(Math.abs(fast.z) < 0.01, '45-degree W+A fast ladder cancels sideways drift cleanly');
+});
+
+test('ladder can catch a player just above the top within normal front reach', () => {
+  const ladders = [{ bottom: [0, 0, 0], top: [0, 4, 0], width: 1, normal: [1, 0] }];
+  const pose = { x: 0.38, y: 4.25, z: 0, yaw: Math.PI / 2 };
+  const player = createPlayer(pose);
+  assert.equal(stepLadder(player, { forward: 1 }, ladders), true);
+  assert.ok(player.y > pose.y);
+  assert.equal(stepLadder(createPlayer({ ...pose, x: 0.58 }), { forward: 1 }, ladders), false);
+  assert.equal(stepLadder(createPlayer({ ...pose, y: 4.45 }), { forward: 1 }, ladders), false);
 });

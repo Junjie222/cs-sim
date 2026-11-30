@@ -1,4 +1,4 @@
-import { BatchedMesh, InstancedMesh, Matrix4, Object3D, Vector3 } from 'three'
+import { BatchedMesh, InstancedMesh, Matrix4, Mesh, Object3D, Vector3 } from 'three'
 import { collectOverlayBounds, multiMapMaterial, orderedMapGroups } from './static-map-materials.mjs'
 
 const CELL_SIZE = 16
@@ -17,6 +17,74 @@ function instanceTransformIsSupported(matrix) {
   return Math.abs(x0 * y0 + x1 * y1 + x2 * y2) <= NORMAL_TOLERANCE * x * y &&
     Math.abs(x0 * z0 + x1 * z1 + x2 * z2) <= NORMAL_TOLERANCE * x * z &&
     Math.abs(y0 * z0 + y1 * z1 + y2 * z2) <= NORMAL_TOLERANCE * y * z
+}
+
+const SKIN_WEIGHT_TOLERANCE = 1e-3
+
+// Exported map props such as pots and crates arrive as SkinnedMesh with one bone that never moves.
+// Bake that pose into a plain mesh so the prop can join the static batches instead of skinning every frame.
+export function bakeStaticSkins(model) {
+  model.updateMatrixWorld(true)
+  const skinnedUsers = new Map()
+  const candidates = []
+  model.traverse(node => {
+    if (!node.isSkinnedMesh) return
+    skinnedUsers.set(node.geometry, (skinnedUsers.get(node.geometry) ?? 0) + 1)
+    if (node.skeleton?.bones.length === 1 && !node.morphTargetInfluences && hasRigidWeights(node.geometry)) candidates.push(node)
+  })
+  const world = new Matrix4()
+  const local = new Matrix4()
+  const bakedBones = new Set()
+  const bakedUsers = new Map()
+  for (const skinned of candidates) {
+    const [bone] = skinned.skeleton.bones
+    world.multiplyMatrices(skinned.matrixWorld, skinned.bindMatrixInverse)
+      .multiply(bone.matrixWorld).multiply(skinned.skeleton.boneInverses[0]).multiply(skinned.bindMatrix)
+    const mesh = new Mesh(skinned.geometry, skinned.material)
+    for (const key of ['name', 'visible', 'castShadow', 'receiveShadow', 'renderOrder', 'frustumCulled']) mesh[key] = skinned[key]
+    mesh.layers.mask = skinned.layers.mask
+    mesh.userData = skinned.userData
+    const parent = skinned.parent
+    local.copy(parent.matrixWorld).invert().multiply(world)
+    local.decompose(mesh.position, mesh.quaternion, mesh.scale)
+    parent.children[parent.children.indexOf(skinned)] = mesh
+    mesh.parent = parent
+    skinned.parent = null
+    for (const child of [...skinned.children]) mesh.add(child)
+    bakedBones.add(bone)
+    bakedUsers.set(skinned.geometry, (bakedUsers.get(skinned.geometry) ?? 0) + 1)
+  }
+  // Drop the skin attributes only when no remaining rig shares the geometry.
+  for (const [geometry, count] of bakedUsers) {
+    if (skinnedUsers.get(geometry) !== count) continue
+    geometry.deleteAttribute('skinIndex')
+    geometry.deleteAttribute('skinWeight')
+  }
+  const liveBones = new Set()
+  model.traverse(node => { if (node.isSkinnedMesh) for (const bone of node.skeleton.bones) liveBones.add(bone) })
+  for (const bone of bakedBones) {
+    let onlyBones = true
+    bone.traverse(node => { if (node !== bone && !node.isBone) onlyBones = false })
+    if (onlyBones && !liveBones.has(bone)) bone.removeFromParent()
+  }
+  model.updateMatrixWorld(true)
+  return candidates.length
+}
+
+function hasRigidWeights(geometry) {
+  const weights = geometry.getAttribute('skinWeight')
+  const indices = geometry.getAttribute('skinIndex')
+  if (!weights || !indices) return false
+  for (let i = 0; i < weights.count; i++) {
+    let total = 0
+    for (let j = 0; j < weights.itemSize; j++) {
+      const weight = weights.getComponent(i, j)
+      if (weight !== 0 && indices.getComponent(i, j) !== 0) return false
+      total += weight
+    }
+    if (Math.abs(total - 1) > SKIN_WEIGHT_TOLERANCE) return false
+  }
+  return true
 }
 
 export function batchStaticMap(model, { multiDraw = false, materialGroups = false } = {}) {
@@ -68,8 +136,12 @@ export function batchStaticMap(model, { multiDraw = false, materialGroups = fals
 
   const drawGroups = materialGroups ? orderedMapGroups(materialBatches, nativeUses, overlays) : materialBatches.values()
   for (const entries of drawGroups) {
-    if (entries.length < 4) continue
+    if (entries.length < 2) continue
     const geometries = new Set(entries.map(mesh => mesh.geometry))
+    // Small same-material groups can share a draw, while identical copies can
+    // still use the spatial instancing path below.
+    if (entries.length < 4 && (geometries.size === 1 ||
+        entries.some(source => source.material !== entries[0].material))) continue
     let vertices = 0
     let indices = 0
     for (const geometry of geometries) {

@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { PLAYER_RADIUS, STAND_HEIGHT } from './movement.mjs'
-import { batchStaticMap } from './static-map.mjs'
+import { bakeStaticSkins, batchStaticMap } from './static-map.mjs'
 import { sortOpaqueDraws } from './static-map-materials.mjs'
 import prepared from './prepared-catalog.cjs'
 
@@ -1128,6 +1128,7 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
       const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
       mesh.castShadow = materials.every(material => !material.transparent && !(material.transmission > 0))
     }
+    bakeStaticSkins(model)
     batchStaticMap(model, { multiDraw, materialGroups })
     if (multiDraw && materialGroups) {
       const configured = new WeakSet()

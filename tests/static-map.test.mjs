@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { BoxGeometry, Group, Matrix4, Mesh, MeshStandardMaterial, ShaderLib, Texture, Vector4 } from 'three'
-import { batchStaticMap } from '../src/static-map.mjs'
+import { Bone, BoxGeometry, BufferAttribute, Group, Matrix4, Mesh, MeshStandardMaterial, ShaderLib, Skeleton, SkinnedMesh, Texture, Vector3, Vector4 } from 'three'
+import { bakeStaticSkins, batchStaticMap } from '../src/static-map.mjs'
 import { sortOpaqueDraws } from '../src/static-map-materials.mjs'
 
 function place(parent, geometry, material, x, y = 0, z = 0) {
@@ -91,6 +91,19 @@ test('multi-draw batches distinct opaque shapes without discarding instance cull
   }
 })
 
+test('multi-draw combines a small group of distinct shapes sharing one material', () => {
+  const root = new Group()
+  const material = new MeshStandardMaterial()
+  place(root, new BoxGeometry(), material, 1)
+  place(root, new BoxGeometry(2, 1, 1), material, 4)
+  batchStaticMap(root, { multiDraw: true })
+  const [batch] = root.children
+  assert.equal(root.children.length, 1)
+  assert.equal(batch.instanceCount, 2)
+  assert.equal(batch.material, material)
+  assert.ok(batch.perObjectFrustumCulled)
+})
+
 test('compatible opaque maps keep independent GPU samplers and native tints in the same batch', () => {
   const root = new Group()
   const geometry = new BoxGeometry()
@@ -153,4 +166,71 @@ test('a wall under a nearly coplanar authored mural retains its original project
   assert.equal(support.parent, root)
   assert.equal(support.material, plaster)
   assert.ok(root.children.some(node => node.isBatchedMesh))
+})
+
+function skinnedBox(material, weights = 1) {
+  const geometry = new BoxGeometry()
+  const count = geometry.getAttribute('position').count
+  geometry.setAttribute('skinIndex', new BufferAttribute(new Uint16Array(count * 4), 4))
+  geometry.setAttribute('skinWeight', new BufferAttribute(new Float32Array(count * 4).map((_, i) => i % 4 === 0 ? weights : 0), 4))
+  const mesh = new SkinnedMesh(geometry, material)
+  const bone = new Bone()
+  bone.position.set(2, 0, 1)
+  bone.rotation.y = 0.6
+  mesh.add(bone)
+  mesh.position.set(-3, 1, 4)
+  mesh.updateMatrixWorld(true)
+  mesh.bind(new Skeleton([bone]))
+  bone.position.set(5, 2, -1)
+  bone.rotation.z = 0.25
+  return mesh
+}
+
+function skinnedCorners(mesh) {
+  const position = mesh.geometry.getAttribute('position')
+  return Array.from({ length: position.count }, (_, i) =>
+    mesh.applyBoneTransform(i, new Vector3().fromBufferAttribute(position, i)).applyMatrix4(mesh.matrixWorld))
+}
+
+test('single-bone static props become plain meshes in their posed world position', () => {
+  const root = new Group()
+  root.position.set(1, 0, -2)
+  const material = new MeshStandardMaterial()
+  const prop = skinnedBox(material)
+  prop.castShadow = true
+  prop.name = 'claypot'
+  root.add(prop)
+  root.updateMatrixWorld(true)
+  const expected = skinnedCorners(prop)
+
+  assert.equal(bakeStaticSkins(root), 1)
+  root.updateMatrixWorld(true)
+  const meshes = []
+  root.traverse(node => { if (node.isMesh) meshes.push(node) })
+  assert.equal(meshes.length, 1)
+  const [baked] = meshes
+  assert.equal(baked.isSkinnedMesh, undefined)
+  assert.equal(baked.material, material)
+  assert.equal(baked.name, 'claypot')
+  assert.equal(baked.castShadow, true)
+  assert.equal(baked.geometry.hasAttribute('skinIndex'), false)
+  const position = baked.geometry.getAttribute('position')
+  for (let i = 0; i < position.count; i++) {
+    const actual = new Vector3().fromBufferAttribute(position, i).applyMatrix4(baked.matrixWorld)
+    assert.ok(actual.distanceTo(expected[i]) < 1e-5, `vertex ${i}`)
+  }
+})
+
+test('rigs with several bones or unweighted vertices keep their skinning', () => {
+  const root = new Group()
+  const multi = skinnedBox(new MeshStandardMaterial())
+  const extra = new Bone()
+  multi.add(extra)
+  multi.skeleton = new Skeleton([...multi.skeleton.bones, extra])
+  root.add(multi)
+  root.add(skinnedBox(new MeshStandardMaterial(), 0))
+  assert.equal(bakeStaticSkins(root), 0)
+  let skinned = 0
+  root.traverse(node => { if (node.isSkinnedMesh) skinned++ })
+  assert.equal(skinned, 2)
 })

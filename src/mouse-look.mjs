@@ -95,7 +95,7 @@ export async function lockMouse(element, raw) {
   try {
     return await element.requestPointerLock({ unadjustedMovement: true });
   } catch (error) {
-    if (error.name !== 'NotSupportedError') throw error;
+    if (!['NotSupportedError', 'NotAllowedError', 'SecurityError', 'UnknownError'].includes(error.name)) throw error;
     return element.requestPointerLock();
   }
 }

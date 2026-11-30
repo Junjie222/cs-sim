@@ -79,9 +79,37 @@ test('damps staircase treads in both directions without moving the collision hul
     player.stepOffset = rise;
     stepCrouchView(camera, player, []);
     assert.ok(Math.sign(camera.eyeY - before) === Math.sign(rise));
-    assert.ok(Math.abs(camera.eyeY - before) < 0.05);
+    assert.ok(Math.abs(camera.eyeY - before) < 0.012);
     player.stepOffset = 0;
     for (let tick = 0; tick < 65; tick++) stepCrouchView(camera, player, []);
     assert.ok(Math.abs(camera.eyeY - initial - player.y) < 0.001);
+  }
+});
+
+test('eases grounded wall seam shifts on either axis while keeping the hull clear', () => {
+  const wall = { x: 1.5, y: 1.5, z: 0, w: 1, h: 3, d: 4 };
+  const lip = { ...wall, x: 1.375, z: -4 };
+  const rotate = ({ x, z, ...point }) => point.w === undefined
+    ? { ...point, x: z, z: x }
+    : { ...point, x: z, z: x, w: point.d, d: point.w };
+  for (const turn of [false, true]) {
+    const start = { x: 0.68, y: 0, z: -1.66 };
+    const player = createPlayer(turn ? rotate(start) : start);
+    player.grounded = true;
+    player[turn ? 'vx' : 'vz'] = -MOVEMENT.runSpeed;
+    const camera = createCrouchView(player);
+    const solids = turn ? [floor, wall, lip].map(rotate) : [floor, wall, lip];
+    const axis = turn ? 'z' : 'x';
+    const key = turn ? 'wallCorrectionZ' : 'wallCorrectionX';
+    const input = turn ? { strafe: -1 } : { forward: 1 };
+    stepPlayer(player, input, solids);
+    stepCrouchView(camera, player, solids);
+    assert.ok(player[axis] <= 0.555 && Math.abs(player[turn ? 'vx' : 'vz']) > 6);
+    assert.ok(player[axis] + camera[key] > 0.64 && player[axis] + camera[key] < 0.68);
+    for (let tick = 0; tick < 60; tick++) {
+      stepPlayer(player, input, solids);
+      stepCrouchView(camera, player, solids);
+    }
+    assert.ok(Math.abs(camera[key]) < 0.001);
   }
 });

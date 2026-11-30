@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, rm, symlink, truncate, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, truncate, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { directorLaunchEnvironment, directorSourceSceneManifest, findDirectorExecutable, findDirectorMapDemo, findDirectorPack, inspectLocalVrfDemo, listDirectorMaps, listDirectorCosmetics, listWeaponAudio, readDirectorCosmetic, readDirectorMap, readDirectorPack, readWeaponAudioClip } from '../src/located-pack.cjs';
+import { directorLaunchEnvironment, directorSourceSceneManifest, findDirectorExecutable, findDirectorMapDemo, findDirectorPack, flushHashCache, inspectLocalVrfDemo, listDirectorMaps, listDirectorCosmetics, listWeaponAudio, readDirectorCosmetic, readDirectorMap, readDirectorMapArmory, readDirectorPack, readWeaponAudioClip, useHashCache } from '../src/located-pack.cjs';
 
 import prepared from '../src/prepared-catalog.cjs';
 
@@ -60,6 +60,56 @@ test('Mirage transfers only verified weapons, first-person rigs, team models and
   assert.deepEqual(records.flatMap(record => record.weaponPovSlot == null ? [] : [record.weaponPovSlot]), [0]);
   assert.deepEqual(records.flatMap(record => record.teamModel ? [record.teamModel] : []), ['t']);
   assert.ok(records.some(record => record.relativePath.endsWith('/source-lighting/irradiance.png')));
+});
+
+test('Mirage defers armory slots that are not requested and reads them later on their own', async t => {
+  const { documents } = await fixture(t);
+  const root = path.join(documents, 'Valorant-Source', 'maps', 'de_mirage');
+  const hash = data => createHash('sha256').update(data).digest('hex');
+  await put(root, 'scene.glb', 'map');
+  const armory = [];
+  for (const [slot, name] of [[0, 'AK-47'], [1, 'Glock-18'], [12, 'Knife'], [32, 'M4A4']]) {
+    await put(root, `source-armory/slot-${slot}.glb`, name);
+    await put(root, `source-armory/slot-${slot}-pov.glb`, name + ' pov');
+    armory.push({slot, name, file: `source-armory/slot-${slot}.glb`, sha256: hash(name),
+      firstPerson: {file: `source-armory/slot-${slot}-pov.glb`, sha256: hash(name + ' pov')}});
+  }
+  await put(root, 'map-manifest.json', JSON.stringify({schema: 'mvm-map-pack-1', name: 'Mirage', codename: 'de_mirage',
+    scene: {file: 'scene.glb', sha256: hash('map')}, armory}));
+  const slotsOf = records => records.flatMap(record => record.weaponSlot == null ? [] : [record.weaponSlot]);
+  const povsOf = records => records.flatMap(record => record.weaponPovSlot == null ? [] : [record.weaponPovSlot]);
+
+  const initial = await readDirectorMap(documents, 'local-mirage', { armorySlots: [0, 12] });
+  assert.deepEqual(slotsOf(initial), [0, 12]);
+  assert.deepEqual(povsOf(initial), [0, 12]);
+  assert.ok(initial.some(record => record.relativePath.endsWith('/scene.glb')));
+
+  const rest = await readDirectorMapArmory(documents, 'local-mirage', [1, 32]);
+  assert.deepEqual(slotsOf(rest), [1, 32]);
+  assert.deepEqual(povsOf(rest), [1, 32]);
+  assert.equal(rest.some(record => record.relativePath.endsWith('/scene.glb')), false);
+  assert.deepEqual(rest.find(record => record.weaponSlot === 32).weaponName, 'M4A4');
+  assert.ok(rest.every(record => record.bytes && !record.filename && !record.info));
+
+  assert.deepEqual(slotsOf(await readDirectorMap(documents, 'local-mirage')), [0, 1, 12, 32]);
+  await assert.rejects(readDirectorMapArmory(documents, '../x', [0]), /supported prepared map/);
+});
+
+test('verified pack hashes persist across launches keyed by file identity', async t => {
+  const { documents } = await fixture(t);
+  const root = path.join(documents, 'Valorant-Source', 'maps', 'de_mirage');
+  const hash = data => createHash('sha256').update(data).digest('hex');
+  await put(root, 'scene.glb', 'cached map');
+  await put(root, 'map-manifest.json', JSON.stringify({schema: 'mvm-map-pack-1', name: 'Mirage', codename: 'de_mirage',
+    scene: {file: 'scene.glb', sha256: hash('cached map')}}));
+  const cacheFile = path.join(documents, 'pack-hashes.json');
+  useHashCache(cacheFile);
+  t.after(() => useHashCache(null));
+  await readDirectorMap(documents, 'local-mirage');
+  await flushHashCache();
+  const saved = JSON.parse(await readFile(cacheFile, 'utf8'));
+  assert.equal(saved.version, 1);
+  assert.ok(saved.entries.some(([key, value]) => key.includes('scene.glb') && value === hash('cached map')));
 });
 
 test('keeps Director and supplemental melee keys distinct and requires the supplemental animation bank', async t => {
