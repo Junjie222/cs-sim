@@ -13,6 +13,14 @@ const pose = {
   yaw: 0, pitch: 0.2, grounded: true, crouched: false,
 };
 
+test('a Mirage take keeps the selected side when it is reopened or scrubbed', () => {
+  const recorder = createRecorder({ mapId: 'local-mirage', tickRate: 128, team: 'ct' });
+  recorder.capture(pose);
+  const take = recorder.finish();
+  assert.equal(sampleReplay(parseReplay(JSON.stringify(take), ['local-mirage']), 0).team, 'ct');
+  assert.throws(() => parseReplay(JSON.stringify({ ...take, team: 'invalid' }), ['local-mirage']), /Invalid replay team/);
+});
+
 test('teleporter arrivals cut at the recorded tick when scrubbing in either direction', () => {
   const record = createRecorder({ mapId: 'local-bind', tickRate: 128 });
   record.capture(pose);

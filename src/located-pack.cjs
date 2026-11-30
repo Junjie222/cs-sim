@@ -384,7 +384,7 @@ async function readPreparedMapLayers(root, scene, map = maps[0], suppliedManifes
   const fog = manifest.layers?.fog;
   const sun = manifest.layers?.sun?.sun;
   const sky = manifest.layers?.sky_dome;
-  const [colors, skyAssets, fogAsset, emissive, sunAsset, siteAssets, traversal, props, armory] = await Promise.all([
+  const [colors, skyAssets, fogAsset, emissive, sunAsset, siteAssets, traversal, props, armory, teams, lightmap] = await Promise.all([
     readColourLayer(read, manifest.layers?.colour, sceneHash).catch(() => []),
     readSkyLayer(read, sky, isHaven).catch(() => []),
     readPinnedLayer(read, fog, isHaven ? fogFile : /^source-fog\/[A-Za-z0-9_.-]+\.json$/).catch(() => []),
@@ -396,6 +396,8 @@ async function readPreparedMapLayers(root, scene, map = maps[0], suppliedManifes
       : readSourceTraversal(documents, map, scene.relativePath, sceneHash)).catch(() => []),
     readMapProps(read, manifest.layers?.source_props, documents, map, scene.relativePath, sceneHash).catch(() => []),
     readMapArmory(read, manifest.armory),
+    map.external ? readMapTeamModels(read, manifest.teamModels) : [],
+    map.external ? readPinnedLayer(read, manifest.layers?.irradiance, 'source-lighting/irradiance.png', 24 * megabyte).catch(() => []) : [],
   ]);
   const siteFile = siteAssets[0];
   if (siteFile) {
@@ -403,14 +405,22 @@ async function readPreparedMapLayers(root, scene, map = maps[0], suppliedManifes
       if (parseLocalJson(siteFile).scene !== sceneHash) siteAssets.length = 0;
     } catch { siteAssets.length = 0; }
   }
-  return [...colors, ...skyAssets, ...fogAsset, ...emissive, ...sunAsset, ...siteAssets, ...traversal, ...props, ...armory];
+  return [...colors, ...skyAssets, ...fogAsset, ...emissive, ...sunAsset, ...siteAssets, ...traversal, ...props, ...armory, ...teams, ...lightmap];
+}
+
+async function readMapTeamModels(read, teams) {
+  const assets = await Promise.all(['t', 'ct'].map(async team => {
+    const [record] = await readPinnedLayer(read, teams?.[team], `source-teams/${team}.glb`, 64 * megabyte).catch(() => []);
+    return record && { ...record, teamModel: team };
+  }));
+  return assets.filter(Boolean);
 }
 
 async function readMapArmory(read, armory) {
   if (!Array.isArray(armory) || armory.length > 3) return [];
   const models = [];
   const used = new Set();
-  for (const { slot, file, name, sha256, firstPersonOffset } of armory.filter(Boolean)) {
+  for (const { slot, file, name, sha256, firstPersonOffset, firstPerson } of armory.filter(Boolean)) {
     if (![0, 1, 12].includes(slot) || used.has(slot) || file !== `source-armory/slot-${slot}.glb` ||
         typeof name !== 'string' || !/^[\w .'-]{1,60}$/.test(name) || !/^[a-f0-9]{64}$/.test(sha256)) continue;
     const model = await read(file, 64 * megabyte).catch(() => null);
@@ -419,6 +429,8 @@ async function readMapArmory(read, armory) {
     const offset = Array.isArray(firstPersonOffset) && firstPersonOffset.length === 3 &&
       firstPersonOffset.every(value => Number.isFinite(value) && Math.abs(value) <= 0.3) ? firstPersonOffset : undefined;
     models.push({ ...model, weaponSlot: slot, weaponName: name, weaponOffset: offset });
+    const [pov] = await readPinnedLayer(read, firstPerson, `source-armory/slot-${slot}-pov.glb`, 64 * megabyte).catch(() => []);
+    if (pov) models.push({ ...pov, weaponPovSlot: slot });
   }
   return models;
 }
@@ -463,9 +475,9 @@ async function readSourceTraversal(documents, map, scenePath, sceneHash) {
   return [{ relativePath: `${path.posix.dirname(scenePath)}/source-traversal/traversal.json`, bytes: record.bytes }];
 }
 
-async function readPinnedLayer(read, layer, fileName) {
+async function readPinnedLayer(read, layer, fileName, limit = 32 * 1024) {
   if (typeof layer?.file !== 'string' || (typeof fileName === 'string' ? layer.file !== fileName : !fileName.test(layer.file))) return [];
-  const file = await read(layer.file, 32 * 1024);
+  const file = await read(layer.file, limit);
   return verifiedSha256(file) === layer.sha256 ? [file] : [];
 }
 

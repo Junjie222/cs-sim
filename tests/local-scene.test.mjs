@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { BoxGeometry, Group, Mesh, MeshStandardMaterial, Texture } from 'three'
+import { BoxGeometry, DirectionalLight, Group, Mesh, MeshStandardMaterial, Texture } from 'three'
 import { createLocalWorld, createLocalWorldFromModel, loadHavenFog, loadHavenSky, loadHavenSourceColors, loadHavenSun, loadHavenTerrainTexture, loadMapLocations, loadMapSites, parseLocalScene, validateLocalGlb } from '../src/local-scene.mjs'
 
 const floor = { x: 0, y: -1, z: 0, w: 20, h: 2, d: 20 }
@@ -84,6 +84,21 @@ test('legacy Pearl placements batch when their glTF materials have no source met
   assert.equal(model.children[0].isInstancedMesh, true)
   assert.equal(model.children[0].count, 2)
   assert.equal(model.children[0].material, material)
+})
+
+test('Mirage uses the irradiance atlas without feeding glTF sun energy into dynamic models', () => {
+  const model = new Group()
+  const sun = new DirectionalLight(0xffffff, 2049)
+  const geometry = new BoxGeometry()
+  geometry.setAttribute('uv1', geometry.getAttribute('uv').clone())
+  const baked = new Mesh(geometry, new MeshStandardMaterial())
+  const dynamic = new Mesh(new BoxGeometry(), new MeshStandardMaterial())
+  const irradiance = new Texture()
+  model.add(sun, baked, dynamic)
+  createLocalWorldFromModel(parseLocalScene(scene({ id: 'mirage' })), model, { irradiance })
+  assert.equal(sun.intensity, 1.25)
+  assert.equal(baked.material.lightMap, irradiance)
+  assert.equal(dynamic.material.isMeshStandardMaterial, true)
 })
 
 function glb(document, binary = null) {

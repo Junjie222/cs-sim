@@ -315,7 +315,7 @@ function useLocalActor(actor, source, team, { outline = false } = {}) {
   if (!source) return;
 
   const model = cloneRig(source.scene);
-  applyTeamRimTint(model, team, { outline });
+  if (!source.native) applyTeamRimTint(model, team, { outline });
   let mixer = null;
   let actions = null;
   if (source.skinned && source.animations?.idle) {
@@ -574,7 +574,8 @@ function poseActor(actor, pose, swing, speed) {
         equip.setEffectiveWeight(drawing ? 1 : 0);
       }
       const moveWeight = run && !falling && !drawing ? THREE.MathUtils.clamp(speed / 3.4, 0, 1) : 0;
-      idle.setEffectiveWeight(drawing ? 0 : (1 - deathWeight - crouchWeight) * (local.knifeActions === locomotion ? 1 - moveWeight : 1));
+      const fullBodyRun = local.source.native || local.knifeActions === locomotion;
+      idle.setEffectiveWeight(drawing ? 0 : (1 - deathWeight - crouchWeight) * (fullBodyRun ? 1 - moveWeight : 1));
       if (run) {
         run.time = (swing * 1.15) % Math.max(0.01, run.getClip().duration);
         run.setEffectiveWeight(moveWeight * (1 - crouchWeight));
@@ -786,7 +787,7 @@ export function createRenderer(canvas, pixelRatio = 1) {
 }
 
 export function createView(scene, map, { localWeapons = new Map(), localPlayers = new Map() } = {}) {
-  const weaponAt = slot => map.weapons?.get(slot) ?? localWeapons.get(slot);
+  const weaponAt = (slot, recorded) => map.weapons?.get(slot) ?? recorded ?? localWeapons.get(slot);
   const camera = new THREE.PerspectiveCamera(62, 1, 0.027, 450);
   scene.add(camera);
   const updateShotEffects = createShotEffects(scene);
@@ -852,8 +853,10 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       camera.lookAt(x, y + (1.12 - 0.85 * fall) * (1 - (pose.stanceBlend ?? Number(Boolean(crouched))) * 0.32), z);
     }
     playerModel.visible = mode !== 'pov';
+    const team = pose.team === 'ct' ? 'ct' : 't';
+    const opposingTeam = team === 'ct' ? 't' : 'ct';
     if (playerModel.visible) {
-      const localPlayerSource = resolveLocalPlayer(localPlayers, pose.agentCode);
+      const localPlayerSource = map.teamModels ? map.teamModels.get(team) : resolveLocalPlayer(localPlayers, pose.agentCode);
       useLocalActor(playerModel, localPlayerSource, 'ally');
       if (!localPlayerSource) {
         if (playerModel.userData.weaponIndex !== (pose.weapon ?? 0)) {
@@ -866,10 +869,10 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
           oldWeapon.removeFromParent();
           playerModel.userData.weapon = newWeapon;
         }
-        useLocalWeapon(playerModel.userData.weapon, pose.weaponAsset ?? weaponAt(pose.weapon));
+        useLocalWeapon(playerModel.userData.weapon, weaponAt(pose.weapon, pose.weaponAsset));
         playerModel.userData.weapon.visible = Number.isInteger(pose.weapon);
       } else {
-        setActorKnife(playerModel, pose.weapon === FIREFLY_SLOT ? pose.weaponAsset ?? weaponAt(FIREFLY_SLOT) : undefined);
+        setActorKnife(playerModel, pose.weapon === FIREFLY_SLOT ? weaponAt(FIREFLY_SLOT, pose.weaponAsset) : undefined);
         playerModel.userData.weapon.visible = false;
       }
       poseActor(playerModel, pose, time, speed);
@@ -889,12 +892,13 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
           enemyOnly,
           playerAgent: pose.agentCode ?? 'Wushu',
         });
-        const localBot = resolveLocalPlayer(localPlayers, preferred);
-        useLocalActor(model, localBot, isEnemy ? 'enemy' : 'ally', { outline: true });
+        const localBot = map.teamModels ? map.teamModels.get(isEnemy ? opposingTeam : team) : resolveLocalPlayer(localPlayers, preferred);
+        useLocalActor(model, localBot, isEnemy ? 'enemy' : 'ally', { outline: !map.teamModels });
         if (model.userData.localActor?.model) setBotGlowActive(model.userData.localActor.model, !defeated && !thumbnailSize);
         model.userData.weapon.visible = !localBot && !defeated;
         if (!localBot) {
-          model.userData.vest.material.color.setHex(isEnemy ? 0xb26352 : 0x578785);
+          const rosterSide = isEnemy ? opposingTeam : team;
+          model.userData.vest.material.color.setHex(map.teamModels ? (rosterSide === 'ct' ? 0x3c5678 : 0xa08555) : (isEnemy ? 0xb26352 : 0x578785));
           if (model.userData.fallbackGlow) {
             model.userData.fallbackGlow.visible = !defeated && !thumbnailSize;
             const glowHex = isEnemy ? 0xff2b40 : 0x2de8ca;
@@ -930,7 +934,8 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
         const fall = defeated && !hasDeathClip ? THREE.MathUtils.smoothstep(deathAge, 0, 0.55) : 0;
         model.rotation.set(fall * Math.PI / 2, row[3], 0, 'YXZ');
         model.position.y += fall * 0.19;
-        updateBotHealthBar(ud.healthBar, row[5], isEnemy, camera, model.quaternion);
+        if (map.teamModels && !pose.practiceBots) ud.healthBar.visible = false;
+        else updateBotHealthBar(ud.healthBar, row[5], isEnemy, camera, model.quaternion);
       } else {
         model.userData.prevX = null;
         model.userData.smoothedSpeed = 0;
@@ -945,11 +950,11 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     if (held) {
       const model = held;
       const index = pose.weapon;
-      useLocalWeapon(model, pose.weaponAsset ?? weaponAt(index), true);
+      useLocalWeapon(model, weaponAt(index, pose.weaponAsset), true);
       const motion = viewmodelMotion(pose, time);
       const melee = WEAPONS[index].category === 'Melee';
       const kick = weaponFireKick(pose, WEAPONS[index]);
-      const authored = Boolean(model.userData.local?.eye);
+      const authored = Boolean(model.userData.local?.eye || model.userData.local?.source.cameraSpace);
       const [offsetX, offsetY, offsetZ] = pose.viewmodelOffset ?? defaultViewmodelOffset;
       const [gripX, gripY, gripZ] = model.userData.local?.source.firstPersonOffset ?? [0, 0, 0];
       model.position.set((authored ? 0 : 0.23) + gripX + motion.x + kick.x + localOffset(offsetX),
@@ -1010,8 +1015,9 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     const geometries = new Set();
     const materials = new Set();
     const textures = new Set();
-    const mapWeaponScenes = [...(map.weapons?.values() ?? [])].map(asset => asset.scene);
-    for (const root of [scene, viewmodelScene, weaponRack, ...mapWeaponScenes]) {
+    const mapWeaponScenes = [...(map.weapons?.values() ?? [])].flatMap(asset => [asset.scene, asset.firstPerson?.scene].filter(Boolean));
+    const teamScenes = [...(map.teamModels?.values() ?? [])].map(asset => asset.scene);
+    for (const root of [scene, viewmodelScene, weaponRack, ...mapWeaponScenes, ...teamScenes]) {
       root.traverse(node => {
         node.shadow?.dispose();
         if (node.isBatchedMesh || node.isInstancedMesh) node.dispose();

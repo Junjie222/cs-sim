@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { loadMapTraversal, portalArrival, stepAscender, toggleAscender } from '../src/map-traversal.mjs';
+import { loadMapTraversal, portalArrival, stepAscender, stepLadder, toggleAscender } from '../src/map-traversal.mjs';
 import { createPlayer } from '../src/movement.mjs';
 
 const portal = { min: [5, 0, -1], max: [7, 3, 0], destination: [30, 3, -18] };
@@ -61,4 +61,28 @@ test('an automatic zipline carries an attached player in its authored direction 
   assert.equal(toggleAscender(player, ascenders), true);
   for (let tick = 0; tick < 64; tick++) stepAscender(player, 0, true, () => []);
   assert.ok(Math.abs(player.x - 8.9) < 1e-6);
+});
+
+test('a pinned ladder catches movement toward its front, climbs, reverses and releases outward on jump', async () => {
+  const scene = 'd'.repeat(64);
+  const row = { bottom: [0, 0, 0], top: [0, 4, 0], width: 1, normal: [1, 0] };
+  const load = ladder => loadMapTraversal(new Blob([JSON.stringify({
+    schema: 'valorant-source-traversal-1', codename: 'de_mirage', scene, portals: [], ladders: [ladder],
+  })]), 'de_mirage', scene);
+  assert.equal(await load({ ...row, normal: [0, 0] }), undefined);
+  const { ladders } = await load(row);
+  const player = createPlayer({ x: 0.38, y: 0, z: 0, yaw: Math.PI / 2 });
+  const nearby = () => [];
+  const forward = { forward: 1, strafe: 0, jump: false };
+  assert.equal(stepLadder(player, { ...forward, forward: 0 }, ladders, nearby), false);
+  assert.equal(stepLadder({ ...player, x: -0.38 }, forward, ladders, nearby), false);
+  for (let i = 0; i < 48; i++) assert.equal(stepLadder(player, forward, ladders, nearby), true);
+  assert.ok(player.y > 0.8);
+  const height = player.y;
+  assert.equal(stepLadder(player, { ...forward, forward: -1 }, ladders, nearby), true);
+  assert.ok(player.y < height);
+  assert.equal(stepLadder(player, { ...forward, jump: true }, ladders, nearby), true);
+  assert.equal(player.ladder, null);
+  assert.ok(player.vx > 0 && player.vy > 0);
+  assert.equal(stepLadder(player, forward, ladders, nearby), false);
 });

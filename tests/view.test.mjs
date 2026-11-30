@@ -13,6 +13,22 @@ const renderer = {
   clearDepth() {},
 };
 
+test('Mirage uses opposing team models and its own first-person rig with a Director library present', () => {
+  const world = new THREE.Scene();
+  const source = { ...localWeapon('map-weapon'), firstPerson: localWeapon('map-arms'), cameraSpace: true };
+  const course = { ...map, teamModels: new Map([['t', { ...localWeapon('t-model'), native: true }],
+    ['ct', { ...localWeapon('ct-model'), native: true }]]), weapons: new Map([[0, source]]) };
+  const view = createView(world, course, { localPlayers: new Map([['Wushu', localWeapon('director-agent')]]) });
+  const bots = [[0, 0, -3, 0, 0, 100]];
+  view.draw(renderer, { ...pose, bots, team: 'ct', weaponAsset: localWeapon('foreign-weapon') }, 'pov', 0);
+  assert.ok(world.getObjectByName('t-model'));
+  assert.equal(world.getObjectByName('director-agent'), undefined);
+  assert.ok(renderer.viewmodels.getObjectByName('map-arms'));
+  view.draw(renderer, { ...pose, bots, team: 't' }, 'pov', 1);
+  assert.ok(world.getObjectByName('ct-model'));
+  assert.equal(world.getObjectByName('t-model'), undefined);
+});
+
 test('recorded knives render in POV and on the real third-person hand, independently of the armory', () => {
   const world = new THREE.Scene();
   const active = localWeapon('live-loadout-knife'), recorded = localWeapon('recorded-knife');

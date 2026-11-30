@@ -335,6 +335,15 @@ export function loadHavenTerrainTexture(blob) {
   return loadPreparedHavenPng(blob, 'Stone_M1_RoughStoneTiles_DF', 4096)
 }
 
+export async function loadMapIrradiance(blob, code) {
+  if (code !== 'de_mirage' || !(blob instanceof Blob)) return undefined
+  const texture = await loadPreparedHavenPng(blob, 'Mirage irradiance', 4096)
+  texture.channel = 1
+  texture.repeat.setScalar(1.14284)
+  texture.wrapS = texture.wrapT = THREE.ClampToEdgeWrapping
+  return texture
+}
+
 export async function loadHavenSky(model, image, parts) {
   const rows = Array.isArray(parts) && parts.length > 0 && parts.length <= 17 ? parts : [{ model, texture: image }]
   const multi = rows.length > 1
@@ -1062,7 +1071,7 @@ export async function createLocalWorld(map, glbArrayBuffer, options) {
   return createLocalWorldFromModel(map, model, options)
 }
 
-export function createLocalWorldFromModel(map, model, { castShadows = true, terrainBase, sourceColors, multiDraw, materialGroups, sky, fog, emissive, sun } = {}) {
+export function createLocalWorldFromModel(map, model, { castShadows = true, terrainBase, sourceColors, multiDraw, materialGroups, sky, fog, emissive, sun, irradiance } = {}) {
   const scene = new THREE.Scene()
   scene.background = new THREE.Color(map.palette.sky)
   const definition = prepared.maps.find(row => row.id === map.id)
@@ -1072,12 +1081,11 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
   const havenMeshes = havenMaterials ? [] : null
   const convertedMaterials = new Map()
   const importMaterial = material => {
-    if (!definition?.external || !material.isMeshStandardMaterial) return material
+    if (!material.isMeshStandardMaterial || material.transparent || material.polygonOffset) return material
     if (!convertedMaterials.has(material)) {
-      const { name, color, map, alphaMap, alphaTest, transparent, opacity, side, depthWrite,
-        polygonOffset, polygonOffsetFactor, polygonOffsetUnits } = material
+      const { name, color, map, alphaMap, alphaTest, side, depthWrite, vertexColors } = material
       convertedMaterials.set(material, new THREE.MeshBasicMaterial({ name, color, map, alphaMap,
-        alphaTest, transparent, opacity, side, depthWrite, polygonOffset, polygonOffsetFactor, polygonOffsetUnits }))
+        alphaTest, side, depthWrite, vertexColors, lightMap: irradiance, lightMapIntensity: 4.4 }))
     }
     return convertedMaterials.get(material)
   }
@@ -1085,11 +1093,16 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
   let hasAuthoredLights = false
   let hasSourcePlacements = false
   model.traverse(node => {
-    if (node.isLight) hasAuthoredLights = true
+    if (node.isLight) {
+      hasAuthoredLights = true
+      if (definition?.external) node.intensity = Math.min(node.intensity, MAP_LIGHTING[map.id]?.sunIntensity ?? 1.25)
+    }
     if (typeof node.userData.mvmSourceMap === 'string') hasSourcePlacements = true
     if (node.isMesh && node.geometry.getAttribute('position')?.count >= 3) {
       hasGeometry = true
-      if (definition?.external) node.material = Array.isArray(node.material) ? node.material.map(importMaterial) : importMaterial(node.material)
+      if (definition?.external && irradiance && node.geometry.hasAttribute('uv1') && !node.isSkinnedMesh) {
+        node.material = Array.isArray(node.material) ? node.material.map(importMaterial) : importMaterial(node.material)
+      }
       node.castShadow = castShadows
       node.receiveShadow = true
       if (havenMaterials) {
@@ -1103,8 +1116,8 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
   if (havenMaterials) applyHavenMaterials(havenMaterials, terrainBase, sourceColors, emissive, map.id)
   // Older Director environments identify their static placements on nodes, while
   // newer exports also carry the original material paths.
-  const staticEnvironment = preparedMap && !hasAuthoredLights && (definition.external || hasSourcePlacements ||
-    Array.from(havenMaterials).some(material => typeof material.userData.mvmSourceMaterial === 'string'))
+  const staticEnvironment = preparedMap && (definition.external || (!hasAuthoredLights && (hasSourcePlacements ||
+    Array.from(havenMaterials).some(material => typeof material.userData.mvmSourceMaterial === 'string'))))
   if (staticEnvironment) {
     if (fog) installHavenFog(scene, havenMaterials, fog)
     for (const material of havenMaterials) {

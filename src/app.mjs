@@ -2,7 +2,7 @@ import { MAX_LOCAL_SCENE_TEXT_BYTES } from './local-scene.mjs';
 import { openLocalLibrary } from './local-library.mjs';
 import { loadLocalWeapon } from './local-weapon.mjs';
 import { prepareLocalMap } from './map-load.mjs';
-import { portalArrival, stepAscender, toggleAscender } from './map-traversal.mjs';
+import { portalArrival, stepAscender, stepLadder, toggleAscender } from './map-traversal.mjs';
 import { loadDirectorCosmeticWeapon, loadDirectorWeapon, preparedKnifeKey, resolveDirectorWeaponFiles } from './director-weapons.mjs';
 import { selectDirectorClipSlices } from './director-clips.mjs';
 import { loadDirectorPlayerModel } from './director-players.mjs';
@@ -400,7 +400,7 @@ function spawnPlayer(point) {
   return state;
 }
 function basePose() {
-  return { ...player, eyeY: crouchView.eyeY, stanceBlend: crouchView.stanceBlend, scopeLevel };
+  return { ...player, eyeY: crouchView.eyeY, stanceBlend: crouchView.stanceBlend, scopeLevel, team: map?.team };
 }
 function gameplayPose() {
   return cameraWithRecoil(basePose(), recoil);
@@ -1422,6 +1422,7 @@ function refresh() {
   elements.pause.classList.toggle('dock-right', dockRight);
   elements.buy.classList.toggle('dock-right', dockRight);
   elements['take-ready'].hidden = !reviewing || reviewDetails;
+  $('mirage-hud').hidden = atMenu || reviewing || !map?.team;
   elements['stage-map'].textContent = map?.name ?? 'Haven';
   elements['stage-mode'].textContent = reviewing
     ? 'Replay'
@@ -1455,6 +1456,7 @@ function refresh() {
   $('play-haven').disabled = busy || restoringLibrary || missing.length > 0;
   $('play-sub').textContent = restoringLibrary ? 'Loading…' : busy ? 'Preparing…' : 'Play ' + chosenMap().name;
   $('lobby-team-row').hidden = !maps.get(chosenMap().id)?.teamSpawns;
+  $('lobby-agent').closest('.lobby-row').hidden = Boolean(chosenMap().external);
   $('lobby-team').disabled = busy || restoringLibrary;
   $('map-choice').disabled = busy || restoringLibrary;
   $('lobby-open-take').disabled = busy || restoringLibrary;
@@ -1653,8 +1655,10 @@ function shotTracer({ from, to, impact }, yaw) {
 function startTakeRecorder() {
   return createRecorder({ mapId: map.id, sceneSha256: map.sceneSha256, checkpointId: checkpoint.id, tickRate: TICK_RATE,
     readMapProps: map.mapProps?.snapshot,
-    agentCode: selectedAgentCode, weaponSkins: { ...Object.fromEntries(selectedSkinBySlot),
-      ...(equippedSkin(FIREFLY_SLOT) && { [FIREFLY_SLOT]: equippedSkin(FIREFLY_SLOT) }) } });
+    ...(map.teamModels ? { team: map.team } : {
+      agentCode: selectedAgentCode, weaponSkins: { ...Object.fromEntries(selectedSkinBySlot),
+        ...(equippedSkin(FIREFLY_SLOT) && { [FIREFLY_SLOT]: equippedSkin(FIREFLY_SLOT) }) },
+    }) });
 }
 
 function hasActiveInspect() {
@@ -1852,7 +1856,9 @@ function advance(yawDelta = 0) {
     const portals = map.traversal?.portals;
     const beforePortal = portals?.length && canMove ? { x: player.x, y: player.y, z: player.z } : null;
     const jump = jumpPulse || pressed('jump');
-    const climbing = canMove && player.ascender && stepAscender(player, forwardInput, jump, map.nearbySolids);
+    const climbing = canMove && (player.ascender
+      ? stepAscender(player, forwardInput, jump, map.nearbySolids)
+      : stepLadder(player, { forward: forwardInput, strafe: strafeInput, jump }, map.traversal?.ladders, map.nearbySolids));
     events = canMove && !climbing ? stepPlayer(player, {
       forward: forwardInput, strafe: strafeInput, yaw: player.yaw, pitch: player.pitch,
       jump, crouch: pressed('crouch'),
@@ -3237,7 +3243,7 @@ $('play-haven').onclick = async () => {
 };
 
 function localFiles(selected) {
-  return selected.map(({ relativePath, bytes, sceneSha256, skyPart, skyEmission, weaponSlot, weaponName, weaponOffset }) => {
+  return selected.map(({ relativePath, bytes, sceneSha256, skyPart, skyEmission, weaponSlot, weaponName, weaponOffset, weaponPovSlot, teamModel }) => {
     const name = relativePath.split('/').at(-1);
     const file = new File([bytes], name);
     if (name.endsWith('.glb')) Object.defineProperty(file, 'rawBytes', { value: bytes });
@@ -3245,6 +3251,8 @@ function localFiles(selected) {
     if (Number.isInteger(weaponSlot)) Object.defineProperties(file, {
       weaponSlot: { value: weaponSlot }, weaponName: { value: weaponName }, weaponOffset: { value: weaponOffset },
     });
+    if (Number.isInteger(weaponPovSlot)) Object.defineProperty(file, 'weaponPovSlot', { value: weaponPovSlot });
+    if (teamModel) Object.defineProperty(file, 'teamModel', { value: teamModel });
     if (Number.isInteger(skyPart)) Object.defineProperties(file, {
       skyPart: { value: skyPart }, skyEmission: { value: skyEmission },
     });
@@ -3272,7 +3280,8 @@ function preparedLayers(files, model) {
   const sitesFile = layer('source-sites', '.json');
   const traversalFile = layer('source-traversal', '.json');
   const propFiles = files.filter(file => file.webkitRelativePath.startsWith(`${prefix}source-props/`));
-  return { sceneSha256: model.sceneSha256, terrainBase, colourFiles, skyModel, skyTexture, skyParts, fogFile, emissiveManifest, emissiveMasks, sunFile, sitesFile, traversalFile, propFiles };
+  const lightmapFile = files.find(file => file.webkitRelativePath === `${prefix}source-lighting/irradiance.png`);
+  return { sceneSha256: model.sceneSha256, terrainBase, colourFiles, skyModel, skyTexture, skyParts, fogFile, emissiveManifest, emissiveMasks, sunFile, sitesFile, traversalFile, propFiles, lightmapFile };
 }
 
 async function loadAdditionalMap(definition) {
@@ -3285,12 +3294,25 @@ async function loadAdditionalMap(definition) {
     const entry = { id: definition.id, name: definition.name, model, manifest: metadata ? await metadata.text() : '', ...preparedLayers(files, model) };
     const { course, scene } = await prepareMap(definition, entry);
     const armory = await Promise.all(files.filter(file => Number.isInteger(file.weaponSlot)).map(async file => {
-      const asset = await loadLocalWeapon(file.rawBytes);
+      const pov = files.find(candidate => candidate.weaponPovSlot === file.weaponSlot);
+      const [asset, firstPerson] = await Promise.all([loadLocalWeapon(file.rawBytes),
+        pov && loadLocalWeapon(pov.rawBytes).catch(() => undefined)]);
       asset.displayName = file.weaponName;
-      asset.firstPersonOffset = file.weaponOffset;
+      if (firstPerson) {
+        asset.firstPerson = firstPerson;
+        asset.cameraSpace = true;
+      } else asset.firstPersonOffset = file.weaponOffset;
       return [file.weaponSlot, asset];
     }));
     if (armory.length) course.weapons = new Map(armory);
+    if (definition.external) {
+      const teams = await Promise.all(files.filter(file => file.teamModel).map(async file => {
+        const { scene, animations } = await loadLocalWeapon(file.rawBytes);
+        return [file.teamModel, { scene, native: true, skinned: true,
+          animations: Object.fromEntries(animations.map(clip => [clip.name, clip])) }];
+      }));
+      course.teamModels = new Map(teams);
+    }
     installLocalScene(course, scene);
     if (!entry.sceneSha256 || cachedSceneHashes.get(definition.id) !== entry.sceneSha256) {
       void localLibrary?.putScene(entry).then(() => {
@@ -3465,6 +3487,7 @@ function populateAgentSelectors(agents) {
 }
 
 function ensureDirectorPlayerModels(take = reviewing ? replay : undefined) {
+  if (map?.teamModels) return Promise.resolve();
   if (!window.studio.listDirectorPlayers || !window.studio.readDirectorPlayerShared || !window.studio.readDirectorPlayerAgent) {
     return Promise.resolve();
   }
@@ -3686,7 +3709,7 @@ const ALLY_INITIALS = ['J', 'S', 'O', 'V', 'K'];
 const ENEMY_INITIALS = ['R', 'C', 'O', 'J', 'S'];
 
 function renderValorantHud(loadout, pose) {
-  const showVal = !reviewing && (hudStyle === 'valorant' || Boolean(match));
+  const showVal = !map?.team && !reviewing && (hudStyle === 'valorant' || Boolean(match));
   $('val-hud').hidden = !showVal;
   if (!showVal) return;
 
@@ -3752,6 +3775,20 @@ function renderValorantHud(loadout, pose) {
 
   drawValorantMinimap(pose, loadout);
   renderKillfeed();
+}
+
+function renderMirageHud(loadout) {
+  const hud = $('mirage-hud');
+  if (hud.hidden) return;
+  const team = map.team.toUpperCase();
+  hud.dataset.team = map.team;
+  $('mirage-side').textContent = team;
+  $('mirage-round-status').textContent = match
+    ? `Round ${match.round} · ${match.bots.filter(bot => bot.team === 1 && bot.alive).length} ${team === 'T' ? 'CT' : 'T'} alive`
+    : 'Mirage Practice';
+  $('mirage-health').textContent = String(Math.ceil(Math.max(0, loadout.health)));
+  $('mirage-weapon').textContent = weaponName(loadout.weapon);
+  $('mirage-ammo').textContent = WEAPONS[loadout.weapon].melee ? '' : `${loadout.ammo} / ${loadout.reserve}`;
 }
 
 function renderIndicators(pose, isLive) {
@@ -3975,7 +4012,10 @@ function frame(now) {
   }
 
   const loadout = match ?? practiceLoadout;
-  if (loadout) renderValorantHud(loadout, pose);
+  if (loadout) {
+    renderMirageHud(loadout);
+    renderValorantHud(loadout, pose);
+  }
 
   if (recorder) $('rec-time').textContent = clock(recordedTicks * TICK);
   else if (moveRecorder) $('rec-time').textContent = clock(moveRecordedTicks * TICK);

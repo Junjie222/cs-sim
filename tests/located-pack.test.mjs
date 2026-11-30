@@ -32,21 +32,34 @@ async function put(root, relativePath, data = relativePath) {
   await writeFile(filename, data);
 }
 
-test('Mirage selects its local asset pack and transfers only verified weapon models', async t => {
+test('Mirage transfers only verified weapons, first-person rigs, team models and irradiance', async t => {
   const { documents } = await fixture(t);
   const root = path.join(documents, 'Valorant-Source', 'maps', 'de_mirage');
   const hash = data => createHash('sha256').update(data).digest('hex');
   await put(root, 'scene.glb', 'map');
   await put(root, 'source-armory/slot-0.glb', 'ak');
+  await put(root, 'source-armory/slot-0-pov.glb', 'ak pov');
   await put(root, 'source-armory/slot-12.glb', 'changed knife');
+  await put(root, 'source-teams/t.glb', 't rig');
+  await put(root, 'source-teams/ct.glb', 'changed ct rig');
+  await put(root, 'source-lighting/irradiance.png', 'lightmap');
   await put(root, 'map-manifest.json', JSON.stringify({schema: 'mvm-map-pack-1', name: 'Mirage', codename: 'de_mirage',
     scene: {file: 'scene.glb', sha256: hash('map')},
-    armory: [{slot: 0, name: 'AK-47', file: 'source-armory/slot-0.glb', sha256: hash('ak')},
+    layers: {irradiance: {file: 'source-lighting/irradiance.png', sha256: hash('lightmap')}},
+    teamModels: {
+      t: {file: 'source-teams/t.glb', sha256: hash('t rig')},
+      ct: {file: 'source-teams/ct.glb', sha256: hash('ct rig')},
+    },
+    armory: [{slot: 0, name: 'AK-47', file: 'source-armory/slot-0.glb', sha256: hash('ak'),
+      firstPerson: {file: 'source-armory/slot-0-pov.glb', sha256: hash('ak pov')}},
       {slot: 12, name: 'Karambit', file: 'source-armory/slot-12.glb', sha256: hash('knife')},
       {slot: 1, name: 'Outside', file: '../outside.glb', sha256: hash('outside')}] }));
   assert.ok((await listDirectorMaps(documents)).includes('local-mirage'));
   const records = await readDirectorMap(documents, 'local-mirage');
   assert.deepEqual(records.filter(record => record.weaponSlot != null).map(({weaponSlot, weaponName}) => [weaponSlot, weaponName]), [[0, 'AK-47']]);
+  assert.deepEqual(records.flatMap(record => record.weaponPovSlot == null ? [] : [record.weaponPovSlot]), [0]);
+  assert.deepEqual(records.flatMap(record => record.teamModel ? [record.teamModel] : []), ['t']);
+  assert.ok(records.some(record => record.relativePath.endsWith('/source-lighting/irradiance.png')));
 });
 
 test('keeps Director and supplemental melee keys distinct and requires the supplemental animation bank', async t => {

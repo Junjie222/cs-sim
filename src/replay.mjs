@@ -219,7 +219,7 @@ function recordedLoadout(agentCode, weaponSkins) {
   return loadout;
 }
 
-export function createRecorder({ mapId, sceneSha256, checkpointId = null, tickRate, quickEquip = false, agentCode, weaponSkins, readMapProps }) {
+export function createRecorder({ mapId, sceneSha256, checkpointId = null, tickRate, quickEquip = false, agentCode, weaponSkins, readMapProps, team }) {
   validateIdentifiers(mapId, checkpointId);
   const loadout = recordedLoadout(agentCode, weaponSkins);
   const limit = frameLimit(tickRate);
@@ -265,6 +265,7 @@ export function createRecorder({ mapId, sceneSha256, checkpointId = null, tickRa
         finished = true;
         if (frames.length > 0) {
           replay = { format: FORMAT, version: VERSION, mapId, checkpointId, tickRate, frames, events, ...loadout,
+            ...((team === 'ct' || team === 't') && { team }),
             ...(/^[a-f0-9]{64}$/.test(sceneSha256) && { sceneSha256 }),
             ...(quickEquip && { quickEquip: true }) };
           const props = propRecorder?.finish();
@@ -292,10 +293,11 @@ export function parseReplay(text, mapIds) {
     throw new Error('Unsupported replay format or version.');
   }
 
-  const { mapId, checkpointId, tickRate, quickEquip } = data;
+  const { mapId, checkpointId, tickRate, quickEquip, team } = data;
   if (data.sceneSha256 !== undefined && !/^[a-f0-9]{64}$/.test(data.sceneSha256)) throw new Error('Invalid replay scene digest.');
   validateIdentifiers(mapId, checkpointId);
   if (quickEquip !== undefined && typeof quickEquip !== 'boolean') throw new Error('Invalid replay equip timing.');
+  if (team !== undefined && team !== 'ct' && team !== 't') throw new Error('Invalid replay team.');
   if (!new Set(mapIds).has(mapId)) {
     throw new Error(`Replay map "${mapId}" is unavailable.`);
   }
@@ -330,6 +332,7 @@ export function parseReplay(text, mapIds) {
   const props = checkedMapProps(data.mapProps, frames.length);
   if (props?.length && !data.sceneSha256) throw new Error('Recorded map props need their scene digest.');
   return { format: FORMAT, version: VERSION, mapId, checkpointId, tickRate, frames, events, ...recordedLoadout(data.agentCode, data.weaponSkins),
+    ...(team && { team }),
     ...(props?.length && { mapProps: props }),
     ...(data.sceneSha256 && { sceneSha256: data.sceneSha256 }),
     ...(quickEquip && { quickEquip: true }) };
@@ -437,7 +440,7 @@ export function sampleReplay(replay, seconds) {
   const lerp = (start, end) => start + (end - start) * blend;
   const lerpYaw = (start, end) => normalizeYaw(start + normalizeYaw(end - start) * blend);
 
-  const sample = { ...a, ...(replay.agentCode && { agentCode: replay.agentCode }) };
+  const sample = { ...a, ...(replay.agentCode && { agentCode: replay.agentCode }), ...(replay.team && { team: replay.team }) };
   const { bob, air } = viewmodelTrackFor(replay);
   const next = b.teleport ? index : Math.min(index + 1, lastTick);
   sample.bobBlend = lerp(bob[index], bob[next]);
