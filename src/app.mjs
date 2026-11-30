@@ -8,7 +8,7 @@ import { selectDirectorClipSlices } from './director-clips.mjs';
 import { loadDirectorPlayerModel } from './director-players.mjs';
 import { MOVEMENT_PRESETS, SOURCE_UNITS_PER_METER, STAND_HEIGHT, TICK, TICK_RATE, createPlayer, mirageMovement, standingPosition, stepPlayer, toggleNoclip } from './movement.mjs';
 import { loadMovementBindings, mouseButtonInput, movementActionForInput, movementKeyLabel, movementKeyPressed, rebindMovementKey, wheelInput } from './movement-bindings.mjs';
-import { AIM_ASSIST_PRESETS, aimAssistSlowdown, applyAimAssist, botAgentCodeForSlot, createMatch, createPracticeRange, equipWeapon, FIREFLY_SLOT, KESTREL_SLOT, MAX_PRACTICE_BOTS, matchSnapshot, placePracticeBot, resetRound, selectCourseTeam, setMatchSite, shotAim, stepMatch, stepPracticeRange, tracePracticeShot, usesScope, visibleAgentCodes, WEAPONS, weaponReadySeconds } from './match.mjs';
+import { AIM_ASSIST_PRESETS, aimAssistSlowdown, applyAimAssist, botAgentCodeForSlot, createMatch, createPracticeRange, equipWeapon, FIREFLY_SLOT, KESTREL_SLOT, MAX_PRACTICE_BOTS, matchSnapshot, placePracticeBot, resetRound, selectCourseTeam, setMatchSite, shotAim, stepMatch, stepPracticeRange, tracePracticeShot, usesScope, visibleAgentCodes, weaponFor, WEAPONS, weaponReadySeconds } from './match.mjs';
 import { createRecorder, parseReplay, replayDuration, sampleReplay, TRACER_SECONDS } from './replay.mjs';
 import { aimWithRecoil, cameraRecoilPitch, cameraWithRecoil, createRecoil, stepRecoil } from './recoil.mjs';
 import { createFrameLog } from './frame-log.mjs';
@@ -268,9 +268,13 @@ const viewmodelMotion = motionControls.map((control, index) => {
 const viewmodelState = createViewmodelState();
 const sway = viewmodelState.sway;
 let previousPose = null;
-const weaponAvailable = slot => slot === KESTREL_SLOT || map?.weapons?.has(slot) || localWeapons.has(slot);
+const mapExclusiveArmory = (course = map) => Boolean(course?.weapons?.size);
+const weaponAvailable = (slot, course = map) => mapExclusiveArmory(course)
+  ? course.weapons.has(slot)
+  : (slot === KESTREL_SLOT || localWeapons.has(slot));
 
 sfx.setConfig({ enabled: $('sfx-enabled').checked, volume: $('sfx-volume').valueAsNumber });
+window.__strafeAudio = () => sfx.getLoadedAudioStats();
 
 let map = null;
 let checkpoint = null;
@@ -982,12 +986,11 @@ function applyPhysicsPreset(presetId) {
 }
 
 function syncPhysicsReadouts() {
-  const standard = (atMenu ? chosenMap()?.id : map?.id) === 'local-mirage';
-  $('lobby-physics').disabled = standard;
-  $('mirage-physics-option').hidden = !standard;
-  $('lobby-physics').value = standard ? 'csgo-standard' : physicsPreset;
-  $('mirage-physics-note').hidden = !standard;
-  $('movement-tuning').hidden = standard;
+  $('lobby-physics').disabled = false;
+  $('mirage-physics-option').hidden = false;
+  $('lobby-physics').value = physicsPreset;
+  $('mirage-physics-note').hidden = physicsPreset !== 'csgo-standard';
+  $('movement-tuning').hidden = false;
   $('air-accel-val').textContent = String(Math.round(customPhysics.airAcceleration));
   $('max-speed-val').textContent = String(Math.round(customPhysics.maxHorizontalSpeed * SOURCE_UNITS_PER_METER));
   $('gravity-scale-val').textContent = Number(customPhysics.gravity).toFixed(1);
@@ -1051,8 +1054,10 @@ function openBuy() {
   armoryFocusedSlot = (match ?? practiceLoadout)?.weapon ?? 0;
   unlock();
   refresh();
-  void refreshArmoryCatalog();
-  void ensureFullArmory(true);
+  if (!mapExclusiveArmory()) {
+    void refreshArmoryCatalog();
+    void ensureFullArmory(true);
+  }
 }
 
 let refreshingArmory;
@@ -1161,6 +1166,13 @@ function selectMap(course, waypoint = course.checkpoints.find(point => point.id 
   match = mode === 'match' ? createMatch(map, { includeAllies: false, targetSite: botSite }) : null;
   if (match) restoreWeapons(match, map.weapons?.has(0) ? 0 : matchPrimary,
     map.weapons?.has(1) ? 1 : matchSidearm, map.weapons?.has(0) ? 0 : matchWeapon);
+  void sfx.setMapWeaponAudio(map.weaponAudio ?? []);
+  if (!map.weaponAudio?.length) {
+    const activeLoadout = match ?? practiceLoadout;
+    for (const slot of new Set([activeLoadout.weapon, activeLoadout.primaryWeapon, activeLoadout.sidearmWeapon, FIREFLY_SLOT])) {
+      void sfx.preloadWeapon(weaponFor(activeLoadout, slot));
+    }
+  }
   void ensureDirectorPlayerModels();
   shotAt = reloadAt = -Infinity;
   secondaryShot = false;
@@ -1261,27 +1273,48 @@ function renderMapCards() {
 function renderArmory() {
   const loadout = match ?? practiceLoadout;
   if (!loadout) return;
-  elements['buy-round'].textContent = match ? `${map.name} · Round ${match.round}` : `${map.name} · Practice & Skins`;
+  const exclusive = mapExclusiveArmory();
+  elements['buy-round'].textContent = match
+    ? `${map.name} · Round ${match.round}`
+    : `${map.name} · ${exclusive ? 'Armory' : 'Practice & Skins'}`;
   $('buy-done').textContent = match ? 'PLAY ROUND' : 'RESUME';
 
-  const slots = [...localWeapons.keys(), KESTREL_SLOT].sort((a, b) => a - b);
-  const filtered = slots.filter(index => {
-    const cat = WEAPONS[index]?.category;
-    if (armoryCategory === 'all') return true;
-    if (armoryCategory === 'Shotgun') return cat === 'Shotgun' || cat === 'Heavy';
-    return cat === armoryCategory;
-  });
+  const slots = exclusive
+    ? [...map.weapons.keys()].sort((a, b) => a - b)
+    : [...localWeapons.keys(), KESTREL_SLOT].sort((a, b) => a - b);
+  const categoryMatches = (index, category) => {
+    const cat = weaponFor(loadout, index)?.category;
+    if (category === 'all') return true;
+    if (category === 'Shotgun') return cat === 'Shotgun' || cat === 'Heavy';
+    return cat === category;
+  };
+  for (const tab of document.querySelectorAll('#armory-tabs [data-weapon-cat]')) {
+    const cat = tab.dataset.weaponCat;
+    const hasMatches = cat === 'all' || slots.some(index => categoryMatches(index, cat));
+    tab.hidden = exclusive && !hasMatches;
+  }
+  if (armoryCategory !== 'all' && !slots.some(index => categoryMatches(index, armoryCategory))) {
+    armoryCategory = 'all';
+    for (const tab of document.querySelectorAll('#armory-tabs [data-weapon-cat]')) {
+      tab.setAttribute('aria-pressed', String(tab.dataset.weaponCat === 'all'));
+    }
+  }
+  const filtered = slots.filter(index => categoryMatches(index, armoryCategory));
   elements.weapons.replaceChildren(...filtered.map(index => {
-    const item = WEAPONS[index];
+    const item = weaponFor(loadout, index);
     const button = document.createElement('button');
     button.type = 'button';
     const title = document.createElement('strong');
-    title.textContent = index === FIREFLY_SLOT ? 'Melee' : item.name;
+    title.textContent = exclusive ? weaponName(index) : (index === FIREFLY_SLOT ? 'Melee' : item.name);
     const category = document.createElement('small');
-    const riotSkinCount = skinsBySlot.get(index)?.length ?? 0;
-    category.textContent = index === KESTREL_SLOT ? 'Sniper · Bolt-action' : `${item.category}${riotSkinCount ? ` · ${riotSkinCount} skins` : ''}`;
+    if (exclusive) {
+      category.textContent = item.melee ? 'Melee' : `${item.category} · ${item.magazine}/${item.reserve}`;
+    } else {
+      const riotSkinCount = skinsBySlot.get(index)?.length ?? 0;
+      category.textContent = index === KESTREL_SLOT ? 'Sniper · Bolt-action' : `${item.category}${riotSkinCount ? ` · ${riotSkinCount} skins` : ''}`;
+    }
     button.append(title, category);
-    const activeSkin = activeSkinNames.get(index);
+    const activeSkin = !exclusive && activeSkinNames.get(index);
     if (activeSkin) {
       const badge = document.createElement('span');
       badge.className = 'skin-pill';
@@ -1304,6 +1337,7 @@ function renderArmory() {
           inspectAt = -Infinity;
           scopeLevel = 0;
           recoil = createRecoil(loadout.weapon);
+          sfx.equip(weaponFor(loadout, loadout.weapon), loadout.weapon);
         }
         refresh();
       }
@@ -1311,6 +1345,9 @@ function renderArmory() {
     return button;
   }));
 
+  const skinDrawer = $('skin-drawer');
+  if (skinDrawer) skinDrawer.hidden = exclusive;
+  if (exclusive) return;
   const focused = WEAPONS[armoryFocusedSlot] ? armoryFocusedSlot : loadout.weapon;
   renderArmorySkins(loadout, focused);
 }
@@ -1434,7 +1471,9 @@ function refresh() {
   elements.pause.classList.toggle('dock-right', dockRight);
   elements.buy.classList.toggle('dock-right', dockRight);
   elements['take-ready'].hidden = !reviewing || reviewDetails;
-  $('mirage-hud').hidden = atMenu || reviewing || !map?.team;
+  const hideRec = hudStyle === 'valorant' && $('clean-rec-hud').checked;
+  $('mirage-hud').hidden = atMenu || reviewing || !map?.team || (Boolean(recorder) && $('clean-rec-hud').checked);
+  if (match ?? practiceLoadout) renderMirageHud(match ?? practiceLoadout);
   elements['stage-map'].textContent = map?.name ?? 'Haven';
   elements['stage-mode'].textContent = reviewing
     ? 'Replay'
@@ -1445,7 +1484,6 @@ function refresh() {
   elements.pause.hidden = !settingsOpen;
   elements.buy.hidden = atMenu || reviewing || overlay !== 'buy';
   elements.engage.disabled = busy || reviewing;
-  const hideRec = hudStyle === 'valorant' && $('clean-rec-hud').checked;
   elements['rec-live'].hidden = (!recorder && !moveRecorder) || (hideRec && Boolean(recorder) && !moveRecorder);
   $('rec-label').textContent = recorder ? 'REC' : 'ROUTE';
   const showTakePopup = Boolean(pendingTake) && !recorder && !moveRecorder && !reviewing && !atMenu;
@@ -1467,7 +1505,7 @@ function refresh() {
   const missing = missingStartupAssets();
   $('play-haven').disabled = busy || restoringLibrary || missing.length > 0;
   $('play-sub').textContent = restoringLibrary ? 'Loading…' : busy ? 'Preparing…' : 'Play ' + chosenMap().name;
-  $('lobby-team-row').hidden = !maps.get(chosenMap().id)?.teamSpawns;
+  $('lobby-team-row').hidden = !(chosenMap().external || maps.get(chosenMap().id)?.teamSpawns);
   $('lobby-agent').closest('.lobby-row').hidden = Boolean(chosenMap().external);
   const usesMapGloves = atMenu ? chosenMap().external : map?.teamModels;
   $('agent-hands-row').hidden = $('buy-agent-hands').hidden = Boolean(usesMapGloves);
@@ -1547,7 +1585,7 @@ function openReplay(take) {
   if (!targetMap) throw new Error(`Load map "${take.mapId}" before opening this take.`);
   void ensureFullArmory(true);
   void ensureDirectorPlayerModels(take);
-  map = targetMap;
+  map = take.team ? selectCourseTeam(targetMap, take.team) : targetMap;
   releaseUnusedMaps();
   checkpoint = map.checkpoints.find(point => point.id === take.checkpointId) ?? map.checkpoints[0];
   const bhopCount = replay.events.filter(e => e.type === 'bhop').length;
@@ -1871,8 +1909,9 @@ function advance(yawDelta = 0) {
     const beforePortal = portals?.length && canMove ? { x: player.x, y: player.y, z: player.z } : null;
     const jump = jumpPulse || pressed('jump');
     const autoHop = $('auto-hop').checked;
-    const movement = map.id === 'local-mirage' ? mirageMovement((match ?? practiceLoadout).weapon, autoHop) :
-      { autoHop, physics: customPhysics };
+    const movement = physicsPreset === 'csgo-standard'
+      ? mirageMovement((match ?? practiceLoadout).weapon, autoHop, customPhysics)
+      : { autoHop, physics: customPhysics };
     const climbing = canMove && (player.ascender
       ? stepAscender(player, forwardInput, jump, map.nearbySolids)
       : stepLadder(player, { forward: forwardInput, strafe: strafeInput, jump }, map.traversal?.ladders, map.nearbySolids));
@@ -1930,7 +1969,7 @@ function advance(yawDelta = 0) {
   const deferSwitch = attackBeforeSwitch && weapon !== undefined && weapon !== priorWeapon;
   const requestedWeapon = deferSwitch ? undefined : weapon;
   const target = requestedWeapon ?? priorWeapon;
-  const reloadDuration = localWeapons.get(target)?.reloadSeconds;
+  const reloadDuration = map?.weapons?.get(target)?.reloadSeconds ?? (mapExclusiveArmory() ? undefined : localWeapons.get(target)?.reloadSeconds);
   const supportsInspect = weaponAvailable(target);
   const ready = target === priorWeapon;
   const drawn = ready && simulated >= weaponReadyAt;
@@ -1948,7 +1987,7 @@ function advance(yawDelta = 0) {
   const stepOptions = { playerInvulnerable: true, aimAssist: aimAssistConfig };
   if (match) stepMatch(match, shotPose, input, stepOptions);
   else stepPracticeRange(practiceLoadout, shotPose, input, Boolean(recorder) || $('live-bot-fire').checked, stepOptions);
-  if (!wasReloading && loadout.reloading) sfx.reload();
+  if (!wasReloading && loadout.reloading) sfx.reload(weaponFor(loadout, loadout.weapon), loadout.weapon);
 
   // Render bot muzzle tracers during 5v5 & practice combat
   if (loadout.botTracers?.length) {
@@ -1982,6 +2021,7 @@ function advance(yawDelta = 0) {
     scopeLevel = 0;
     equipAt = simulated + TICK;
     weaponReadyAt = equipAt + weaponReadySeconds(loadout.weapon);
+    sfx.equip(weaponFor(loadout, loadout.weapon), loadout.weapon);
   }
   let tracer;
   if (loadout.shot) {
@@ -1989,11 +2029,11 @@ function advance(yawDelta = 0) {
     fireBufferUntil = -Infinity;
     equipAt = -Infinity;
     secondaryShot = Boolean(loadout.shotSecondary);
-    const usedWeapon = WEAPONS[loadout.weapon];
-    sfx.shot(usedWeapon, secondaryShot);
+    const usedWeapon = weaponFor(loadout, loadout.weapon);
+    sfx.shot(usedWeapon, secondaryShot, loadout.weapon);
     const shotResult = match?.shot ?? practiceLoadout?.shotTrace ?? null;
     if (shotResult?.hit) {
-      sfx.hit(Boolean(shotResult.headshot));
+      sfx.hit(Boolean(shotResult.headshot), { melee: Boolean(usedWeapon.melee), slot: loadout.weapon });
       triggerHitmarker(Boolean(shotResult.headshot || shotResult.killed));
     }
     const attack = secondaryShot && usedWeapon.secondary ? usedWeapon.secondary : usedWeapon;
@@ -3291,15 +3331,18 @@ $('play-haven').onclick = async () => {
 };
 
 function localFiles(selected) {
-  return selected.map(({ relativePath, bytes, sceneSha256, skyPart, skyEmission, weaponSlot, weaponName, weaponOffset, weaponPovSlot, teamModel }) => {
+  return selected.map(({ relativePath, bytes, sceneSha256, skyPart, skyEmission, weaponSlot, weaponName, weaponOffset, weaponPovSlot, audioSlot, audioAction, teamModel }) => {
     const name = relativePath.split('/').at(-1);
     const file = new File([bytes], name);
-    if (name.endsWith('.glb')) Object.defineProperty(file, 'rawBytes', { value: bytes });
+    if (name.endsWith('.glb') || name.endsWith('.wav')) Object.defineProperty(file, 'rawBytes', { value: bytes });
     if (sceneSha256) Object.defineProperty(file, 'sceneSha256', { value: sceneSha256 });
     if (Number.isInteger(weaponSlot)) Object.defineProperties(file, {
       weaponSlot: { value: weaponSlot }, weaponName: { value: weaponName }, weaponOffset: { value: weaponOffset },
     });
     if (Number.isInteger(weaponPovSlot)) Object.defineProperty(file, 'weaponPovSlot', { value: weaponPovSlot });
+    if (Number.isInteger(audioSlot) && audioAction) Object.defineProperties(file, {
+      audioSlot: { value: audioSlot }, audioAction: { value: audioAction },
+    });
     if (teamModel) Object.defineProperty(file, 'teamModel', { value: teamModel });
     if (Number.isInteger(skyPart)) Object.defineProperties(file, {
       skyPart: { value: skyPart }, skyEmission: { value: skyEmission },
@@ -3353,6 +3396,10 @@ async function loadAdditionalMap(definition) {
       return [file.weaponSlot, asset];
     }));
     if (armory.length) course.weapons = new Map(armory);
+    const weaponAudio = files
+      .filter(file => Number.isInteger(file.audioSlot) && file.audioAction && file.rawBytes)
+      .map(file => ({ slot: file.audioSlot, action: file.audioAction, name: file.name, bytes: file.rawBytes }));
+    if (weaponAudio.length) course.weaponAudio = weaponAudio;
     if (definition.external) {
       const teams = await Promise.all(files.filter(file => file.teamModel).map(async file => {
         const { scene, animations } = await loadLocalWeapon(file.rawBytes);
@@ -3362,19 +3409,21 @@ async function loadAdditionalMap(definition) {
       course.teamModels = new Map(teams);
     }
     installLocalScene(course, scene);
-    if (!entry.sceneSha256 || cachedSceneHashes.get(definition.id) !== entry.sceneSha256) {
+    if (!definition.external && (!entry.sceneSha256 || cachedSceneHashes.get(definition.id) !== entry.sceneSha256)) {
       void localLibrary?.putScene(entry).then(() => {
         if (entry.sceneSha256) cachedSceneHashes.set(definition.id, entry.sceneSha256);
       }).catch(() => {});
     }
     return;
   } catch (freshError) {
-    const cached = await localLibrary?.getScene(definition.id).catch(() => null);
-    if (cached) {
-      const preparedScene = await prepareMap(definition, cached).catch(() => null);
-      if (preparedScene) {
-        installLocalScene(preparedScene.course, preparedScene.scene);
-        return;
+    if (!definition.external) {
+      const cached = await localLibrary?.getScene(definition.id).catch(() => null);
+      if (cached) {
+        const preparedScene = await prepareMap(definition, cached).catch(() => null);
+        if (preparedScene) {
+          installLocalScene(preparedScene.course, preparedScene.scene);
+          return;
+        }
       }
     }
     throw freshError;
@@ -3514,7 +3563,7 @@ function prepareMapGraphics(course) {
     const spawn = spawnPlayer(inMatch ? course.spawn : checkpoint);
     const held = inMatch ? matchWeapon : practiceWeapon;
     const primary = inMatch ? matchPrimary : practicePrimary;
-    const weapon = weaponAvailable(held) ? held : weaponAvailable(primary) ? primary : 0;
+    const weapon = weaponAvailable(held, course) ? held : weaponAvailable(primary, course) ? primary : 0;
     const scale = Math.min(1, 640 / window.innerWidth);
     renderer.setSize(Math.max(1, Math.round(window.innerWidth * scale)), Math.max(1, Math.round(window.innerHeight * scale)), false);
     viewFor(course).draw(renderer, { ...spawn, weapon, health: 100 }, 'pov', 0);
@@ -3579,6 +3628,7 @@ async function bootstrapAssets() {
   const libraryPromise = openLocalLibrary().catch(() => null);
   const additionalMapsPromise = window.studio.listDirectorMaps().catch(() => []);
   const cosmeticsPromise = window.studio.listDirectorCosmetics?.().catch(() => ({ skins: [], agents: [] })) ?? Promise.resolve({ skins: [], agents: [] });
+  const weaponAudioPromise = window.studio.listWeaponAudio?.().catch(() => ({ weapons: {} })) ?? Promise.resolve({ weapons: {} });
   const directorStatusPromise = window.studio.directorStatus?.().catch(() => ({ installed: false, projectCount: 0 })) ?? Promise.resolve({ installed: false, projectCount: 0 });
   const armoryPromise = window.studio.readDirectorPack(false, initialSlots).then(files => ({ files: localFiles(files) })).catch(error => ({ error }));
   const handsPromise = selectedAgentCode !== 'AggroBot' && window.studio.readDirectorAgentHands
@@ -3598,10 +3648,16 @@ async function bootstrapAssets() {
   const mapLoad = availableMapIds.has(selected.id)
     ? loadAdditionalMap(selected).then(() => null, error => error) : null;
 
-  const [armory, cosmetics, hands] = await Promise.all([armoryPromise, cosmeticsPromise, handsPromise]);
+  const [armory, cosmetics, hands, weaponAudioCatalog] = await Promise.all([armoryPromise, cosmeticsPromise, handsPromise, weaponAudioPromise]);
   indexCosmetics(cosmetics);
   populateAgentSelectors(cosmeticCatalog.agents);
   activeAgentHands = hands;
+  if (weaponAudioCatalog?.weapons && window.studio.readWeaponAudioClip) {
+    sfx.setWeaponAudioCatalog(weaponAudioCatalog, clipPath => window.studio.readWeaponAudioClip(clipPath));
+    for (const slot of initialSlots) {
+      void sfx.preloadWeapon(WEAPONS[slot]);
+    }
+  }
 
   const startupSkins = [...savedSkins].filter(([slot, key]) => initialSlotSet.has(slot) && skinsByKey.get(key)?.slot === slot);
   const skipStockSlots = new Set(startupSkins.map(([slot]) => slot));

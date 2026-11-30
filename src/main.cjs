@@ -7,9 +7,9 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const {
   directorCapabilities, directorLaunchEnvironment, directorSourceSceneManifest, findDirectorExecutable, findDirectorMapDemo, inspectLocalVrfDemo,
-  listDirectorCosmetics, listDirectorMaps, listDirectorPlayers,
+  listDirectorCosmetics, listDirectorMaps, listDirectorPlayers, listWeaponAudio,
   readDirectorAgentHands, readDirectorCosmetic, readDirectorMap, readDirectorPack,
-  readDirectorPlayerAgent, readDirectorPlayerShared,
+  readDirectorPlayerAgent, readDirectorPlayerShared, readWeaponAudioClip,
 } = require('./located-pack.cjs');
 const { saveDirectorPair, saveDirectorThumbnail, sidecarFor } = require('./director-files.cjs');
 
@@ -170,6 +170,14 @@ app.whenReady().then(() => {
   ipcMain.handle('read-director-player-shared', event => {
     if (!fromStudio(event)) throw new Error('Prepared Director shared player data is unavailable.');
     return readDirectorPlayerShared(app.getPath('documents'));
+  });
+  ipcMain.handle('list-weapon-audio', event => {
+    if (!fromStudio(event)) throw new Error('Native weapon audio is unavailable.');
+    return listWeaponAudio(app.getPath('documents'));
+  });
+  ipcMain.handle('read-weapon-audio-clip', (event, relativePath) => {
+    if (!fromStudio(event)) throw new Error('Native weapon audio is unavailable.');
+    return readWeaponAudioClip(app.getPath('documents'), relativePath);
   });
   ipcMain.handle('director-status', async event => {
     if (!fromStudio(event)) return { installed: false, projectCount: 0 };

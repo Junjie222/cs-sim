@@ -133,6 +133,32 @@ export const WEAPONS = Object.freeze([
 
 export const usesScope = slot => Boolean(WEAPONS[slot]?.zoom?.length);
 
+const MAP_WEAPON_SPECS = Object.freeze({
+  'local-mirage': Object.freeze({
+    0: Object.freeze({
+      ...WEAPONS[0],
+      name: 'AK-47', magazine: 30, reserve: 90,
+      damage: 36, headDamage: 144, legDamage: 27,
+      interval: 0.1, reload: 2.43, automatic: true,
+    }),
+    1: Object.freeze({
+      ...WEAPONS[1],
+      name: 'Glock-18', magazine: 20, reserve: 120,
+      damage: 28, headDamage: 112, legDamage: 21,
+      interval: 0.15, reload: 2.2, automatic: false,
+    }),
+    12: Object.freeze({
+      ...WEAPONS[12],
+      name: 'Karambit',
+    }),
+  }),
+});
+
+export function weaponFor(mapOrLoadout, slot) {
+  const mapId = mapOrLoadout?.map?.id ?? mapOrLoadout?.id;
+  return MAP_WEAPON_SPECS[mapId]?.[slot] ?? WEAPONS[slot];
+}
+
 export function weaponEquipSeconds(slot, clipDuration) {
   return Math.min(clipDuration ?? 0, WEAPONS[slot]?.equip ?? Math.min(0.75, weaponReadySeconds(slot)));
 }
@@ -1442,16 +1468,19 @@ function newBot(spawn, id, team = id < 4 ? 0 : 1, roleIndex = id) {
   };
 }
 
-export function createPracticeLoadout() {
-  const inventory = WEAPONS.map(weapon => ({ ammo: weapon.magazine, reserve: weapon.reserve,
-    ready: 0, reloadUntil: 0, shotCount: 0, burst: 0, lastShot: -Infinity }));
+export function createPracticeLoadout(map) {
+  const inventory = WEAPONS.map((_, index) => {
+    const weapon = weaponFor(map, index);
+    return { ammo: weapon.magazine, reserve: weapon.reserve,
+      ready: 0, reloadUntil: 0, shotCount: 0, burst: 0, lastShot: -Infinity };
+  });
   const loadout = { inventory, weapon: 0, primaryWeapon: 0, sidearmWeapon: 1,
     tick: 0, fireWasHeld: false, shot: false, shotSecondary: false };
   publishWeapon(loadout);
   return loadout;
 }
 
-export function createPracticeRange(map, loadout = createPracticeLoadout()) {
+export function createPracticeRange(map, loadout = createPracticeLoadout(map)) {
   return Object.assign(loadout, { practice: true, map, bots: [], botTracers: [], player: {}, health: 100, playerKills: 0, shotTrace: null });
 }
 
@@ -1473,7 +1502,7 @@ export function stepPracticeRange(range, player, input, enemyFire, options = {})
   }
   Object.assign(range.player, player, { health: range.health, team: 0 });
   stepPracticeLoadout(range, { ...input, canAttack: input.canAttack !== false && range.health > 0 });
-  range.shotTrace = range.shot && range.bots.length ? shootWeapon(range, WEAPONS[range.weapon], range.shotSecondary, options?.aimAssist) : null;
+  range.shotTrace = range.shot && range.bots.length ? shootWeapon(range, weaponFor(range, range.weapon), range.shotSecondary, options?.aimAssist) : null;
   for (const bot of range.bots) {
     if (!bot.alive || range.health <= 0) continue;
     const distance = horizontalDistance(bot, range.player);
@@ -1881,7 +1910,7 @@ export function resetRound(match) {
     placed.push(bot);
     return bot;
   });
-  Object.assign(match, createPracticeLoadout());
+  Object.assign(match, createPracticeLoadout(match.map));
   match.shot = null;
   match.botTracers = [];
   assignSiteSetupSpots(match);
@@ -1896,7 +1925,7 @@ function publishWeapon(loadout) {
 
 export function equipWeapon(loadout, index) {
   if (!Number.isInteger(index) || index < 0 || index >= WEAPONS.length) return false;
-  const weapon = WEAPONS[index];
+  const weapon = weaponFor(loadout, index);
   if (index !== loadout.weapon) loadout.inventory[loadout.weapon].reloadUntil = 0;
   if (weapon.category === 'Pistol') loadout.sidearmWeapon = index;
   else if (!weapon.melee) loadout.primaryWeapon = index;
@@ -1907,7 +1936,7 @@ export function equipWeapon(loadout, index) {
 
 function updateWeapon(loadout, input, canAttack) {
   if (input.weapon !== undefined && input.weapon !== loadout.weapon) equipWeapon(loadout, input.weapon);
-  const weapon = WEAPONS[loadout.weapon];
+  const weapon = weaponFor(loadout, loadout.weapon);
   const state = loadout.inventory[loadout.weapon];
   const secondary = Boolean(weapon.secondary && input.secondaryAttack);
   const attack = secondary ? weapon.secondary : weapon;
@@ -1916,7 +1945,7 @@ function updateWeapon(loadout, input, canAttack) {
   for (let index = 0; index < loadout.inventory.length; index += 1) {
     const gun = loadout.inventory[index];
     if (gun.reloadUntil === 0 || loadout.tick < gun.reloadUntil) continue;
-    const restored = Math.min(WEAPONS[index].magazine - gun.ammo, gun.reserve);
+    const restored = Math.min(weaponFor(loadout, index).magazine - gun.ammo, gun.reserve);
     gun.ammo += restored;
     gun.reserve -= restored;
     gun.reloadUntil = 0;

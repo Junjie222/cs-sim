@@ -39,9 +39,18 @@ const standardLoadouts = new Map([[0, 215], [1, 240], [12, 250]].map(([slot, uni
   }) })];
 }));
 
-export function mirageMovement(slot, autoHop = false) {
+export function mirageMovement(slot, autoHop = false, overrides = null) {
   const settings = standardLoadouts.get(slot) ?? standardLoadouts.get(12);
-  return autoHop ? { ...settings, autoHop: true } : settings;
+  if (!overrides || typeof overrides !== 'object') {
+    return autoHop ? { ...settings, autoHop: true } : settings;
+  }
+  const physics = {
+    ...settings.physics,
+    ...overrides,
+    runSpeed: settings.physics.runSpeed,
+    crouchSpeed: settings.physics.crouchSpeed,
+  };
+  return { competitive: true, autoHop: Boolean(autoHop), physics };
 }
 
 export const MOVEMENT_PRESETS = Object.freeze({
@@ -51,6 +60,13 @@ export const MOVEMENT_PRESETS = Object.freeze({
     summary: 'Authentic 128-tick KZTimer air-strafe, 300 u/s cap, jumpbug & edgebug.',
     autoHop: true,
     physics: { ...MOVEMENT },
+  }),
+  'csgo-standard': Object.freeze({
+    id: 'csgo-standard',
+    name: 'CS:GO Comp',
+    summary: 'CS:GO/CS2 competitive weapon speed, 12 AA & Shift walk with full assist support.',
+    autoHop: true,
+    physics: { ...standardPhysics, runSpeed: 250 / SOURCE_UNITS_PER_METER, crouchSpeed: (250 / SOURCE_UNITS_PER_METER) * 0.34 },
   }),
   'csgo-bhop': Object.freeze({
     id: 'csgo-bhop',
@@ -345,7 +361,7 @@ function accelerate(player, input, onGround, crouched, physics, competitive) {
   if (!wish) return;
   const along = player.vx * wish.x + player.vz * wish.z;
   const reach = Math.min(1, wish.magnitude);
-  const goal = reach * (crouched ? physics.crouchSpeed : physics.runSpeed * (competitive && input.walk ? 0.52 : 1));
+  const goal = reach * (crouched ? physics.crouchSpeed : physics.runSpeed * (input.walk ? 0.52 : 1));
   const missing = (onGround ? goal : Math.min(physics.airSpeedCap, goal)) - along;
   if (missing <= 0) return;
   const gain = (onGround ? physics.groundAcceleration : physics.airAcceleration) * goal * TICK;
@@ -409,12 +425,12 @@ export function stepPlayer(player, input, solids, { autoHop = false, physics: cu
 
   // Like raising the standable normal above 1, keep solid contacts but refuse
   // to settle onto a ground plane while the player holds the bind.
-  const noStand = !competitive && Boolean(input.edgebugAssist);
+  const noStand = Boolean(input.edgebugAssist);
   const support = !noStand && player.vy <= 0 ? floorBetween(player, player.y, solids) : null;
   let onGround = support !== null;
   if (onGround) player.y = support;
 
-  const jumpbugAssist = !competitive && !noStand && input.jumpbugAssist && !onGround && player.vy < 0;
+  const jumpbugAssist = !noStand && input.jumpbugAssist && !onGround && player.vy < 0;
   const assistRange = player.crouched ? CROUCH_DELTA : Math.max(0.06, (-player.vy + physics.gravity * TICK) * TICK * 2);
   const timedAssist = jumpbugAssist
     && floorBetween(player, player.y - assistRange, solids) !== null;
@@ -431,7 +447,7 @@ export function stepPlayer(player, input, solids, { autoHop = false, physics: cu
   }
   const jumpRequested = manualJump || (assistRelease && landedUncrouching);
   const height = player.crouched ? CROUCH_HEIGHT : STAND_HEIGHT;
-  const pixelSurf = !competitive && input.pixelSurf;
+  const pixelSurf = Boolean(input.pixelSurf);
   const surfJump = input.allowSurfJump && pixelSurf && player.pixelSurfing && freshJump &&
     touchingSurfWall(player, { x: player.vx, z: player.vz }, height, solids);
   const jumped = (onGround && jumpRequested) || surfJump;

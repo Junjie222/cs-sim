@@ -71,8 +71,8 @@
           <div class="lobby-row">
             <label for="lobby-physics">Movement</label>
             <select id="lobby-physics">
-              <option id="mirage-physics-option" value="csgo-standard" hidden>CS:GO Competitive</option>
               <option value="csgo-kz">CS:GO KZ (128t · 300 u/s)</option>
+              <option id="mirage-physics-option" value="csgo-standard">CS:GO Competitive (12 AA · Weapon speed)</option>
               <option value="csgo-bhop">CS:GO Bhop (150 AA · 600 u/s)</option>
               <option value="css-bhop">CS:S Classic Bhop</option>
               <option value="csgo-surf">CS:GO Surf (180 AA)</option>
@@ -413,13 +413,14 @@
             <div id="movement-tuning">
             <div class="preset-strip" id="physics-presets">
               <button type="button" data-physics-preset="csgo-kz" aria-pressed="true">CS:GO KZ</button>
+              <button type="button" data-physics-preset="csgo-standard" aria-pressed="false">CS:GO Comp</button>
               <button type="button" data-physics-preset="csgo-bhop" aria-pressed="false">Bhop</button>
               <button type="button" data-physics-preset="css-bhop" aria-pressed="false">CS:S</button>
               <button type="button" data-physics-preset="csgo-surf" aria-pressed="false">Surf</button>
               <button type="button" data-physics-preset="valorant" aria-pressed="false">Standard</button>
             </div>
-            <label class="look" for="air-accel"><span>Air accel</span><input id="air-accel" type="range" min="15" max="250" step="5" value="100"><output id="air-accel-val">100</output></label>
-            <label class="look" for="max-speed"><span>Speed cap</span><input id="max-speed" type="range" min="250" max="800" step="10" value="300"><output id="max-speed-val">300</output></label>
+            <label class="look" for="air-accel"><span>Air accel</span><input id="air-accel" type="range" min="10" max="250" step="1" value="100"><output id="air-accel-val">100</output></label>
+            <label class="look" for="max-speed"><span>Speed cap</span><input id="max-speed" type="range" min="250" max="1200" step="10" value="300"><output id="max-speed-val">300</output></label>
             <label class="look" for="gravity-scale"><span>Gravity</span><input id="gravity-scale" type="range" min="10" max="28" step="0.5" value="20"><output id="gravity-scale-val">20.0</output></label>
             <label class="check"><input id="allow-surf-jump" type="checkbox"> Allow jumping on pixel surfs</label>
             <label class="look setting-select" for="pixel-surf-mode"><span>Pixel surf</span><select id="pixel-surf-mode">
@@ -587,7 +588,7 @@
               <div class="bind-row"><span id="right-bind-label">Strafe right</span><button id="right-bind" aria-labelledby="right-bind-label right-bind" type="button"></button></div>
               <div class="bind-row"><span id="jump-bind-label">Jump</span><button id="jump-bind" aria-labelledby="jump-bind-label jump-bind" type="button"></button></div>
               <div class="bind-row"><span id="crouch-bind-label">Crouch</span><button id="crouch-bind" aria-labelledby="crouch-bind-label crouch-bind" type="button"></button></div>
-              <div class="bind-row"><span id="walk-bind-label">Walk (Mirage)</span><button id="walk-bind" aria-labelledby="walk-bind-label walk-bind" type="button"></button></div>
+              <div class="bind-row"><span id="walk-bind-label">Walk (Slow)</span><button id="walk-bind" aria-labelledby="walk-bind-label walk-bind" type="button"></button></div>
               <div class="bind-row"><span id="jumpbug-bind-label">Jumpbug</span><button id="jumpbug-bind" aria-labelledby="jumpbug-bind-label jumpbug-bind" type="button"></button></div>
               <div class="bind-row"><span id="edgebug-bind-label">Edgebug</span><button id="edgebug-bind" aria-labelledby="edgebug-bind-label edgebug-bind" type="button"></button></div>
               <div class="bind-row"><span id="inspect-bind-label">Inspect</span><button id="inspect-bind" aria-labelledby="inspect-bind-label inspect-bind" type="button"></button></div>
@@ -630,7 +631,7 @@
 
       <div class="drawer-scroll armory-scroll">
         <div id="weapons" class="weapons"></div>
-        <div class="skin-drawer" aria-label="Skins">
+        <div id="skin-drawer" class="skin-drawer" aria-label="Skins">
           <h3 id="skin-weapon-title">VANDAL</h3>
           <input id="knife-search" type="search" placeholder="Search knives" aria-label="Search knives" autocomplete="off" hidden>
           <div id="skin-list" class="skin-list"></div>

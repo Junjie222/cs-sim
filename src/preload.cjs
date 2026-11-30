@@ -15,6 +15,8 @@ contextBridge.exposeInMainWorld('studio', {
   listDirectorPlayers: () => ipcRenderer.invoke('list-director-players'),
   readDirectorPlayerAgent: code => ipcRenderer.invoke('read-director-player-agent', code),
   readDirectorPlayerShared: () => ipcRenderer.invoke('read-director-player-shared'),
+  listWeaponAudio: () => ipcRenderer.invoke('list-weapon-audio'),
+  readWeaponAudioClip: relativePath => ipcRenderer.invoke('read-weapon-audio-clip', relativePath),
   directorStatus: () => ipcRenderer.invoke('director-status'),
   findDirectorMapDemo: mapCode => ipcRenderer.invoke('director-map-demo', mapCode),
   inspectLocalVrfDemo: filePath => ipcRenderer.invoke('director-inspect-vrf', filePath),

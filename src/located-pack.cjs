@@ -384,7 +384,7 @@ async function readPreparedMapLayers(root, scene, map = maps[0], suppliedManifes
   const fog = manifest.layers?.fog;
   const sun = manifest.layers?.sun?.sun;
   const sky = manifest.layers?.sky_dome;
-  const [colors, skyAssets, fogAsset, emissive, sunAsset, siteAssets, traversal, props, armory, teams, lightmap] = await Promise.all([
+  const [colors, skyAssets, fogAsset, emissive, sunAsset, siteAssets, traversal, props, armory, armoryAudio, teams, lightmap] = await Promise.all([
     readColourLayer(read, manifest.layers?.colour, sceneHash).catch(() => []),
     readSkyLayer(read, sky, isHaven).catch(() => []),
     readPinnedLayer(read, fog, isHaven ? fogFile : /^source-fog\/[A-Za-z0-9_.-]+\.json$/).catch(() => []),
@@ -396,6 +396,7 @@ async function readPreparedMapLayers(root, scene, map = maps[0], suppliedManifes
       : readSourceTraversal(documents, map, scene.relativePath, sceneHash)).catch(() => []),
     readMapProps(read, manifest.layers?.source_props, documents, map, scene.relativePath, sceneHash).catch(() => []),
     readMapArmory(read, manifest.armory),
+    map.external ? readMapArmoryAudio(read, manifest.armoryAudio) : [],
     map.external ? readMapTeamModels(read, manifest.teamModels) : [],
     map.external ? readPinnedLayer(read, manifest.layers?.irradiance, 'source-lighting/irradiance.png', 24 * megabyte).catch(() => []) : [],
   ]);
@@ -405,7 +406,40 @@ async function readPreparedMapLayers(root, scene, map = maps[0], suppliedManifes
       if (parseLocalJson(siteFile).scene !== sceneHash) siteAssets.length = 0;
     } catch { siteAssets.length = 0; }
   }
-  return [...colors, ...skyAssets, ...fogAsset, ...emissive, ...sunAsset, ...siteAssets, ...traversal, ...props, ...armory, ...teams, ...lightmap];
+  return [...colors, ...skyAssets, ...fogAsset, ...emissive, ...sunAsset, ...siteAssets, ...traversal, ...props, ...armory, ...armoryAudio, ...teams, ...lightmap];
+}
+
+const mapAudioActions = ['fire', 'secondary', 'equip', 'reload', 'hit'];
+const wavHeader = Buffer.from('RIFF', 'ascii');
+const waveFormat = Buffer.from('WAVE', 'ascii');
+const isWavBuffer = bytes => {
+  if (!bytes) return false;
+  const buf = ArrayBuffer.isView(bytes)
+    ? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    : Buffer.from(bytes);
+  return buf.length >= 44 && buf.subarray(0, 4).equals(wavHeader) && buf.subarray(8, 12).equals(waveFormat);
+};
+
+async function readMapArmoryAudio(read, armoryAudio) {
+  if (!Array.isArray(armoryAudio) || armoryAudio.length > 8) return [];
+  const records = [];
+  const usedSlots = new Set();
+  for (const entry of armoryAudio.filter(Boolean)) {
+    if (![0, 1, 12].includes(entry.slot) || usedSlots.has(entry.slot)) continue;
+    usedSlots.add(entry.slot);
+    for (const action of mapAudioActions) {
+      const clips = entry[action];
+      if (!Array.isArray(clips) || clips.length > 8) continue;
+      for (const clip of clips) {
+        if (typeof clip?.file !== 'string' || !/^source-audio\/[a-z0-9_.-]+\.wav$/.test(clip.file) ||
+            !/^[a-f0-9]{64}$/.test(clip.sha256 ?? '')) continue;
+        const file = await read(clip.file, 8 * megabyte).catch(() => null);
+        if (!file || verifiedSha256(file) !== clip.sha256 || !isWavBuffer(file.bytes)) continue;
+        records.push({ ...file, audioSlot: entry.slot, audioAction: action });
+      }
+    }
+  }
+  return records;
 }
 
 async function readMapTeamModels(read, teams) {
@@ -1314,6 +1348,73 @@ async function findDirectorMapDemo(documents, appData, mapCode) {
   return { found: false, mapCode, availableMaps: [...new Set(available.map(row => row.mapCode))] };
 }
 
+const validWeaponAudioClip = /^clips\/[a-z0-9_.-]+\.wav$/;
+
+async function weaponAudioRoots(documents) {
+  const roots = [];
+  const docReal = await realpath(documents).catch(() => null);
+  if (docReal) {
+    const localRoot = await exactPath(path.join(docReal, 'cs-sim', 'source-weapon-audio')).catch(() => null);
+    if (localRoot) roots.push(localRoot);
+  }
+  const preview = await directorAssetRoot(documents).catch(() => null);
+  if (preview) {
+    const directorRoot = await exactPath(path.join(preview, 'source-weapon-audio')).catch(() => null);
+    if (directorRoot && !roots.includes(directorRoot)) roots.push(directorRoot);
+  }
+  return roots;
+}
+
+async function listWeaponAudio(documents) {
+  const roots = await weaponAudioRoots(documents);
+  const merged = {};
+  // Read lower-priority roots first so local user/supplemental clips can extend or override.
+  for (const root of [...roots].reverse()) {
+    try {
+      const catFile = await inspectFile(root, 'catalog.json', 4 * megabyte);
+      const doc = parseLocalJson(await readBoundedFile(catFile));
+      if (!doc?.weapons || typeof doc.weapons !== 'object') continue;
+      for (const [name, entry] of Object.entries(doc.weapons)) {
+        if (typeof name !== 'string' || !name || name.length > 64 || !entry || typeof entry !== 'object') continue;
+        const cleanList = list => Array.isArray(list)
+          ? list.filter(item => typeof item === 'string' && validWeaponAudioClip.test(item)).slice(0, 12)
+          : [];
+        const first = cleanList(entry.first);
+        const third = cleanList(entry.third);
+        const hit = cleanList(entry.hit);
+        const secondary = cleanList(entry.secondary);
+        if (!first.length && !hit.length) continue;
+        const gain = Number.isFinite(entry.gain) && entry.gain > 0 && entry.gain <= 4 ? entry.gain : 1;
+        merged[name] = {
+          ...(merged[name] ?? {}),
+          ...(first.length && { first }),
+          ...(third.length && { third }),
+          ...(hit.length && { hit }),
+          ...(secondary.length && { secondary }),
+          gain,
+        };
+      }
+    } catch { /* Skip missing or malformed audio catalog */ }
+  }
+  return { weapons: merged };
+}
+
+async function readWeaponAudioClip(documents, relativePath) {
+  if (typeof relativePath !== 'string' || !validWeaponAudioClip.test(relativePath)) {
+    throw new Error('Invalid weapon audio clip path.');
+  }
+  const roots = await weaponAudioRoots(documents);
+  for (const root of roots) {
+    try {
+      const inspected = await inspectFile(root, relativePath, 8 * megabyte);
+      const record = await readBoundedFile(inspected);
+      if (!isWavBuffer(record.bytes)) continue;
+      return { relativePath, bytes: record.bytes };
+    } catch { /* Try next audio root */ }
+  }
+  throw new Error(`Weapon audio clip unavailable: ${relativePath}`);
+}
+
 async function directorHasActorPov(executable) {
   return (await directorCapabilities(executable)).actorPov;
 }
@@ -1321,7 +1422,7 @@ async function directorHasActorPov(executable) {
 module.exports = {
   directorHasActorPov,
   directorCapabilities, directorLaunchEnvironment, directorSourceSceneManifest, findDirectorExecutable, findDirectorMapDemo, findDirectorPack, inspectLocalVrfDemo,
-  listDirectorCosmetics, listDirectorMaps, listDirectorPlayers,
+  listDirectorCosmetics, listDirectorMaps, listDirectorPlayers, listWeaponAudio,
   readDirectorAgentHands, readDirectorCosmetic, readDirectorMap, readDirectorPack,
-  readDirectorPlayerAgent, readDirectorPlayerShared,
+  readDirectorPlayerAgent, readDirectorPlayerShared, readWeaponAudioClip,
 };

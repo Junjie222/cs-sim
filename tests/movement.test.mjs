@@ -53,6 +53,33 @@ test('Mirage preserves competitive settings with auto bhop enabled', () => {
   assert.equal(options.physics.airAcceleration, 12);
 });
 
+test('competitive movement preset still allows jumpbug, edgebug, pixel surf, and custom overrides', () => {
+  const options = mirageMovement(12, true, { airAcceleration: 100 });
+  assert.equal(options.physics.airAcceleration, 100);
+  // Jumpbug assist works in competitive mode
+  const jb = createPlayer({ x: 0, y: 4, z: 0 });
+  jb.vz = 7;
+  const jbEvents = [];
+  for (let i = 0; i < 150 && !jbEvents.includes('jumpbug'); i++) {
+    jbEvents.push(...tick(jb, { jumpbugAssist: true }, [floor], options));
+  }
+  assert.deepEqual(jbEvents, ['jumpbug']);
+  // Edgebug assist works in competitive mode
+  const ledge = { x: 0, y: 3, z: 0, w: 4, h: 2, d: 6 };
+  const eb = createPlayer({ x: 0, y: 4.04, z: 0 });
+  eb.vx = 7;
+  eb.vy = -8;
+  tick(eb, { edgebugAssist: true }, [ledge], options);
+  assert.equal(eb.edgebugSkid, true);
+  // Pixel surf works in competitive mode
+  const wall = { x: 1.5, y: 4, z: 0, w: 1, h: 8, d: 8 };
+  const ps = createPlayer({ x: 1 - PLAYER_RADIUS, y: 5, z: 0 });
+  ps.vz = -4;
+  ps.vy = -5;
+  tick(ps, { pixelSurf: true }, [wall], options);
+  assert.equal(ps.pixelSurfing, true);
+});
+
 test('walking uses the player yaw, caps diagonal input, and slows on release', () => {
   assert.equal(TICK, 1 / TICK_RATE);
   const player = createPlayer({ x: 1, y: 0, z: 2, yaw: Math.PI / 2 });

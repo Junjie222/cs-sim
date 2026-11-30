@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   AIM_ASSIST_PRESETS, aimAssistSlowdown, applyAimAssist, BOT_FALL_SECONDS, createMatch, createPracticeLoadout, createPracticeRange, equipWeapon, findAimAssistTarget, FIREFLY_SLOT, MAP_SITES, matchSnapshot, OPERATOR_SLOT,
-  placePracticeBot, resetRound, selectCourseTeam, setMatchSite, shotAim, stepMatch, stepPracticeLoadout, stepPracticeRange, tracePracticeShot, visibleAgentCodes, WEAPONS, weaponReadySeconds,
+  placePracticeBot, resetRound, selectCourseTeam, setMatchSite, shotAim, stepMatch, stepPracticeLoadout, stepPracticeRange, tracePracticeShot, visibleAgentCodes, weaponFor, WEAPONS, weaponReadySeconds,
 } from '../src/match.mjs';
 import { TICK_RATE } from '../src/movement.mjs';
 
@@ -19,6 +19,26 @@ test('team selection swaps the player and opposing bot spawn groups', () => {
   assert.equal(selected.checkpoints[0].name, 'CT Spawn');
   assert.equal(map.spawn, player);
   assert.equal(selectCourseTeam(map, 't').matchSpawns[1], ct);
+});
+
+test('Mirage uses authentic CS2 AK-47 (30/90) and Glock-18 (20/120) weapon specs without affecting Valorant maps', () => {
+  const mirage = { id: 'local-mirage', spawn: player, solids: [ground] };
+  const range = createPracticeRange(mirage);
+  assert.equal(weaponFor(range, 0).name, 'AK-47');
+  assert.equal(range.ammo, 30);
+  assert.equal(range.reserve, 90);
+  equipWeapon(range, 1);
+  assert.equal(weaponFor(range, 1).name, 'Glock-18');
+  assert.equal(range.ammo, 20);
+  assert.equal(range.reserve, 120);
+
+  const haven = { id: 'local-haven', spawn: player, solids: [ground] };
+  const valRange = createPracticeRange(haven);
+  assert.equal(weaponFor(valRange, 0).name, 'Vandal');
+  assert.equal(valRange.ammo, 25);
+  equipWeapon(valRange, 1);
+  assert.equal(weaponFor(valRange, 1).name, 'Sheriff');
+  assert.equal(valRange.ammo, 6);
 });
 
 test('third-person rig loading follows actual practice, match and replay lineups', () => {

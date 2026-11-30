@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, symlink, truncate, writeFile } from 'node:fs/promis
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { directorLaunchEnvironment, directorSourceSceneManifest, findDirectorExecutable, findDirectorMapDemo, findDirectorPack, inspectLocalVrfDemo, listDirectorMaps, listDirectorCosmetics, readDirectorCosmetic, readDirectorMap, readDirectorPack } from '../src/located-pack.cjs';
+import { directorLaunchEnvironment, directorSourceSceneManifest, findDirectorExecutable, findDirectorMapDemo, findDirectorPack, inspectLocalVrfDemo, listDirectorMaps, listDirectorCosmetics, listWeaponAudio, readDirectorCosmetic, readDirectorMap, readDirectorPack, readWeaponAudioClip } from '../src/located-pack.cjs';
 
 import prepared from '../src/prepared-catalog.cjs';
 
@@ -609,4 +609,61 @@ test('only transfers the prepared Haven sky when both files match the map manife
   assert.deepEqual((await provided()).map(file => file.skyPart), [0, 0]);
   await put(root, `${maps}/${texture}`, Buffer.concat([png, Buffer.from('different')]));
   assert.deepEqual(await provided(), []);
+});
+
+test('lists and reads verified Valorant and Mirage native weapon WAV audio while blocking traversal', async t => {
+  const { documents, root } = await fixture(t);
+  const wav = Buffer.alloc(64);
+  wav.write('RIFF', 0, 'ascii');
+  wav.writeUInt32LE(56, 4);
+  wav.write('WAVE', 8, 'ascii');
+
+  await put(root, 'source-weapon-audio/catalog.json', JSON.stringify({
+    schema: 'mvm-weapon-audio/1',
+    weapons: {
+      Vandal: { first: ['clips/vandal-first-0.wav', '../escape.wav'], gain: 1.0 },
+    },
+  }));
+  await put(root, 'source-weapon-audio/clips/vandal-first-0.wav', wav);
+
+  const localAudioRoot = path.join(documents, 'Valorant-Source', 'source-weapon-audio');
+  await put(localAudioRoot, 'catalog.json', JSON.stringify({
+    schema: 'valorant-source-extra-audio/1',
+    weapons: {
+      Melee: { first: ['clips/melee-slash-0.wav'], hit: ['clips/melee-hit-0.wav'], gain: 1.0 },
+    },
+  }));
+  await put(localAudioRoot, 'clips/melee-slash-0.wav', wav);
+  await put(localAudioRoot, 'clips/melee-hit-0.wav', wav);
+
+  const catalog = await listWeaponAudio(documents);
+  assert.deepEqual(catalog.weapons.Vandal.first, ['clips/vandal-first-0.wav']);
+  assert.deepEqual(catalog.weapons.Melee.first, ['clips/melee-slash-0.wav']);
+  assert.deepEqual(catalog.weapons.Melee.hit, ['clips/melee-hit-0.wav']);
+
+  const vandalClip = await readWeaponAudioClip(documents, 'clips/vandal-first-0.wav');
+  assert.equal(vandalClip.bytes.byteLength, 64);
+  const meleeClip = await readWeaponAudioClip(documents, 'clips/melee-slash-0.wav');
+  assert.equal(meleeClip.bytes.byteLength, 64);
+  await assert.rejects(() => readWeaponAudioClip(documents, '../catalog.json'), /Invalid weapon audio clip path/);
+
+  // External map (Mirage) armoryAudio with SHA-256 verification
+  const mirageRoot = path.join(documents, 'Valorant-Source', 'maps', 'de_mirage');
+  const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+  const sceneBytes = Buffer.from('glTFmirage');
+  await put(mirageRoot, 'scene.glb', sceneBytes);
+  await put(mirageRoot, 'source-audio/ak47-fire-0.wav', wav);
+  await put(mirageRoot, 'map-manifest.json', JSON.stringify({
+    schema: 'mvm-map-pack-1', name: 'Mirage', codename: 'de_mirage',
+    scene: { file: 'scene.glb', sha256: hash(sceneBytes) },
+    armoryAudio: [{
+      slot: 0,
+      fire: [{ file: 'source-audio/ak47-fire-0.wav', sha256: hash(wav) }],
+    }],
+  }));
+  const records = await readDirectorMap(documents, 'local-mirage');
+  const audioRecords = records.filter(r => Number.isInteger(r.audioSlot));
+  assert.equal(audioRecords.length, 1);
+  assert.equal(audioRecords[0].audioSlot, 0);
+  assert.equal(audioRecords[0].audioAction, 'fire');
 });
