@@ -1785,6 +1785,17 @@ function alertSiteSquad(match, sourceActor, threatPos) {
   }
 }
 
+export function selectCourseTeam(map, side) {
+  if (!map.teamSpawns) return map;
+  const team = side === 'ct' ? 'ct' : 't';
+  const allies = map.teamSpawns[team];
+  const enemies = map.teamSpawns[team === 't' ? 'ct' : 't'];
+  const spawn = allies[0];
+  const checkpoints = [{ ...spawn, id: 'spawn', name: `${team.toUpperCase()} Spawn` },
+    ...map.checkpoints.filter(point => point.id !== 'spawn')];
+  return Object.assign(Object.create(map), { team, spawn, checkpoints, matchSpawns: [allies.slice(1, 5), enemies] });
+}
+
 export function createMatch(map, { includeAllies = true, targetSite } = {}) {
   const alliesOk = !includeAllies || map.matchSpawns?.[0]?.length === 4;
   if (!alliesOk || map.matchSpawns?.[1]?.length !== 5) {

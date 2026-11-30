@@ -2,12 +2,24 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   AIM_ASSIST_PRESETS, aimAssistSlowdown, applyAimAssist, BOT_FALL_SECONDS, createMatch, createPracticeLoadout, createPracticeRange, equipWeapon, findAimAssistTarget, FIREFLY_SLOT, MAP_SITES, matchSnapshot, OPERATOR_SLOT,
-  placePracticeBot, resetRound, setMatchSite, shotAim, stepMatch, stepPracticeLoadout, stepPracticeRange, tracePracticeShot, visibleAgentCodes, WEAPONS, weaponReadySeconds,
+  placePracticeBot, resetRound, selectCourseTeam, setMatchSite, shotAim, stepMatch, stepPracticeLoadout, stepPracticeRange, tracePracticeShot, visibleAgentCodes, WEAPONS, weaponReadySeconds,
 } from '../src/match.mjs';
 import { TICK_RATE } from '../src/movement.mjs';
 
 const player = { x: 0, y: 0, z: 9, yaw: 0, pitch: 0, crouched: false };
 const ground = { x: 0, y: -0.5, z: 0, w: 28, h: 1, d: 30 };
+
+test('team selection swaps the player and opposing bot spawn groups', () => {
+  const t = Array.from({length: 5}, (_, i) => ({ x: i }));
+  const ct = Array.from({length: 5}, (_, i) => ({ x: i + 10 }));
+  const map = { spawn: player, checkpoints: [], teamSpawns: { t, ct } };
+  const selected = selectCourseTeam(map, 'ct');
+  assert.equal(selected.spawn, ct[0]);
+  assert.deepEqual(selected.matchSpawns, [ct.slice(1), t]);
+  assert.equal(selected.checkpoints[0].name, 'CT Spawn');
+  assert.equal(map.spawn, player);
+  assert.equal(selectCourseTeam(map, 't').matchSpawns[1], ct);
+});
 
 test('third-person rig loading follows actual practice, match and replay lineups', () => {
   assert.deepEqual(visibleAgentCodes('Iris', false, [{}]), []);

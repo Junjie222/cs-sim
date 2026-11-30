@@ -568,6 +568,22 @@ function findStandingHeight(x, z, expectedY, below, above, nearbySolids) {
                                                 box.y - box.h / 2 < y + STAND_HEIGHT - EPSILON));
 }
 
+export function resolveTeamSpawns(teams, nearbySolids) {
+  if (!teams || !nearbySolids) return undefined;
+  const resolve = side => {
+    const positions = [];
+    for (const point of teams[side]) {
+      const y = findStandingHeight(point.x, point.z, point.y, 1.3, MOVEMENT.stepHeight, nearbySolids);
+      if (y === undefined || positions.some(other => Math.hypot(other.x - point.x, other.z - point.z) < PLAYER_RADIUS * 2)) continue;
+      positions.push({ ...point, y, pitch: 0 });
+      if (positions.length === 5) break;
+    }
+    return positions;
+  };
+  const t = resolve('t'), ct = resolve('ct');
+  return t.length === 5 && ct.length === 5 ? { t, ct } : undefined;
+}
+
 function pickSpawn(markers, nearbySolids, radii = [0, 1, 2, 4, 7, 11], floorDepth = 1.3) {
   for (const mark of markers.slice(0, 10)) {
     let preferred;

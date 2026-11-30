@@ -32,6 +32,23 @@ async function put(root, relativePath, data = relativePath) {
   await writeFile(filename, data);
 }
 
+test('Mirage selects its local asset pack and transfers only verified weapon models', async t => {
+  const { documents } = await fixture(t);
+  const root = path.join(documents, 'Valorant-Source', 'maps', 'de_mirage');
+  const hash = data => createHash('sha256').update(data).digest('hex');
+  await put(root, 'scene.glb', 'map');
+  await put(root, 'source-armory/slot-0.glb', 'ak');
+  await put(root, 'source-armory/slot-12.glb', 'changed knife');
+  await put(root, 'map-manifest.json', JSON.stringify({schema: 'mvm-map-pack-1', name: 'Mirage', codename: 'de_mirage',
+    scene: {file: 'scene.glb', sha256: hash('map')},
+    armory: [{slot: 0, name: 'AK-47', file: 'source-armory/slot-0.glb', sha256: hash('ak')},
+      {slot: 12, name: 'Karambit', file: 'source-armory/slot-12.glb', sha256: hash('knife')},
+      {slot: 1, name: 'Outside', file: '../outside.glb', sha256: hash('outside')}] }));
+  assert.ok((await listDirectorMaps(documents)).includes('local-mirage'));
+  const records = await readDirectorMap(documents, 'local-mirage');
+  assert.deepEqual(records.filter(record => record.weaponSlot != null).map(({weaponSlot, weaponName}) => [weaponSlot, weaponName]), [[0, 'AK-47']]);
+});
+
 test('keeps Director and supplemental melee keys distinct and requires the supplemental animation bank', async t => {
   const { documents, root } = await fixture(t);
   const supplemental = path.join(documents, 'Valorant-Source', 'melee');
@@ -215,10 +232,10 @@ test('discovers portable map packs without Director and verifies their scene has
     codename: 'Skirmish_A', scene: { file: 'scene.glb', sha256: oldHash } }));
   assert.equal(await directorSourceSceneManifest(documents, 'local-skirmish-a', oldHash), path.join(root, previous, 'map-manifest.json'));
   const codes = new Set(prepared.maps.map(map => map.code));
-  assert.equal(codes.size, 27);
+  assert.equal(codes.size, 28);
   const standardCodes = new Set(['Triad', 'Duality', 'Rook', 'Jam', 'Plummet', 'Infinity',
     'Ascent', 'Foxtrot', 'Canyon', 'Port', 'Pitt', 'Bonsai', 'Juliett']);
-  assert.deepEqual(new Set(prepared.standardMaps.map(map => map.code)), standardCodes);
+  assert.deepEqual(new Set(prepared.standardMaps.filter(map => !map.external).map(map => map.code)), standardCodes);
   assert.equal(prepared.mapPreparationOrder.length, standardCodes.size);
   assert.deepEqual(new Set(prepared.mapPreparationOrder), standardCodes);
   assert.deepEqual(prepared.mapPreparationOrder.slice(0, 7),

@@ -3,7 +3,7 @@ import {
   loadHavenSourceColors, loadHavenSun, loadHavenTerrainTexture, loadMapLocations,
   MAX_LOCAL_SCENE_GLB_BYTES, parseLocalScene,
 } from './local-scene.mjs';
-import { COLLISION_CACHE_VERSION, deriveMeshCollision, restoreMeshCollision } from './mesh-collision.mjs';
+import { COLLISION_CACHE_VERSION, deriveMeshCollision, resolveTeamSpawns, restoreMeshCollision } from './mesh-collision.mjs';
 import { loadMapTraversal } from './map-traversal.mjs';
 import { attachMapProps } from './map-props.mjs';
 import { MAP_SITES } from './match.mjs';
@@ -18,7 +18,7 @@ export async function prepareLocalMap(definition, manifest, model, {
 
   const modelBytesPromise = model.rawBytes ? Promise.resolve(model.rawBytes) : model.arrayBuffer();
   const [
-    { scene: geometry }, terrainBase, sourceColors, sky, fog, emissive, sun, { sites, checkpoints }, traversal, cachedCollision,
+    { scene: geometry }, terrainBase, sourceColors, sky, fog, emissive, sun, { sites, checkpoints, teams }, traversal, cachedCollision,
   ] = await Promise.all([
     modelBytesPromise.then(bytes => loadEmbeddedGlb(bytes)),
     terrainImage ? loadHavenTerrainTexture(terrainImage).catch(() => undefined) : undefined,
@@ -59,6 +59,8 @@ export async function prepareLocalMap(definition, manifest, model, {
   }
   if (sceneSha256 || !authored) course.sceneSha256 = sceneSha256;
   if (sites) course.sites = sites;
+  const teamSpawns = resolveTeamSpawns(teams, course.nearbySolids);
+  if (teamSpawns) course.teamSpawns = teamSpawns;
   if (traversal) course.traversal = traversal;
   const scene = createLocalWorldFromModel(course, geometry, { castShadows: Boolean(authored),
     terrainBase, sourceColors, multiDraw, sky, fog, emissive, sun });

@@ -17,6 +17,7 @@ const standardMaps = [
   { id: 'local-pearl', name: 'Pearl', code: 'Pitt', region: 'Lisbon, Portugal', sites: '2 Sites · Underwater Dome', accent: '#4a9ec7' },
   { id: 'local-split', name: 'Split', code: 'Bonsai', region: 'Tokyo, Japan', sites: '2 Sites · Elevated Ropes', accent: '#59b59d' },
   { id: 'local-sunset', name: 'Sunset', code: 'Juliett', region: 'Los Angeles, California', sites: '2 Sites · Mechanical Door', accent: '#e2845b' },
+  { id: 'local-mirage', name: 'Mirage', code: 'de_mirage', region: 'Counter-Strike 2', sites: 'Movement practice', accent: '#c28b57', external: true },
 ];
 
 const maps = [
@@ -40,7 +41,7 @@ const maps = [
 // Keep the menu's upcoming list in the same order as the default preparation queue.
 const mapPreparationOrder = Object.freeze([...new Set([
   'Ascent', 'Bonsai', 'Port', 'Infinity', 'Juliett', 'Canyon', 'Foxtrot',
-  ...standardMaps.map(map => map.code),
+  ...standardMaps.filter(map => !map.external).map(map => map.code),
 ])]);
 
 // Slots 0–17 are also used by older takes. Keep those IDs stable.

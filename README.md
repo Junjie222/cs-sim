@@ -1,8 +1,62 @@
 # cs-sim
 
-An offline Windows sandbox for recording Source-style movement takes. Play in practice or against bots, scrub the result, and save an editable take or render a video.
+An offline Windows sandbox for recording Source-style movement takes. Play in practice or bot elimination, scrub the result, and save an editable take or render a clean 1080p video.
 
-It is an unofficial fan project. The repo and the Windows package include only the sandbox's own code and assets.
+cs-sim is an unofficial fan project. The repo and Windows package include only the sandbox's own code and assets. The app reads your local map and weapon packs and operates offline.
+
+## Play and record
+
+Double-click `launch.bat` in the project folder and choose an installed map. It opens the unpacked Windows build, or runs `npm start` when that build is absent. It looks for maps in `Documents\cs-sim\maps\<codename>\map-manifest.json`. The map picker shows standard 5v5 maps. Older takes can still open when their map pack is installed.
+
+With the local Mirage pack installed, choose **Mirage** and select **Terrorists** or **Counter-Terrorists**. Practice starts at that team's spawn. **1v5 Bots** starts opponents on the other side. Keys **1**, **2**, and **3** equip the pack's rifle, sidearm, and knife.
+
+Rounds have no time limit. The app remembers your sensitivity, bindings, map, skins, loadouts, and export options across restarts. Portable builds share these preferences in `%APPDATA%\cs-sim\settings.sqlite` and import existing preferences on first use.
+
+Open **Esc → Movement** to rebind movement, jump, crouch, both landing assists, and inspect. Click a binding, then press a key, click a mouse button, or scroll the wheel. An unassigned wheel direction still jumps. If you assign left click to an action, that action takes priority over firing.
+
+**Esc → Mouse** has sensitivity, raw input, and light smoothing. In **Movement**, Realistic pixel surf lets you descend along a wall, and Creative holds your height once you catch the wall. Release the bind to fall normally. Enable **Allow jumping on pixel surfs** for a normal-height jump on a fresh press of your jump bind. Jumpbugs reach about 25% higher than ordinary jumps.
+
+**Esc → Graphics → Render scale** changes the live rendering resolution. It defaults to 85%. Try 65% when the game is struggling to keep up.
+
+Use **Esc → Viewmodel** to adjust FOV and move the hands and weapon along X, Y, and Z. The FPS overlay shows the last sampled second. After a slow stretch, use **Esc → Graphics → Save FPS log** to save frame timing, CPU render and simulation time, draw counts, and the reported graphics renderer to CSV.
+
+| Control | Action |
+| --- | --- |
+| WASD and mouse | Move and look |
+| Space or mouse wheel | Jump. Hold Space with auto bunny hop enabled. |
+| A or D plus mouse in the same direction | Air-strafe |
+| Ctrl | Crouch. For a manual jumpbug, release Ctrl and tap jump just above the floor. |
+| Q | Hold during descent to time a jumpbug. Rebind in settings. |
+| Mouse 5 | Hold to slide with your current momentum and air-strafe input. Release to regain normal grounding and auto-hop. Rebind in settings. |
+| V | Toggle noclip. Fly with WASD and the mouse, or use Space to rise and Ctrl to descend. Rebind in settings. |
+| X | Hold to pixel surf while falling beside a wall with sideways momentum. Rebind in settings. |
+| 1 and 2 | Equip your selected primary or sidearm |
+| 3 | Equip your selected knife |
+| E | Select the previous weapon |
+| B | Choose a locally available weapon in practice or a bot match |
+| Right mouse | Toggle a prepared scope. Snipers also have a second zoom level. |
+| Left click and R | Fire or swing, and reload |
+| Right click with a knife | Heavy attack. An action bound to right click takes priority. |
+| F | Inspect the equipped weapon. Rebind in settings. |
+| F9 | Start recording or go to take review |
+| Esc | Pause and open settings |
+
+Shots move both the camera and the next shot's aim. Sustained fire climbs, and recoil settles after you release fire. New takes capture the adjusted view angles and world-space shot traces for playback. A gunshot trace continues briefly through weapon swaps.
+
+Air strafing uses the CS:GO KZTimer settings of 100 air acceleration and a 30 Source unit per second projection cap. The sandbox keeps its 300 Source unit per second horizontal speed cap (7.5 m/s).
+
+For combat takes in Practice, aim at a clear floor and open **Esc → Session → Place at crosshair**. Start recording to enable enemy fire. **Back to sandbox** resets your take and keeps the enemy positions for another attempt. **Esc → Viewmodel** has lateral and vertical bob, bob cycle length, and turn sway.
+
+## Prepared assets
+
+The app loads the selected map's geometry, derives walkable collision and checks that the player can stand at spawn. Prepared maps can supply site locations for bot matches. **Upcoming maps** shows the default preparation order for standard 5v5 maps that still need a pack. Returning to the menu discovers newly prepared maps and moves them into the playable list.
+
+Open **B → Knives**, search by name and select the knife or colorway you want. The app remembers your selection between sessions and records knife changes in the take.
+
+## Save takes
+
+- **Save take** writes the full versioned `.json` take, including movement, weapon events, zoom, and bot state. **Review clip** opens playback, trimming, and video export.
+- **Render video** renders the marked range in the selected camera at 1080p and 30, 60, 120, or 240 FPS. It saves MP4 when H.264 encoding is available and WebM otherwise.
 
 ## Develop
 

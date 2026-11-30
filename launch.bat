@@ -1,5 +1,6 @@
 @echo off
 setlocal
+set "ELECTRON_RUN_AS_NODE="
 pushd "%~dp0" || exit /b 1
 set "app=release\win-unpacked\cs-sim.exe"
 if not exist "%app%" goto source

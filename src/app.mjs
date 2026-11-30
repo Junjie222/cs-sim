@@ -8,7 +8,7 @@ import { selectDirectorClipSlices } from './director-clips.mjs';
 import { loadDirectorPlayerModel } from './director-players.mjs';
 import { MOVEMENT_PRESETS, SOURCE_UNITS_PER_METER, STAND_HEIGHT, TICK, TICK_RATE, createPlayer, standingPosition, stepPlayer, toggleNoclip } from './movement.mjs';
 import { loadMovementBindings, mouseButtonInput, movementActionForInput, movementKeyLabel, movementKeyPressed, rebindMovementKey, wheelInput } from './movement-bindings.mjs';
-import { AIM_ASSIST_PRESETS, aimAssistSlowdown, applyAimAssist, botAgentCodeForSlot, createMatch, createPracticeRange, equipWeapon, FIREFLY_SLOT, KESTREL_SLOT, MAX_PRACTICE_BOTS, matchSnapshot, placePracticeBot, resetRound, setMatchSite, shotAim, stepMatch, stepPracticeRange, tracePracticeShot, usesScope, visibleAgentCodes, WEAPONS, weaponReadySeconds } from './match.mjs';
+import { AIM_ASSIST_PRESETS, aimAssistSlowdown, applyAimAssist, botAgentCodeForSlot, createMatch, createPracticeRange, equipWeapon, FIREFLY_SLOT, KESTREL_SLOT, MAX_PRACTICE_BOTS, matchSnapshot, placePracticeBot, resetRound, selectCourseTeam, setMatchSite, shotAim, stepMatch, stepPracticeRange, tracePracticeShot, usesScope, visibleAgentCodes, WEAPONS, weaponReadySeconds } from './match.mjs';
 import { createRecorder, parseReplay, replayDuration, sampleReplay, TRACER_SECONDS } from './replay.mjs';
 import { aimWithRecoil, cameraRecoilPitch, cameraWithRecoil, createRecoil, stepRecoil } from './recoil.mjs';
 import { createFrameLog } from './frame-log.mjs';
@@ -265,7 +265,7 @@ const viewmodelMotion = motionControls.map((control, index) => {
 const viewmodelState = createViewmodelState();
 const sway = viewmodelState.sway;
 let previousPose = null;
-const weaponAvailable = slot => slot === KESTREL_SLOT || localWeapons.has(slot);
+const weaponAvailable = slot => slot === KESTREL_SLOT || map?.weapons?.has(slot) || localWeapons.has(slot);
 
 sfx.setConfig({ enabled: $('sfx-enabled').checked, volume: $('sfx-volume').valueAsNumber });
 
@@ -509,6 +509,7 @@ function viewFor(course) {
 
 function missingStartupAssets() {
   const missing = standardMaps.some(row => availableMapIds.has(row.id)) ? [] : ['prepared map'];
+  if (standardMaps.some(row => row.external && row.id === $('map-choice').value && availableMapIds.has(row.id))) return missing;
   for (const slot of requiredSlots) if (!localWeapons.has(slot)) missing.push(`${WEAPONS[slot].name} model`);
   return missing;
 }
@@ -748,8 +749,8 @@ async function loadWeaponRecord(entry) {
   return asset;
 }
 
-const weaponName = slot => localWeapons.get(slot)?.displayName ?? WEAPONS[slot].name;
-const weaponBaseName = slot => WEAPONS[slot]?.name ?? 'Weapon';
+const weaponName = slot => map?.weapons?.get(slot)?.displayName ?? localWeapons.get(slot)?.displayName ?? WEAPONS[slot].name;
+const weaponBaseName = slot => map?.weapons?.get(slot)?.displayName ?? WEAPONS[slot]?.name ?? 'Weapon';
 
 const materialBlob = ({ bytes, ...binding }) => ({
   ...binding, ...(bytes && { texture: new Blob([bytes], { type: 'image/png' }) }),
@@ -984,6 +985,7 @@ function syncPhysicsReadouts() {
 }
 
 function startSession(course, requestedMode = lobbyMode) {
+  course = selectCourseTeam(course, $('lobby-team').value);
   course.mapProps?.reset();
   atMenu = false;
   reviewing = playing = false;
@@ -1087,12 +1089,15 @@ function restoreWeapons(loadout, primary, sidearm, held) {
 
 function restorePracticeLoadout(placed = []) {
   const loadout = createPracticeRange(map);
-  restoreWeapons(loadout, practicePrimary, practiceSidearm, practiceWeapon);
+  const primary = map.weapons?.has(0) ? 0 : practicePrimary;
+  const sidearm = map.weapons?.has(1) ? 1 : practiceSidearm;
+  restoreWeapons(loadout, primary, sidearm, map.weapons?.size ? primary : practiceWeapon);
   for (const { x, y, z, yaw } of placed) placePracticeBot(loadout, { x, y, z, yaw });
   return loadout;
 }
 
 function rememberWeapon(slot) {
+  if (map?.weapons?.size) return;
   if (mode === 'match') {
     if (slot !== matchWeapon || matchPrimary !== match.primaryWeapon || matchSidearm !== match.sidearmWeapon) {
       matchWeapon = slot; matchPrimary = match.primaryWeapon; matchSidearm = match.sidearmWeapon;
@@ -1142,7 +1147,8 @@ function selectMap(course, waypoint = course.checkpoints.find(point => point.id 
   stopRoutePlayback(routePlayback);
   practiceLoadout = mode === 'practice' ? restorePracticeLoadout(placed) : null;
   match = mode === 'match' ? createMatch(map, { includeAllies: false, targetSite: botSite }) : null;
-  if (match) restoreWeapons(match, matchPrimary, matchSidearm, matchWeapon);
+  if (match) restoreWeapons(match, map.weapons?.has(0) ? 0 : matchPrimary,
+    map.weapons?.has(1) ? 1 : matchSidearm, map.weapons?.has(0) ? 0 : matchWeapon);
   void ensureDirectorPlayerModels();
   shotAt = reloadAt = -Infinity;
   secondaryShot = false;
@@ -1420,7 +1426,7 @@ function refresh() {
   elements['stage-mode'].textContent = reviewing
     ? 'Replay'
     : mode === 'match'
-      ? (match?.activeSite ? `1v5 Bots · ${match.activeSite.name}` : '1v5 Bots')
+      ? (map?.team ? `1v5 vs ${map.team === 't' ? 'CT' : 'T'}` : match?.activeSite ? `1v5 Bots · ${match.activeSite.name}` : '1v5 Bots')
       : 'Practice';
   $('pause-heading').textContent = map?.name ?? 'Haven';
   elements.pause.hidden = !settingsOpen;
@@ -1448,6 +1454,8 @@ function refresh() {
   const missing = missingStartupAssets();
   $('play-haven').disabled = busy || restoringLibrary || missing.length > 0;
   $('play-sub').textContent = restoringLibrary ? 'Loading…' : busy ? 'Preparing…' : 'Play ' + chosenMap().name;
+  $('lobby-team-row').hidden = !maps.get(chosenMap().id)?.teamSpawns;
+  $('lobby-team').disabled = busy || restoringLibrary;
   $('map-choice').disabled = busy || restoringLibrary;
   $('lobby-open-take').disabled = busy || restoringLibrary;
   $('haven-status').textContent = restoringLibrary ? 'Loading prepared assets…' : (settingsError || startupError);
@@ -2581,7 +2589,7 @@ document.addEventListener('keydown', event => {
   if (event.code === 'KeyR') reload = true;
   else if (event.code === 'Digit1') weapon = (match ?? practiceLoadout).primaryWeapon;
   else if (event.code === 'Digit2') weapon = (match ?? practiceLoadout).sidearmWeapon;
-  else if (event.code === 'Digit3' && localWeapons.has(FIREFLY_SLOT)) weapon = FIREFLY_SLOT;
+  else if (event.code === 'Digit3' && weaponAvailable(FIREFLY_SLOT)) weapon = FIREFLY_SLOT;
   else if (event.code === 'KeyE') {
     const usable = !routePlayback.active && (match ?? practiceLoadout).health > 0;
     if (usable && map.mapProps) {
@@ -3229,11 +3237,14 @@ $('play-haven').onclick = async () => {
 };
 
 function localFiles(selected) {
-  return selected.map(({ relativePath, bytes, sceneSha256, skyPart, skyEmission }) => {
+  return selected.map(({ relativePath, bytes, sceneSha256, skyPart, skyEmission, weaponSlot, weaponName, weaponOffset }) => {
     const name = relativePath.split('/').at(-1);
     const file = new File([bytes], name);
     if (name.endsWith('.glb')) Object.defineProperty(file, 'rawBytes', { value: bytes });
     if (sceneSha256) Object.defineProperty(file, 'sceneSha256', { value: sceneSha256 });
+    if (Number.isInteger(weaponSlot)) Object.defineProperties(file, {
+      weaponSlot: { value: weaponSlot }, weaponName: { value: weaponName }, weaponOffset: { value: weaponOffset },
+    });
     if (Number.isInteger(skyPart)) Object.defineProperties(file, {
       skyPart: { value: skyPart }, skyEmission: { value: skyEmission },
     });
@@ -3273,6 +3284,13 @@ async function loadAdditionalMap(definition) {
     if (metadata?.size > MAX_LOCAL_SCENE_TEXT_BYTES) throw new Error('The Haven manifest exceeds 1 MiB.');
     const entry = { id: definition.id, name: definition.name, model, manifest: metadata ? await metadata.text() : '', ...preparedLayers(files, model) };
     const { course, scene } = await prepareMap(definition, entry);
+    const armory = await Promise.all(files.filter(file => Number.isInteger(file.weaponSlot)).map(async file => {
+      const asset = await loadLocalWeapon(file.rawBytes);
+      asset.displayName = file.weaponName;
+      asset.firstPersonOffset = file.weaponOffset;
+      return [file.weaponSlot, asset];
+    }));
+    if (armory.length) course.weapons = new Map(armory);
     installLocalScene(course, scene);
     if (!entry.sceneSha256 || cachedSceneHashes.get(definition.id) !== entry.sceneSha256) {
       void localLibrary?.putScene(entry).then(() => {
@@ -3726,7 +3744,7 @@ function renderValorantHud(loadout, pose) {
   // Bottom-right weapon slot stack (1 Primary, 2 Sidearm, 3 Melee)
   $('val-slot1-name').textContent = weaponBaseName(loadout.primaryWeapon).toUpperCase();
   $('val-slot2-name').textContent = weaponBaseName(loadout.sidearmWeapon).toUpperCase();
-  $('val-slot3-name').textContent = (activeSkinNames.get(FIREFLY_SLOT) ?? 'MELEE').toUpperCase();
+  $('val-slot3-name').textContent = (map?.weapons?.get(FIREFLY_SLOT)?.displayName ?? activeSkinNames.get(FIREFLY_SLOT) ?? 'MELEE').toUpperCase();
   const activeSlotNum = loadout.weapon === FIREFLY_SLOT ? '3' : WEAPONS[loadout.weapon]?.category === 'Pistol' ? '2' : '1';
   for (const row of document.querySelectorAll('[data-slot-row]')) {
     row.classList.toggle('active', row.dataset.slotRow === activeSlotNum);

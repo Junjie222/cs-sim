@@ -786,6 +786,7 @@ export function createRenderer(canvas, pixelRatio = 1) {
 }
 
 export function createView(scene, map, { localWeapons = new Map(), localPlayers = new Map() } = {}) {
+  const weaponAt = slot => map.weapons?.get(slot) ?? localWeapons.get(slot);
   const camera = new THREE.PerspectiveCamera(62, 1, 0.027, 450);
   scene.add(camera);
   const updateShotEffects = createShotEffects(scene);
@@ -865,10 +866,10 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
           oldWeapon.removeFromParent();
           playerModel.userData.weapon = newWeapon;
         }
-        useLocalWeapon(playerModel.userData.weapon, pose.weaponAsset ?? localWeapons.get(pose.weapon));
+        useLocalWeapon(playerModel.userData.weapon, pose.weaponAsset ?? weaponAt(pose.weapon));
         playerModel.userData.weapon.visible = Number.isInteger(pose.weapon);
       } else {
-        setActorKnife(playerModel, pose.weapon === FIREFLY_SLOT ? pose.weaponAsset ?? localWeapons.get(FIREFLY_SLOT) : undefined);
+        setActorKnife(playerModel, pose.weapon === FIREFLY_SLOT ? pose.weaponAsset ?? weaponAt(FIREFLY_SLOT) : undefined);
         playerModel.userData.weapon.visible = false;
       }
       poseActor(playerModel, pose, time, speed);
@@ -944,15 +945,16 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     if (held) {
       const model = held;
       const index = pose.weapon;
-      useLocalWeapon(model, pose.weaponAsset ?? localWeapons.get(index), true);
+      useLocalWeapon(model, pose.weaponAsset ?? weaponAt(index), true);
       const motion = viewmodelMotion(pose, time);
       const melee = WEAPONS[index].category === 'Melee';
       const kick = weaponFireKick(pose, WEAPONS[index]);
       const authored = Boolean(model.userData.local?.eye);
       const [offsetX, offsetY, offsetZ] = pose.viewmodelOffset ?? defaultViewmodelOffset;
-      model.position.set((authored ? 0 : 0.23) + motion.x + kick.x + localOffset(offsetX),
-        (authored ? 0 : melee ? -0.21 : -0.29) + motion.y + kick.y + localOffset(offsetY),
-        (authored ? 0 : melee ? -0.52 : -0.41) + kick.z - localOffset(offsetZ));
+      const [gripX, gripY, gripZ] = model.userData.local?.source.firstPersonOffset ?? [0, 0, 0];
+      model.position.set((authored ? 0 : 0.23) + gripX + motion.x + kick.x + localOffset(offsetX),
+        (authored ? 0 : melee ? -0.21 : -0.29) + gripY + motion.y + kick.y + localOffset(offsetY),
+        (authored ? 0 : melee ? -0.52 : -0.41) + gripZ + kick.z - localOffset(offsetZ));
       const local = model.userData.local;
       const inspect = (index === KESTREL_SLOT || (local && !local.clips.inspect)) && pose.inspectAge >= 0 && pose.inspectAge < fallbackInspectSeconds
         ? Math.sin(Math.PI * pose.inspectAge / fallbackInspectSeconds) : 0;
@@ -1008,7 +1010,8 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     const geometries = new Set();
     const materials = new Set();
     const textures = new Set();
-    for (const root of [scene, viewmodelScene, weaponRack]) {
+    const mapWeaponScenes = [...(map.weapons?.values() ?? [])].map(asset => asset.scene);
+    for (const root of [scene, viewmodelScene, weaponRack, ...mapWeaponScenes]) {
       root.traverse(node => {
         node.shadow?.dispose();
         if (node.isBatchedMesh || node.isInstancedMesh) node.dispose();

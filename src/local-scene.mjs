@@ -419,7 +419,7 @@ export async function loadMapLocations(file, sceneSha256) {
   if (!(file instanceof Blob) || !file.size || file.size > 4096) return {}
   const document = JSON.parse(await file.text())
   if (!plainObject(document) || (sceneSha256 && document.scene !== sceneSha256)) return {}
-  const { sites, checkpoints } = document
+  const { sites, checkpoints, teams } = document
   const point = p => p && [p.x, p.y, p.z].every(value => finite(value, 10000))
   const locations = {}
   if (Array.isArray(sites) && sites.length >= 2 && sites.length <= 3 &&
@@ -431,6 +431,11 @@ export async function loadMapLocations(file, sceneSha256) {
         typeof p.name === 'string' && p.name.trim().length > 0 && p.name.length <= 80) &&
       new Set(checkpoints.map(p => p.id)).size === checkpoints.length) {
     locations.checkpoints = checkpoints.map(({ id, name, x, y, z }) => ({ id, name, x, y, z }))
+  }
+  if (plainObject(teams) && ['t', 'ct'].every(side => Array.isArray(teams[side]) && teams[side].length >= 5 &&
+      teams[side].length <= 12 && teams[side].every(p => point(p) && finite(p.yaw, 2 * Math.PI)))) {
+    locations.teams = Object.fromEntries(['t', 'ct'].map(side => [side,
+      teams[side].map(({ x, y, z, yaw }) => ({ x, y, z, yaw }))]))
   }
   return locations
 }
@@ -595,6 +600,7 @@ const MAP_LIGHTING = Object.freeze({
   'local-pearl': { hemiSky: '#c7e3fa', hemiGround: '#5d6878', hemiIntensity: 1.65, sunIntensity: 1.95 },
   'local-split': { hemiSky: '#eef5ff', hemiGround: '#686d78', hemiIntensity: 1.72, sunIntensity: 2.08 },
   'local-sunset': { hemiSky: '#ffe2c2', hemiGround: '#7a5d52', hemiIntensity: 1.64, sunIntensity: 2.05 },
+  'local-mirage': { hemiSky: '#f1f5ff', hemiGround: '#856948', hemiIntensity: 0.95, sunIntensity: 1.25 },
 })
 
 const BIND_FLOOR_FIXES = Object.freeze({
@@ -1059,10 +1065,22 @@ export async function createLocalWorld(map, glbArrayBuffer, options) {
 export function createLocalWorldFromModel(map, model, { castShadows = true, terrainBase, sourceColors, multiDraw, materialGroups, sky, fog, emissive, sun } = {}) {
   const scene = new THREE.Scene()
   scene.background = new THREE.Color(map.palette.sky)
-  const preparedMap = prepared.maps.some(row => row.id === map.id)
+  const definition = prepared.maps.find(row => row.id === map.id)
+  const preparedMap = Boolean(definition)
   if (sky && preparedMap) scene.add(sky)
   const havenMaterials = preparedMap ? new Set() : null
   const havenMeshes = havenMaterials ? [] : null
+  const convertedMaterials = new Map()
+  const importMaterial = material => {
+    if (!definition?.external || !material.isMeshStandardMaterial) return material
+    if (!convertedMaterials.has(material)) {
+      const { name, color, map, alphaMap, alphaTest, transparent, opacity, side, depthWrite,
+        polygonOffset, polygonOffsetFactor, polygonOffsetUnits } = material
+      convertedMaterials.set(material, new THREE.MeshBasicMaterial({ name, color, map, alphaMap,
+        alphaTest, transparent, opacity, side, depthWrite, polygonOffset, polygonOffsetFactor, polygonOffsetUnits }))
+    }
+    return convertedMaterials.get(material)
+  }
   let hasGeometry = false
   let hasAuthoredLights = false
   let hasSourcePlacements = false
@@ -1071,6 +1089,7 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
     if (typeof node.userData.mvmSourceMap === 'string') hasSourcePlacements = true
     if (node.isMesh && node.geometry.getAttribute('position')?.count >= 3) {
       hasGeometry = true
+      if (definition?.external) node.material = Array.isArray(node.material) ? node.material.map(importMaterial) : importMaterial(node.material)
       node.castShadow = castShadows
       node.receiveShadow = true
       if (havenMaterials) {
@@ -1084,7 +1103,7 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
   if (havenMaterials) applyHavenMaterials(havenMaterials, terrainBase, sourceColors, emissive, map.id)
   // Older Director environments identify their static placements on nodes, while
   // newer exports also carry the original material paths.
-  const staticEnvironment = preparedMap && !hasAuthoredLights && (hasSourcePlacements ||
+  const staticEnvironment = preparedMap && !hasAuthoredLights && (definition.external || hasSourcePlacements ||
     Array.from(havenMaterials).some(material => typeof material.userData.mvmSourceMaterial === 'string'))
   if (staticEnvironment) {
     if (fog) installHavenFog(scene, havenMaterials, fog)

@@ -384,7 +384,7 @@ async function readPreparedMapLayers(root, scene, map = maps[0], suppliedManifes
   const fog = manifest.layers?.fog;
   const sun = manifest.layers?.sun?.sun;
   const sky = manifest.layers?.sky_dome;
-  const [colors, skyAssets, fogAsset, emissive, sunAsset, siteAssets, traversal, props] = await Promise.all([
+  const [colors, skyAssets, fogAsset, emissive, sunAsset, siteAssets, traversal, props, armory] = await Promise.all([
     readColourLayer(read, manifest.layers?.colour, sceneHash).catch(() => []),
     readSkyLayer(read, sky, isHaven).catch(() => []),
     readPinnedLayer(read, fog, isHaven ? fogFile : /^source-fog\/[A-Za-z0-9_.-]+\.json$/).catch(() => []),
@@ -395,6 +395,7 @@ async function readPreparedMapLayers(root, scene, map = maps[0], suppliedManifes
       ? readPinnedLayer(read, manifest.layers.source_traversal, 'source-traversal/traversal.json')
       : readSourceTraversal(documents, map, scene.relativePath, sceneHash)).catch(() => []),
     readMapProps(read, manifest.layers?.source_props, documents, map, scene.relativePath, sceneHash).catch(() => []),
+    readMapArmory(read, manifest.armory),
   ]);
   const siteFile = siteAssets[0];
   if (siteFile) {
@@ -402,7 +403,24 @@ async function readPreparedMapLayers(root, scene, map = maps[0], suppliedManifes
       if (parseLocalJson(siteFile).scene !== sceneHash) siteAssets.length = 0;
     } catch { siteAssets.length = 0; }
   }
-  return [...colors, ...skyAssets, ...fogAsset, ...emissive, ...sunAsset, ...siteAssets, ...traversal, ...props];
+  return [...colors, ...skyAssets, ...fogAsset, ...emissive, ...sunAsset, ...siteAssets, ...traversal, ...props, ...armory];
+}
+
+async function readMapArmory(read, armory) {
+  if (!Array.isArray(armory) || armory.length > 3) return [];
+  const models = [];
+  const used = new Set();
+  for (const { slot, file, name, sha256, firstPersonOffset } of armory.filter(Boolean)) {
+    if (![0, 1, 12].includes(slot) || used.has(slot) || file !== `source-armory/slot-${slot}.glb` ||
+        typeof name !== 'string' || !/^[\w .'-]{1,60}$/.test(name) || !/^[a-f0-9]{64}$/.test(sha256)) continue;
+    const model = await read(file, 64 * megabyte).catch(() => null);
+    if (!model || verifiedSha256(model) !== sha256) continue;
+    used.add(slot);
+    const offset = Array.isArray(firstPersonOffset) && firstPersonOffset.length === 3 &&
+      firstPersonOffset.every(value => Number.isFinite(value) && Math.abs(value) <= 0.3) ? firstPersonOffset : undefined;
+    models.push({ ...model, weaponSlot: slot, weaponName: name, weaponOffset: offset });
+  }
+  return models;
 }
 
 async function readMapProps(read, layer, documents, map, scenePath, sceneHash) {
