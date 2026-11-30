@@ -1,20 +1,39 @@
 import { Box3, Matrix4, Vector3 } from 'three';
 import { MOVEMENT, PLAYER_RADIUS, STAND_HEIGHT } from './movement.mjs';
 
-const CELL = 0.45;
+const CELL = 0.30;
 const HEIGHT = 0.05;
-const TRIANGLE_CELL_LIMIT = 26_000_000;
-const MAX_OCCUPIED_COLUMNS = 750_000;
-const MAX_FLAT_GRID_CELLS = 4_000_000;
+const SUB_MAX = 255;
+const MIN_CLIP_SPAN = 0.002;
+const TRIANGLE_CELL_LIMIT = 40_000_000;
+const MAX_OCCUPIED_COLUMNS = 1_200_000;
+const MAX_FLAT_GRID_CELLS = 6_000_000;
 const MAX_COORDINATE = 100_000;
 const EPSILON = 1e-6;
-export const COLLISION_CACHE_VERSION = 1;
+export const COLLISION_CACHE_VERSION = 2;
 const FLOOR_NAME = /(?:floor|ground|terrain|walkway|platform)/i;
 const SPAWN_NAME = /(?:atk|attack(?:er)?)[_\s-]*spawn/i;
-const DECORATION = /(?:^|[_\s])(?:sky(?:box|dome)?|fog|decal|billboard|leaves|foliage|canopy|plant|wires?|cables?|cloud|vfx|fx|water|vista|background)(?:$|[_\s\d])/i;
+const DECORATION = /(?:^|[_\s])(?:sky(?:box|dome)?|fog|decal|floater|puddle|tiretrack|graffiti|mural|billboard|leaves|foliage|canopy|plant|bush|vine|ivy|flower|grass|papers?|poster|banner|flag|cloth|curtain|cobweb|trash|debris|wires?|cables?|ropes?|chains?|cloud|vfx|fx|water|vista|background|snowpile)(?:$|[_\s\d])/i;
+const GLASS_MATERIAL = /(?:glass|window|pane|tank|pod|aquarium|shield|screen|barrier)/i;
+const SOLID_MASK = /(?:fence|grate|rail|chainlink|walkway|gate|vent|cage|bar|mesh|grid|ladder|stair|bridge|platform)/i;
+const NON_SOLID_MASK = /(?:decal|floater|foliage|leaf|leaves|grass|plant|bush|tree|vine|ivy|flower|paper|poster|cloth|flag|banner|curtain|tape|cable|wire|rope|trash|debris|sign|snow.*(?:alpha|blend))/i;
 const COLLISION_HELPER = /blocking[_ ]?volume|player[_ ]?clip|collision[_ ]?(?:proxy|volume)|invisible[_ ]?wall/i;
 const SCENERY_LEVEL = /(?:vista|background|skybox|skydome)/i;
 const MARKER_OWNER = /^(?:BombSpawnLocation|BombDestination|BP_PlayerKillVolume)(?:_|\d|$)/i;
+
+function isNonSolidMaterial(material) {
+  if (!material) return false;
+  if (material.visible === false) return true;
+  const name = material.name ?? '';
+  if (material.transparent) {
+    if (material.opacity < 0.05) return true;
+    return !GLASS_MATERIAL.test(name);
+  }
+  if (material.alphaTest > 0) {
+    return NON_SOLID_MASK.test(name) && !SOLID_MASK.test(name);
+  }
+  return false;
+}
 
 function inspectMeshes(scene) {
   const meshes = [];
@@ -33,9 +52,10 @@ function inspectMeshes(scene) {
     const sourceLevel = mvmSourceMap ?? mvmSourceLevel;
     const level = typeof sourceLevel === 'string' ? sourceLevel.split('/').pop() : '';
     if (SCENERY_LEVEL.test(level) || MARKER_OWNER.test(mvmSourceOwner ?? '') ||
+        DECORATION.test(mvmSourceOwner ?? '') ||
         [node.name, mvmSourceOwner, mvmSourceComponent].some(name => COLLISION_HELPER.test(name ?? ''))) return;
     const materials = Array.isArray(node.material) ? node.material : [node.material];
-    if (materials.every(material => material?.visible === false || (material?.transparent && material.opacity < 0.4))) return;
+    if (materials.every(isNonSolidMaterial)) return;
     const attackerLevel = SPAWN_NAME.test(level) || /_Art_Atk\.umap$/i.test(level);
     const floor = FLOOR_NAME.test(node.name) || FLOOR_NAME.test(mvmSourceOwner ?? '') ||
       (attackerLevel && materials.some(material => FLOOR_NAME.test(material?.name ?? '')));
@@ -87,7 +107,7 @@ function clipPolygon(input, output, count, axis, plane, direction) {
 }
 
 function buildGridQuery(gridData) {
-  const { startX, startZ, width, depth, lowY, columnKeys, offsets, solidBounds } = gridData;
+  const { startX, startZ, width, depth, lowY, columnKeys, offsets, solidBounds, solidXY } = gridData;
   const numCols = columnKeys.length;
   const numSolids = solidBounds.length >> 1;
   const useFlat = width * depth <= MAX_FLAT_GRID_CELLS;
@@ -102,15 +122,28 @@ function buildGridQuery(gridData) {
     for (let i = 0; i < numCols; i++) mapLookup.set(columnKeys[i], i);
   }
   const boxCache = new Array(numSolids);
+  const invSub = CELL / SUB_MAX;
   let allSolids = null;
 
-  function boxAt(i, x, z) {
+  function boxAt(i, cellMinX, cellMinZ) {
     let box = boxCache[i];
     if (!box) {
       const bottom = solidBounds[i * 2];
       const top = solidBounds[i * 2 + 1];
       const h = (top - bottom) * HEIGHT;
-      box = { x, y: lowY + top * HEIGHT - h / 2, z, w: CELL, h, d: CELL };
+      const xy = solidXY ? solidXY[i] : 0xff00ff00;
+      const minX = cellMinX + (xy & 0xff) * invSub;
+      const maxX = cellMinX + ((xy >>> 8) & 0xff) * invSub;
+      const minZ = cellMinZ + ((xy >>> 16) & 0xff) * invSub;
+      const maxZ = cellMinZ + ((xy >>> 24) & 0xff) * invSub;
+      box = {
+        x: (minX + maxX) * 0.5,
+        y: lowY + top * HEIGHT - h * 0.5,
+        z: (minZ + maxZ) * 0.5,
+        w: Math.max(MIN_CLIP_SPAN, maxX - minX),
+        h,
+        d: Math.max(MIN_CLIP_SPAN, maxZ - minZ),
+      };
       boxCache[i] = box;
     }
     return box;
@@ -123,10 +156,10 @@ function buildGridQuery(gridData) {
       const key = columnKeys[c];
       const col = key % width;
       const row = Math.floor(key / width);
-      const x = startX + (col + 0.5) * CELL;
-      const z = startZ + (row + 0.5) * CELL;
+      const cellMinX = startX + col * CELL;
+      const cellMinZ = startZ + row * CELL;
       const end = offsets[c + 1];
-      for (let i = offsets[c]; i < end; i++) out[i] = boxAt(i, x, z);
+      for (let i = offsets[c]; i < end; i++) out[i] = boxAt(i, cellMinX, cellMinZ);
     }
     allSolids = out;
     return out;
@@ -141,17 +174,17 @@ function buildGridQuery(gridData) {
     const nearby = [];
     for (let row = fromZ; row <= toZ; row++) {
       const rowBase = row * width;
-      const cz = startZ + (row + 0.5) * CELL;
+      const cellMinZ = startZ + row * CELL;
       for (let col = fromX; col <= toX; col++) {
         const idx = useFlat ? flatLookup[rowBase + col] : (mapLookup.get(rowBase + col) ?? -1);
         if (idx < 0) continue;
-        const cx = startX + (col + 0.5) * CELL;
+        const cellMinX = startX + col * CELL;
         const end = offsets[idx + 1];
         for (let i = offsets[idx]; i < end; i++) {
           const bottom = solidBounds[i * 2];
           const top = solidBounds[i * 2 + 1];
           if (lowY + top * HEIGHT < minY || lowY + bottom * HEIGHT > maxY) continue;
-          nearby.push(boxAt(i, cx, cz));
+          nearby.push(boxAt(i, cellMinX, cellMinZ));
           if (nearby.length >= limit) return nearby;
         }
       }
@@ -291,16 +324,15 @@ function collisionGrid(meshes) {
 
       const lower = Math.floor((minY - lowY) * invHeight + EPSILON);
       const upper = Math.max(lower + 1, Math.ceil((maxY - lowY) * invHeight - EPSILON));
-      const clipToCell = !walkableAngle && upper - lower > 6 && (fromX !== toX || fromZ !== toZ);
-      if (clipToCell) {
-        triangle[0] = ax; triangle[1] = ay; triangle[2] = az;
-        triangle[3] = bx; triangle[4] = by; triangle[5] = bz;
-        triangle[6] = cx; triangle[7] = cy; triangle[8] = cz;
-      }
+      triangle[0] = ax; triangle[1] = ay; triangle[2] = az;
+      triangle[3] = bx; triangle[4] = by; triangle[5] = bz;
+      triangle[6] = cx; triangle[7] = cy; triangle[8] = cz;
 
       const invNy = walkableAngle ? 1 / ny : 0;
       for (let row = fromZ; row <= toZ; row++) {
-        const z = startZ + (row + 0.5) * CELL;
+        const cellMinZ = startZ + row * CELL;
+        const cellMaxZ = cellMinZ + CELL;
+        const z = cellMinZ + halfCell;
         let first = fromX, last = toX;
         if (spanCount) {
           const dr = row - fromZ;
@@ -320,49 +352,109 @@ function collisionGrid(meshes) {
         const zB = edxB * z + ebiasB;
         const zC = edxC * z + ebiasC;
         for (let col = first; col <= last; col++) {
-          const x = startX + (col + 0.5) * CELL;
+          const cellMinX = startX + col * CELL;
+          const cellMaxX = cellMinX + CELL;
+          const x = cellMinX + halfCell;
           const sA = zA - edzA * x;
           if (sA < eminA || sA > emaxA) continue;
           const sB = zB - edzB * x;
           if (sB < eminB || sB > emaxB) continue;
           const sC = zC - edzC * x;
           if (sC < eminC || sC > emaxC) continue;
+
+          // Fast-path interior cells of a large flat walkable floor: if all 4 corners
+          // of this cell are strictly inside the triangle, its footprint is the full cell.
+          let x0q = 0, x1q = SUB_MAX, z0q = 0, z1q = SUB_MAX;
           let bottom = lower;
           let top = upper;
-          if (walkableAngle) {
+          let fullCell = false;
+          if (walkableAngle && fromX < col && col < toX && fromZ < row && row < toZ) {
+            // Check whether the cell lies fully inside the triangle by checking edge signs against opposite side.
+            const insideA = otherA >= 0 ? sA >= reachA : sA <= -reachA;
+            const insideB = otherB >= 0 ? sB >= reachB : sB <= -reachB;
+            const insideC = otherC >= 0 ? sC >= reachC : sC <= -reachC;
+            fullCell = insideA && insideB && insideC;
+          }
+          if (fullCell) {
             const y = ay - (nx * (x - ax) + nz * (z - az)) * invNy;
             const surface = y < minY ? minY : (y > maxY ? maxY : y);
             top = Math.round((surface - lowY) * invHeight);
             bottom = top - 1;
-          } else if (clipToCell) {
-            // A steep triangle can cross many columns. Only its local height span
-            // belongs in each cell, especially along roof and parapet edges.
+          } else {
+            // Clip the triangle to this cell in XZ so box edges, crate tops, and walls
+            // never swell out to fill the entire cell into empty air!
             const half = halfCell + EPSILON;
             let cnt = clipPolygon(triangle, polygon, 3, 0, x - half, 1);
+            if (!cnt) continue;
             cnt = clipPolygon(polygon, scratch, cnt, 0, x + half, -1);
+            if (!cnt) continue;
             cnt = clipPolygon(scratch, polygon, cnt, 2, z - half, 1);
+            if (!cnt) continue;
             cnt = clipPolygon(polygon, scratch, cnt, 2, z + half, -1);
             if (!cnt) continue;
-            let cellLow = Infinity, cellHigh = -Infinity;
+            let cMinX = Infinity, cMaxX = -Infinity;
+            let cMinY = Infinity, cMaxY = -Infinity;
+            let cMinZ = Infinity, cMaxZ = -Infinity;
             for (let k = 0; k < cnt; k++) {
-              const sy = scratch[k * 3 + 1];
-              if (sy < cellLow) cellLow = sy;
-              if (sy > cellHigh) cellHigh = sy;
+              const o = k * 3;
+              const sx = scratch[o], sy = scratch[o + 1], sz = scratch[o + 2];
+              if (sx < cMinX) cMinX = sx;
+              if (sx > cMaxX) cMaxX = sx;
+              if (sy < cMinY) cMinY = sy;
+              if (sy > cMaxY) cMaxY = sy;
+              if (sz < cMinZ) cMinZ = sz;
+              if (sz > cMaxZ) cMaxZ = sz;
             }
-            if (cellHigh < lowY || cellLow > highY) continue;
-            bottom = Math.min(upper - 1, Math.max(lower, Math.floor((cellLow - lowY) * invHeight + EPSILON)));
-            top = Math.min(upper, Math.max(bottom + 1, Math.ceil((cellHigh - lowY) * invHeight - EPSILON)));
+            if (cMaxY < lowY || cMinY > highY) continue;
+            // Skip grazing hairlines (< 2 mm) on a cell border except for exact vertical faces inside the cell.
+            const spanX = cMaxX - cMinX;
+            const spanZ = cMaxZ - cMinZ;
+            if (walkableAngle) {
+              if (spanX < MIN_CLIP_SPAN || spanZ < MIN_CLIP_SPAN) continue;
+              const cx = (cMinX + cMaxX) * 0.5;
+              const cz = (cMinZ + cMaxZ) * 0.5;
+              const y = ay - (nx * (cx - ax) + nz * (cz - az)) * invNy;
+              const surface = y < minY ? minY : (y > maxY ? maxY : y);
+              top = Math.round((surface - lowY) * invHeight);
+              bottom = top - 1;
+            } else {
+              if (spanX < MIN_CLIP_SPAN && spanZ < MIN_CLIP_SPAN) continue;
+              // Skip a face lying strictly on a cell boundary whose outward span is 0 unless it's a thin wall.
+              if (cMaxX <= cellMinX + 0.0005 || cMinX >= cellMaxX - 0.0005 ||
+                  cMaxZ <= cellMinZ + 0.0005 || cMinZ >= cellMaxZ - 0.0005) {
+                if (spanX < MIN_CLIP_SPAN && spanZ < MIN_CLIP_SPAN) continue;
+              }
+              bottom = Math.min(upper - 1, Math.max(lower, Math.floor((cMinY - lowY) * invHeight + EPSILON)));
+              top = Math.min(upper, Math.max(bottom + 1, Math.ceil((cMaxY - lowY) * invHeight - EPSILON)));
+            }
+            x0q = Math.max(0, Math.min(SUB_MAX, Math.floor((cMinX - cellMinX) * invCell * SUB_MAX)));
+            x1q = Math.max(x0q, Math.min(SUB_MAX, Math.ceil((cMaxX - cellMinX) * invCell * SUB_MAX)));
+            z0q = Math.max(0, Math.min(SUB_MAX, Math.floor((cMinZ - cellMinZ) * invCell * SUB_MAX)));
+            z1q = Math.max(z0q, Math.min(SUB_MAX, Math.ceil((cMaxZ - cellMinZ) * invCell * SUB_MAX)));
+            if (x1q === x0q) {
+              if (x1q < SUB_MAX) x1q++; else x0q--;
+            }
+            if (z1q === z0q) {
+              if (z1q < SUB_MAX) z1q++; else z0q--;
+            }
           }
+          const xyPacked = (x0q | (x1q << 8) | (z0q << 16) | (z1q << 24)) >>> 0;
           const key = rowBase + col;
           const encoded = bottom * heightStride + top;
-          const intervals = columns.get(key);
-          if (intervals === undefined) {
+          let bucket = columns.get(key);
+          if (bucket === undefined) {
             if (columns.size >= MAX_OCCUPIED_COLUMNS) throw new Error('The scene has too many occupied collision cells. Supply a collision manifest.');
-            columns.set(key, encoded);
-          } else if (typeof intervals === 'number') {
-            if (intervals !== encoded) columns.set(key, [intervals, encoded]);
-          } else if (intervals.length > 16 || !intervals.includes(encoded)) {
-            intervals.push(encoded);
+            columns.set(key, [encoded, xyPacked]);
+          } else {
+            // Check duplicate or append pair (encoded, xyPacked)
+            let dup = false;
+            const len = bucket.length;
+            if (len <= 32) {
+              for (let p = 0; p < len; p += 2) {
+                if (bucket[p] === encoded && bucket[p + 1] === xyPacked) { dup = true; break; }
+              }
+            }
+            if (!dup) bucket.push(encoded, xyPacked);
           }
         }
       }
@@ -374,51 +466,94 @@ function collisionGrid(meshes) {
   const offsets = new Uint32Array(numCols + 1);
   let capacity = Math.max(1024, numCols * 2);
   let solidBounds = new Int32Array(capacity * 2);
+  let solidXY = new Uint32Array(capacity);
   let solidCount = 0;
   let columnIndex = 0;
 
-  function appendSolid(bottom, top) {
+  function appendSolid(bottom, top, xyPacked) {
     if (solidCount >= capacity) {
       capacity *= 2;
-      const grown = new Int32Array(capacity * 2);
-      grown.set(solidBounds);
-      solidBounds = grown;
+      const grownBounds = new Int32Array(capacity * 2);
+      grownBounds.set(solidBounds);
+      solidBounds = grownBounds;
+      const grownXY = new Uint32Array(capacity);
+      grownXY.set(solidXY);
+      solidXY = grownXY;
     }
     const o = solidCount * 2;
     solidBounds[o] = bottom;
     solidBounds[o + 1] = top;
+    solidXY[solidCount] = xyPacked;
     solidCount++;
   }
 
-  for (const [key, intervals] of columns) {
-    columnKeys[columnIndex] = key;
-    offsets[columnIndex++] = solidCount;
-    if (typeof intervals === 'number') {
-      appendSolid(Math.floor(intervals / heightStride), intervals % heightStride);
-      continue;
+  // Separate thin horizontal slabs (floors, crate tops, ceilings) from taller wall/box
+  // spans during column merging so a full-cell floor slab never widens an adjacent box edge,
+  // while overlapping triangles of the same wall/crate merge into a single tight solid.
+  function mergeIntervalList(list) {
+    if (!list.length) return;
+    if (list.length === 2) {
+      const encoded = list[0];
+      appendSolid(Math.floor(encoded / heightStride), encoded % heightStride, list[1]);
+      return;
     }
-    intervals.sort((a, b) => a - b);
+    const count = list.length >> 1;
+    const order = new Int32Array(count);
+    for (let i = 0; i < count; i++) order[i] = i;
+    order.sort((a, b) => list[a * 2] - list[b * 2]);
     let low = -Infinity;
     let high = -Infinity;
-    let prev = -1;
-    for (let k = 0; k < intervals.length; k++) {
-      const encoded = intervals[k];
-      if (encoded === prev) continue;
-      prev = encoded;
+    let x0 = 255, x1 = 0, z0 = 255, z1 = 0;
+    for (let k = 0; k < count; k++) {
+      const idx = order[k] * 2;
+      const encoded = list[idx];
+      const xy = list[idx + 1];
       const bottom = Math.floor(encoded / heightStride);
       const top = encoded % heightStride;
+      const lx0 = xy & 0xff, lx1 = (xy >>> 8) & 0xff, lz0 = (xy >>> 16) & 0xff, lz1 = (xy >>> 24) & 0xff;
       if (bottom > high) {
-        if (high > low) appendSolid(low, high);
+        if (high > low) appendSolid(low, high, (x0 | (x1 << 8) | (z0 << 16) | (z1 << 24)) >>> 0);
         low = bottom;
+        high = top;
+        x0 = lx0; x1 = lx1; z0 = lz0; z1 = lz1;
+      } else {
+        if (top > high) high = top;
+        if (lx0 < x0) x0 = lx0;
+        if (lx1 > x1) x1 = lx1;
+        if (lz0 < z0) z0 = lz0;
+        if (lz1 > z1) z1 = lz1;
       }
-      if (top > high) high = top;
     }
-    if (high > low) appendSolid(low, high);
+    if (high > low) appendSolid(low, high, (x0 | (x1 << 8) | (z0 << 16) | (z1 << 24)) >>> 0);
+  }
+
+  const slabs = [];
+  const walls = [];
+  for (const [key, bucket] of columns) {
+    columnKeys[columnIndex] = key;
+    offsets[columnIndex++] = solidCount;
+    if (bucket.length === 2) {
+      const encoded = bucket[0];
+      appendSolid(Math.floor(encoded / heightStride), encoded % heightStride, bucket[1]);
+      continue;
+    }
+    slabs.length = 0;
+    walls.length = 0;
+    for (let p = 0; p < bucket.length; p += 2) {
+      const encoded = bucket[p];
+      const bottom = Math.floor(encoded / heightStride);
+      const top = encoded % heightStride;
+      if (top - bottom <= 1) slabs.push(encoded, bucket[p + 1]);
+      else walls.push(encoded, bucket[p + 1]);
+    }
+    mergeIntervalList(slabs);
+    mergeIntervalList(walls);
   }
   offsets[columnIndex] = solidCount;
 
   const trimmedBounds = solidBounds.slice(0, solidCount * 2);
-  return buildGridQuery({ startX, startZ, width, depth, lowY, columnKeys, offsets, solidBounds: trimmedBounds });
+  const trimmedXY = solidXY.slice(0, solidCount);
+  return buildGridQuery({ startX, startZ, width, depth, lowY, columnKeys, offsets, solidBounds: trimmedBounds, solidXY: trimmedXY });
 }
 
 function findStandingHeight(x, z, expectedY, below, above, nearbySolids) {
@@ -712,7 +847,9 @@ function deriveMatchSpawns(spawn, checkpoints, markers, nearbySolids) {
 export function restoreMeshCollision(cached) {
   if (!cached || cached.version !== COLLISION_CACHE_VERSION || !cached.spawn || !Array.isArray(cached.checkpoints)) return null;
   const g = cached.grid;
-  if (!g || !(g.columnKeys instanceof Float64Array) || !(g.offsets instanceof Uint32Array) || !(g.solidBounds instanceof Int32Array)) {
+  if (!g || !(g.columnKeys instanceof Float64Array) || !(g.offsets instanceof Uint32Array) ||
+      !(g.solidBounds instanceof Int32Array) || !(g.solidXY instanceof Uint32Array) ||
+      g.solidXY.length * 2 !== g.solidBounds.length) {
     return null;
   }
   if (!Number.isFinite(g.startX) || !Number.isFinite(g.startZ) || !Number.isInteger(g.width) || g.width < 1 ||

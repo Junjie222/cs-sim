@@ -201,3 +201,47 @@ test('restoreMeshCollision reproduces identical spawn, checkpoints, matchSpawns,
   assert.deepEqual(restored.solids, derived.solids);
   assert.equal(restoreMeshCollision({ version: 999 }), null);
 });
+
+test('box edges clip accurately within cells without invisible air overhangs', () => {
+  const scene = new Scene();
+  box(scene, 'Floor_AttackerSpawn', [0, -0.5, 0], [20, 1, 20]);
+  // Place a crate whose left face is at x = 1.21 (just 1 cm past the 1.20 cell boundary at CELL = 0.30).
+  box(scene, 'Crate_A', [2.21, 0.75, 0], [2.0, 1.5, 2.0]);
+  const { nearbySolids } = deriveMeshCollision(scene);
+
+  // Walking toward the crate from x = 0 must reach right up to x = 1.21 - PLAYER_RADIUS (0.89),
+  // never stopping 25-44 cm early at an inflated cell boundary!
+  const walker = createPlayer({ x: 0, y: 0, z: 0 });
+  for (let tick = 0; tick < 128; tick++) {
+    stepPlayer(walker, { strafe: 1 }, nearbySolids(walker.x, walker.z, 1));
+  }
+  assert.ok(walker.x > 0.86 && walker.x < 0.91, `Expected player to stop right against crate at ~0.89, got ${walker.x}`);
+
+  // Dropping from above just 5 cm outside the crate edge (x = 1.21 - PLAYER_RADIUS - 0.05 = 0.84)
+  // must fall cleanly to y = 0 instead of landing on an invisible air ledge!
+  const dropper = createPlayer({ x: 0.84, y: 2.0, z: 0 });
+  for (let tick = 0; tick < 128; tick++) {
+    stepPlayer(dropper, {}, nearbySolids(dropper.x, dropper.z, 1));
+  }
+  assert.ok(dropper.grounded && Math.abs(dropper.y) < 0.05, `Expected dropper outside crate to land on floor y=0, got y=${dropper.y}`);
+});
+
+test('non-solid floaters, decals, and foliage cutouts are excluded while solid glass and fences stay collidable', () => {
+  const scene = new Scene();
+  box(scene, 'Floor_AttackerSpawn', [0, -0.5, 0], [20, 1, 20]);
+  const floater = new Mesh(new BoxGeometry(1, 2, 1), Object.assign(new MeshBasicMaterial({ transparent: true, opacity: 1 }), { name: 'Floater_17_M0_KingdomTechSmall_MI' }));
+  floater.position.set(2, 1, 0);
+  const foliage = new Mesh(new BoxGeometry(1, 2, 1), Object.assign(new MeshBasicMaterial({ alphaTest: 0.33 }), { name: 'Foliage_9_M0_Ivy_MI' }));
+  foliage.position.set(4, 1, 0);
+  const glass = new Mesh(new BoxGeometry(0.2, 2, 2), Object.assign(new MeshBasicMaterial({ transparent: true, opacity: 1 }), { name: 'Glass_M0B_MI' }));
+  glass.position.set(6, 1, 0);
+  const fence = new Mesh(new BoxGeometry(0.2, 2, 2), Object.assign(new MeshBasicMaterial({ alphaTest: 0.33 }), { name: 'Construction_M0_WalkwayFenceVent_MI' }));
+  fence.position.set(-4, 1, 0);
+  scene.add(floater, foliage, glass, fence);
+
+  const { nearbySolids } = deriveMeshCollision(scene);
+  assert.equal(nearbySolids(2, 0, 0.2, 0.4, 1.8).length, 0, 'Transparent floater should not collide');
+  assert.equal(nearbySolids(4, 0, 0.2, 0.4, 1.8).length, 0, 'Masked foliage cutout should not collide');
+  assert.ok(nearbySolids(6, 0, 0.2, 0.4, 1.8).length > 0, 'Transparent solid glass must still collide');
+  assert.ok(nearbySolids(-4, 0, 0.2, 0.4, 1.8).length > 0, 'Masked solid fence must still collide');
+});
