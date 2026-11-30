@@ -408,7 +408,8 @@
         <section id="settings-movement" data-settings-panel="movement" aria-label="Movement" hidden>
           <div class="drawer-group">
             <h3>Physics Preset</h3>
-            <p id="mirage-physics-note" class="fine-print" hidden>CS:GO Competitive · Weapon-based speed · Manual jumps</p>
+            <p id="mirage-physics-note" class="fine-print" hidden>CS:GO Competitive · Weapon-based speed</p>
+            <label class="check"><input id="auto-hop" type="checkbox" checked> Auto bhop (hold Space)</label>
             <div id="movement-tuning">
             <div class="preset-strip" id="physics-presets">
               <button type="button" data-physics-preset="csgo-kz" aria-pressed="true">CS:GO KZ</button>
@@ -417,7 +418,6 @@
               <button type="button" data-physics-preset="csgo-surf" aria-pressed="false">Surf</button>
               <button type="button" data-physics-preset="valorant" aria-pressed="false">Standard</button>
             </div>
-            <label class="check"><input id="auto-hop" type="checkbox" checked> Auto bhop (hold Space)</label>
             <label class="look" for="air-accel"><span>Air accel</span><input id="air-accel" type="range" min="15" max="250" step="5" value="100"><output id="air-accel-val">100</output></label>
             <label class="look" for="max-speed"><span>Speed cap</span><input id="max-speed" type="range" min="250" max="800" step="10" value="300"><output id="max-speed-val">300</output></label>
             <label class="look" for="gravity-scale"><span>Gravity</span><input id="gravity-scale" type="range" min="10" max="28" step="0.5" value="20"><output id="gravity-scale-val">20.0</output></label>
@@ -550,14 +550,13 @@
             </div>
             <div class="divider"></div>
             <div class="preset-strip" id="viewmodel-presets">
-              <button type="button" data-vm-preset="my-saved">My Saved</button>
+              <button type="button" data-vm-preset="cs-classic">CS:GO</button>
               <button type="button" data-vm-preset="valorant">Standard</button>
-              <button type="button" data-vm-preset="cs-classic">CS Classic</button>
               <button type="button" data-vm-preset="cs-left">Left</button>
               <button type="button" data-vm-preset="cs-centered">Centered</button>
               <button type="button" data-vm-preset="minimal">Minimal</button>
             </div>
-            <label class="look setting-select" for="agent-hands"><span>Agent gloves</span><select id="agent-hands"><option value="Wushu">Jett</option></select></label>
+            <label id="agent-hands-row" class="look setting-select" for="agent-hands"><span>Agent gloves</span><select id="agent-hands"><option value="Wushu">Jett</option></select></label>
             <label class="check"><input id="left-hand" type="checkbox"> Left-handed viewmodel</label>
             <label class="look" for="viewmodel-fov"><span>Viewmodel FOV</span><input id="viewmodel-fov" type="range" min="46" max="68" value="47"><output id="viewmodel-fov-value">47°</output></label>
             <div class="viewmodel-position">
@@ -572,6 +571,11 @@
               <label class="look" for="cl_wpn_sway_scale"><span>Turn sway</span><input id="cl_wpn_sway_scale" type="range" min="0" max="2" step="0.05" value="0.30"><output>0.30</output></label>
               <label class="look" for="strafe-tilt"><span>Strafe tilt</span><input id="strafe-tilt" type="range" min="0" max="1.5" step="0.05" value="0"><output id="strafe-tilt-val">0.00</output></label>
             </div>
+            <div class="row">
+              <button id="save-custom-viewmodel" type="button">Save custom</button>
+              <button id="load-custom-viewmodel" type="button" disabled>Load custom</button>
+            </div>
+            <p id="custom-viewmodel-status" class="fine-print" role="status" hidden></p>
           </div>
 
           <div class="drawer-group">

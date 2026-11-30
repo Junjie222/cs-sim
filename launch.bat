@@ -2,6 +2,10 @@
 setlocal
 set "ELECTRON_RUN_AS_NODE="
 pushd "%~dp0" || exit /b 1
+if exist "release\Play cs-sim.lnk" (
+    start "" "release\Play cs-sim.lnk"
+    if not errorlevel 1 goto done
+)
 set "app=release\win-unpacked\cs-sim.exe"
 if not exist "%app%" goto source
 if not exist "release\win-unpacked\resources\app.asar" goto source

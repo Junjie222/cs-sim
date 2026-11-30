@@ -1,7 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createViewmodelState, stepViewmodelState, stepViewmodelSway, viewmodelMotion, weaponFireKick } from '../src/viewmodel-motion.mjs';
+import { createViewmodelState, readCustomViewmodel, stepViewmodelState, stepViewmodelSway, viewmodelMotion, weaponFireKick } from '../src/viewmodel-motion.mjs';
 import { FIREFLY_SLOT, WEAPONS } from '../src/match.mjs';
+
+test('a saved viewmodel owns a copy of its sliders and handedness', () => {
+  const controls = { fov: 61, offset: [0.12, -0.06, 0.17], motion: [0, 0.2, 0.98, 0.7], leftHand: true, strafeTilt: 0.2 };
+  const saved = readCustomViewmodel(controls);
+  const expected = structuredClone(controls);
+  controls.offset[0] = 0;
+  controls.motion[2] = 1.5;
+  assert.deepEqual(readCustomViewmodel(JSON.parse(JSON.stringify(saved))), expected);
+  assert.equal(readCustomViewmodel({ ...saved, offset: [0, 0, null] }), null);
+  assert.equal(readCustomViewmodel({ ...saved, fov: 200 }), null);
+});
 
 test('bob and sway controls can zero the viewmodel motion without editing aim', () => {
   const sway = [0, 0];

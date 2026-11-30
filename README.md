@@ -6,9 +6,9 @@ cs-sim is an unofficial fan project. The repo and Windows package include only t
 
 ## Play and record
 
-Double-click `launch.bat` in the project folder and choose an installed map. It opens the unpacked Windows build, or runs `npm start` when that build is absent. It looks for maps in `Documents\cs-sim\maps\<codename>\map-manifest.json`. The map picker shows standard 5v5 maps. Older takes can still open when their map pack is installed.
+Double-click `launch.bat` in the project folder and choose an installed map. It opens the current Windows release or runs `npm start` when a build is absent. It looks for maps in `Documents\cs-sim\maps\<codename>\map-manifest.json`. The map picker shows standard 5v5 maps. Older takes can still open when their map pack is installed.
 
-With the local Mirage pack installed, choose **Mirage** and select **Terrorists** or **Counter-Terrorists**. Practice starts at that team's spawn. **1v5 Bots** uses the opposing team's models and spawns. Keys **1**, **2**, and **3** equip the pack's rifle, sidearm, and knife. Mirage uses competitive movement with weapon-based run speeds, manual jumps, and **Left Shift** to walk. Shoot or knife either vent cover to open the passage. Walk into a ladder to climb, use backward movement to descend while attached, or jump to let go.
+With the local Mirage pack installed, choose **Mirage** and select **Terrorists** or **Counter-Terrorists**. Practice starts at that team's spawn. **1v5 Bots** uses the opposing team's models and spawns. Keys **1**, **2**, and **3** equip the pack's rifle, sidearm, and knife. Mirage uses competitive movement with weapon-based run speeds and **Left Shift** to walk. **Auto bhop** is available in Movement. Shoot or knife either vent cover to open the passage. Walk into a ladder to climb, use backward movement to descend while attached, or jump to let go.
 
 Rounds have no time limit. The app remembers your sensitivity, bindings, map, skins, loadouts, and export options across restarts. Portable builds share these preferences in `%APPDATA%\cs-sim\settings.sqlite` and import existing preferences on first use.
 
@@ -18,7 +18,7 @@ Open **Esc → Movement** to rebind movement, jump, crouch, both landing assists
 
 **Esc → Graphics → Render scale** changes the live rendering resolution. It defaults to 85%. Try 65% when the game is struggling to keep up.
 
-Use **Esc → Viewmodel** to adjust FOV and move the hands and weapon along X, Y, and Z. The FPS overlay shows the last sampled second. After a slow stretch, use **Esc → Graphics → Save FPS log** to save frame timing, CPU render and simulation time, draw counts, and the reported graphics renderer to CSV.
+Use **Esc → View & Keys** to adjust viewmodel FOV and move the hands and weapon along X, Y, and Z. Choose **Save custom** to keep your setup and **Load custom** to recall it after trying another preset. The FPS overlay shows the last sampled second. After a slow stretch, use **Esc → Graphics → Save FPS log** to save frame timing, CPU render and simulation time, draw counts, and the reported graphics renderer to CSV.
 
 | Control | Action |
 | --- | --- |

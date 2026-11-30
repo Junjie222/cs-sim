@@ -39,8 +39,9 @@ const standardLoadouts = new Map([[0, 215], [1, 240], [12, 250]].map(([slot, uni
   }) })];
 }));
 
-export function mirageMovement(slot) {
-  return standardLoadouts.get(slot) ?? standardLoadouts.get(12);
+export function mirageMovement(slot, autoHop = false) {
+  const settings = standardLoadouts.get(slot) ?? standardLoadouts.get(12);
+  return autoHop ? { ...settings, autoHop: true } : settings;
 }
 
 export const MOVEMENT_PRESETS = Object.freeze({
@@ -403,7 +404,7 @@ export function stepPlayer(player, input, solids, { autoHop = false, physics: cu
   }
   const jumpDown = Boolean(input.jump);
   const freshJump = jumpDown && !player.previousJump;
-  const manualJump = freshJump || (jumpDown && autoHop && !competitive);
+  const manualJump = freshJump || (jumpDown && autoHop);
   player.previousJump = jumpDown;
 
   // Like raising the standable normal above 1, keep solid contacts but refuse

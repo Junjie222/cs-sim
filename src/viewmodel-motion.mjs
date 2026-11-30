@@ -7,13 +7,23 @@ const smoothstep = (x, edge0, edge1) => {
 export const DEFAULT_VIEWMODEL_MOTION = Object.freeze([0.4, 0.25, 0.78, 0.65]);
 
 export const VIEWMODEL_PRESETS = Object.freeze({
-  'my-saved': Object.freeze({ name: 'My Saved', fov: 47, offset: [0.06, -0.02, -0.01], motion: [0.05, 0.05, 1.5, 0.3], leftHand: false, strafeTilt: 0 }),
   valorant: Object.freeze({ name: 'Valorant Default', fov: 54, offset: [0, 0, 0], motion: [0.4, 0.25, 0.78, 0.65], leftHand: false, strafeTilt: 0.35 }),
-  'cs-classic': Object.freeze({ name: 'CS:GO Classic', fov: 62, offset: [0.06, -0.04, 0.08], motion: [0.32, 0.18, 0.74, 0.75], leftHand: false, strafeTilt: 0.65 }),
+  'cs-classic': Object.freeze({ name: 'CS:GO Classic', fov: 54, offset: [0.06, -0.04, 0], motion: [0.4, 0.25, 0.98, 0.65], leftHand: false, strafeTilt: 0 }),
   'cs-left': Object.freeze({ name: 'CS:GO Left Hand', fov: 62, offset: [0.06, -0.04, 0.08], motion: [0.32, 0.18, 0.74, 0.75], leftHand: true, strafeTilt: 0.65 }),
   'cs-centered': Object.freeze({ name: 'CS:GO Centered', fov: 65, offset: [-0.05, -0.06, 0.11], motion: [0.22, 0.14, 0.8, 0.55], leftHand: false, strafeTilt: 0.5 }),
   minimal: Object.freeze({ name: 'Clean Minimal', fov: 60, offset: [0.03, -0.08, 0.06], motion: [0.1, 0.06, 0.9, 0.2], leftHand: false, strafeTilt: 0 }),
 });
+
+export function readCustomViewmodel(value) {
+  if (!value || typeof value !== 'object') return null;
+  const { fov, offset, motion, leftHand, strafeTilt } = value;
+  const inRange = (n, min, max) => Number.isFinite(n) && n >= min && n <= max;
+  if (!inRange(fov, 46, 68) || !inRange(strafeTilt, 0, 1.5) || typeof leftHand !== 'boolean' ||
+      !Array.isArray(offset) || offset.length !== 3 || ![...offset].every(n => inRange(n, -0.3, 0.3)) ||
+      !Array.isArray(motion) || motion.length !== 4 ||
+      ![...motion].every((n, i) => i === 2 ? inRange(n, 0.2, 1.5) : inRange(n, 0, 2))) return null;
+  return { fov, offset: [...offset], motion: [...motion], leftHand, strafeTilt };
+}
 
 export function createViewmodelState() {
   return {

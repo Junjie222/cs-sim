@@ -42,6 +42,17 @@ test('Mirage limits takeoff momentum and treats held jump as a single press', ()
   assert.ok(Math.abs(speed(player) * 40 - 215 * 1.1) < 0.01);
 });
 
+test('Mirage preserves competitive settings with auto bhop enabled', () => {
+  const player = createPlayer({ x: 0, y: 0, z: 0 });
+  player.vx = 8;
+  const options = mirageMovement(0, true);
+  tick(player, { jump: true }, [floor], options);
+  assert.ok(Math.abs(speed(player) * 40 - 215 * 1.1) < 0.01);
+  const events = Array.from({ length: 2 * TICK_RATE }, () => tick(player, { jump: true }, [floor], options)).flat();
+  assert.ok(events.some(event => event === 'jump' || event === 'bhop'));
+  assert.equal(options.physics.airAcceleration, 12);
+});
+
 test('walking uses the player yaw, caps diagonal input, and slows on release', () => {
   assert.equal(TICK, 1 / TICK_RATE);
   const player = createPlayer({ x: 1, y: 0, z: 2, yaw: Math.PI / 2 });

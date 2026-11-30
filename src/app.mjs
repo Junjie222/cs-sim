@@ -19,7 +19,7 @@ import { renderVideo } from './video.mjs';
 import { createReplayKnifeCache } from './replay-knife.mjs';
 import { buildDirectorProject, createStandaloneDirectorProject, forStockDirector, inspectDirectorProject } from './director.mjs';
 import { captureThumbnail, thumbnailTime } from './project-thumbnail.mjs';
-import { createViewmodelState, DEFAULT_VIEWMODEL_MOTION, resetViewmodelState, stepViewmodelState, VIEWMODEL_PRESETS } from './viewmodel-motion.mjs';
+import { createViewmodelState, DEFAULT_VIEWMODEL_MOTION, readCustomViewmodel, resetViewmodelState, stepViewmodelState, VIEWMODEL_PRESETS } from './viewmodel-motion.mjs';
 import {
   clearCheckpoints, createCheckpointStack, createRoutePlayback, createRouteStore, createStrafeTracker,
   CROSSHAIR_PRESETS, deleteMovementRoute, exportMovementRoute, importMovementRoute, resetStrafeTracker,
@@ -163,6 +163,8 @@ if (window.studio?.loadSettings) {
   } catch (error) { settingsError = 'Could not load settings. ' + error.message; }
 }
 const savedSettingsJson = new Map();
+let customViewmodelPreset = readCustomViewmodel(stored.customViewmodelPreset);
+if (customViewmodelPreset) savedSettingsJson.set('customViewmodelPreset', JSON.stringify(customViewmodelPreset));
 let storedCheckpoints = {};
 try { storedCheckpoints = JSON.parse(localStorage.getItem('kz-checkpoints') ?? '{}') ?? {}; } catch { /* Defaults */ }
 let storedRoutes = [];
@@ -425,6 +427,7 @@ function settingsSnapshot() {
     viewmodelFov: Number($('viewmodel-fov').value),
     viewmodelOffset,
     viewmodelMotion,
+    ...(customViewmodelPreset && { customViewmodelPreset }),
     liveBotFire: $('live-bot-fire').checked,
     showFps: $('show-fps').checked,
     reducedDistance: $('reduced-distance').checked,
@@ -475,7 +478,7 @@ function saveSettings() {
   try {
     const snapshot = settingsSnapshot();
     const changes = Object.entries(snapshot).filter(([name, value]) => JSON.stringify(value) !== savedSettingsJson.get(name));
-    if (!changes.length) return;
+    if (!changes.length) return true;
     if (window.studio?.saveSettings) {
       const result = window.studio.saveSettings(Object.fromEntries(changes));
       if (!result.saved) throw new Error(result.error);
@@ -484,9 +487,11 @@ function saveSettings() {
     }
     for (const [name, value] of changes) savedSettingsJson.set(name, JSON.stringify(value));
     settingsError = '';
+    return true;
   } catch (error) {
     settingsError = 'Could not save settings. ' + error.message;
     tell(settingsError);
+    return false;
   }
 }
 
@@ -1464,6 +1469,8 @@ function refresh() {
   $('play-sub').textContent = restoringLibrary ? 'Loading…' : busy ? 'Preparing…' : 'Play ' + chosenMap().name;
   $('lobby-team-row').hidden = !maps.get(chosenMap().id)?.teamSpawns;
   $('lobby-agent').closest('.lobby-row').hidden = Boolean(chosenMap().external);
+  const usesMapGloves = atMenu ? chosenMap().external : map?.teamModels;
+  $('agent-hands-row').hidden = $('buy-agent-hands').hidden = Boolean(usesMapGloves);
   $('lobby-team').disabled = busy || restoringLibrary;
   $('map-choice').disabled = busy || restoringLibrary;
   $('lobby-open-take').disabled = busy || restoringLibrary;
@@ -1863,8 +1870,9 @@ function advance(yawDelta = 0) {
     const portals = map.traversal?.portals;
     const beforePortal = portals?.length && canMove ? { x: player.x, y: player.y, z: player.z } : null;
     const jump = jumpPulse || pressed('jump');
-    const movement = map.id === 'local-mirage' ? mirageMovement((match ?? practiceLoadout).weapon) :
-      { autoHop: $('auto-hop').checked, physics: customPhysics };
+    const autoHop = $('auto-hop').checked;
+    const movement = map.id === 'local-mirage' ? mirageMovement((match ?? practiceLoadout).weapon, autoHop) :
+      { autoHop, physics: customPhysics };
     const climbing = canMove && (player.ascender
       ? stepAscender(player, forwardInput, jump, map.nearbySolids)
       : stepLadder(player, { forward: forwardInput, strafe: strafeInput, jump }, map.traversal?.ladders, map.nearbySolids));
@@ -2345,31 +2353,62 @@ $('ch-outline').onchange = () => { crosshairConfig.outline = $('ch-outline').che
 $('ch-dot').onchange = () => { crosshairConfig.dot = $('ch-dot').checked; syncCrosshairControls(); saveSettings(); };
 $('ch-dynamic').onchange = () => { crosshairConfig.dynamic = $('ch-dynamic').checked; syncCrosshairControls(); saveSettings(); };
 
-// Viewmodel presets & Agent Gloves
-for (const btn of document.querySelectorAll('[data-vm-preset]')) {
-  btn.onclick = () => {
-    const p = VIEWMODEL_PRESETS[btn.dataset.vmPreset];
-    if (!p) return;
-    $('viewmodel-fov').value = p.fov;
-    refreshViewmodelFov();
-    viewmodelControls.forEach((ctrl, i) => {
-      ctrl.value = p.offset[i];
-      viewmodelOffset[i] = p.offset[i];
-      ctrl.nextElementSibling.value = p.offset[i].toFixed(2);
-    });
-    motionControls.forEach((ctrl, i) => {
-      ctrl.value = p.motion[i];
-      viewmodelMotion[i] = p.motion[i];
-      ctrl.nextElementSibling.textContent = p.motion[i].toFixed(2);
-    });
-    $('left-hand').checked = p.leftHand;
-    $('strafe-tilt').value = p.strafeTilt;
-    $('strafe-tilt-val').textContent = p.strafeTilt.toFixed(2);
-    needsDraw = true;
-    saveSettings();
-    refresh();
+function applyViewmodelPreset(preset) {
+  $('viewmodel-fov').value = preset.fov;
+  refreshViewmodelFov();
+  viewmodelControls.forEach((control, index) => {
+    control.value = preset.offset[index];
+    viewmodelOffset[index] = control.valueAsNumber;
+    control.nextElementSibling.value = viewmodelOffset[index].toFixed(2);
+  });
+  motionControls.forEach((control, index) => {
+    control.value = preset.motion[index];
+    viewmodelMotion[index] = control.valueAsNumber;
+    control.nextElementSibling.textContent = viewmodelMotion[index].toFixed(2);
+  });
+  $('left-hand').checked = preset.leftHand;
+  $('strafe-tilt').value = preset.strafeTilt;
+  $('strafe-tilt-val').textContent = $('strafe-tilt').valueAsNumber.toFixed(2);
+  const saved = saveSettings();
+  refresh();
+  return saved;
+}
+
+function updateCustomViewmodelControls(message = '') {
+  $('save-custom-viewmodel').textContent = customViewmodelPreset ? 'Update custom' : 'Save custom';
+  $('load-custom-viewmodel').disabled = !customViewmodelPreset;
+  $('custom-viewmodel-status').textContent = message;
+  $('custom-viewmodel-status').hidden = !message;
+}
+
+for (const button of document.querySelectorAll('[data-vm-preset]')) {
+  button.onclick = () => {
+    applyViewmodelPreset(VIEWMODEL_PRESETS[button.dataset.vmPreset]);
+    updateCustomViewmodelControls();
   };
 }
+$('save-custom-viewmodel').onclick = () => {
+  const preset = readCustomViewmodel({
+    fov: $('viewmodel-fov').valueAsNumber,
+    offset: viewmodelOffset,
+    motion: viewmodelMotion,
+    leftHand: $('left-hand').checked,
+    strafeTilt: $('strafe-tilt').valueAsNumber,
+  });
+  if (!preset) return;
+  const previous = customViewmodelPreset;
+  customViewmodelPreset = preset;
+  const saved = saveSettings();
+  if (!saved) customViewmodelPreset = previous;
+  updateCustomViewmodelControls(saved ? 'Custom viewmodel saved.' : settingsError);
+};
+$('load-custom-viewmodel').onclick = () => {
+  if (!customViewmodelPreset) return;
+  const saved = applyViewmodelPreset(customViewmodelPreset);
+  updateCustomViewmodelControls(saved ? 'Custom viewmodel loaded.' : settingsError);
+};
+updateCustomViewmodelControls();
+
 for (const id of ['agent-hands', 'buy-agent-hands', 'lobby-agent']) {
   $(id).onchange = () => { void switchAgentHands($(id).value); };
 }
