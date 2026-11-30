@@ -8,7 +8,7 @@ cs-sim is an unofficial fan project. The repo and Windows package include only t
 
 Double-click `launch.bat` in the project folder and choose an installed map. It opens the unpacked Windows build, or runs `npm start` when that build is absent. It looks for maps in `Documents\cs-sim\maps\<codename>\map-manifest.json`. The map picker shows standard 5v5 maps. Older takes can still open when their map pack is installed.
 
-With the local Mirage pack installed, choose **Mirage** and select **Terrorists** or **Counter-Terrorists**. Practice starts at that team's spawn. **1v5 Bots** uses the opposing team's models and spawns. Keys **1**, **2**, and **3** equip the pack's rifle, sidearm, and knife. Walk into a ladder to climb, use backward movement to descend while attached, or jump to let go.
+With the local Mirage pack installed, choose **Mirage** and select **Terrorists** or **Counter-Terrorists**. Practice starts at that team's spawn. **1v5 Bots** uses the opposing team's models and spawns. Keys **1**, **2**, and **3** equip the pack's rifle, sidearm, and knife. Mirage uses competitive movement with weapon-based run speeds, manual jumps, and **Left Shift** to walk. Shoot or knife either vent cover to open the passage. Walk into a ladder to climb, use backward movement to descend while attached, or jump to let go.
 
 Rounds have no time limit. The app remembers your sensitivity, bindings, map, skins, loadouts, and export options across restarts. Portable builds share these preferences in `%APPDATA%\cs-sim\settings.sqlite` and import existing preferences on first use.
 

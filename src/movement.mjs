@@ -22,6 +22,27 @@ export const MOVEMENT = Object.freeze({
 
 export const SOURCE_UNITS_PER_METER = 40;
 
+const standardPhysics = Object.freeze({
+  ...MOVEMENT,
+  groundAcceleration: 5.5,
+  airAcceleration: 12,
+  friction: 5.2,
+  stopSpeed: 80 / SOURCE_UNITS_PER_METER,
+  stepHeight: 18 / SOURCE_UNITS_PER_METER,
+  maxHorizontalSpeed: 30,
+});
+
+const standardLoadouts = new Map([[0, 215], [1, 240], [12, 250]].map(([slot, units]) => {
+  const runSpeed = units / SOURCE_UNITS_PER_METER;
+  return [slot, Object.freeze({ competitive: true, physics: Object.freeze({
+    ...standardPhysics, runSpeed, crouchSpeed: runSpeed * 0.34,
+  }) })];
+}));
+
+export function mirageMovement(slot) {
+  return standardLoadouts.get(slot) ?? standardLoadouts.get(12);
+}
+
 export const MOVEMENT_PRESETS = Object.freeze({
   'csgo-kz': Object.freeze({
     id: 'csgo-kz',
@@ -297,12 +318,12 @@ function adjustStance(player, crouch, onGround, solids) {
 }
 
 /** Friction of one tick on the ground. */
-function slowOnGround(player, physics) {
+function slowOnGround(player, physics, competitive) {
   const speed = Math.hypot(player.vx, player.vz);
   if (speed === 0) return;
   let left = Math.max(0, speed - Math.max(speed, physics.stopSpeed) * physics.friction * TICK);
   // Crouching while still running fast brakes harder, down to the crouching speed and no further.
-  if (player.crouched && left > physics.crouchSpeed) left = Math.max(physics.crouchSpeed, left - CROUCH_BRAKE * TICK);
+  if (player.crouched && !competitive && left > physics.crouchSpeed) left = Math.max(physics.crouchSpeed, left - CROUCH_BRAKE * TICK);
   const kept = left / speed;
   player.vx *= kept;
   player.vz *= kept;
@@ -318,12 +339,12 @@ function wishDirection(player, input) {
   return { x: (-forward * sin + strafe * cos) / magnitude, z: (-forward * cos - strafe * sin) / magnitude, magnitude };
 }
 
-function accelerate(player, input, onGround, crouched, physics) {
+function accelerate(player, input, onGround, crouched, physics, competitive) {
   const wish = wishDirection(player, input);
   if (!wish) return;
   const along = player.vx * wish.x + player.vz * wish.z;
   const reach = Math.min(1, wish.magnitude);
-  const goal = reach * (crouched ? physics.crouchSpeed : physics.runSpeed);
+  const goal = reach * (crouched ? physics.crouchSpeed : physics.runSpeed * (competitive && input.walk ? 0.52 : 1));
   const missing = (onGround ? goal : Math.min(physics.airSpeedCap, goal)) - along;
   if (missing <= 0) return;
   const gain = (onGround ? physics.groundAcceleration : physics.airAcceleration) * goal * TICK;
@@ -332,7 +353,15 @@ function accelerate(player, input, onGround, crouched, physics) {
   player.vz += part * wish.z;
 }
 
-function jump(player, event, events, physics) {
+function jump(player, event, events, physics, competitive = false) {
+  if (competitive) {
+    const speed = Math.hypot(player.vx, player.vz);
+    const cap = physics.runSpeed * 1.1;
+    if (speed > cap) {
+      player.vx *= cap / speed;
+      player.vz *= cap / speed;
+    }
+  }
   player.vy = physics.jumpSpeed * (event === 'jumpbug' ? 1.12 : 1);
   player.grounded = false;
   player.edgebugSkid = false;
@@ -362,7 +391,7 @@ function touchingSurfWall(position, velocity, height, solids) {
 }
 
 /** Advance one 128 Hz tick. Position is the center of the hull's feet, in meters. */
-export function stepPlayer(player, input, solids, { autoHop = false, physics: customPhysics } = {}) {
+export function stepPlayer(player, input, solids, { autoHop = false, physics: customPhysics, competitive = false } = {}) {
   const physics = customPhysics ? resolvePhysics(customPhysics) : MOVEMENT;
   const events = [];
   player.yaw = input.yaw ?? player.yaw;
@@ -374,17 +403,17 @@ export function stepPlayer(player, input, solids, { autoHop = false, physics: cu
   }
   const jumpDown = Boolean(input.jump);
   const freshJump = jumpDown && !player.previousJump;
-  const manualJump = freshJump || (jumpDown && autoHop);
+  const manualJump = freshJump || (jumpDown && autoHop && !competitive);
   player.previousJump = jumpDown;
 
   // Like raising the standable normal above 1, keep solid contacts but refuse
   // to settle onto a ground plane while the player holds the bind.
-  const noStand = Boolean(input.edgebugAssist);
+  const noStand = !competitive && Boolean(input.edgebugAssist);
   const support = !noStand && player.vy <= 0 ? floorBetween(player, player.y, solids) : null;
   let onGround = support !== null;
   if (onGround) player.y = support;
 
-  const jumpbugAssist = !noStand && input.jumpbugAssist && !onGround && player.vy < 0;
+  const jumpbugAssist = !competitive && !noStand && input.jumpbugAssist && !onGround && player.vy < 0;
   const assistRange = player.crouched ? CROUCH_DELTA : Math.max(0.06, (-player.vy + physics.gravity * TICK) * TICK * 2);
   const timedAssist = jumpbugAssist
     && floorBetween(player, player.y - assistRange, solids) !== null;
@@ -401,26 +430,27 @@ export function stepPlayer(player, input, solids, { autoHop = false, physics: cu
   }
   const jumpRequested = manualJump || (assistRelease && landedUncrouching);
   const height = player.crouched ? CROUCH_HEIGHT : STAND_HEIGHT;
-  const surfJump = input.allowSurfJump && input.pixelSurf && player.pixelSurfing && freshJump &&
+  const pixelSurf = !competitive && input.pixelSurf;
+  const surfJump = input.allowSurfJump && pixelSurf && player.pixelSurfing && freshJump &&
     touchingSurfWall(player, { x: player.vx, z: player.vz }, height, solids);
   const jumped = (onGround && jumpRequested) || surfJump;
   if (jumped) {
     const jumpbug = landedUncrouching && (releasedCrouch || assistRelease) && player.vy < 0;
-    jump(player, jumpbug ? 'jumpbug' : surfJump ? 'jump' : hopEvent(player, physics), events, physics);
+    jump(player, jumpbug ? 'jumpbug' : surfJump ? 'jump' : hopEvent(player, physics), events, physics, competitive);
     onGround = false;
   } else if (onGround) {
     player.vy = 0;
-    slowOnGround(player, physics);
+    slowOnGround(player, physics, competitive);
     if (!landedUncrouching) player.ticksSinceLanding++;
   }
 
   const halfGravity = physics.gravity * TICK / 2;
-  const creativeSurf = input.pixelSurf && input.pixelSurfMode === 'creative';
+  const creativeSurf = pixelSurf && input.pixelSurfMode === 'creative';
   const lockedWall = creativeSurf && player.pixelSurfing && !onGround && player.vy <= 0
     ? touchingSurfWall(player, { x: player.vx, z: player.vz }, height, solids) : null;
   if (lockedWall) player.vy = 0;
   else if (!onGround) player.vy -= halfGravity;
-  accelerate(player, input, onGround, player.crouched && (input.crouch || !jumpbugAssist), physics);
+  accelerate(player, input, onGround, player.crouched && (input.crouch || !jumpbugAssist), physics, competitive);
   if (lockedWall) player[`v${lockedWall.axis}`] = 0;
   const horizontalSpeed = Math.hypot(player.vx, player.vz);
   if (horizontalSpeed > physics.maxHorizontalSpeed) {
@@ -435,7 +465,7 @@ export function stepPlayer(player, input, solids, { autoHop = false, physics: cu
   const landing = noStand ? null : floor;
   const skidImpact = noStand && impactSpeed > EPSILON;
   const edged = floor === null && (skidImpact || impactSpeed >= physics.edgebugFallSpeed);
-  const surfWall = input.pixelSurf && !onGround && !edged && floor === null && (velocity.y < 0 || lockedWall)
+  const surfWall = pixelSurf && !onGround && !edged && floor === null && (velocity.y < 0 || lockedWall)
     ? touchingSurfWall(position, velocity, height, solids) : null;
   let holdHeight = false;
   if (creativeSurf && surfWall) {
@@ -463,7 +493,7 @@ export function stepPlayer(player, input, solids, { autoHop = false, physics: cu
     if (jumpbugAssist && !jumped && fits(player, STAND_HEIGHT, solids)) {
       player.crouched = false;
       jump(player, 'jumpbug', events, physics);
-    } else if (jumpRequested && !jumped) jump(player, hopEvent(player, physics), events, physics);
+    } else if (jumpRequested && !jumped) jump(player, hopEvent(player, physics), events, physics, competitive);
   }
   return events;
 }

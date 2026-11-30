@@ -1,5 +1,5 @@
 const defaults = Object.freeze({
-  forward: 'KeyW', backward: 'KeyS', left: 'KeyA', right: 'KeyD', jump: 'Space', crouch: 'Control',
+  forward: 'KeyW', backward: 'KeyS', left: 'KeyA', right: 'KeyD', jump: 'Space', crouch: 'Control', walk: 'ShiftLeft',
   jumpbug: 'KeyQ', edgebug: 'Mouse5', inspect: 'KeyF', noclip: 'KeyV', pixelSurf: 'KeyX',
 });
 const actions = Object.keys(defaults);

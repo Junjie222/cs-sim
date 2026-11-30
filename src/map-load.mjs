@@ -5,7 +5,7 @@ import {
 } from './local-scene.mjs';
 import { COLLISION_CACHE_VERSION, deriveMeshCollision, resolveTeamSpawns, restoreMeshCollision } from './mesh-collision.mjs';
 import { loadMapTraversal } from './map-traversal.mjs';
-import { attachMapProps } from './map-props.mjs';
+import { attachMapProps, prepareMapProps } from './map-props.mjs';
 import { MAP_SITES } from './match.mjs';
 
 export async function prepareLocalMap(definition, manifest, model, {
@@ -33,12 +33,14 @@ export async function prepareLocalMap(definition, manifest, model, {
     !authored && sceneSha256 && collisionCache ? collisionCache.get(definition.id).catch(() => null) : null,
   ]);
 
+  const props = await prepareMapProps(propFiles, definition.code, sceneSha256, geometry);
   let course;
   if (authored) {
     course = authored;
   } else {
     const effectiveSites = sites ?? MAP_SITES[definition.id];
-    const sitesKey = JSON.stringify([effectiveSites ?? null, checkpoints ?? null]);
+    const sitesKey = JSON.stringify([effectiveSites ?? null, checkpoints ?? null,
+      ...(props?.staticExclusions.length ? [props.staticExclusions] : [])]);
     const restored = cachedCollision && cachedCollision.version === COLLISION_CACHE_VERSION &&
       cachedCollision.sceneSha256 === sceneSha256 && cachedCollision.sitesKey === sitesKey
       ? restoreMeshCollision(cachedCollision) : null;
@@ -65,6 +67,6 @@ export async function prepareLocalMap(definition, manifest, model, {
   if (traversal) course.traversal = traversal;
   const scene = createLocalWorldFromModel(course, geometry, { castShadows: Boolean(authored),
     terrainBase, sourceColors, multiDraw, sky, fog, emissive, sun, irradiance });
-  await attachMapProps(course, scene, propFiles, definition.code, sceneSha256);
+  attachMapProps(course, scene, props);
   return { course, scene };
 }

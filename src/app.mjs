@@ -6,7 +6,7 @@ import { portalArrival, stepAscender, stepLadder, toggleAscender } from './map-t
 import { loadDirectorCosmeticWeapon, loadDirectorWeapon, preparedKnifeKey, resolveDirectorWeaponFiles } from './director-weapons.mjs';
 import { selectDirectorClipSlices } from './director-clips.mjs';
 import { loadDirectorPlayerModel } from './director-players.mjs';
-import { MOVEMENT_PRESETS, SOURCE_UNITS_PER_METER, STAND_HEIGHT, TICK, TICK_RATE, createPlayer, standingPosition, stepPlayer, toggleNoclip } from './movement.mjs';
+import { MOVEMENT_PRESETS, SOURCE_UNITS_PER_METER, STAND_HEIGHT, TICK, TICK_RATE, createPlayer, mirageMovement, standingPosition, stepPlayer, toggleNoclip } from './movement.mjs';
 import { loadMovementBindings, mouseButtonInput, movementActionForInput, movementKeyLabel, movementKeyPressed, rebindMovementKey, wheelInput } from './movement-bindings.mjs';
 import { AIM_ASSIST_PRESETS, aimAssistSlowdown, applyAimAssist, botAgentCodeForSlot, createMatch, createPracticeRange, equipWeapon, FIREFLY_SLOT, KESTREL_SLOT, MAX_PRACTICE_BOTS, matchSnapshot, placePracticeBot, resetRound, selectCourseTeam, setMatchSite, shotAim, stepMatch, stepPracticeRange, tracePracticeShot, usesScope, visibleAgentCodes, WEAPONS, weaponReadySeconds } from './match.mjs';
 import { createRecorder, parseReplay, replayDuration, sampleReplay, TRACER_SECONDS } from './replay.mjs';
@@ -86,6 +86,7 @@ const USER_DEFAULT_SETTINGS = Object.freeze({
   right: 'KeyD',
   jump: 'Space',
   crouch: 'ControlLeft',
+  walk: 'ShiftLeft',
   jumpbug: 'MouseMiddle',
   edgebug: 'Mouse5',
   inspect: 'KeyF',
@@ -976,6 +977,12 @@ function applyPhysicsPreset(presetId) {
 }
 
 function syncPhysicsReadouts() {
+  const standard = (atMenu ? chosenMap()?.id : map?.id) === 'local-mirage';
+  $('lobby-physics').disabled = standard;
+  $('mirage-physics-option').hidden = !standard;
+  $('lobby-physics').value = standard ? 'csgo-standard' : physicsPreset;
+  $('mirage-physics-note').hidden = !standard;
+  $('movement-tuning').hidden = standard;
   $('air-accel-val').textContent = String(Math.round(customPhysics.airAcceleration));
   $('max-speed-val').textContent = String(Math.round(customPhysics.maxHorizontalSpeed * SOURCE_UNITS_PER_METER));
   $('gravity-scale-val').textContent = Number(customPhysics.gravity).toFixed(1);
@@ -1856,16 +1863,18 @@ function advance(yawDelta = 0) {
     const portals = map.traversal?.portals;
     const beforePortal = portals?.length && canMove ? { x: player.x, y: player.y, z: player.z } : null;
     const jump = jumpPulse || pressed('jump');
+    const movement = map.id === 'local-mirage' ? mirageMovement((match ?? practiceLoadout).weapon) :
+      { autoHop: $('auto-hop').checked, physics: customPhysics };
     const climbing = canMove && (player.ascender
       ? stepAscender(player, forwardInput, jump, map.nearbySolids)
       : stepLadder(player, { forward: forwardInput, strafe: strafeInput, jump }, map.traversal?.ladders, map.nearbySolids));
     events = canMove && !climbing ? stepPlayer(player, {
       forward: forwardInput, strafe: strafeInput, yaw: player.yaw, pitch: player.pitch,
-      jump, crouch: pressed('crouch'),
+      jump, crouch: pressed('crouch'), walk: pressed('walk'),
       jumpbugAssist: pressed('jumpbug'), edgebugAssist, pixelSurf: pressed('pixelSurf'),
       allowSurfJump: $('allow-surf-jump').checked,
       pixelSurfMode: $('pixel-surf-mode').value,
-    }, solids, { autoHop: $('auto-hop').checked, physics: customPhysics }) : [];
+    }, solids, movement) : [];
     if (events.includes('edgebug')) lastEbHitAt = simulated;
     if (events.includes('jumpbug')) lastJbHitAt = simulated;
     if (player.pixelSurfing) lastPxHitAt = simulated;

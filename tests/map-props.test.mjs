@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Group } from 'three';
-import { createMapProps } from '../src/map-props.mjs';
+import { BoxGeometry, Group, Mesh } from 'three';
+import { attachMapProps, createMapProps, prepareMapProps } from '../src/map-props.mjs';
 import { createRecorder, parseReplay, sampleReplay } from '../src/replay.mjs';
 import { createPlayer, stepPlayer, TICK } from '../src/movement.mjs';
 import { tracePracticeShot } from '../src/match.mjs';
@@ -16,6 +16,31 @@ const shutter = {id:'Shutter',kind:'slide',initialOpen:true,duration:1,delta:[0,
   base,bounds:{min:[-2,0,-.15],max:[2,3,.15]}};
 const pose = {x:0,y:0,z:2,yaw:0,pitch:0};
 const init = () => createMapProps([switchRow,shutter],new Map([[mesh,new Group()]]),()=>[floor]);
+
+test('a cooked vent moves out of static geometry and breaks on a shot, then resets intact', async () => {
+  const geometry = new Group();
+  const vent = new Mesh(new BoxGeometry(1, 1, .06));
+  vent.name = 'wall_hole_cover_sheetmetalpanel0';
+  vent.userData.name = 'wall_hole_cover_sheetmetal.panel0';
+  vent.position.y = 1.62;
+  geometry.add(vent);
+  const files = [new File([JSON.stringify({
+    schema: 'valorant-source-map-props-1', codename: 'de_mirage', scene, assets: [],
+    props: [{id:'vent',kind:'break',hp:1,meshSha256:mesh,sourceNodes:[vent.userData.name]}],
+  })], 'props.json')];
+  const prepared = await prepareMapProps(files, 'de_mirage', scene, geometry);
+  assert.equal(vent.parent, null);
+  const course = {nearbySolids:() => [floor]};
+  attachMapProps(course, geometry, prepared);
+  const trace = () => tracePracticeShot(course, pose, 5);
+  assert.equal(trace().impact, true);
+  course.mapProps.damage(trace(), 1);
+  assert.equal(trace().impact, false);
+  assert.equal(course.mapProps.snapshot()[0].visible, false);
+  course.mapProps.reset();
+  assert.equal(trace().impact, true);
+  assert.equal(course.mapProps.snapshot()[0].visible, true);
+});
 
 test('a switch closes a passable shutter and shots remove its collision at native health zero', () => {
   const props=init(), map={nearbySolids:props.nearby};

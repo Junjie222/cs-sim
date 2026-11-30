@@ -110,6 +110,7 @@ export function createMapProps(definitions, models, staticNearby) {
       row.partial = row.goal = Number(Boolean(row.def.initialOpen));
       row.lastUse = -Infinity;
       updatePose(row);
+      row.initialPose ??= row.pose;
     }
   }
   reset();
@@ -173,7 +174,9 @@ export function createMapProps(definitions, models, staticNearby) {
   function show(poses) {
     let changed = false;
     for (const row of rows.values()) {
-      const pose = poses ? poses.find(p=>p.id===row.def.id && p.meshSha256===row.def.meshSha256) : row.pose;
+      const pose = poses
+        ? poses.find(p=>p.id===row.def.id && p.meshSha256===row.def.meshSha256) ?? (row.def.sourceNodes ? row.initialPose : undefined)
+        : row.pose;
       const prior = row.shown;
       if (pose !== prior && (!pose || !prior || pose.visible !== prior.visible ||
           ['p','q','s'].some(key=>pose[key].some((value, i)=>value!==prior[key][i])))) changed = true;
@@ -188,13 +191,14 @@ export function createMapProps(definitions, models, staticNearby) {
   return { root, nearby, step, use, damage, reset, show, snapshot: () => [...rows.values()].map(r=>r.pose) };
 }
 
-export async function attachMapProps(course, scene, files, codename, hash) {
-  if (!files?.length || !course.nearbySolids) return;
+export async function prepareMapProps(files, codename, hash, geometry) {
+  if (!files?.length) return;
   const metadata = files.find(f=>f.name==='props.json');
   if (!metadata || metadata.size > 32*1024) return;
   const d=JSON.parse(await metadata.text());
   if (d.schema!=='valorant-source-map-props-1' || d.codename!==codename || d.scene!==hash ||
-      !Array.isArray(d.assets) || d.assets.length>32) return;
+      !Array.isArray(d.assets) || d.assets.length>32 || !Array.isArray(d.props) ||
+      !d.props.length || d.props.length > 40) return;
   const models = new Map();
   const byName = new Map(files.map(f => [f.name, f]));
   for (const asset of d.assets) {
@@ -211,7 +215,57 @@ export async function attachMapProps(course, scene, files, codename, hash) {
   }));
   if (loaded.some(item => !item)) return;
   for (const [actual, model] of loaded) models.set(actual, model);
-  const props=createMapProps(d.props,models,course.nearbySolids);
+  const removed = new Set();
+  const definitions = [];
+  for (const row of d.props) {
+    let definition = row;
+    if (row?.sourceNodes !== undefined) {
+      if (codename !== 'de_mirage' || row.kind !== 'break' || !Array.isArray(row.sourceNodes) ||
+          !row.sourceNodes.length || row.sourceNodes.length > 12 || models.has(row.meshSha256)) return;
+      const include = [];
+      for (const name of row.sourceNodes) {
+        if (typeof name !== 'string' || !/^wall_hole_(?:b_)?cover_sheetmetal\.(?:panel\d+|nails)$/.test(name)) return;
+        const matches = geometry.children.filter(child => (child.userData.name ?? child.name) === name && child.isMesh);
+        if (matches.length !== 1 || removed.has(matches[0])) return;
+        include.push(matches[0]);
+        removed.add(matches[0]);
+      }
+      geometry.updateMatrixWorld(true);
+      const first = include[0];
+      const placement = first.matrix;
+      if (!include.every(node => node.matrix.equals(placement))) return;
+      const { position, quaternion, scale } = first;
+      const model = new Group();
+      const bounds = new Box3();
+      for (const node of include) {
+        const copy = node.clone(false);
+        copy.position.set(0, 0, 0);
+        copy.quaternion.identity();
+        copy.scale.setScalar(1);
+        copy.matrixAutoUpdate = true;
+        copy.updateMatrix();
+        model.add(copy);
+        if (!node.geometry.boundingBox) node.geometry.computeBoundingBox();
+        bounds.union(node.geometry.boundingBox);
+      }
+      definition = { ...row,
+        base: { p: position.toArray(), q: quaternion.toArray(), s: scale.toArray() },
+        bounds: { min: bounds.min.toArray(), max: bounds.max.toArray() },
+      };
+      models.set(row.meshSha256, model);
+    }
+    if (!allowed(definition) || !models.has(definition.meshSha256)) return;
+    definitions.push(definition);
+  }
+  const byId = new Set(definitions.map(row => row.id));
+  if (byId.size !== definitions.length || definitions.some(row => row.kind === 'switch' && !byId.has(row.target))) return;
+  for (const node of removed) node.removeFromParent();
+  return { definitions, models, staticExclusions: [...removed].map(node => node.name).sort() };
+}
+
+export function attachMapProps(course, scene, prepared) {
+  if (!prepared || !course.nearbySolids) return;
+  const props = createMapProps(prepared.definitions, prepared.models, course.nearbySolids);
   course.mapProps=props; course.nearbySolids=props.nearby;
   scene.add(props.root);
 }

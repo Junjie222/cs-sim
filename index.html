@@ -71,6 +71,7 @@
           <div class="lobby-row">
             <label for="lobby-physics">Movement</label>
             <select id="lobby-physics">
+              <option id="mirage-physics-option" value="csgo-standard" hidden>CS:GO Competitive</option>
               <option value="csgo-kz">CS:GO KZ (128t · 300 u/s)</option>
               <option value="csgo-bhop">CS:GO Bhop (150 AA · 600 u/s)</option>
               <option value="css-bhop">CS:S Classic Bhop</option>
@@ -407,6 +408,8 @@
         <section id="settings-movement" data-settings-panel="movement" aria-label="Movement" hidden>
           <div class="drawer-group">
             <h3>Physics Preset</h3>
+            <p id="mirage-physics-note" class="fine-print" hidden>CS:GO Competitive · Weapon-based speed · Manual jumps</p>
+            <div id="movement-tuning">
             <div class="preset-strip" id="physics-presets">
               <button type="button" data-physics-preset="csgo-kz" aria-pressed="true">CS:GO KZ</button>
               <button type="button" data-physics-preset="csgo-bhop" aria-pressed="false">Bhop</button>
@@ -422,6 +425,7 @@
             <label class="look setting-select" for="pixel-surf-mode"><span>Pixel surf</span><select id="pixel-surf-mode">
               <option value="realistic">Realistic</option><option value="creative" selected>Creative (Wall Lock)</option>
             </select></label>
+            </div>
           </div>
 
           <div class="drawer-group">
@@ -579,6 +583,7 @@
               <div class="bind-row"><span id="right-bind-label">Strafe right</span><button id="right-bind" aria-labelledby="right-bind-label right-bind" type="button"></button></div>
               <div class="bind-row"><span id="jump-bind-label">Jump</span><button id="jump-bind" aria-labelledby="jump-bind-label jump-bind" type="button"></button></div>
               <div class="bind-row"><span id="crouch-bind-label">Crouch</span><button id="crouch-bind" aria-labelledby="crouch-bind-label crouch-bind" type="button"></button></div>
+              <div class="bind-row"><span id="walk-bind-label">Walk (Mirage)</span><button id="walk-bind" aria-labelledby="walk-bind-label walk-bind" type="button"></button></div>
               <div class="bind-row"><span id="jumpbug-bind-label">Jumpbug</span><button id="jumpbug-bind" aria-labelledby="jumpbug-bind-label jumpbug-bind" type="button"></button></div>
               <div class="bind-row"><span id="edgebug-bind-label">Edgebug</span><button id="edgebug-bind" aria-labelledby="edgebug-bind-label edgebug-bind" type="button"></button></div>
               <div class="bind-row"><span id="inspect-bind-label">Inspect</span><button id="inspect-bind" aria-labelledby="inspect-bind-label inspect-bind" type="button"></button></div>

@@ -3,7 +3,7 @@ import test from 'node:test';
 
 import {
   createPlayer, stepPlayer, toggleNoclip, TICK, TICK_RATE, MOVEMENT,
-  PLAYER_RADIUS, STAND_HEIGHT, CROUCH_HEIGHT,
+  PLAYER_RADIUS, STAND_HEIGHT, CROUCH_HEIGHT, mirageMovement,
 } from '../src/movement.mjs';
 
 const floor = { x: 0, y: -0.5, z: 0, w: 160, h: 1, d: 160 };
@@ -12,6 +12,35 @@ const speed = (player) => Math.hypot(player.vx, player.vz);
 function tick(player, commands = {}, solids = [floor], options) {
   return stepPlayer(player, commands, solids, options);
 }
+
+test('Mirage uses weapon-limited run and walk speeds and 12 air acceleration', () => {
+  const ak = mirageMovement(0);
+  const pistol = mirageMovement(1);
+  const knife = mirageMovement(12);
+  for (const [options, units] of [[ak, 215], [pistol, 240], [knife, 250]]) {
+    const player = createPlayer({ x: 0, y: 0, z: 0 });
+    for (let i = 0; i < TICK_RATE; i++) tick(player, { forward: 1 }, [floor], options);
+    assert.ok(Math.abs(speed(player) * 40 - units) < 0.01);
+    for (let i = 0; i < TICK_RATE; i++) tick(player, { forward: 1, walk: true }, [floor], options);
+    assert.ok(Math.abs(speed(player) * 40 - units * 0.52) < 0.01);
+  }
+  const airborne = createPlayer({ x: 0, y: 8, z: 0 });
+  tick(airborne, { strafe: 1 }, [], ak);
+  assert.equal(airborne.vx, 12 * (215 / 40) * TICK);
+});
+
+test('Mirage limits takeoff momentum and treats held jump as a single press', () => {
+  const player = createPlayer({ x: 0, y: 0, z: 0 });
+  player.vx = 8;
+  const options = mirageMovement(0);
+  const events = Array.from({ length: 2 * TICK_RATE }, () => tick(player, { jump: true }, [floor], options)).flat();
+  assert.deepEqual(events, ['jump']);
+  assert.equal(player.grounded, true);
+  player.vx = 8;
+  tick(player, {}, [floor], options);
+  tick(player, { jump: true }, [floor], options);
+  assert.ok(Math.abs(speed(player) * 40 - 215 * 1.1) < 0.01);
+});
 
 test('walking uses the player yaw, caps diagonal input, and slows on release', () => {
   assert.equal(TICK, 1 / TICK_RATE);
