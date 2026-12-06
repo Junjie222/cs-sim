@@ -63,6 +63,24 @@ function build(project = base, settings = {}) {
   }));
 }
 
+test('exports the runboost teammate as a separate editable Director actor with its stance', () => {
+  const teammate = { x: 3, y: 2, z: -8, yaw: 0, speed: 0, crouched: true };
+  const next = { ...teammate, x: 4, z: -7, speed: 4, crouched: false };
+  const recorder = createRecorder({ mapId: 'training', tickRate: 2 });
+  recorder.capture(pose, [], { boostTeammate: teammate });
+  recorder.capture(pose, [], { boostTeammate: next });
+  const replay = recorder.finish();
+  const text = createStandaloneDirectorProject({ demoSha256: 'a'.repeat(64), demoPath: 'saved.vrf', replay });
+  const project = JSON.parse(text);
+  const ally = project.SceneObjects.find(row => row.Name === 'Runboost teammate');
+  const samples = decodeActorTrack(ally.Actor.Track);
+  assert.notEqual(ally.Actor.Agent, project.SceneObjects[0].Actor.Agent);
+  assert.deepEqual(samples.map(s => [s.x, s.y, s.z, s.crouch]), [[300, 800, 200, 1], [400, 700, 200, 0]]);
+  const anchoredAlly = build(base, { replay }).SceneObjects.find(row => row.Name === 'Runboost teammate');
+  assert.equal(anchoredAlly.Actor.Track.StartMs, 1000);
+  assert.equal(decodeActorTrack(anchoredAlly.Actor.Track).at(-1).crouch, 0);
+});
+
 test('a trimmed portal take holds the entrance until one millisecond before arrival', () => {
   const replay = makeReplay([pose, pose, { ...pose, x: 85, teleport: true }, { ...pose, x: 86 }], 128);
   const project = build(base, { replay, inSeconds: 0.5 / 128, outSeconds: 2 / 128, startMs: 0 });

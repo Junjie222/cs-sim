@@ -1,7 +1,6 @@
 /**
- * Native Web Audio weapon & movement sound engine.
- * Plays local weapon WAVs with non-repeating variations and generates movement
- * and interface cues.
+ * Native Web Audio weapon sound engine.
+ * Plays local weapon WAVs with non-repeating variations.
  */
 const WEAPON_AUDIO_ALIASES = Object.freeze({
   'Kestrel Bolt': 'Operator',
@@ -19,7 +18,6 @@ export function createSoundEngine() {
   let ctx = null;
   let enabled = true;
   let volume = 0.55;
-  let noiseBuffer = null;
 
   // Valorant native audio catalog + lazy decoded clip cache
   let catalogWeapons = {};
@@ -29,6 +27,9 @@ export function createSoundEngine() {
   const pendingRawBytes = new Map(); // clipKey -> Uint8Array (if AudioContext wasn't ready yet)
   const mapAudioSlots = new Map(); // slot -> { fire: string[], secondary: string[], equip: string[], reload: string[], hit: string[] }
   const lastVariation = new Map(); // bankKey -> last index played
+  let mapAudioSource;
+  let mapAudioLoad = Promise.resolve(0);
+  let mapAudioGeneration = 0;
 
   function getContext(forPlayback = true) {
     if (forPlayback && (!enabled || volume <= 0.001)) return null;
@@ -38,12 +39,6 @@ export function createSoundEngine() {
       try { ctx = new AudioCtx(); } catch { return null; }
     }
     if (forPlayback && ctx.state === 'suspended') ctx.resume().catch(() => {});
-    if (forPlayback && !noiseBuffer) {
-      const length = Math.floor(ctx.sampleRate * 0.6);
-      noiseBuffer = ctx.createBuffer(1, length, ctx.sampleRate);
-      const data = noiseBuffer.getChannelData(0);
-      for (let i = 0; i < length; i++) data[i] = Math.random() * 2 - 1;
-    }
     return ctx;
   }
 
@@ -57,6 +52,7 @@ export function createSoundEngine() {
     const copy = toArrayBufferCopy(bytes);
     if (!copy) return Promise.resolve(null);
     const task = audio.decodeAudioData(copy).then(buffer => {
+      if (key.startsWith('map:') && !key.startsWith(`map:${mapAudioGeneration}:`)) return null;
       decodedClips.set(key, buffer);
       pendingRawBytes.delete(key);
       return buffer;
@@ -129,41 +125,6 @@ export function createSoundEngine() {
     return true;
   }
 
-  function tone(freqStart, freqEnd, duration, type = 'sine', gainPeak = 0.16, delay = 0) {
-    const audio = getContext(true);
-    if (!audio) return;
-    const now = audio.currentTime + delay;
-    const osc = audio.createOscillator();
-    const gain = audio.createGain();
-    osc.type = type;
-    osc.frequency.setValueAtTime(Math.max(20, freqStart), now);
-    if (freqEnd !== freqStart) osc.frequency.exponentialRampToValueAtTime(Math.max(20, freqEnd), now + duration);
-    gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(gainPeak * volume, now + Math.min(0.008, duration * 0.2));
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
-    osc.connect(gain).connect(audio.destination);
-    osc.start(now);
-    osc.stop(now + duration + 0.01);
-  }
-
-  function noise(duration, filterFreq, filterType = 'bandpass', gainPeak = 0.25, q = 1, delay = 0) {
-    const audio = getContext(true);
-    if (!audio || !noiseBuffer) return;
-    const now = audio.currentTime + delay;
-    const src = audio.createBufferSource();
-    src.buffer = noiseBuffer;
-    const filter = audio.createBiquadFilter();
-    filter.type = filterType;
-    filter.frequency.setValueAtTime(filterFreq, now);
-    filter.Q.setValueAtTime(q, now);
-    const gain = audio.createGain();
-    gain.gain.setValueAtTime(gainPeak * volume, now);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
-    src.connect(filter).connect(gain).connect(audio.destination);
-    src.start(now);
-    src.stop(now + duration + 0.01);
-  }
-
   return {
     setConfig({ enabled: nextEnabled, volume: nextVolume } = {}) {
       if (typeof nextEnabled === 'boolean') enabled = nextEnabled;
@@ -174,13 +135,19 @@ export function createSoundEngine() {
       clipLoader = typeof loader === 'function' ? loader : null;
     },
     setMapWeaponAudio(entries = []) {
+      if (entries === mapAudioSource) return mapAudioLoad;
+      mapAudioSource = entries;
+      mapAudioGeneration++;
       mapAudioSlots.clear();
-      if (!Array.isArray(entries) || !entries.length) return Promise.resolve(0);
+      for (const cache of [decodedClips, pendingClips, pendingRawBytes, lastVariation]) {
+        for (const key of cache.keys()) if (key.startsWith('map:')) cache.delete(key);
+      }
+      if (!Array.isArray(entries) || !entries.length) return mapAudioLoad = Promise.resolve(0);
       const tasks = [];
       for (let i = 0; i < entries.length; i++) {
         const entry = entries[i];
         if (!entry || !Number.isInteger(entry.slot) || typeof entry.action !== 'string' || !entry.bytes) continue;
-        const key = `map:${entry.slot}:${entry.action}:${entry.name ?? i}`;
+        const key = `map:${mapAudioGeneration}:${entry.slot}:${entry.action}:${entry.name ?? i}`;
         let bucket = mapAudioSlots.get(entry.slot);
         if (!bucket) {
           bucket = {};
@@ -189,7 +156,8 @@ export function createSoundEngine() {
         (bucket[entry.action] ??= []).push(key);
         tasks.push(decodeRawClip(key, entry.bytes));
       }
-      return Promise.all(tasks).then(buffers => buffers.filter(Boolean).length);
+      mapAudioLoad = Promise.all(tasks).then(buffers => buffers.filter(Boolean).length);
+      return mapAudioLoad;
     },
     preloadWeapon,
     getLoadedAudioStats() {
@@ -241,69 +209,15 @@ export function createSoundEngine() {
       const entry = name && catalogWeapons[name];
       if (entry) playBufferList(`val:${name}:reload`, entry.reload, { gainScale: (entry.gain ?? 1) * 0.72 });
     },
-    scope(level) {
-      tone(level > 0 ? 920 : 640, level > 0 ? 1240 : 480, 0.045, 'sine', 0.07);
+    zoom(slot, zoomIn = true) {
+      if (!Number.isInteger(slot) || !mapAudioSlots.has(slot)) return false;
+      const action = zoomIn ? 'zoomIn' : 'zoomOut';
+      return playBufferList(`map:${slot}:${action}`, mapAudioSlots.get(slot)?.[action], { gainScale: 0.55 });
     },
-    step(crouched = false) {
-      noise(0.045, crouched ? 320 : 520, 'lowpass', crouched ? 0.05 : 0.09, 1);
-    },
-    jump(kind = 'jump') {
-      if (kind === 'jumpbug') {
-        tone(540, 980, 0.09, 'triangle', 0.14);
-        tone(980, 1320, 0.08, 'sine', 0.11, 0.045);
-      } else if (kind === 'edgebug') {
-        tone(460, 880, 0.11, 'sine', 0.15);
-        tone(1100, 1480, 0.09, 'triangle', 0.12, 0.05);
-      } else if (kind === 'edgejump') {
-        tone(420, 740, 0.08, 'triangle', 0.12);
-        tone(740, 1080, 0.07, 'sine', 0.1, 0.035);
-      } else if (kind === 'bhop') {
-        noise(0.04, 700, 'bandpass', 0.09, 1.5);
-        tone(340, 460, 0.055, 'sine', 0.08);
-      } else {
-        noise(0.04, 480, 'lowpass', 0.09, 1);
-      }
-    },
-    land(hard = false) {
-      noise(hard ? 0.09 : 0.055, hard ? 340 : 480, 'lowpass', hard ? 0.2 : 0.11, 1);
-      if (hard) tone(110, 52, 0.08, 'sine', 0.14);
-    },
-    checkpoint(action = 'save') {
-      if (action === 'save') {
-        tone(587, 880, 0.07, 'sine', 0.1);
-      } else {
-        tone(784, 523, 0.075, 'triangle', 0.1);
-      }
-    },
-    hit(headshot = false, { melee = false, slot = null } = {}) {
-      if (melee) {
-        if (Number.isInteger(slot) && mapAudioSlots.has(slot)) {
-          const keys = mapAudioSlots.get(slot)?.hit;
-          if (playBufferList(`map:${slot}:hit`, keys, { gainScale: 0.85 })) return;
-        }
-        const entry = catalogWeapons.Melee;
-        if (entry?.hit?.length && playBufferList('val:Melee:hit', entry.hit, { gainScale: 0.85 })) return;
-      }
-      if (headshot) {
-        // Crisp Valorant-style metallic headshot dink + sharp transient snap.
-        noise(0.032, 4200, 'highpass', 0.24, 1.2);
-        tone(2450, 3100, 0.055, 'triangle', 0.18);
-        tone(3750, 2900, 0.075, 'sine', 0.14, 0.006);
-      } else {
-        // Tight tactical body-hit thump.
-        noise(0.025, 1100, 'bandpass', 0.14, 1.4);
-        tone(280, 140, 0.04, 'sine', 0.12);
-      }
-    },
-    kill(streak = 1, headshot = false) {
-      // Crisp Valorant-inspired ascending kill confirm chord (extra shimmer + punch on headshots).
-      const base = 440 * Math.pow(1.06, Math.min(streak - 1, 5));
-      tone(base * 0.5, base * 0.35, 0.16, 'sine', headshot ? 0.2 : 0.14);
-      tone(base, base * 1.5, 0.15, 'triangle', headshot ? 0.19 : 0.15);
-      tone(base * 1.5, base * 2, 0.2, 'sine', headshot ? 0.16 : 0.12, 0.05);
-      if (headshot) {
-        tone(base * 3, base * 4, 0.14, 'sine', 0.11, 0.02);
-      }
+    meleeHit(slot = null) {
+      const keys = mapAudioSlots.get(slot)?.hit;
+      if (playBufferList(`map:${slot}:hit`, keys, { gainScale: 0.85 })) return;
+      playBufferList('val:Melee:hit', catalogWeapons.Melee?.hit, { gainScale: 0.85 });
     },
   };
 }

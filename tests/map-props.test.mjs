@@ -63,6 +63,32 @@ test('a switch closes a passable shutter and shots remove its collision at nativ
   assert.equal(props.snapshot()[1].p[1],3.5);
 });
 
+test('Nuke skylight panes shatter without leaving their tint brush in the opening', async () => {
+  const geometry = new Group();
+  const pane = new Mesh(new BoxGeometry(1, 1.8, 0.08));
+  pane.name = 'nuke_window_84x68window';
+  pane.userData.name = 'nuke_window_84x68.window';
+  pane.position.y = 1.6;
+  const tint = new Mesh(new BoxGeometry(1, 1.8, 0.08));
+  tint.userData.name = '21604_window_additive_21604_2.hammer_mesh_0';
+  tint.position.copy(pane.position);
+  const frame = new Mesh(new BoxGeometry(0.1, 2, 0.12));
+  frame.position.x = 0.65;
+  geometry.add(pane, tint, frame);
+  const prepared = await prepareMapProps([], 'de_nuke', scene, geometry);
+  assert.deepEqual(geometry.children, [frame]);
+
+  const course = { nearbySolids: () => [floor] };
+  attachMapProps(course, geometry, prepared);
+  const shot = tracePracticeShot(course, pose, 5);
+  assert.equal(shot.impact, true);
+  course.mapProps.damage(shot, 1);
+  assert.equal(tracePracticeShot(course, pose, 5).impact, false);
+  assert.equal(course.mapProps.snapshot()[0].visible, false);
+  course.mapProps.reset();
+  assert.equal(tracePracticeShot(course, pose, 5).impact, true);
+});
+
 test('a recording retains the initial state, sparse door motion and exact destruction tick during backward seeks', () => {
   const props=init(), player=createPlayer(pose);
   const recorder=createRecorder({mapId:'local-ascent',sceneSha256:scene,tickRate:128,readMapProps:props.snapshot});

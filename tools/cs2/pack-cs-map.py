@@ -1,6 +1,6 @@
 """Pack a Source2Viewer CS2 world export into a cs-sim scene.glb under the 256 MiB pack limit.
 
-usage: python pack-cs-map.py <export world.glb> <output scene.glb> [--budget-mib 250]
+usage: python pack-cs-map.py <export world.glb> <output scene.glb> [--entities default_ents.vents] [--budget-mib 250]
 
 - Drops TANGENT attributes (the renderer derives normal-map frames; lightmapped surfaces ignore them).
 - Embeds every exported texture. Opaque colour maps become JPEG; normal, occlusion and other data maps
@@ -20,6 +20,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument('source', type=Path)
 parser.add_argument('target', type=Path)
 parser.add_argument('--budget-mib', type=float, default=250)
+parser.add_argument('--entities', type=Path, help='decompiled default_ents.vents; hides disabled brushes and doors')
 args = parser.parse_args()
 
 payload = args.source.read_bytes()
@@ -29,6 +30,29 @@ doc = json.loads(payload[20:20 + json_size])
 bin_start = 20 + json_size + 8
 binary = memoryview(payload)[bin_start:]
 folder = args.source.parent
+
+# 0. Entities a competitive round never shows: func_brush entities that start disabled (Wingman and
+# Retakes blockers) and rotating doors, which open on use, are exported closed and would wall off routes.
+removed_nodes = 0
+if args.entities:
+    import re
+    text = args.entities.read_text(encoding='utf-8', errors='replace')
+    hidden_models = set()
+    for block in re.split(r'\n====\d+====\n', text):
+        classname = re.search(r'^classname\s+"([^"]+)"', block, re.M)
+        model = re.search(r'^model\s+resource_name:"([^"]+)"', block, re.M)
+        if not classname or not model:
+            continue
+        disabled = re.search(r'^StartDisabled\s+true', block, re.M)
+        if (classname[1] in ('func_brush', 'func_nav_blocker') and disabled) or classname[1] == 'prop_door_rotating':
+            hidden_models.add(Path(model[1]).stem.lower())
+    for node in doc['nodes']:
+        stem = node.get('name', '').split('.', 1)[0].lower()
+        if stem in hidden_models:
+            node.pop('mesh', None)
+            node.pop('children', None)
+            removed_nodes += 1
+    print(f'hid {removed_nodes} nodes of {len(hidden_models)} disabled brushes and doors: {sorted(hidden_models)}')
 
 # 1. Drop tangents.
 for mesh in doc['meshes']:

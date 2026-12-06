@@ -2,7 +2,7 @@
 
 usage: python install-cs-map.py <prepared-dir> <entities.vents> <maps-root> <codename> <display name> <source vpk>
 
-<prepared-dir> holds scene.glb and irradiance.png from pack-cs-map.py. The CS2 armory, weapon audio and
+<prepared-dir> holds scene.glb from pack-cs-map.py (and traversal.json from derive-ladders.mjs, once derived). The CS2 armory, weapon audio and
 team models are shared with the installed de_mirage pack through hard links, so they cost no extra space.
 """
 import hashlib
@@ -81,10 +81,7 @@ sites = {
         {'id': 'ct-start', 'name': 'CT Spawn', **{k: teams['ct'][0][k] for k in 'xyz'}},
     ],
 }
-layers = {
-    'source_sites': place('source-sites/sites.json', payload=sites),
-    'irradiance': place('source-lighting/irradiance.png', prepared / 'irradiance.png'),
-}
+layers = {'source_sites': place('source-sites/sites.json', payload=sites)}
 traversal = prepared / 'traversal.json'
 if traversal.exists():
     data = json.loads(traversal.read_text(encoding='utf-8'))

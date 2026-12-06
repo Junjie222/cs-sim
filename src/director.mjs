@@ -857,6 +857,33 @@ function collectBotActors(replay, inSeconds, outSeconds, startMs, transformPose 
   return bots;
 }
 
+function collectBoostTeammate(samples, startMs, playerAgent, transformPose = worldPoseToDirector) {
+  const active = samples.filter(({ pose }) => pose.boostTeammate);
+  if (!active.length) return null;
+  const firstMs = active[0].ms;
+  const rows = downsampleForTrack(active, BOT_TRACK_STEP_MS).map(({ ms, pose }) => {
+    const teammate = pose.boostTeammate;
+    const mapped = transformPose({ ...teammate, pitch: 0 });
+    const crouch = teammate.stanceBlend ?? Number(teammate.crouched);
+    return {
+      dtMs: ms - firstMs, x: mapped.x, y: mapped.y, z: mapped.z,
+      yaw: mapped.actorYaw, pitch: mapped.pitch,
+      eyeZ: mapped.eyeZ ?? mapped.z + 162 - 60 * crouch, crouch,
+    };
+  });
+  const first = rows[0];
+  if (rows.length === 1) rows.push({ ...first, dtMs: 1 });
+  return {
+    Id: makeGuid(), Name: 'Runboost teammate', Kind: 'actor',
+    X: first.x, Y: first.y, Z: first.z, Yaw: first.yaw,
+    Actor: {
+      Agent: botAgentCodeForSlot(0, { playerAgent }), Weapon: 'Melee',
+      AimPitch: first.pitch, Crouch: first.crouch, Ads: 0, IsBot: true,
+      Track: encodeActorTrack(startMs + firstMs, rows, true),
+    },
+  };
+}
+
 /**
  * Create a brand-new standalone Director .mvmcine project bound to the current map's .vrf demo:
  * - Clean empty Campath 1 (0 keyframes) and no cluttered SceneKeys
@@ -967,6 +994,7 @@ export function createStandaloneDirectorProject({
   };
 
   const botActors = collectBotActors(replay, inSeconds, outSeconds, startMs, null, safeAgent);
+  const boostTeammate = collectBoostTeammate(samples, startMs, safeAgent);
   const campathId = makeGuid();
   const shots = [{
     Id: campathId,
@@ -1013,7 +1041,7 @@ export function createStandaloneDirectorProject({
     Composition: null,
     Weather: null,
     HiddenPlayers: sourceScene ? [0] : [...DEFAULT_HIDDEN_PLAYERS],
-    SceneObjects: [actor, ...botActors],
+    SceneObjects: [actor, ...botActors, ...(boostTeammate ? [boostTeammate] : [])],
     Notes: '',
   };
 
@@ -1143,10 +1171,13 @@ export function buildDirectorProject({
   });
   actor.Actor.Track = encodeActorTrack(startMs, trackSamples, true);
 
-  const botActors = collectBotActors(replay, inSeconds, outSeconds, startMs, botPose => {
+  const mapActorPose = botPose => {
     const [x, y, z, actorYaw, pitch] = valuesAt(botPose, origin, actor);
     return { x, y, z, actorYaw, pitch };
-  }, actor.Actor.Agent);
+  };
+  const botActors = collectBotActors(replay, inSeconds, outSeconds, startMs, mapActorPose, actor.Actor.Agent);
+  const boostTeammate = collectBoostTeammate(samples, startMs, actor.Actor.Agent, mapActorPose);
+  if (boostTeammate) botActors.push(boostTeammate);
   if (botActors.length) {
     project.SceneObjects = [...(project.SceneObjects ?? []), ...botActors];
   }

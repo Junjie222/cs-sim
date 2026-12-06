@@ -1,7 +1,19 @@
 const sensitivityScale = 0.002;
+const sourceSensitivityScale = 0.022 * Math.PI / 180;
 const smoothingSeconds = 0.004;
 const subCount = 0.015;
 const maxCarry = 0.75;
+
+export const equivalentSourceSensitivity = sensitivity => sensitivity * sensitivityScale / sourceSensitivityScale;
+export const sourceLookSensitivity = sensitivity => sensitivity * sourceSensitivityScale / sensitivityScale;
+
+// Raw mode assigns input to the tick whose time window actually contains it.
+export function mouseTickWindow(now, pendingSeconds, ticksRemaining, distribute, fireAt) {
+  if (fireAt !== undefined) return { until: fireAt, subTicks: 1 };
+  return distribute && ticksRemaining > 1
+    ? { until: now, subTicks: ticksRemaining }
+    : { until: now - pendingSeconds * 1000, subTicks: 1 };
+}
 
 function carry(delta, remainder) {
   const tail = Math.min(maxCarry, Math.abs(delta * remainder));

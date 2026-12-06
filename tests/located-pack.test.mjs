@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, symlink, truncate, writeFile } from 'node
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { directorLaunchEnvironment, directorSourceSceneManifest, findDirectorExecutable, findDirectorMapDemo, findDirectorPack, flushHashCache, inspectLocalVrfDemo, listDirectorMaps, listDirectorCosmetics, listWeaponAudio, readDirectorCosmetic, readDirectorMap, readDirectorMapArmory, readDirectorPack, readWeaponAudioClip, useHashCache } from '../src/located-pack.cjs';
+import { directorLaunchEnvironment, directorSourceSceneManifest, findDirectorExecutable, findDirectorMapDemo, findDirectorPack, findSourceDirectorExecutable, isCounterStrikeMap, flushHashCache, inspectLocalVrfDemo, listDirectorMaps, listDirectorCosmetics, listWeaponAudio, readDirectorCosmetic, readDirectorMap, readDirectorMapArmory, readDirectorPack, readStagedMapSceneChunk, readWeaponAudioClip, useHashCache } from '../src/located-pack.cjs';
 
 import prepared from '../src/prepared-catalog.cjs';
 
@@ -79,6 +79,12 @@ test('Mirage defers armory slots that are not requested and reads them later on 
   const slotsOf = records => records.flatMap(record => record.weaponSlot == null ? [] : [record.weaponSlot]);
   const povsOf = records => records.flatMap(record => record.weaponPovSlot == null ? [] : [record.weaponPovSlot]);
 
+  const mapOnly = await readDirectorMap(documents, 'local-mirage', { armorySlots: [], lightmap: false });
+  assert.deepEqual(slotsOf(mapOnly), []);
+  assert.deepEqual(povsOf(mapOnly), []);
+  const inventory = mapOnly.find(record => record.relativePath.endsWith('/armory-index.json'));
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(inventory.bytes)), [[0, 'AK-47'], [1, 'Glock-18'], [12, 'Knife'], [32, 'M4A4']]);
+
   const initial = await readDirectorMap(documents, 'local-mirage', { armorySlots: [0, 12] });
   assert.deepEqual(slotsOf(initial), [0, 12]);
   assert.deepEqual(povsOf(initial), [0, 12]);
@@ -93,6 +99,32 @@ test('Mirage defers armory slots that are not requested and reads them later on 
 
   assert.deepEqual(slotsOf(await readDirectorMap(documents, 'local-mirage')), [0, 1, 12, 32]);
   await assert.rejects(readDirectorMapArmory(documents, '../x', [0]), /supported prepared map/);
+});
+
+test('a staged Counter-Strike scene transfers metadata, then streams bounded verified chunks from the current file', async t => {
+  const { documents } = await fixture(t);
+  const root = path.join(documents, 'Valorant-Source', 'maps', 'de_mirage');
+  const cap = 4 * 1024 ** 2;
+  const scene = Buffer.alloc(cap + 3, 17);
+  scene[cap] = 32;
+  const sha256 = createHash('sha256').update(scene).digest('hex');
+  await put(root, 'scene.glb', scene);
+  await put(root, 'map-manifest.json', JSON.stringify({schema: 'mvm-map-pack-1', name: 'Mirage', codename: 'de_mirage',
+    scene: {file: 'scene.glb', sha256}}));
+
+  let file;
+  const options = { armorySlots: [], stageScene(record) { file = record; return 'test-token'; } };
+  const [meta] = await readDirectorMap(documents, 'local-mirage', options);
+  assert.deepEqual(meta, { relativePath: 'de_mirage/scene.glb', sceneSha256: sha256,
+    sceneSize: scene.length, sceneToken: 'test-token' });
+  assert.equal(file.bytes, undefined);
+  assert.deepEqual(Buffer.from(await readStagedMapSceneChunk(file, 0)), scene.subarray(0, cap));
+  assert.deepEqual(Buffer.from(await readStagedMapSceneChunk(file, cap)), scene.subarray(cap));
+  await assert.rejects(readStagedMapSceneChunk(file, scene.length), /offset/);
+
+  await truncate(path.join(root, 'scene.glb'), 1);
+  await assert.rejects(readStagedMapSceneChunk(file, 0), /changed/);
+  await assert.rejects(readDirectorMap(documents, 'local-mirage', options), /does not match/);
 });
 
 test('verified pack hashes persist across launches keyed by file identity', async t => {
@@ -736,4 +768,23 @@ test('lists and reads verified Valorant and Mirage native weapon WAV audio while
   assert.equal(audioRecords.length, 1);
   assert.equal(audioRecords[0].audioSlot, 0);
   assert.equal(audioRecords[0].audioAction, 'fire');
+});
+
+test('Counter-Strike takes find Director from its install registration', async () => {
+  assert.equal(isCounterStrikeMap('local-mirage'), true);
+  assert.equal(isCounterStrikeMap('local-nuke'), true);
+  assert.equal(isCounterStrikeMap('local-haven'), false);
+  const local = await mkdtemp(path.join(os.tmpdir(), 'source-director-'));
+  try {
+    assert.equal(await findSourceDirectorExecutable(local, {}), null);
+    const exe = path.join(local, 'dist', 'Source-Director.exe');
+    await mkdir(path.dirname(exe), { recursive: true });
+    await writeFile(exe, 'MZ');
+    await mkdir(path.join(local, 'Director'), { recursive: true });
+    await writeFile(path.join(local, 'Director', 'install.json'), JSON.stringify({ executable: exe }));
+    assert.equal(await findSourceDirectorExecutable(local, {}), exe);
+    assert.equal(await findSourceDirectorExecutable(local, { SOURCE_DIRECTOR_EXE: path.join(local, 'missing.exe') }), exe);
+  } finally {
+    await rm(local, { recursive: true, force: true });
+  }
 });

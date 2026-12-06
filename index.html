@@ -83,6 +83,7 @@
           <div class="lobby-row">
             <label for="lobby-hud-style">HUD</label>
             <select id="lobby-hud-style">
+              <option value="csgo">CS:GO (2016–2018)</option>
               <option value="indicators">Indicators (Minimal)</option>
               <option value="valorant">Match</option>
               <option value="clean">Clean</option>
@@ -211,6 +212,7 @@
           <!-- Bottom-Center Combat Bar: Armor+HP | Mag/Reserve -->
           <div class="val-center-dock">
             <div class="val-vitals-block">
+              <span id="val-money" class="val-money">$800</span>
               <div class="val-vitals-nums">
                 <div class="val-shield-col">
                   <svg class="val-shield-svg" viewBox="0 0 18 20" width="14" height="16" fill="none">
@@ -291,6 +293,7 @@
           <button id="play" type="button" disabled>Play</button>
           <select id="camera" aria-label="Replay camera" disabled><option value="pov">First person</option><option value="follow">Follow</option><option value="wide">Wide</option></select>
           <select id="rate" aria-label="Playback speed" disabled><option value="0.25">0.25x</option><option value="0.5">0.5x</option><option value="1" selected>1x</option></select>
+          <label class="look transport-blur" for="review-motion-blur"><span>Motion blur</span><input id="review-motion-blur" type="range" min="0" max="1.5" step="0.05" value="0" disabled><output id="review-motion-blur-val">Off</output></label>
           <div class="trim"><button id="mark-in" type="button" disabled>Mark in</button><button id="mark-out" type="button" disabled>Mark out</button><button id="trim-reset" type="button" disabled>Reset</button></div>
           <button id="live" type="button" disabled>Back to sandbox</button>
         </div>
@@ -309,8 +312,13 @@
           <option value="60" selected>60 fps</option>
           <option value="30">30 fps</option>
         </select></label>
+        <label class="check"><input id="review-bot-esp" type="checkbox"> Bot ESP in replay</label>
         <div id="progress-box" class="row" hidden><progress id="progress" value="0" max="1"></progress><button id="cancel" type="button">Cancel</button></div>
         <p id="status" role="status" class="fine-print"></p>
+      </section>
+      <section class="exports library">
+        <div class="row between"><h2>Take library</h2><button id="take-library-refresh" type="button">Refresh</button></div>
+        <div id="take-library" class="take-library"></div>
       </section>
     </aside>
   </main>
@@ -361,9 +369,12 @@
             <div class="row between"><h3>Targets</h3><output id="bot-count">0 / 9</output></div>
             <div class="row">
               <button id="place-bot" type="button">Place at crosshair</button>
+              <button id="respawn-targets" type="button">Respawn targets</button>
               <button id="clear-bots" type="button">Clear</button>
             </div>
+            <div id="bot-list" class="bot-list" aria-label="Practice targets"></div>
             <label class="check compact-top"><input id="live-bot-fire" type="checkbox"> Bots shoot outside takes</label>
+            <label class="check compact-top"><input id="auto-respawn-targets" type="checkbox"> Auto-respawn targets</label>
           </div>
 
           <div class="drawer-group">
@@ -375,7 +386,7 @@
               <button type="button" data-aim-preset="lock" aria-pressed="false">Lock-On</button>
             </div>
             <label class="check"><input id="aim-assist" type="checkbox" checked> Enable aim assist (V)</label>
-            <label class="look" for="aim-assist-strength"><span>Pull strength</span><input id="aim-assist-strength" type="range" min="0" max="1" step="0.05" value="0.65"><output id="aim-assist-strength-val">65%</output></label>
+            <label class="look" for="aim-assist-strength"><span>Snap strength</span><input id="aim-assist-strength" type="range" min="0" max="1" step="0.05" value="0.65"><output id="aim-assist-strength-val">65%</output></label>
             <label class="look" for="aim-assist-fov"><span>Assist FOV</span><input id="aim-assist-fov" type="range" min="2" max="25" step="1" value="12"><output id="aim-assist-fov-val">12°</output></label>
             <label class="look setting-select" for="aim-assist-target"><span>Target bone</span><select id="aim-assist-target">
               <option value="head" selected>Head (1-Tap)</option>
@@ -386,10 +397,16 @@
 
           <div class="drawer-group">
             <h3>Video &amp; Audio</h3>
+            <label class="look" for="motion-blur"><span>Motion blur</span><input id="motion-blur" type="range" min="0" max="1.5" step="0.05" value="0"><output id="motion-blur-val">Off</output></label>
             <label class="look setting-select" for="render-scale"><span>Render scale</span><select id="render-scale">
               <option value="0.5">50%</option><option value="0.65">65%</option><option value="0.85">85%</option><option value="1" selected>100%</option>
             </select></label>
+            <div id="mirage-video-grade" hidden>
+              <label class="look" for="mirage-contrast"><span>Mirage contrast</span><input id="mirage-contrast" type="range" min="0" max="200" step="1" value="100"><output id="mirage-contrast-val" for="mirage-contrast">100%</output></label>
+              <label class="look" for="mirage-saturation"><span>Mirage saturation</span><input id="mirage-saturation" type="range" min="0" max="160" step="1" value="110"><output id="mirage-saturation-val" for="mirage-saturation">110%</output></label>
+            </div>
             <label class="check"><input id="reduced-distance" type="checkbox" checked> Reduced view distance</label>
+            <label class="check" title="Halves map texture memory and turns off antialiasing. Uses about 400 MB less RAM on Mirage. Reloads the app."><input id="performance-mode" type="checkbox"> Performance mode (less RAM, reloads)</label>
             <div class="row">
               <label class="check"><input id="show-fps" type="checkbox" checked> Show FPS</label>
               <button id="save-fps-log" type="button" disabled>Save FPS CSV</button>
@@ -420,6 +437,7 @@
             <label class="look" for="gravity-scale"><span>Gravity</span><input id="gravity-scale" type="range" min="10" max="28" step="0.5" value="20"><output id="gravity-scale-val">20.0</output></label>
             <label class="look" for="jumpbug-boost"><span>Jumpbug boost</span><input id="jumpbug-boost" type="range" min="0.85" max="1.25" step="0.01" value="0.95"><output id="jumpbug-boost-val">0.95x</output></label>
             <label class="check"><input id="allow-surf-jump" type="checkbox"> Allow jumping on pixel surfs</label>
+            <label class="check"><input id="surf-head-tap" type="checkbox"> Crouch jump head tap on pixel surfs</label>
             <label class="check"><input id="ej-crouch" type="checkbox" checked> Crouch on edgejump (LJ)</label>
             <label class="look setting-select" for="pixel-surf-mode"><span>Pixel surf</span><select id="pixel-surf-mode">
               <option value="realistic">Realistic</option><option value="creative" selected>Creative (Wall Lock)</option>
@@ -466,6 +484,34 @@
             </div>
             <p id="route-status" class="fine-print"></p>
           </div>
+
+          <div id="calculated-routes" class="drawer-group">
+            <h3>Route Calculator</h3>
+            <div class="row">
+              <button id="calc-route-start" type="button">Set start here</button>
+              <button id="calc-route-waypoint" type="button">Mark waypoint</button>
+              <button id="calc-route-finish" type="button">Mark finish</button>
+            </div>
+            <p class="fine-print">Aim before pausing to mark a waypoint or landing.</p>
+            <div class="row compact-top">
+              <button id="calc-route-find" type="button">Calculate</button>
+              <button id="calc-route-run" type="button" disabled>Run</button>
+              <button id="calc-route-record" type="button" disabled>Record run</button>
+              <button id="calc-route-clear" type="button">Clear</button>
+            </div>
+            <p id="calc-route-status" class="fine-print" role="status"></p>
+          </div>
+
+          <div id="runboost-controls" class="drawer-group">
+            <h3>Teammate Runboost</h3>
+            <div class="row">
+              <button id="runboost-place" type="button">Place at crosshair</button>
+              <button id="runboost-cue" type="button" disabled>Run again (Y)</button>
+              <button id="runboost-reset" type="button" disabled>Reset teammate</button>
+              <button id="runboost-remove" type="button" disabled>Remove</button>
+            </div>
+            <p id="runboost-status" class="fine-print" role="status">Aim at a clear floor before pausing. The teammate runs in the direction you're facing.</p>
+          </div>
         </section>
 
         <!-- TAB 3: HUD & CROSSHAIR -->
@@ -473,6 +519,7 @@
           <div class="drawer-group">
             <h3>HUD Layout (H)</h3>
             <label class="look setting-select" for="hud-style"><span>HUD mode</span><select id="hud-style">
+              <option value="csgo">CS:GO (2016–2018)</option>
               <option value="indicators">Indicators (Minimal)</option>
               <option value="valorant">Match</option>
               <option value="clean">Clean</option>
@@ -487,6 +534,7 @@
               <option value="Consolas">Consolas</option>
             </select></label>
             <label class="check"><input id="val-show-minimap" type="checkbox" checked> Show minimap</label>
+            <label class="check"><input id="bot-esp" type="checkbox"> Fake ESP for bots</label>
           </div>
 
           <div id="match-hud-fields" class="drawer-group">
@@ -499,6 +547,7 @@
             <div class="row">
               <label class="look compact-field" for="fake-player-name"><span>Player</span><input id="fake-player-name" type="text" maxlength="20" value="Player"></label>
               <label class="look compact-field" for="fake-enemy-name"><span>Enemy</span><input id="fake-enemy-name" type="text" maxlength="20" value="aspas"></label>
+              <label class="look compact-field" for="fake-money"><span>Money</span><input id="fake-money" type="number" min="0" max="16000" step="50" value="800"></label>
             </div>
             <label class="check"><input id="clean-rec-hud" type="checkbox" checked> Hide REC badge in the HUD</label>
             <button id="trigger-fake-kill" type="button">Test killfeed (K)</button>
@@ -542,36 +591,40 @@
         <section id="settings-controls" data-settings-panel="controls" aria-label="Viewmodel and Keys" hidden>
           <div class="drawer-group">
             <h3>Viewmodel &amp; Mouse</h3>
-            <label class="look" for="sensitivity"><span>Sensitivity</span><input id="sensitivity" type="range" min="0.25" max="3" step="0.05" value="0.25"><output id="sensitivity-value">0.25</output></label>
+            <label id="sensitivity-row" class="look" for="sensitivity"><span>Sensitivity</span><input id="sensitivity" type="range" min="0.25" max="3" step="0.05" value="0.25"><output id="sensitivity-value">0.25</output></label>
+            <label id="cs-sensitivity-row" class="look" for="cs-sensitivity" hidden><span>CS sensitivity</span><input id="cs-sensitivity" type="number" min="0.0001" max="100" step="0.0001" value="1.3022"></label>
             <div class="row">
               <label class="check"><input id="raw-mouse" type="checkbox" checked> Raw input</label>
-              <label class="check"><input id="mouse-smoothing" type="checkbox" checked> Smooth mouse</label>
+              <label id="mouse-smoothing-row" class="check"><input id="mouse-smoothing" type="checkbox" checked> Smooth mouse</label>
+              <label id="cs-mouse-smoothing-row" class="check" hidden><input id="cs-mouse-smoothing" type="checkbox"> Smooth mouse</label>
             </div>
             <div class="divider"></div>
+            <p class="fine-print">Counter-Strike framing</p>
             <div class="preset-strip" id="viewmodel-presets">
-              <button type="button" data-vm-preset="cs-classic">CS:GO Classic</button>
-              <button type="button" data-vm-preset="cs-pro">CS:GO Pro</button>
+              <button type="button" data-vm-preset="cs-classic">Classic</button>
               <button type="button" data-vm-preset="cs-desktop">Desktop</button>
-              <button type="button" data-vm-preset="cs-left">Left</button>
+              <button type="button" data-vm-preset="cs-pro">Extended</button>
               <button type="button" data-vm-preset="valorant">Standard</button>
-              <button type="button" data-vm-preset="minimal">Minimal</button>
+              <button type="button" data-vm-preset="minimal">Low bob</button>
             </div>
             <label id="agent-hands-row" class="look setting-select" for="agent-hands"><span>Agent gloves</span><select id="agent-hands"><option value="Wushu">Jett</option></select></label>
             <label class="check"><input id="left-hand" type="checkbox"> Left-handed viewmodel</label>
-            <label class="look" for="viewmodel-fov"><span>viewmodel_fov</span><input id="viewmodel-fov" type="range" min="46" max="68" value="68"><output id="viewmodel-fov-value">68°</output></label>
+            <label class="look" for="viewmodel-fov"><span>viewmodel_fov</span><input id="viewmodel-fov" type="range" min="60" max="68" value="68"><output id="viewmodel-fov-value">68°</output></label>
             <div class="viewmodel-position">
-              <label class="look" for="viewmodel-x"><span>offset_x (Right)</span><input id="viewmodel-x" type="range" min="-2.5" max="4" step="0.1" value="2.5"><output>2.5</output></label>
+              <label class="look" for="viewmodel-x"><span>offset_x (Right)</span><input id="viewmodel-x" type="range" min="-2" max="2.5" step="0.1" value="2.5"><output>2.5</output></label>
               <label class="look" for="viewmodel-y"><span>offset_y (Forward)</span><input id="viewmodel-y" type="range" min="-2" max="2" step="0.1" value="0.0"><output>0.0</output></label>
               <label class="look" for="viewmodel-z"><span>offset_z (Up)</span><input id="viewmodel-z" type="range" min="-2" max="2" step="0.1" value="-1.5"><output>-1.5</output></label>
             </div>
-            <div class="viewmodel-motion">
-              <label class="look" for="cl_bob_lower_amt"><span>cl_bob_lower_amt</span><input id="cl_bob_lower_amt" type="range" min="0" max="30" step="1" value="21"><output>21</output></label>
-              <label class="look" for="cl_bobamt_lat"><span>cl_bobamt_lat</span><input id="cl_bobamt_lat" type="range" min="0" max="2" step="0.05" value="0.40"><output>0.40</output></label>
-              <label class="look" for="cl_bobamt_vert"><span>cl_bobamt_vert</span><input id="cl_bobamt_vert" type="range" min="0" max="2" step="0.05" value="0.25"><output>0.25</output></label>
-              <label class="look" for="cl_bobcycle"><span>cl_bobcycle</span><input id="cl_bobcycle" type="range" min="0.1" max="2" step="0.02" value="0.98"><output>0.98</output></label>
-              <label class="look" for="cl_wpn_sway_scale"><span>cl_wpn_sway_scale</span><input id="cl_wpn_sway_scale" type="range" min="0" max="2" step="0.05" value="0.65"><output>0.65</output></label>
-              <label class="look" for="strafe-tilt"><span>Strafe tilt</span><input id="strafe-tilt" type="range" min="0" max="1.5" step="0.05" value="0"><output id="strafe-tilt-val">0.00</output></label>
+            <div class="viewmodel-motion" role="group" aria-labelledby="viewmodel-motion-label">
+              <p class="fine-print" id="viewmodel-motion-label">Viewmodel movement</p>
+              <label class="look" for="cl_bob_lower_amt"><span>Run lowering</span><input id="cl_bob_lower_amt" type="range" min="0" max="30" step="1" value="21"><output>21</output></label>
+              <div id="viewmodel-cycle-controls">
+                <label class="look" for="cl_bobamt_lat"><span>Lateral bob</span><input id="cl_bobamt_lat" type="range" min="0" max="2" step="0.05" value="0.40"><output>0.40</output></label>
+                <label class="look" for="cl_bobamt_vert"><span>Vertical bob</span><input id="cl_bobamt_vert" type="range" min="0" max="2" step="0.05" value="0.25"><output>0.25</output></label>
+                <label class="look" for="cl_bobcycle"><span>Bob cycle</span><input id="cl_bobcycle" type="range" min="0.1" max="2" step="0.02" value="0.98"><output>0.98</output></label>
+              </div>
             </div>
+            <label class="look" for="viewmodel-sway"><span>Sandbox look sway</span><input id="viewmodel-sway" type="range" min="0" max="2" step="0.05" value="0.65"><output>0.65</output></label>
             <div class="row">
               <button id="save-custom-viewmodel" type="button">Save custom</button>
               <button id="load-custom-viewmodel" type="button" disabled>Load custom</button>

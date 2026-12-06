@@ -10,14 +10,9 @@ function makeFakeAudioContext() {
     constructor() {
       this.state = 'running';
       this.currentTime = 1.0;
-      this.sampleRate = 48000;
       this.destination = { kind: 'destination' };
     }
     resume() { return Promise.resolve(); }
-    createBuffer(channels, length, sampleRate) {
-      const data = new Float32Array(length);
-      return { channels, length, sampleRate, getChannelData: () => data };
-    }
     async decodeAudioData(arrayBuffer) {
       decodeCalls += 1;
       return { decodedTag: new Uint8Array(arrayBuffer)[0], byteLength: arrayBuffer.byteLength };
@@ -30,26 +25,12 @@ function makeFakeAudioContext() {
         start(when) {
           played.push({ kind: 'buffer', buffer: node.buffer, rate: node.playbackRate.value, when });
         },
-        stop() {},
       };
       return node;
-    }
-    createOscillator() {
-      const node = {
-        type: 'sine',
-        frequency: { setValueAtTime() {}, exponentialRampToValueAtTime() {} },
-        connect(target) { return target; },
-        start() { played.push({ kind: 'osc' }); },
-        stop() {},
-      };
-      return node;
-    }
-    createBiquadFilter() {
-      return { type: 'bandpass', frequency: { setValueAtTime() {} }, Q: { setValueAtTime() {} }, connect(t) { return t; } };
     }
     createGain() {
       return {
-        gain: { setValueAtTime() {}, linearRampToValueAtTime() {}, exponentialRampToValueAtTime() {} },
+        gain: { setValueAtTime() {} },
         connect(t) { return t; },
       };
     }
@@ -95,7 +76,7 @@ test('native Valorant weapon audio decodes and plays non-repeating variations wi
     assert.ok(played.at(-1).rate < 1);
 
     // Melee hit plays native melee hit clip
-    sfx.hit(false, { melee: true, slot: 12 });
+    sfx.meleeHit(12);
     assert.equal(played.at(-1).kind, 'buffer');
     assert.equal(played.at(-1).buffer.decodedTag, 10);
   } finally {
@@ -118,11 +99,13 @@ test('map-exclusive CS2 weapon audio overrides Valorant catalog for fire, second
       { slot: 0, action: 'fire', name: 'ak47-fire-0.wav', bytes: new Uint8Array([47, 1, 2, 3]) },
       { slot: 0, action: 'equip', name: 'ak47-equip.wav', bytes: new Uint8Array([48, 1, 2, 3]) },
       { slot: 0, action: 'reload', name: 'ak47-reload.wav', bytes: new Uint8Array([49, 1, 2, 3]) },
+      { slot: 0, action: 'zoomIn', name: 'ak47-zoom-in.wav', bytes: new Uint8Array([50, 1, 2, 3]) },
+      { slot: 0, action: 'zoomOut', name: 'ak47-zoom-out.wav', bytes: new Uint8Array([51, 1, 2, 3]) },
       { slot: 12, action: 'fire', name: 'knife-slash-0.wav', bytes: new Uint8Array([61, 1, 2, 3]) },
       { slot: 12, action: 'secondary', name: 'knife-stab.wav', bytes: new Uint8Array([62, 1, 2, 3]) },
       { slot: 12, action: 'hit', name: 'knife-hit-0.wav', bytes: new Uint8Array([63, 1, 2, 3]) },
     ]);
-    assert.equal(count, 6);
+    assert.equal(count, 8);
 
     sfx.shot({ name: 'AK-47', category: 'Rifle' }, false, 0);
     assert.equal(played.at(-1).buffer.decodedTag, 47);
@@ -133,6 +116,11 @@ test('map-exclusive CS2 weapon audio overrides Valorant catalog for fire, second
     sfx.reload({ name: 'AK-47', category: 'Rifle' }, 0);
     assert.equal(played.at(-1).buffer.decodedTag, 49);
 
+    sfx.zoom(0, true);
+    assert.equal(played.at(-1).buffer.decodedTag, 50);
+    sfx.zoom(0, false);
+    assert.equal(played.at(-1).buffer.decodedTag, 51);
+
     const countBeforeMissing = played.length;
     sfx.shot({ name: 'P250', category: 'Pistol' }, false, 32);
     sfx.reload({ name: 'P250', category: 'Pistol' }, 32);
@@ -141,13 +129,54 @@ test('map-exclusive CS2 weapon audio overrides Valorant catalog for fire, second
     sfx.shot({ name: 'Karambit', category: 'Melee', melee: true }, true, 12);
     assert.equal(played.at(-1).buffer.decodedTag, 62);
 
-    sfx.hit(false, { melee: true, slot: 12 });
+    sfx.meleeHit(12);
     assert.equal(played.at(-1).buffer.decodedTag, 63);
 
     // Clearing map audio restores Valorant catalog on slot 0
     await sfx.setMapWeaponAudio([]);
     sfx.shot({ name: 'Vandal', category: 'Rifle' }, false, 0);
     assert.equal(played.at(-1).buffer.decodedTag, 99);
+  } finally {
+    globalThis.AudioContext = prev;
+  }
+});
+
+test('file-backed weapon audio works without procedural audio APIs', async () => {
+  const prev = globalThis.AudioContext;
+  const { FakeAudioContext, played } = makeFakeAudioContext();
+  globalThis.AudioContext = FakeAudioContext;
+  try {
+    const sfx = createSoundEngine();
+    assert.equal(sfx.jump, undefined);
+    assert.equal(sfx.checkpoint, undefined);
+    assert.equal(sfx.kill, undefined);
+    await sfx.setMapWeaponAudio([{ slot: 12, action: 'fire', bytes: new Uint8Array([61, 1, 2, 3]) }]);
+    sfx.shot({ name: 'Karambit', category: 'Melee', melee: true }, false, 12);
+    sfx.meleeHit(12);
+    assert.deepEqual(played.map(event => event.buffer.decodedTag), [61]);
+  } finally {
+    globalThis.AudioContext = prev;
+  }
+});
+
+test('switching map audio drops stale decodes even when native clips share a name', async () => {
+  const prev = globalThis.AudioContext;
+  const { FakeAudioContext, played } = makeFakeAudioContext();
+  globalThis.AudioContext = FakeAudioContext;
+  try {
+    const sfx = createSoundEngine();
+    const bank = byte => [{ slot: 0, action: 'fire', name: 'ak.wav', bytes: new Uint8Array([byte]) }];
+    const older = sfx.setMapWeaponAudio(bank(1));
+    const active = bank(2);
+    const current = sfx.setMapWeaponAudio(active);
+    assert.equal(sfx.setMapWeaponAudio(active), current);
+    assert.equal(await older, 0);
+    assert.equal(await current, 1);
+    sfx.shot({ name: 'AK-47', category: 'Rifle' }, false, 0);
+    assert.equal(played.at(-1).buffer.decodedTag, 2);
+    assert.equal(sfx.getLoadedAudioStats().decodedClipCount, 1);
+    await sfx.setMapWeaponAudio();
+    assert.equal(sfx.getLoadedAudioStats().decodedClipCount, 0);
   } finally {
     globalThis.AudioContext = prev;
   }

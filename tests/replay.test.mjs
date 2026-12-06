@@ -13,6 +13,27 @@ const pose = {
   yaw: 0, pitch: 0.2, grounded: true, crouched: false,
 };
 
+test('a runboost teammate is captured, validated and scrubbed independently of the player', () => {
+  const teammate = { x: 1, y: 1, z: -4, yaw: Math.PI - 0.2, speed: 0, crouched: true };
+  const recorder = createRecorder({ mapId: 'local-mirage', tickRate: 128 });
+  recorder.capture(pose, [], { boostTeammate: teammate });
+  recorder.capture({ ...pose, teleport: true }, [], {
+    boostTeammate: { ...teammate, x: 3, yaw: -Math.PI + 0.2, speed: 4, crouched: false },
+  });
+  recorder.capture(pose);
+  teammate.x = 99;
+  const take = parseReplay(JSON.stringify(recorder.finish()), ['local-mirage']);
+  const middle = sampleReplay(take, 0.5 / 128).boostTeammate;
+  assert.equal(middle.x, 2);
+  assert.equal(middle.speed, 2);
+  assert.ok(Math.abs(Math.abs(middle.yaw) - Math.PI) < 0.002);
+  assert.equal(middle.stanceBlend, 0.5);
+  assert.equal(sampleReplay(take, 1 / 128).boostTeammate.crouched, false);
+  assert.equal(sampleReplay(take, 2 / 128).boostTeammate, undefined);
+  const bad = { ...take, frames: [{ ...pose, boostTeammate: { ...teammate, speed: -1 } }] };
+  assert.throws(() => parseReplay(JSON.stringify(bad), ['local-mirage']), /Invalid combat data/);
+});
+
 test('a Mirage take keeps the selected side when it is reopened or scrubbed', () => {
   const recorder = createRecorder({ mapId: 'local-mirage', tickRate: 128, team: 'ct' });
   recorder.capture(pose);

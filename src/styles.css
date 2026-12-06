@@ -1,3 +1,17 @@
+@font-face {
+  font-family: 'Studio Nexa Display';
+  src: local('Nexa Bold'), local('Nexa-Bold');
+  font-style: normal;
+  font-weight: 700;
+}
+
+@font-face {
+  font-family: 'Studio Nexa Text';
+  src: local('Nexa Text Regular'), local('NexaText-Regular');
+  font-style: normal;
+  font-weight: 400;
+}
+
 :root {
   color-scheme: dark;
   --bg: #191919;
@@ -12,8 +26,8 @@
   --teal: #5ce8d2;
   --ind-hit: #ffe46b;
   --ind-good: #62f2a2;
-  --font-display: 'Segoe UI', sans-serif;
-  --font-ui: 'Segoe UI', system-ui, sans-serif;
+  --font-display: 'Studio Nexa Display', 'Nexa', 'Segoe UI', sans-serif;
+  --font-ui: 'Studio Nexa Text', 'Nexa Text', 'Segoe UI', system-ui, sans-serif;
   --font-mono: Consolas, 'Cascadia Mono', monospace;
   --font-ind: Verdana, Tahoma, 'Segoe UI', sans-serif;
   font: 13px var(--font-ui);
@@ -32,7 +46,7 @@ button, select, input[type=number], input[type=text] {
   color: var(--ink);
   transition: border-color .12s ease, background .12s ease, color .12s ease;
 }
-button { padding: 5px 11px; cursor: pointer; font-weight: 600; }
+button { padding: 5px 11px; cursor: pointer; }
 button:hover:not(:disabled) { border-color: var(--border-hi); background: #393939; }
 button[aria-pressed=true] { border-color: var(--accent); background: #20466d; color: #fff; }
 button:focus-visible, select:focus-visible, input:focus-visible { outline: 1px solid var(--ink); outline-offset: 1px; }
@@ -41,7 +55,6 @@ button.primary {
   background: var(--accent);
   color: #fff;
   border-color: var(--accent);
-  font-family: var(--font-display);
   letter-spacing: 0.06em;
   text-transform: uppercase;
 }
@@ -51,10 +64,15 @@ button.full-width { width: 100%; }
 select, input[type=number], input[type=text] { padding: 4px 8px; }
 input[type=range], input[type=checkbox], progress { accent-color: var(--accent); }
 output { font: 12px var(--font-mono); color: var(--ink); font-variant-numeric: tabular-nums; }
-h1, h2, h3 { font-family: var(--font-display); margin: 0; letter-spacing: 0.05em; }
+h1, h2, h3, .nav-tab, .map-tab, .settings-nav button {
+  font-family: var(--font-display);
+  font-style: normal;
+  font-weight: 700;
+}
+h1, h2, h3 { margin: 0; letter-spacing: 0.05em; }
 h1 { font-size: 20px; }
 h2 { font-size: 16px; }
-h1, h2 { letter-spacing: normal; font-weight: 600; }
+h1, h2 { letter-spacing: normal; }
 h3 { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.1em; margin-bottom: 8px; }
 .fine-print { margin: 5px 0 0; color: var(--muted); font-size: 12px; line-height: 1.4; }
 .row { display: flex; align-items: center; gap: 6px; }
@@ -506,6 +524,7 @@ body:not(.screen-menu) .lobby,
   flex-direction: column;
   gap: 4px;
 }
+.val-money { display: none; }
 .val-vitals-nums {
   display: flex;
   align-items: flex-end;
@@ -648,6 +667,198 @@ body:not(.screen-menu) .lobby,
   opacity: 0.75;
 }
 
+/* ── CS:GO 2016–2018 in-game HUD ── */
+.hud-csgo .val-hud {
+  font-family: "Arial Narrow", "Stratum2", Arial, sans-serif;
+}
+.hud-csgo .fps-readout {
+  top: auto;
+  bottom: 6px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+.hud-csgo .val-minimap-wrap {
+  top: 12px;
+  left: 12px;
+  width: 190px;
+  gap: 0;
+}
+.hud-csgo #val-minimap {
+  width: 190px;
+  height: 190px;
+  border-radius: 1px;
+  background: rgba(8, 12, 16, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.42);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.55), inset 0 0 18px rgba(0, 0, 0, 0.55);
+}
+.hud-csgo .val-map-callout { display: none; }
+
+.hud-csgo .val-top-bar {
+  top: 0;
+  gap: 0;
+  align-items: stretch;
+}
+.hud-csgo .val-team {
+  height: 30px;
+  padding: 0 12px;
+  gap: 6px;
+  background: rgba(0, 0, 0, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-top: none;
+  clip-path: none;
+}
+.hud-csgo .val-allies {
+  background: rgba(42, 74, 120, 0.82);
+  border-right: none;
+}
+.hud-csgo .val-enemies {
+  background: rgba(122, 82, 34, 0.82);
+  border-left: none;
+}
+.hud-csgo .val-allies::before {
+  content: "CT";
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: rgba(255, 255, 255, 0.82);
+}
+.hud-csgo .val-enemies::after {
+  content: "T";
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: rgba(255, 255, 255, 0.82);
+}
+.hud-csgo .val-score,
+.hud-csgo .val-allies .val-score,
+.hud-csgo .val-enemies .val-score {
+  min-width: 26px;
+  font-size: 20px;
+  font-weight: 700;
+  color: #fff;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+}
+.hud-csgo .val-roster { display: none; }
+.hud-csgo .val-clock-box {
+  height: 30px;
+  min-width: 76px;
+  padding: 0 10px;
+  background: rgba(0, 0, 0, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-left: none;
+  border-right: none;
+  clip-path: none;
+}
+.hud-csgo #val-round-timer {
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: 0;
+}
+.hud-csgo .val-round-sub { display: none; }
+
+.hud-csgo .val-killfeed {
+  top: 10px;
+  right: 10px;
+  gap: 2px;
+}
+.hud-csgo .kf-row {
+  transform: none;
+  padding: 3px 8px;
+  background: rgba(0, 0, 0, 0.55);
+  border: none;
+  border-left: 2px solid rgba(255, 255, 255, 0.25);
+  border-right: none;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.hud-csgo .kf-row > span { transform: none; }
+.hud-csgo .kf-weapon {
+  font: 600 10px "Arial Narrow", Arial, sans-serif;
+  color: rgba(255, 255, 255, 0.78);
+  letter-spacing: 0.02em;
+}
+.hud-csgo .kf-hs { color: #ff6b5f; }
+.hud-csgo .val-kill-banner { display: none; }
+
+.hud-csgo .val-center-dock { display: contents; }
+.hud-csgo .val-vitals-block {
+  position: absolute;
+  left: 16px;
+  bottom: 12px;
+  min-width: 0;
+  gap: 2px;
+}
+.hud-csgo .val-money {
+  display: block;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: #a4d007;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+}
+.hud-csgo .val-vitals-nums {
+  flex-direction: row-reverse;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 14px;
+}
+.hud-csgo .val-shield-col {
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  color: #fff;
+}
+.hud-csgo .val-hp {
+  font-size: 32px;
+  line-height: 1;
+}
+.hud-csgo .val-hp::before {
+  content: "+";
+  display: inline-block;
+  margin-right: 4px;
+  font-size: 24px;
+  font-weight: 700;
+  vertical-align: 1px;
+  color: #fff;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+}
+.hud-csgo .val-hp.low { color: #ff6b5f; }
+.hud-csgo .val-armor { font-size: 18px; }
+.hud-csgo .val-hp-track { display: none; }
+
+.hud-csgo .val-ammo-block {
+  position: absolute;
+  right: 16px;
+  bottom: 12px;
+  min-width: 0;
+  flex-direction: column-reverse;
+  align-items: flex-end;
+  gap: 1px;
+}
+.hud-csgo .val-ammo-nums {
+  justify-content: flex-end;
+  gap: 6px;
+}
+.hud-csgo #val-ammo-mag {
+  font-size: 34px;
+  line-height: 1;
+}
+.hud-csgo #val-ammo-res {
+  font-size: 17px;
+  color: rgba(255, 255, 255, 0.72);
+}
+.hud-csgo .val-bullet-svg,
+.hud-csgo .val-ammo-track { display: none; }
+.hud-csgo .val-weapon-sub {
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  color: rgba(255, 255, 255, 0.9);
+}
+.hud-csgo .val-loadout { display: none; }
+
+
 .match-hud {
   position: absolute; left: 50%; top: 64px; transform: translateX(-50%); pointer-events: none; z-index: 3;
   white-space: pre-line; text-align: center; font-weight: 600;
@@ -742,7 +953,7 @@ body:not(.screen-menu) .lobby,
 .armory-drawer .settings-nav { grid-template-columns: repeat(7, auto); overflow-x: auto; }
 .settings-nav button {
   min-height: 30px; padding: 4px 6px; border: 0; border-bottom: 2px solid transparent; border-radius: 0;
-  background: transparent; color: var(--muted); font-family: var(--font-display); font-size: 12px;
+  background: transparent; color: var(--muted); font-size: 12px;
   letter-spacing: 0.06em; text-transform: uppercase;
 }
 .settings-nav button:hover:not(:disabled) { background: transparent; color: var(--ink); }
@@ -763,6 +974,12 @@ body:not(.screen-menu) .lobby,
 .look input[type=range] { flex: 1 1 60px; min-width: 40px; }
 .look output { min-width: 36px; text-align: right; }
 .look.setting-select select { min-width: 160px; }
+.bot-list { display: flex; flex-direction: column; gap: 4px; margin: 8px 0 2px; max-height: 180px; overflow-y: auto; }
+.bot-row { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.bot-row .bot-name { min-width: 58px; color: var(--ink); }
+.bot-row .bot-status { flex: 1; color: var(--muted); font: 11px var(--font-mono); }
+.bot-row button { min-height: 26px; padding: 2px 7px; font-size: 11px; }
+.bot-row button[data-bot-remove] { color: var(--accent); }
 .compact-field { flex: 1; flex-direction: column; align-items: stretch; gap: 3px; }
 .compact-field span { min-width: 0; font-size: 11px; }
 .cp-list-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; margin-top: 6px; }
@@ -925,11 +1142,20 @@ body:not(.screen-menu) .lobby,
 .marker.bhop { background: var(--ind-hit); }
 .transport { flex-wrap: wrap; }
 .transport #live { margin-left: auto; }
+.transport-blur { margin: 0; gap: 5px; flex: 0 1 188px; }
+.transport-blur span { min-width: 0; }
+.transport-blur input[type=range] { min-width: 54px; }
+.transport-blur output { min-width: 30px; }
 .trim { display: flex; gap: 4px; }
 .inspector { align-self: start; padding: 14px; }
 .inspector h2 { margin-bottom: 10px; }
 .exports .row { margin-top: 8px; }
 .exports .row button { flex: 1; }
+.exports + .exports { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
+.take-library { display: flex; flex-direction: column; gap: 4px; max-height: 260px; overflow-y: auto; margin-top: 8px; }
+.take-library button { text-align: left; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 6px 8px; }
+.take-library button small { color: var(--muted); font: 10px var(--font-mono); }
+.take-library .empty { color: var(--muted); font-size: 12px; }
 .video-settings { margin-top: 10px; }
 progress { flex-grow: 1; min-width: 80px; }
 #progress-box { margin-top: 10px; }

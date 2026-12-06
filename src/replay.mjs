@@ -108,6 +108,15 @@ function checkedCombat(combat, tick) {
     if (impact !== undefined && typeof impact !== 'boolean') throw invalid();
     fields.tracer = { start: checkedPoint(start), end: checkedPoint(end), ...(impact !== undefined && { impact }) };
   }
+  if (combat.boostTeammate !== undefined) {
+    const { x, y, z, yaw, speed, crouched } = combat.boostTeammate ?? {};
+    if (![x, y, z].every(value => bounded(value, 100000)) || !bounded(yaw, 1000000) ||
+        !bounded(speed, 100) || speed < 0 || typeof crouched !== 'boolean') throw invalid();
+    fields.boostTeammate = {
+      x: compact(x), y: compact(y), z: compact(z),
+      yaw: compactAngle(normalizeYaw(yaw), BOT_YAW_LIMIT), speed: compact(speed), crouched,
+    };
+  }
   if (bots !== undefined) {
     if (!Array.isArray(bots) || bots.length > MAX_BOTS) {
       throw invalid();
@@ -447,6 +456,15 @@ export function sampleReplay(replay, seconds) {
   sample.airY = lerp(air[index], air[next]);
   if (replay.mapProps) sample.mapProps = sampledMapProps(replay.mapProps, tick);
   if (sample.skin === undefined && replay.weaponSkins?.[a.weapon] !== undefined) sample.skin = replay.weaponSkins[a.weapon];
+  if (blend > 0 && a.boostTeammate && b.boostTeammate) {
+    const from = a.boostTeammate;
+    const to = b.boostTeammate;
+    sample.boostTeammate = {
+      x: lerp(from.x, to.x), y: lerp(from.y, to.y), z: lerp(from.z, to.z),
+      yaw: lerpYaw(from.yaw, to.yaw), speed: lerp(from.speed, to.speed),
+      crouched: from.crouched, stanceBlend: lerp(Number(from.crouched), Number(to.crouched)),
+    };
+  }
   if (blend > 0 && !b.teleport) {
     sample.x = lerp(a.x, b.x);
     sample.y = lerp(a.y, b.y);

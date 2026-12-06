@@ -5,6 +5,8 @@ export const FIREFLY_SLOT = 12;
 export const OPERATOR_SLOT = 16;
 export const KESTREL_SLOT = 17;
 export const P250_SLOT = prepared.p250Slot;
+export const AWP_SLOT = prepared.awpSlot;
+export const DEAGLE_SLOT = prepared.deagleSlot;
 export const MAX_PRACTICE_BOTS = 9;
 export const BOT_FALL_SECONDS = 1.2;
 
@@ -128,6 +130,13 @@ export const WEAPONS = Object.freeze([
     name, category, magazine: 0, reserve: 0, damage: 38, range: 1.85, interval: 0.48, equip: 0.45,
     automatic: false, melee: true, secondary: Object.freeze({ damage: 70, range: 1.65, interval: 0.85 }),
   } : { name, category, magazine: 0, reserve: 0, damage: 0, range: 0, interval: 1, automatic: false }),
+  // Counter-Strike 2 AWP. Slots 0-42 are fixed above, so this keeps the
+  // map armory slot in sync with prepared.awpSlot (43).
+  { name: 'AWP', category: 'Sniper', magazine: 5, reserve: 10,
+    damage: 115, range: 140, interval: 1.455, reload: 3.666667, equip: 0.9, ready: 0.9,
+    automatic: false, zoom: [2.05, 8.52], zoomFov: [40, 10], unzoomOnShot: true },
+  { name: 'Desert Eagle', category: 'Pistol', magazine: 7, reserve: 21,
+    damage: 53, range: 80, interval: 0.225, reload: 2.2, ready: 1, automatic: false },
 ].map(weapon => {
   const category = weapon.pellets ? 'Shotgun' : weapon.category;
   const recoilRecovery = weapon.recoilRecovery ?? categoryRecovery[category] ??
@@ -139,6 +148,12 @@ export const WEAPONS = Object.freeze([
 }));
 
 export const usesScope = slot => Boolean(WEAPONS[slot]?.zoom?.length);
+
+// The sandbox keeps ammunition topped up so weapon tests, routes and recordings
+// never stop on a reload. Manual reloads still play so the animation remains usable.
+let infiniteAmmo = false;
+export function setInfiniteAmmo(enabled) { infiniteAmmo = Boolean(enabled); }
+export function infiniteAmmoEnabled() { return infiniteAmmo; }
 
 // Counter-Strike map packs share the CS2 armory, so they share its weapon specs.
 const CS_WEAPON_SPECS = Object.freeze({
@@ -157,6 +172,19 @@ const CS_WEAPON_SPECS = Object.freeze({
   12: Object.freeze({
     ...WEAPONS[12],
     name: 'Karambit',
+  }),
+  [AWP_SLOT]: Object.freeze({
+    ...WEAPONS[AWP_SLOT],
+    name: 'AWP', magazine: 5, reserve: 10,
+    damage: 115, headDamage: 460, legDamage: 86,
+    interval: 1.455, reload: 3.666667, equip: 0.9, ready: 0.9,
+    zoom: [2.05, 8.52], zoomFov: [40, 10], unzoomOnShot: true,
+  }),
+  [DEAGLE_SLOT]: Object.freeze({
+    ...WEAPONS[DEAGLE_SLOT],
+    name: 'Desert Eagle', magazine: 7, reserve: 21,
+    damage: 53, headDamage: 207, legDamage: 40,
+    interval: 0.225, reload: 2.2, ready: 1,
   }),
 });
 const MAP_WEAPON_SPECS = Object.freeze({ 'local-mirage': CS_WEAPON_SPECS, 'local-nuke': CS_WEAPON_SPECS });
@@ -187,7 +215,10 @@ const BOT_RADIUS = 0.3;
 const BOT_CLEARANCE_RADIUS = BOT_RADIUS - 0.02;
 const BOT_CORE_RADIUS = 0.1;
 const BOT_FOOT_RADIUS = 0.16;
-const BOT_HEIGHT = 1.75;
+export const BOT_HEIGHT = 1.75;
+
+const AIM_ASSIST_WEAPON_CATEGORIES = new Set(['Rifle', 'Pistol', 'SMG', 'Shotgun', 'Heavy', 'Sniper']);
+export const weaponSupportsAimAssist = slot => AIM_ASSIST_WEAPON_CATEGORIES.has(WEAPONS[slot]?.category);
 const BOT_STEP_HEIGHT = 0.44;
 const BOT_MAX_DROP = 1.65;
 const WALK_SUBSTEP = 0.36;
@@ -667,7 +698,7 @@ export function applyAimAssist(world, pose, options = {}, dt = TICK, eyeY) {
 
 export function shotAim(pose, loadout, aimAssist = null) {
   if (WEAPONS[loadout.weapon].melee || loadout.weapon === OPERATOR_SLOT) return pose;
-  if (aimAssist?.enabled && aimAssist.magnet) return pose;
+  if (aimAssist?.enabled && aimAssist.magnet && weaponSupportsAimAssist(loadout.weapon)) return pose;
   const { shotCount, burst } = loadout.inventory[loadout.weapon];
   const scoped = Boolean(pose.scopeLevel || pose.scoped);
   const motion = Math.min(1, Math.hypot(pose.vx ?? 0, pose.vz ?? 0) / 6.25);
@@ -689,42 +720,17 @@ export function shotAim(pose, loadout, aimAssist = null) {
     pitch: Math.max(-1.53, Math.min(1.53, pose.pitch + Math.sin(phase) * spread)) };
 }
 
-function rawRayHitsPreferredZone(match, actor, yaw, pitch, range, preferredZone) {
-  const from = eyes(actor);
-  const vector = direction(yaw, pitch);
-  let wallDist;
-  if (match.practice) {
-    const { to, impact } = tracePracticeShot(match.map, { ...actor, yaw, pitch }, range);
-    wallDist = impact ? Math.min(range, Math.hypot(to[0] - from[0], to[1] - from[1], to[2] - from[2])) : range;
-  } else {
-    wallDist = traceWorld(match.worldIndex ?? match.world, from, vector, range);
-  }
-  let bestDist = wallDist;
-  let hitEnemy = null;
-  let hitZone = null;
-  for (const bot of match.bots) {
-    if (!bot.alive || bot.health <= 0) continue;
-    const hit = intersectActorZones(from, vector, bot, bestDist);
-    if (!hit) continue;
-    bestDist = hit.distance;
-    hitEnemy = bot;
-    hitZone = hit.zone;
-  }
-  if (!hitEnemy || hitEnemy.team === 0) return false;
-  return preferredZone === 'chest' ? (hitZone === 'body' || hitZone === 'head') : hitZone === 'head';
-}
-
 function shootWeapon(match, weapon, secondary, aimAssist = null) {
   let { yaw, pitch } = shotAim(match.player, match, aimAssist);
   const attack = secondary ? weapon.secondary : weapon;
-  if (!weapon.melee && !secondary && aimAssist?.enabled && aimAssist.magnet) {
-    const preferredZone = aimAssist.target === 'chest' ? 'chest' : 'head';
-    if (!rawRayHitsPreferredZone(match, match.player, yaw, pitch, attack.range, preferredZone)) {
-      const assisted = findAimAssistTarget(match, { ...match.player, yaw, pitch }, aimAssist, { maxRange: attack.range });
-      if (assisted) {
-        yaw = assisted.targetYaw;
-        pitch = assisted.targetPitch;
-      }
+  if (weaponSupportsAimAssist(match.weapon) && !secondary && aimAssist?.enabled && aimAssist.magnet) {
+    // Mouse 1 has a wider forgiveness cone than the passive tracking cone so a
+    // deliberate shot snaps to the nearest visible head/chest instead of missing.
+    const fireAssist = { ...aimAssist, fov: Math.max(aimAssist.fov ?? 12, 35) };
+    const assisted = findAimAssistTarget(match, { ...match.player, yaw, pitch }, fireAssist, { maxRange: attack.range });
+    if (assisted) {
+      yaw = assisted.targetYaw;
+      pitch = assisted.targetPitch;
     }
   }
   const dmgOpts = {
@@ -1475,14 +1481,16 @@ function newBot(spawn, id, team = id < 4 ? 0 : 1, roleIndex = id) {
   };
 }
 
-export function createPracticeLoadout(map) {
+export function createPracticeLoadout(map, preferredMelee) {
   const inventory = WEAPONS.map((_, index) => {
     const weapon = weaponFor(map, index);
     return { ammo: weapon.magazine, reserve: weapon.reserve,
       ready: 0, reloadUntil: 0, shotCount: 0, burst: 0, lastShot: -Infinity };
   });
-  const defaultKnife = map?.team === 'ct' ? 35 : 34;
-  const meleeWeapon = map?.weapons?.has(defaultKnife) ? defaultKnife : FIREFLY_SLOT;
+  const teamKnife = map?.team === 'ct' ? 35 : 34;
+  const defaultKnife = map?.weapons?.has(teamKnife) ? teamKnife : FIREFLY_SLOT;
+  const availableMelee = Number.isInteger(preferredMelee) && map?.weapons?.has(preferredMelee) && WEAPONS[preferredMelee]?.melee;
+  const meleeWeapon = availableMelee ? preferredMelee : defaultKnife;
   const loadout = { inventory, weapon: 0, primaryWeapon: 0, sidearmWeapon: 1, meleeWeapon, grenadeWeapon: null,
     tick: 0, fireWasHeld: false, shot: false, shotSecondary: false };
   publishWeapon(loadout);
@@ -1496,15 +1504,47 @@ export function createPracticeRange(map, loadout = createPracticeLoadout(map)) {
 export function placePracticeBot(range, point) {
   if (range.bots.length >= MAX_PRACTICE_BOTS || range.bots.some(bot =>
     Math.abs(bot.y - point.y) < BOT_HEIGHT && horizontalDistance(bot, point) < 0.72)) return false;
-  const bot = newBot(point, range.bots.length);
+  range.bots.push(newPracticeTarget(range, point, range.bots.length));
+  return true;
+}
+
+function newPracticeTarget(range, point, id) {
+  const bot = newBot(point, id);
   bot.team = 1;
   bot.fireAt = range.tick + Math.ceil(0.42 * TICK_RATE);
-  range.bots.push(bot);
+  return bot;
+}
+
+export function respawnPracticeTargets(range, minDeathAge = 0) {
+  let count = 0;
+  for (let index = 0; index < range.bots.length; index += 1) {
+    const bot = range.bots[index];
+    if (bot.alive || (bot.deathAge ?? BOT_FALL_SECONDS) < minDeathAge) continue;
+    respawnPracticeTarget(range, index, { force: true });
+    count++;
+  }
+  return count;
+}
+
+export function respawnPracticeTarget(range, index, { force = false } = {}) {
+  const bot = range.bots[index];
+  if (!bot || (!force && bot.alive)) return false;
+  const { x, y, z, scanBaseYaw, id } = bot;
+  range.bots[index] = newPracticeTarget(range, { x, y, z, yaw: scanBaseYaw }, id);
   return true;
+}
+
+export function respawnAllPracticeTargets(range) {
+  let count = 0;
+  for (let index = 0; index < range.bots.length; index += 1) {
+    if (respawnPracticeTarget(range, index, { force: true })) count++;
+  }
+  return count;
 }
 
 export function stepPracticeRange(range, player, input, enemyFire, options = {}) {
   advanceBotEffects(range);
+  if (options.respawnTargets) respawnPracticeTargets(range, BOT_FALL_SECONDS);
   if (options?.playerInvulnerable) {
     range.playerInvulnerable = true;
     range.health = 100;
@@ -1836,7 +1876,7 @@ export function selectCourseTeam(map, side) {
   return Object.assign(Object.create(map), { team, spawn, checkpoints, matchSpawns: [allies.slice(1, 5), enemies] });
 }
 
-export function createMatch(map, { includeAllies = true, targetSite } = {}) {
+export function createMatch(map, { includeAllies = true, targetSite, meleeWeapon } = {}) {
   const alliesOk = !includeAllies || map.matchSpawns?.[0]?.length === 4;
   if (!alliesOk || map.matchSpawns?.[1]?.length !== 5) {
     throw new Error('A bot arena needs four allied and five enemy spawn points.');
@@ -1854,11 +1894,11 @@ export function createMatch(map, { includeAllies = true, targetSite } = {}) {
     mainComp: -1,
     round: 0, score: [0, 0],
   };
-  resetRound(match);
+  resetRound(match, meleeWeapon);
   return match;
 }
 
-export function resetRound(match) {
+export function resetRound(match, preferredMelee = match.meleeWeapon) {
   match.round += 1;
   match.phase = 'playing';
   match.winner = null;
@@ -1921,7 +1961,7 @@ export function resetRound(match) {
     placed.push(bot);
     return bot;
   });
-  Object.assign(match, createPracticeLoadout(match.map));
+  Object.assign(match, createPracticeLoadout(match.map, preferredMelee));
   match.shot = null;
   match.grenadeThrown = false;
   match.botTracers = [];
@@ -1981,14 +2021,16 @@ function updateWeapon(loadout, input, canAttack) {
       (weapon.melee || weapon.automatic || input.firePressed || !loadout.fireWasHeld);
     const emptyReloadReady = loadout.tick >= state.ready &&
       loadout.tick - state.lastShot >= Math.ceil(Math.max(attack.interval, 0.28) * TICK_RATE);
-    if (!weapon.melee && (input.reload || (input.fire && state.ammo === 0 && emptyReloadReady)) && state.ammo < weapon.magazine && state.reserve > 0) {
+    const canReload = !weapon.melee && !grenade &&
+      (infiniteAmmo || (state.ammo < weapon.magazine && state.reserve > 0));
+    if (canReload && (input.reload || (input.fire && state.ammo === 0 && emptyReloadReady))) {
       const { reloadSeconds } = input;
       const duration = Number.isFinite(reloadSeconds) && reloadSeconds > 0
         ? Math.min(8, Math.max(0.05, reloadSeconds))
         : weapon.reload;
       state.reloadUntil = loadout.tick + Math.ceil(duration * TICK_RATE);
     } else if ((secondary || primary) && loadout.tick >= state.ready) {
-      if (!weapon.melee && !grenade) state.ammo -= 1;
+      if (!weapon.melee && !grenade && !infiniteAmmo) state.ammo -= 1;
       state.burst = loadout.tick - state.lastShot < weapon.recoilRecovery * TICK_RATE ? state.burst + 1 : 1;
       state.lastShot = loadout.tick;
       state.shotCount++;

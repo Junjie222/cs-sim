@@ -1,4 +1,4 @@
-import { AIR_DUCK_LIFT, CROUCH_HEIGHT, SOURCE_UNITS_PER_METER, STAND_HEIGHT, TICK } from './movement.mjs';
+import { AIR_DUCK_LIFT, CROUCH_HEIGHT, MOVEMENT, PLAYER_RADIUS, SOURCE_UNITS_PER_METER, STAND_HEIGHT, TICK } from './movement.mjs';
 
 // CS:GO eye heights: 64 units standing and 46 crouched, 8 units below the 72- and 54-unit hulls.
 const EYE_CLEARANCE = 8 / SOURCE_UNITS_PER_METER;
@@ -8,9 +8,9 @@ const CROUCH_RESPONSE = Math.exp(-19 * TICK);
 const STAND_RESPONSE = Math.exp(-15 * TICK);
 const STEP_DAMPING = 26;
 const STEP_RESPONSE = Math.exp(-STEP_DAMPING * TICK);
-const STEP_CAMERA_LAG = 0.42;
+const STEP_CAMERA_LAG = MOVEMENT.stepHeight * 1.5;
 const WALL_RESPONSE = Math.exp(-TICK / 0.045);
-const WALL_CAMERA_LAG = 0.15;
+const WALL_CAMERA_LAG = PLAYER_RADIUS - CAMERA_CLEARANCE;
 
 export function defaultEyeY(player) {
   return player.y + (player.crouched ? CROUCH_HEIGHT : STAND_HEIGHT) - EYE_CLEARANCE;

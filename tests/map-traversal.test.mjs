@@ -131,3 +131,23 @@ test('ladder climb speed follows sv_ladder_scale_speed', async () => {
   for (let i = 0; i < 64; i++) stepLadder(player, { forward: 1, ladderScale: 0.78 }, ladders, () => []);
   assert.ok(Math.abs(player.vy * SOURCE_UNITS_PER_METER - 156) < 1, `Expected 156 u/s, got ${player.vy * SOURCE_UNITS_PER_METER}`);
 });
+
+test('a ladder with a longer reach is caught from behind a low ledge and climbs in to the rails', async () => {
+  const scene = 'a'.repeat(64);
+  const { ladders } = await loadMapTraversal(new Blob([JSON.stringify({
+    schema: 'valorant-source-traversal-1', codename: 'de_nuke', scene, portals: [],
+    ladders: [{ bottom: [0, 0, 0], top: [0, 6, 0], width: 0.7, normal: [1, 0], reach: 0.85 }],
+  })]), 'de_nuke', scene);
+  assert.equal(ladders[0].reach, 0.85);
+  // A 0.6 m ledge in front of the rails holds the player 0.8 m out.
+  const ledge = { x: 0.25, y: 0.3, z: 0, w: 0.5, h: 0.6, d: 2 };
+  const nearby = () => [ledge];
+  const player = createPlayer({ x: 0.84, y: 0, z: 0, yaw: Math.PI / 2 });
+  assert.equal(stepLadder(player, { forward: 1 }, ladders, nearby), true);
+  for (let i = 0; i < 256; i++) stepLadder(player, { forward: 1 }, ladders, nearby);
+  assert.ok(player.y > 1, `climbed to ${player.y}`);
+  assert.ok(player.x < 0.45, `eased in to ${player.x}`);
+  // Without the longer reach the same spot is out of range.
+  const short = createPlayer({ x: 0.84, y: 0, z: 0, yaw: Math.PI / 2 });
+  assert.equal(stepLadder(short, { forward: 1 }, [{ ...ladders[0], reach: undefined }], nearby), false);
+});

@@ -7,20 +7,25 @@ import { COLLISION_CACHE_VERSION, deriveMeshCollision, resolveTeamSpawns, restor
 import { loadMapTraversal } from './map-traversal.mjs';
 import { attachMapProps, prepareMapProps } from './map-props.mjs';
 import { MAP_SITES } from './match.mjs';
+import { mapTextureBudget } from './map-textures.mjs';
 
 export async function prepareLocalMap(definition, manifest, model, {
   sceneSha256, terrainBase: terrainImage, colourFiles, skyModel, skyTexture, skyParts,
   fogFile, emissiveManifest, emissiveMasks, sunFile, sitesFile, traversalFile, propFiles, lightmapFile,
-}, multiDraw, { collisionCache } = {}) {
+}, multiDraw, { collisionCache, performance = false } = {}) {
   if (model.size > MAX_LOCAL_SCENE_GLB_BYTES) throw new Error('The map GLB must fit within 256 MiB.');
   const authored = manifest ? parseLocalScene(manifest) : null;
   if (authored && authored.id !== definition.id) throw new Error('The scene metadata belongs to a different map.');
 
-  const modelBytesPromise = model.rawBytes ? Promise.resolve(model.rawBytes) : model.arrayBuffer();
+  const textureBudget = mapTextureBudget(definition.id, performance);
+  const geometryPromise = model.rawBytes
+    ? loadEmbeddedGlb(model.rawBytes, { textureBudget, releaseAfterUpload: true })
+    : model.arrayBuffer().then(bytes => loadEmbeddedGlb(bytes, { textureBudget, releaseAfterUpload: true }));
+  if (definition.external && Object.getOwnPropertyDescriptor(model, 'rawBytes')?.writable) model.rawBytes = undefined;
   const [
     { scene: geometry }, terrainBase, sourceColors, sky, fog, emissive, sun, { sites, checkpoints, teams }, traversal, irradiance, cachedCollision,
   ] = await Promise.all([
-    modelBytesPromise.then(bytes => loadEmbeddedGlb(bytes)),
+    geometryPromise,
     terrainImage ? loadHavenTerrainTexture(terrainImage).catch(() => undefined) : undefined,
     colourFiles?.length ? loadHavenSourceColors(colourFiles, true).catch(() => undefined) : undefined,
     loadHavenSky(skyModel, skyTexture, skyParts).catch(() => undefined),

@@ -321,6 +321,21 @@ test('manual crouch brakes sprint momentum promptly on level ground', () => {
   assert.ok(speed(player) <= MOVEMENT.crouchSpeed + 1e-9);
 });
 
+test('a held crouch brakes an ordinary landing but keeps momentum when hopping', () => {
+  const options = MOVEMENT_PRESETS['csgo-standard'];
+  const land = (jump) => {
+    const player = createPlayer({ x: 0, y: 0.015, z: 0 });
+    Object.assign(player, { crouched: true, previousCrouch: true, vz: -6, vy: -5 });
+    tick(player, { crouch: true, jump }, [floor], options);
+    return player;
+  };
+  const grounded = land(false);
+  assert.ok(grounded.grounded && grounded.crouched);
+  assert.ok(Math.abs(speed(grounded) - MOVEMENT.crouchSpeed) < 1e-9);
+  const hopped = land(true);
+  assert.ok(!hopped.grounded && speed(hopped) > MOVEMENT.crouchSpeed);
+});
+
 test('pixel surf clips only downward speed while falling nearly flush with a wall', () => {
   const wall = { x: 1.5, y: 4, z: 0, w: 1, h: 8, d: 8 };
   const near = createPlayer({ x: 1 - PLAYER_RADIUS, y: 5, z: 0 });
@@ -360,6 +375,24 @@ test('creative wall surf stays flush and level until the bind is released', () =
   assert.ok(!player.pixelSurfing && player.y < contact.y);
 });
 
+test('crouched pixel-surf head tap bumps up and down without losing wall-parallel speed', () => {
+  const wall = { x: 1.5, y: 4, z: 0, w: 1, h: 8, d: 20 };
+  const player = createPlayer({ x: 1 - PLAYER_RADIUS, y: 5, z: 0 });
+  Object.assign(player, { crouched: true, previousCrouch: true, vz: -4, vy: -2 });
+  const surf = { pixelSurf: true, pixelSurfMode: 'creative', crouch: true, surfHeadTap: true };
+  tick(player, surf, [wall]);
+  assert.equal(player.pixelSurfing, true);
+  const start = player.y;
+  assert.deepEqual(tick(player, { ...surf, jump: true }, [wall]), ['jump']);
+  assert.ok(player.y > start && player.y < start + 0.065);
+  assert.ok(player.vy < 0);
+  assert.equal(player.vz, -4);
+  const crest = player.y;
+  for (let i = 0; i < 8; i++) assert.deepEqual(tick(player, { ...surf, jump: true }, [wall]), []);
+  assert.equal(player.pixelSurfing, true);
+  assert.ok(player.y < crest - 0.02 && player.y > start - 0.05);
+});
+
 test('the held Edgebug bind keeps landing momentum and clips the next fall when the hull clears the edge', () => {
   const ledge = { x: 0, y: 3, z: 0, w: 4, h: 2, d: 6 };
   const player = createPlayer({ x: 0, y: 4.04, z: 0 });
@@ -382,6 +415,27 @@ test('the held Edgebug bind keeps landing momentum and clips the next fall when 
   assert.equal(player.vx, 7);
   assert.equal(player.vy, 0);
   assert.ok(!player.grounded && !player.edgebugSkid);
+});
+
+test('edgebug assist caps a fast slide in KZ and preserves the edge exit', () => {
+  const ledge = { x: 0, y: 3, z: 0, w: 4, h: 2, d: 6 };
+  const options = { physics: MOVEMENT_PRESETS['csgo-kz'].physics };
+  const player = createPlayer({ x: 0, y: 4.04, z: 0 });
+  player.vx = 11;
+  player.vy = -8;
+  const unassisted = { ...player };
+  tick(unassisted, {}, [ledge], options);
+  assert.equal(unassisted.vx, 11);
+
+  tick(player, { edgebugAssist: true }, [ledge], options);
+  assert.ok(player.edgebugSkid);
+  assert.ok(Math.abs(player.vx - MOVEMENT.maxHorizontalSpeed) < 1e-9);
+  const events = [];
+  for (let frame = 0; frame < 60 && !events.includes('edgebug'); frame++) {
+    events.push(...tick(player, { edgebugAssist: true }, [ledge], options));
+  }
+  assert.deepEqual(events, ['edgebug']);
+  assert.equal(player.vy, 0);
 });
 
 test('holding Edgebug never pulls a stationary player toward a nearby ledge', () => {
@@ -512,6 +566,25 @@ test('holding W and A into a wall continues across a thin lip', () => {
   assert.ok(player.z >= -4.4 + PLAYER_RADIUS - 1e-7, 'perpendicular wall still blocks');
 });
 
+test('grounded straight walking does not slide sideways off a wall lip', () => {
+  const wall = { x: 1.5, y: 1.5, z: 0, w: 1, h: 3, d: 4 };
+  const lip = { ...wall, x: 1.32, z: -4 };
+  const end = { x: 0, y: 1.5, z: -2.13, w: 5, h: 3, d: 0.2 };
+  const start = { x: 1 - PLAYER_RADIUS, y: 0, z: -1.668 };
+  const player = createPlayer(start);
+  player.grounded = true;
+  player.vz = -MOVEMENT.runSpeed;
+  tick(player, { forward: 1 }, [floor, wall, lip, end]);
+  assert.ok(Math.abs(player.x - start.x) < 1e-7);
+  assert.equal(player.vz, 0);
+
+  const airborne = createPlayer({ ...start, y: 0.4 });
+  airborne.vz = -MOVEMENT.runSpeed;
+  tick(airborne, { forward: 1 }, [floor, wall, lip]);
+  assert.equal(airborne.x, start.x);
+  assert.equal(airborne.vz, 0);
+});
+
 test('a step at the entrance of an overhang preserves speed with just enough lift for the tread', () => {
   const stair = { x: 1, y: 0.10, z: 0, w: 2, h: 0.20, d: 4 };
   const ceiling = { x: 1, y: 2.665, z: 0, w: 2, h: 1.20, d: 4 };
@@ -548,6 +621,19 @@ test('pixel surfing carries tangential speed over a small wall lip and stops at 
     for (let i = 0; i < 60; i++) tick(player, { pixelSurf: true, pixelSurfMode }, solids);
     assert.ok(player.z >= blocker.z + blocker.d / 2 + PLAYER_RADIUS - 1e-6, pixelSurfMode);
     assert.equal(player.vz, 0);
+  }
+});
+
+test('pixel surfing keeps speed across a 12 cm wall bump', () => {
+  const wall = { x: 1.5, y: 4, z: 0, w: 1, h: 8, d: 4 };
+  const bump = { ...wall, x: 1.38, z: -4 };
+  for (const pixelSurfMode of ['realistic', 'creative']) {
+    const player = createPlayer({ x: 1 - PLAYER_RADIUS, y: 4, z: -1.3 });
+    player.vz = -6;
+    player.vy = -2;
+    for (let i = 0; i < 26; i++) tick(player, { pixelSurf: true, pixelSurfMode }, [wall, bump]);
+    assert.ok(player.pixelSurfing && player.vz < -5.9, pixelSurfMode);
+    assert.ok(player.z < -2.45, pixelSurfMode);
   }
 });
 
@@ -595,6 +681,15 @@ test('tiny inward velocity does not accumulate into wall penetration during an a
   for (let i = 0; i < 30; i++) tick(player, {}, [floor, wall]);
   assert.ok(player.x <= x + 1e-10);
   assert.ok(player.z < -1);
+});
+
+test('holding Edgebug does not turn small stairs into walls', () => {
+  const stair = { x: 0, y: 0.09, z: -1.5, w: 3, h: 0.18, d: 2 };
+  const player = createPlayer({ x: 0, y: 0, z: 0, yaw: 0 });
+  player.vz = -MOVEMENT.runSpeed;
+  for (let i = 0; i < 80; i++) tick(player, { forward: 1, edgebugAssist: true }, [floor, stair]);
+  assert.ok(player.z < -2.5);
+  assert.ok(Math.abs(player.vz) > 6);
 });
 
 test('edgejump triggers a tick-perfect jump on the exact tick the hull steps off a ledge', () => {

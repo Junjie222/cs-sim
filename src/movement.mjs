@@ -45,7 +45,7 @@ const standardPhysics = Object.freeze({
   ladderScale: 0.78,
 });
 
-const standardLoadouts = new Map([[0, 215], [1, 240], [12, 250], [prepared.p250Slot, 240]].map(([slot, units]) => {
+const standardLoadouts = new Map([[0, 215], [1, 240], [12, 250], [prepared.p250Slot, 240], [prepared.awpSlot, 200], [prepared.deagleSlot, 230]].map(([slot, units]) => {
   const runSpeed = units / SOURCE_UNITS_PER_METER;
   return [slot, Object.freeze({ competitive: true, physics: Object.freeze({
     ...standardPhysics, runSpeed, crouchSpeed: runSpeed * 0.34,
@@ -142,9 +142,11 @@ export function resolvePhysics(physics) {
 const EPSILON = 1e-7;
 const AXES = ['x', 'y', 'z'];
 const CROUCH_BRAKE = 36;
-const PIXEL_SURF_GAP = 0.025;
-const PIXEL_SURF_FOLLOW_GAP = 0.14;
+const PIXEL_SURF_GAP = 0.04;
+const PIXEL_SURF_FOLLOW_GAP = 0.2;
 const PIXEL_SURF_FALL_SPEED = 0.5;
+const PIXEL_SURF_HEAD_TAP_RISE = 2 / U;
+const PIXEL_SURF_HEAD_TAP_TICKS = Math.ceil(0.038 / TICK);
 const NOCLIP_SPEED = 9;
 
 export function createPlayer({ x, y, z, yaw = 0, pitch = 0 }) {
@@ -305,6 +307,11 @@ function sweep(position, delta, height, solids, radius = PLAYER_RADIUS) {
   return hit;
 }
 
+export function supportTravelFraction(player, delta, solids) {
+  const height = player.crouched ? CROUCH_HEIGHT : STAND_HEIGHT;
+  return sweep(player, delta, height, solids)?.time ?? 1;
+}
+
 export function stepThrownGrenade(grenade, map) {
   const radius = 0.055;
   grenade.vy -= MOVEMENT.gravity * TICK;
@@ -326,13 +333,17 @@ export function stepThrownGrenade(grenade, map) {
   grenade.age += TICK;
 }
 
-const WALL_GLIDE_OFFSETS = [0.01, 0.025, 0.05, 0.085];
+const WALL_GLIDE_OFFSETS = [0.01, 0.025, 0.05, 0.085, 0.12, 0.16];
 const MAX_WALL_SEAM = 0.15;
+const MAX_GROUNDED_WALL_SEAM = 8 / SOURCE_UNITS_PER_METER;
 
-function followWallSeam(position, velocity, hit, remaining, height, solids) {
+function followWallSeam(position, velocity, hit, remaining, height, solids, grounded) {
   const sideAxis = hit.axis === 'x' ? 'z' : 'x';
   const along = velocity[hit.axis];
   if (Math.abs(along) < 0.8 || Math.abs(velocity[sideAxis]) > Math.abs(along) * 0.35) return false;
+  // Walking straight along a wall must not be nudged sideways by a seam or
+  // trim bump. Only engage grounded seam-following while actually strafing.
+  if (grounded && Math.abs(velocity[sideAxis]) < 0.02) return false;
   const tangent = { x: 0, z: 0, [hit.axis]: along };
   const wall = touchingSurfWall(position, tangent, height, solids);
   if (!wall || wall.axis !== sideAxis) return false;
@@ -340,14 +351,18 @@ function followWallSeam(position, velocity, hit, remaining, height, solids) {
   const extent = sideAxis === 'x' ? hit.solid.w : hit.solid.d;
   const face = hit.solid[sideAxis] + wall.normal * (extent / 2 + PLAYER_RADIUS);
   const distance = (face - position[sideAxis]) * wall.normal;
-  if (distance <= EPSILON || distance > MAX_WALL_SEAM) return false;
+  if (distance <= EPSILON || distance > (grounded ? MAX_GROUNDED_WALL_SEAM : MAX_WALL_SEAM)) return false;
   const side = { x: 0, y: 0, z: 0, [sideAxis]: wall.normal * (distance + EPSILON) };
   if (sweep(position, side, height, solids)) return false;
   const clear = { ...position, [sideAxis]: position[sideAxis] + side[sideAxis] };
   const sideSpeed = Math.max(0, velocity[sideAxis] * wall.normal) * wall.normal;
   const travel = { x: tangent.x * remaining, y: velocity.y * remaining, z: tangent.z * remaining,
     [sideAxis]: sideSpeed * remaining };
-  if (!fits(clear, height, solids) || sweep(clear, travel, height, solids)) return false;
+  if (!fits(clear, height, solids)) return false;
+  const nextHit = sweep(clear, travel, height, solids);
+  // The slide loop still clips against the next wall. Accept partial travel past
+  // the seam so two nearby contacts do not stop the player at the first lip.
+  if (nextHit && (!grounded || nextHit.time <= EPSILON)) return false;
   position[sideAxis] = clear[sideAxis];
   velocity[sideAxis] = sideSpeed;
   return true;
@@ -357,7 +372,7 @@ function tryWallGlide(position, velocity, hit, remTime, height, solids, wallGlid
   const hitAxis = hit.axis;
   if (Math.abs(velocity[hitAxis]) <= 0.25) return false;
   const sideAxis = hitAxis === 'x' ? 'z' : 'x';
-  const surfWall = wallGlide === true ? null : wallGlide;
+  const surfWall = wallGlide && typeof wallGlide === 'object' ? wallGlide : null;
   if (surfWall && surfWall.axis !== sideAxis) return false;
   const sideVel = velocity[sideAxis];
   const dirs = surfWall ? [surfWall.normal] : Math.abs(sideVel) > 0.05
@@ -405,6 +420,7 @@ function slide(position, velocity, height, solids, wallGlide = true, endStepHeig
   let impactSpeed = 0;
   let hitWall = false;
   let stepTop;
+  let stepSolid;
   let glided = false;
   let wallGlideX = 0;
   let wallGlideZ = 0;
@@ -430,9 +446,14 @@ function slide(position, velocity, height, solids, wallGlide = true, endStepHeig
       // Keep speed so it can finish the step at the start of the next tick.
       if (remAfter <= EPSILON && riser > EPSILON && riser <= endStepHeight + EPSILON) break;
       const x = position.x, z = position.z;
-      if (wallGlide && !glided && remAfter > EPSILON &&
-          ((wallGlide === true && followWallSeam(position, velocity, hit, remAfter, height, solids)) ||
-            tryWallGlide(position, velocity, hit, remAfter, height, solids, wallGlide))) {
+      const stepLike = endStepHeight > 0 && riser > EPSILON && riser <= endStepHeight + EPSILON;
+      // On the ground, prefer a real step over lateral nudging. Sideways
+      // wall-glide is reserved for airborne movement and pixel-surf contact;
+      // otherwise tiny floor bumps feel like the wall is pulling the player.
+      const allowSideGlide = !endStepHeight || wallGlide !== true;
+      if (!stepLike && wallGlide && !glided && remAfter > EPSILON &&
+          ((wallGlide && followWallSeam(position, velocity, hit, remAfter, height, solids, endStepHeight > 0)) ||
+            (allowSideGlide && tryWallGlide(position, velocity, hit, remAfter, height, solids, wallGlide)))) {
         glided = true;
         wallGlideX = position.x - x;
         wallGlideZ = position.z - z;
@@ -441,16 +462,21 @@ function slide(position, velocity, height, solids, wallGlide = true, endStepHeig
       }
       hitWall = true;
       stepTop ??= top;
+      stepSolid ??= hit.solid;
     }
     velocity[hit.axis] = 0;
     remaining *= 1 - time;
   }
-  return { position, velocity, impactSpeed, hitWall, stepTop, wallGlideX, wallGlideZ };
+  return { position, velocity, impactSpeed, hitWall, stepTop, stepSolid, wallGlideX, wallGlideZ };
 }
 
 const STAIR_JUMP_CLEARANCE = 0.26;
+// Collision grids can round a legal stair tread up past 18 units. Allow a
+// small overstep only for thin riser boxes so thick walls stay solid.
+const THIN_STEP_DEPTH = 0.55;
+const THIN_STEP_OVERSTEP = 1.1 / SOURCE_UNITS_PER_METER;
 
-function movePlayer(player, height, solids, onGround, physics, wallGlide = true) {
+function movePlayer(player, height, solids, onGround, physics, wallGlide = true, airStepHeight = STAIR_JUMP_CLEARANCE) {
   const origin = { x: player.x, y: player.y, z: player.z };
   const velocity = { x: player.vx, y: player.vy, z: player.vz };
   const direct = slide({ ...origin }, { ...velocity }, height, solids, wallGlide, onGround ? physics.stepHeight : 0);
@@ -460,9 +486,13 @@ function movePlayer(player, height, solids, onGround, physics, wallGlide = true)
   // While rising right after a jump (e.g. jumping up discrete stair AABBs instead of a
   // Source playerclip ramp): smoothly clear low stair risers (<= 26 cm) without losing
   // horizontal speed or upward jump impulse.
-  const canStepRise = !onGround && velocity.y > 0;
+  const canStepRise = !onGround && velocity.y > 0 && airStepHeight > 0;
   if (!onGround && !canStepRise) return direct;
-  const maxLift = onGround ? physics.stepHeight : Math.min(physics.stepHeight, STAIR_JUMP_CLEARANCE);
+  const thinStep = onGround && direct.stepSolid &&
+    Math.min(direct.stepSolid.w, direct.stepSolid.d) <= THIN_STEP_DEPTH;
+  const maxLift = onGround
+    ? physics.stepHeight + (thinStep ? THIN_STEP_OVERSTEP : 0)
+    : Math.min(physics.stepHeight, airStepHeight);
 
   const rise = { x: 0, y: maxLift, z: 0 };
   const ceiling = sweep(origin, rise, height, solids);
@@ -666,6 +696,7 @@ export function stepPlayer(player, input, solids, { autoHop = false, physics: cu
   // stairs never counts as airborne for a single tick.
   const noStand = Boolean(input.edgebugAssist);
   const groundTolerance = player.grounded ? 0.06 : 0;
+  const previousY = player.y;
   const support = !noStand && player.vy <= 0 ? floorBetween(player, player.y - groundTolerance, solids) : null;
   let onGround = support !== null;
   if (onGround) player.y = support;
@@ -689,12 +720,16 @@ export function stepPlayer(player, input, solids, { autoHop = false, physics: cu
   const height = player.crouched ? CROUCH_HEIGHT : STAND_HEIGHT;
   const pixelSurf = Boolean(input.pixelSurf);
   const previousSurfWall = player.pixelSurfing ? player.surfWall : null;
-  const surfJump = input.allowSurfJump && pixelSurf && player.pixelSurfing && freshJump &&
+  const wantsHeadTap = input.surfHeadTap && input.crouch && player.crouched && !onGround;
+  const surfJump = (input.allowSurfJump || wantsHeadTap) && pixelSurf && player.pixelSurfing && freshJump &&
     touchingSurfWall(player, { x: player.vx, z: player.vz }, height, solids, previousSurfWall);
+  const surfHeadTap = Boolean(surfJump && wantsHeadTap);
+  const headTapRecovering = player.surfHeadTapTicks > 0;
+  if (headTapRecovering) player.surfHeadTapTicks--;
   const jumped = (onGround && jumpRequested) || surfJump;
   if (jumped) {
     const jumpbug = landedUncrouching && (releasedCrouch || assistRelease) && player.vy < 0;
-    jump(player, jumpbug ? 'jumpbug' : surfJump ? 'jump' : hopEvent(player, physics), events, physics, competitive);
+    jump(player, jumpbug ? 'jumpbug' : surfJump ? 'jump' : hopEvent(player, physics), events, physics, competitive && !surfHeadTap);
     onGround = false;
   } else if (onGround) {
     player.vy = 0;
@@ -704,7 +739,8 @@ export function stepPlayer(player, input, solids, { autoHop = false, physics: cu
 
   const halfGravity = physics.gravity * TICK / 2;
   const creativeSurf = pixelSurf && input.pixelSurfMode === 'creative';
-  const surfContact = pixelSurf && player.pixelSurfing && !onGround && player.vy <= 0
+  if (surfHeadTap) player.vy = Math.min(player.vy, PIXEL_SURF_HEAD_TAP_RISE / TICK + halfGravity);
+  const surfContact = pixelSurf && player.pixelSurfing && !headTapRecovering && !onGround && player.vy <= 0
     ? touchingSurfWall(player, { x: player.vx, z: player.vz }, height, solids, previousSurfWall) : null;
   const lockedWall = creativeSurf && surfContact;
   if (lockedWall) player.vy = 0;
@@ -712,13 +748,20 @@ export function stepPlayer(player, input, solids, { autoHop = false, physics: cu
   const velocityModifier = physics.prestrafe ? prestrafeFactor(player, input, onGround, turnDelta) : 1;
   accelerate(player, input, onGround, player.crouched && (input.crouch || !jumpbugAssist), physics, competitive, velocityModifier);
   if (lockedWall) player[`v${lockedWall.axis}`] = 0;
+  // The assist skips ground friction, so cap the assisted slide independently
+  // of the preset's higher (or uncapped) air speed.
+  const speedCap = noStand ? Math.min(physics.maxHorizontalSpeed, 300 / SOURCE_UNITS_PER_METER)
+    : physics.maxHorizontalSpeed;
   const horizontalSpeed = Math.hypot(player.vx, player.vz);
-  if (horizontalSpeed > physics.maxHorizontalSpeed) {
-    const scale = physics.maxHorizontalSpeed / horizontalSpeed;
+  if (horizontalSpeed > speedCap) {
+    const scale = speedCap / horizontalSpeed;
     player.vx *= scale;
     player.vz *= scale;
   }
-  const movement = movePlayer(player, height, solids, onGround, physics, pixelSurf ? surfContact : true);
+  const stepOnGround = onGround || (noStand && player.vy <= 0);
+  const movement = movePlayer(player, height, solids, stepOnGround, physics,
+    pixelSurf ? surfContact : (stepOnGround ? (input.strafe ? 'grounded-strafe' : false) : true),
+    surfHeadTap ? 0 : STAIR_JUMP_CLEARANCE);
   const { position, velocity, impactSpeed } = movement;
 
   const probe = onGround ? physics.stepHeight : 0;
@@ -731,7 +774,7 @@ export function stepPlayer(player, input, solids, { autoHop = false, physics: cu
   const landing = noStand || edgeJumped ? null : floor;
   const skidImpact = noStand && impactSpeed > EPSILON;
   const edged = !edgeJumped && floor === null && (skidImpact || impactSpeed >= physics.edgebugFallSpeed);
-  const surfWall = pixelSurf && !onGround && !edged && floor === null && (velocity.y < 0 || lockedWall)
+  const surfWall = pixelSurf && !headTapRecovering && !surfHeadTap && !onGround && !edged && floor === null && (velocity.y < 0 || lockedWall)
     ? touchingSurfWall(position, velocity, height, solids, surfContact) : null;
   let holdHeight = false;
   if (creativeSurf && surfWall) {
@@ -744,8 +787,10 @@ export function stepPlayer(player, input, solids, { autoHop = false, physics: cu
       holdHeight = true;
     }
   }
-  if (onGround && landing !== null && !landedUncrouching) {
-    player.stepOffset = landing - player.y;
+  if (stepOnGround && landing !== null && !landedUncrouching) {
+    // Track the full vertical change, including the support snap at the start
+    // of this tick. Voxelized ramps rarely land on the same height twice.
+    player.stepOffset = landing - previousY;
     player.wallGlideX = movement.wallGlideX;
     player.wallGlideZ = movement.wallGlideZ;
   }
@@ -755,6 +800,10 @@ export function stepPlayer(player, input, solids, { autoHop = false, physics: cu
   player.vx = velocity.x;
   player.vz = velocity.z;
   player.vy = landing !== null || edged || holdHeight ? 0 : Math.max(surfWall ? -PIXEL_SURF_FALL_SPEED : -Infinity, velocity.y - halfGravity);
+  if (surfHeadTap && landing === null) {
+    player.vy = -0.85;
+    player.surfHeadTapTicks = PIXEL_SURF_HEAD_TAP_TICKS;
+  }
   player.grounded = landing !== null;
   player.pixelSurfing = Boolean(surfWall);
   player.surfWall = surfWall;
@@ -774,6 +823,15 @@ export function stepPlayer(player, input, solids, { autoHop = false, physics: cu
       player.crouched = false;
       jump(player, 'jumpbug', events, physics);
     } else if (jumpRequested && !jumped) jump(player, hopEvent(player, physics), events, physics, competitive);
+    if (player.grounded && player.crouched && crouchDown) {
+      // A settled crouch landing enters the ground movement speed immediately.
+      const speed = Math.hypot(player.vx, player.vz);
+      if (speed > physics.crouchSpeed) {
+        const scale = physics.crouchSpeed / speed;
+        player.vx *= scale;
+        player.vz *= scale;
+      }
+    }
   }
   return events;
 }

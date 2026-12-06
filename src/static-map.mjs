@@ -2,6 +2,7 @@ import { BatchedMesh, InstancedMesh, Matrix4, Mesh, Object3D, Vector3 } from 'th
 import { collectOverlayBounds, multiMapMaterial, orderedMapGroups } from './static-map-materials.mjs'
 
 const CELL_SIZE = 16
+const MAX_BATCH_GEOMETRY_BYTES = 40 * 1024 ** 2
 const NORMAL_TOLERANCE = 1e-6
 
 function instanceTransformIsSupported(matrix) {
@@ -135,6 +136,7 @@ export function batchStaticMap(model, { multiDraw = false, materialGroups = fals
   })
 
   const drawGroups = materialGroups ? orderedMapGroups(materialBatches, nativeUses, overlays) : materialBatches.values()
+  let batchGeometryBytes = 0
   for (const entries of drawGroups) {
     if (entries.length < 2) continue
     const geometries = new Set(entries.map(mesh => mesh.geometry))
@@ -144,10 +146,20 @@ export function batchStaticMap(model, { multiDraw = false, materialGroups = fals
         entries.some(source => source.material !== entries[0].material))) continue
     let vertices = 0
     let indices = 0
+    let bytes = 0
     for (const geometry of geometries) {
       vertices += geometry.getAttribute('position').count
       indices += geometry.index?.count ?? 0
+      for (const attribute of Object.values(geometry.attributes)) {
+        const array = attribute.isInterleavedBufferAttribute ? attribute.data.array : attribute.array
+        bytes += attribute.count * attribute.itemSize * array.BYTES_PER_ELEMENT
+      }
     }
+    // Batching copies position/UV/normal/index buffers. Keep that temporary copy bounded;
+    // meshes beyond the cap still share unchanged geometry through spatial instancing.
+    bytes += indices * 4
+    if (batchGeometryBytes + bytes > MAX_BATCH_GEOMETRY_BYTES) continue
+    batchGeometryBytes += bytes
     const group = materialGroups ? multiMapMaterial(entries) : null
     const mesh = new BatchedMesh(entries.length, vertices, indices, group?.material ?? entries[0].material)
     mesh.sortObjects = false

@@ -3,12 +3,16 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron');
 contextBridge.exposeInMainWorld('studio', {
   loadSettings: legacy => ipcRenderer.sendSync('profile-settings', 'load', legacy),
   saveSettings: changes => ipcRenderer.sendSync('profile-settings', 'save', changes),
+  saveSessionLoadouts: loadouts => ipcRenderer.invoke('save-session-loadouts', loadouts),
   resumeFromEscape: () => ipcRenderer.invoke('resume-from-escape'),
+  reload: () => ipcRenderer.send('reload-studio'),
+  setCursorCaptured: captured => ipcRenderer.send('game-cursor-capture', captured),
   save: details => ipcRenderer.invoke('save-export', details),
   pathForFile: file => webUtils.getPathForFile(file),
   readDirectorPack: (includeHaven, slots) => ipcRenderer.invoke('read-director-pack', includeHaven, slots),
   listDirectorMaps: () => ipcRenderer.invoke('list-director-maps'),
   readDirectorMap: (id, options) => ipcRenderer.invoke('read-director-map', id, options),
+  readDirectorMapChunk: (token, offset) => ipcRenderer.invoke('read-director-map-chunk', token, offset),
   readDirectorMapArmory: (id, slots) => ipcRenderer.invoke('read-director-map-armory', id, slots),
   hasDirectorScene: (id, sha256) => ipcRenderer.invoke('has-director-scene', id, sha256),
   listDirectorCosmetics: previousSignature => ipcRenderer.invoke('list-director-cosmetics', previousSignature),
@@ -24,4 +28,6 @@ contextBridge.exposeInMainWorld('studio', {
   inspectLocalVrfDemo: filePath => ipcRenderer.invoke('director-inspect-vrf', filePath),
   listDirectorProjects: () => ipcRenderer.invoke('director-projects'),
   readDirectorProject: id => ipcRenderer.invoke('read-director-project', id),
+  listTakes: () => ipcRenderer.invoke('list-takes'),
+  readTake: id => ipcRenderer.invoke('read-take', id),
 });

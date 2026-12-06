@@ -1,17 +1,18 @@
 const { app, BrowserWindow, dialog, nativeImage, net, protocol, session } = require('electron');
-const { mkdir, open, readdir, rename, rm, writeFile } = require('node:fs/promises');
+const { mkdir, open, readdir, rename, rm, stat, writeFile } = require('node:fs/promises');
 const { createHash, randomUUID } = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const {
-  directorCapabilities, directorLaunchEnvironment, flushHashCache, useHashCache, directorSourceSceneManifest, findDirectorExecutable, findDirectorMapDemo, inspectLocalVrfDemo,
+  directorCapabilities, directorLaunchEnvironment, flushHashCache, useHashCache, directorSourceSceneManifest, findDirectorExecutable, findDirectorMapDemo, findSourceDirectorExecutable, inspectLocalVrfDemo, isCounterStrikeMap,
   listDirectorCosmetics, listDirectorMaps, listDirectorPlayers, listWeaponAudio,
   readDirectorAgentHands, readDirectorCosmetic, readDirectorMap, readDirectorMapArmory, readDirectorPack,
-  readDirectorPlayerAgent, readDirectorPlayerShared, readWeaponAudioClip,
+  readDirectorPlayerAgent, readDirectorPlayerShared, readStagedMapSceneChunk, readWeaponAudioClip,
 } = require('./located-pack.cjs');
 const { saveDirectorPair, saveDirectorThumbnail, sidecarFor } = require('./director-files.cjs');
+const { createCursorGuard } = require('./cursor-guard.cjs');
 
 const origin = 'sandbox://studio';
 const entry = `${origin}/index.html`;
@@ -54,13 +55,43 @@ async function directorProjectChoices() {
   });
 }
 
+async function takeLibraryChoices() {
+  const folder = path.join(app.getPath('documents'), directorFolder, 'Projects');
+  const entries = await readdir(folder, { withFileTypes: true }).catch(() => []);
+  const files = [];
+  for (const entry of entries) {
+    if (!entry.isFile() || !/\.take\.json$/i.test(entry.name)) continue;
+    const filePath = path.join(folder, entry.name);
+    try {
+      const info = await stat(filePath);
+      if (!info.isFile() || info.size === 0 || info.size > 32 * 1024 ** 2) continue;
+      files.push({ path: filePath, name: entry.name.replace(/\.take\.json$/i, ''), size: info.size, modified: info.mtimeMs });
+    } catch { /* Skip unreadable takes. */ }
+  }
+  return files.sort((a, b) => b.modified - a.modified).slice(0, 48);
+}
+
 protocol.registerSchemesAsPrivileged([{ scheme: 'sandbox', privileges: { standard: true, secure: true } }]);
 
 async function openInDirector(filePath, take) {
+  let mapId;
+  try { mapId = take ? JSON.parse(take).mapId : undefined; } catch { mapId = undefined; }
+  if (isCounterStrikeMap(mapId)) {
+    // Takes open in the Director that registered itself.
+    const executable = await findSourceDirectorExecutable(path.join(path.dirname(app.getPath('appData')), 'Local')).catch(() => null);
+    if (!executable) return 'Director was not found. Start it once (launch.bat), then try again, or open the saved copy from Director.';
+    try {
+      const child = spawn(executable, [filePath], { cwd: path.dirname(executable), detached: true, stdio: 'ignore', env: process.env });
+      await once(child, 'spawn');
+      child.unref();
+    } catch {
+      return 'Director could not start. Open the saved copy from Director.';
+    }
+    return;
+  }
   const executable = await findDirectorExecutable(app.getPath('documents')).catch(() => null);
   if (!executable) return 'The local Director installation was unavailable. Open the saved copy from Director.';
   try {
-    const mapId = take ? JSON.parse(take).mapId : undefined;
     const env = await directorLaunchEnvironment(app.getPath('documents'), mapId, process.env);
     const child = spawn(executable, [filePath], { cwd: path.dirname(executable), detached: true, stdio: 'ignore', env });
     await once(child, 'spawn');
@@ -70,7 +101,11 @@ async function openInDirector(filePath, take) {
   }
 }
 
+const ownsInstance = !app.isPackaged || app.requestSingleInstanceLock();
+if (!ownsInstance) app.quit();
+
 app.whenReady().then(() => {
+  if (!ownsInstance) return;
   protocol.handle('sandbox', request => {
     const url = new URL(request.url);
     if (url.host !== 'studio' || !files.has(url.pathname)) return new Response(null, { status: 404 });
@@ -86,16 +121,26 @@ app.whenReady().then(() => {
   const { ipcMain } = require('electron');
   let readingDirectorPack = false;
   let directorMapQueue = Promise.resolve();
+  const stagedMapScenes = new WeakMap();
+  function queueMapRead(read) {
+    const result = directorMapQueue.then(read);
+    // The queue owns completion only. A fulfilled read may contain several hundred MiB.
+    directorMapQueue = result.then(() => {}, () => {});
+    return result;
+  }
   const fromStudio = event => event.senderFrame === event.sender.mainFrame && event.senderFrame?.url === entry;
   let settingsStore;
+  function getSettingsStore(event) {
+    if (!fromStudio(event)) throw new Error('Settings are unavailable.');
+    const { SettingsStore } = require('./settings-store.cjs');
+    return settingsStore ??= new SettingsStore(path.join(app.getPath('userData'), 'settings.sqlite'));
+  }
   ipcMain.on('profile-settings', (event, operation, values) => {
     try {
-      if (!fromStudio(event)) throw new Error('Settings are unavailable.');
-      const { SettingsStore } = require('./settings-store.cjs');
-      settingsStore ??= new SettingsStore(path.join(app.getPath('userData'), 'settings.sqlite'));
-      if (operation === 'load') event.returnValue = { values: settingsStore.load(values) };
+      const store = getSettingsStore(event);
+      if (operation === 'load') event.returnValue = { values: store.load(values) };
       else if (operation === 'save') {
-        settingsStore.write(values);
+        store.write(values);
         event.returnValue = { saved: true };
       } else throw new Error('Unknown settings operation.');
     } catch (error) {
@@ -103,7 +148,21 @@ app.whenReady().then(() => {
       event.returnValue = { error: 'The Windows settings profile could not be read or written.' };
     }
   });
+  // The window blocks page navigation, so a renderer-requested reload goes through here.
+  ipcMain.on('reload-studio', event => { if (fromStudio(event)) event.sender.reload(); });
+  ipcMain.handle('save-session-loadouts', (event, sessionLoadouts) => getSettingsStore(event).write({ sessionLoadouts }));
   let recentProjects = [];
+  let takeLibrary = [];
+  ipcMain.handle('list-takes', async event => {
+    if (!fromStudio(event)) throw new Error('The take library is unavailable.');
+    takeLibrary = await takeLibraryChoices();
+    return takeLibrary.map(({ name, size, modified }, id) => ({ id, name, size, modified }));
+  });
+  ipcMain.handle('read-take', async (event, id) => {
+    const entry = Number.isInteger(id) ? takeLibrary[id] : null;
+    if (!fromStudio(event) || !entry) throw new Error('Choose an available take.');
+    return { name: entry.name, text: await readJsonText(entry.path, 32 * 1024 ** 2) };
+  });
   ipcMain.handle('director-projects', async event => {
     if (!fromStudio(event)) throw new Error('Director projects are unavailable.');
     const choices = await directorProjectChoices();
@@ -147,15 +206,36 @@ app.whenReady().then(() => {
   ipcMain.handle('read-director-map', async (event, id, options) => {
     if (!fromStudio(event)) throw new Error('Prepared Director maps are unavailable.');
     const armorySlots = slotList(options?.armorySlots);
-    const task = directorMapQueue.catch(() => {}).then(() => readDirectorMap(app.getPath('documents'), id, { armorySlots }));
-    directorMapQueue = task;
-    return task;
+    const stageScene = options?.streamScene === true ? scene => {
+      const token = randomUUID();
+      stagedMapScenes.set(event.sender, { token, scene, offset: 0, reading: false, frame: event.senderFrame });
+      return token;
+    } : undefined;
+    return queueMapRead(() => readDirectorMap(app.getPath('documents'), id, {
+      armorySlots, lightmap: options?.lightmap !== false, stageScene,
+    }));
+  });
+  ipcMain.handle('read-director-map-chunk', async (event, token, offset) => {
+    const staged = stagedMapScenes.get(event.sender);
+    if (!fromStudio(event) || !staged || staged.frame !== event.senderFrame || staged.token !== token ||
+        staged.offset !== offset || staged.reading) throw new Error('The map scene stream is unavailable.');
+    staged.reading = true;
+    try {
+      const bytes = await readStagedMapSceneChunk(staged.scene, offset);
+      if (stagedMapScenes.get(event.sender) !== staged) throw new Error('The map scene stream was replaced.');
+      staged.offset += bytes.byteLength;
+      if (staged.offset === Number(staged.scene.info.size)) stagedMapScenes.delete(event.sender);
+      return bytes;
+    } catch (error) {
+      if (stagedMapScenes.get(event.sender) === staged) stagedMapScenes.delete(event.sender);
+      throw error;
+    } finally {
+      staged.reading = false;
+    }
   });
   ipcMain.handle('read-director-map-armory', async (event, id, slots) => {
     if (!fromStudio(event) || !slotList(slots)) throw new Error('Prepared Director weapons are unavailable.');
-    const task = directorMapQueue.catch(() => {}).then(() => readDirectorMapArmory(app.getPath('documents'), id, slots));
-    directorMapQueue = task;
-    return task;
+    return queueMapRead(() => readDirectorMapArmory(app.getPath('documents'), id, slots));
   });
   ipcMain.handle('list-director-cosmetics', (event, previousSignature) => {
     if (!fromStudio(event)) throw new Error('Prepared Director cosmetics are unavailable.');
@@ -312,11 +392,33 @@ app.whenReady().then(() => {
     backgroundColor: '#171b22',
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), sandbox: true },
   });
+  let cursorGuard;
+  if (process.platform === 'win32') {
+    cursorGuard = createCursorGuard(window, app.isPackaged
+      ? path.join(process.resourcesPath, 'StrafeCursorGuard.exe')
+      : path.join(__dirname, '..', 'build', 'cursor-guard', 'StrafeCursorGuard.exe'));
+    ipcMain.on('game-cursor-capture', (event, captured) => {
+      if (fromStudio(event) && event.sender === window.webContents) {
+        cursorGuard.setActive(captured === true && window.isFocused() && !window.isMinimized());
+      }
+    });
+    window.on('blur', () => cursorGuard.setActive(false));
+    window.on('minimize', () => cursorGuard.setActive(false));
+    window.webContents.on('render-process-gone', () => cursorGuard.setActive(false));
+    window.webContents.on('did-start-loading', () => cursorGuard.setActive(false));
+    window.on('close', () => cursorGuard.close());
+  }
   window.removeMenu();
+  app.on('second-instance', () => {
+    if (window.isDestroyed()) return;
+    if (window.isMinimized()) window.restore();
+    window.focus();
+  });
   let escapePressedAt = -Infinity;
   window.webContents.on('before-input-event', (_event, input) => {
     if (input.type === 'keyDown' && input.code === 'Escape' && !input.isAutoRepeat && !input.isComposing) {
       escapePressedAt = performance.now();
+      cursorGuard?.setActive(false);
     }
   });
   ipcMain.handle('resume-from-escape', async event => {
@@ -328,6 +430,11 @@ app.whenReady().then(() => {
     return true;
   });
   window.on('page-title-updated', event => event.preventDefault());
+  window.on('focus', () => {
+    if (window.webContents.getURL() === entry) {
+      void window.webContents.executeJavaScript("window.dispatchEvent(new Event('studio-window-focused'))", true).catch(() => {});
+    }
+  });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', event => event.preventDefault());
   window.loadURL(entry);

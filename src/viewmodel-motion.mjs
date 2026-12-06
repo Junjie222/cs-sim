@@ -1,11 +1,22 @@
+import { MOVEMENT } from './movement.mjs';
+import prepared from './prepared-catalog.cjs';
+
 const clamp = (number, min, max) => Math.max(min, Math.min(max, number));
 const smoothstep = (x, edge0, edge1) => {
   const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
   return t * t * (3 - 2 * t);
 };
 
+const counterStrikeMaps = new Set(prepared.maps.filter(map => map.external).map(map => map.id));
+export const isCounterStrikeMap = map => counterStrikeMaps.has(map?.id);
+
+export const sourceVerticalFov = degrees => 2 * Math.atan(Math.tan(degrees * Math.PI / 360) * 0.75) * 180 / Math.PI;
+
 // 1 CS:GO viewmodel_offset unit = 1 Source inch (0.0254 m).
 export const CSGO_OFFSET_UNIT_METERS = 0.0254;
+// CS2's current client convar limits, in degrees and Source units.
+export const CS2_VIEWMODEL_FOV = Object.freeze({ min: 60, max: 68 });
+export const CS2_VIEWMODEL_X = Object.freeze({ min: -2, max: 2.5 });
 export const csgoOffsetToMeters = (x, y, z) => [
   x * CSGO_OFFSET_UNIT_METERS,
   z * CSGO_OFFSET_UNIT_METERS,
@@ -16,43 +27,41 @@ export const metersToCsgoOffset = ([rightM = 0, upM = 0, forwardM = 0]) => [
   clamp(Math.round((forwardM / CSGO_OFFSET_UNIT_METERS) * 10) / 10, -2, 2),
   clamp(Math.round((upM / CSGO_OFFSET_UNIT_METERS) * 10) / 10, -2, 2),
 ];
+export const clampCs2ViewmodelOffset = ([right, up, forward]) => [
+  clamp(right, CS2_VIEWMODEL_X.min * CSGO_OFFSET_UNIT_METERS, CS2_VIEWMODEL_X.max * CSGO_OFFSET_UNIT_METERS),
+  clamp(up, -2 * CSGO_OFFSET_UNIT_METERS, 2 * CSGO_OFFSET_UNIT_METERS),
+  clamp(forward, -2 * CSGO_OFFSET_UNIT_METERS, 2 * CSGO_OFFSET_UNIT_METERS),
+];
 
-// [cl_bobamt_lat, cl_bobamt_vert, cl_bobcycle, cl_wpn_sway_scale, cl_bob_lower_amt]
+// [lateral bob, vertical bob, bob cycle, look sway, running lower amount]
 export const DEFAULT_VIEWMODEL_MOTION = Object.freeze([0.4, 0.25, 0.98, 0.65, 21]);
+const { runSpeed } = MOVEMENT;
 
-// Presets use exact CS:GO console values converted cleanly into viewmodel meters [right, up, forward].
 export const VIEWMODEL_PRESETS = Object.freeze({
   'cs-classic': Object.freeze({
     name: 'CS:GO Classic', fov: 68, offset: Object.freeze(csgoOffsetToMeters(2.5, 0, -1.5)),
-    motion: Object.freeze([0.4, 0.25, 0.98, 0.65, 21]), leftHand: false, strafeTilt: 0,
   }),
   'cs-pro': Object.freeze({
-    name: 'CS:GO Pro', fov: 68, offset: Object.freeze(csgoOffsetToMeters(2.5, 2.0, -2.0)),
-    motion: Object.freeze([0.1, 0.1, 0.98, 0.3, 5]), leftHand: false, strafeTilt: 0,
+    name: 'Extended', fov: 68, offset: Object.freeze(csgoOffsetToMeters(2.5, 2.0, -2.0)),
   }),
   'cs-desktop': Object.freeze({
-    name: 'CS:GO Desktop', fov: 60, offset: Object.freeze(csgoOffsetToMeters(1.0, 1.0, -1.5)),
-    motion: Object.freeze([0.4, 0.25, 0.98, 0.65, 21]), leftHand: false, strafeTilt: 0.25,
-  }),
-  'cs-left': Object.freeze({
-    name: 'CS:GO Left Hand', fov: 68, offset: Object.freeze(csgoOffsetToMeters(2.5, 1.0, -1.5)),
-    motion: Object.freeze([0.1, 0.1, 0.98, 0.45, 5]), leftHand: true, strafeTilt: 0,
+    name: 'CS:GO Desktop', fov: 60, offset: Object.freeze(csgoOffsetToMeters(1, 1, -1)),
   }),
   valorant: Object.freeze({
     name: 'Valorant Default', fov: 54, offset: Object.freeze([0, 0, 0]),
-    motion: Object.freeze([0.15, 0.12, 0.98, 0.55, 0]), leftHand: false, strafeTilt: 0.35,
+    motion: Object.freeze([0.15, 0.12, 0.98, 0.55, 0]), leftHand: false,
   }),
   minimal: Object.freeze({
-    name: 'Minimal Bob', fov: 68, offset: Object.freeze(csgoOffsetToMeters(2.5, 2.0, -2.0)),
-    motion: Object.freeze([0.1, 0.1, 0.98, 0.15, 5]), leftHand: false, strafeTilt: 0,
+    name: 'Low bob', fov: 68, offset: Object.freeze(csgoOffsetToMeters(2.5, 2.0, -2.0)),
+    motion: Object.freeze([0.1, 0.1, 0.98, 0.15, 5]),
   }),
 });
 
 export function readCustomViewmodel(value) {
   if (!value || typeof value !== 'object') return null;
-  const { fov, offset, motion, leftHand, strafeTilt } = value;
+  const { fov, offset, motion, leftHand } = value;
   const inRange = (n, min, max) => Number.isFinite(n) && n >= min && n <= max;
-  if (!inRange(fov, 46, 68) || !inRange(strafeTilt, 0, 1.5) || typeof leftHand !== 'boolean' ||
+  if (!inRange(fov, 46, 68) || typeof leftHand !== 'boolean' ||
       !Array.isArray(offset) || offset.length !== 3 || ![...offset].every(n => inRange(n, -0.3, 0.3)) ||
       !Array.isArray(motion) || (motion.length !== 4 && motion.length !== 5)) return null;
   const validMotion = [...motion].every((n, i) => {
@@ -61,7 +70,7 @@ export function readCustomViewmodel(value) {
     return inRange(n, 0, 2);
   });
   if (!validMotion) return null;
-  return { fov, offset: [...offset], motion: [...motion], leftHand, strafeTilt };
+  return { fov, offset: [...offset], motion: [...motion], leftHand };
 }
 
 export function createViewmodelState() {
@@ -72,6 +81,7 @@ export function createViewmodelState() {
     bobPhase: 0,
     airY: 0,
     airVelocity: 0,
+    fallSpeed: 0,
     wasGrounded: true,
   };
 }
@@ -80,8 +90,10 @@ export function resetViewmodelState(state, grounded = true) {
   state.sway[0] = state.sway[1] = 0;
   state.swayTarget[0] = state.swayTarget[1] = 0;
   state.bobBlend = 0;
+  state.bobPhase = 0;
   state.airY = 0;
   state.airVelocity = 0;
+  state.fallSpeed = 0;
   state.wasGrounded = Boolean(grounded);
 }
 
@@ -108,36 +120,46 @@ export function stepViewmodelState(state, player, yawDelta, pitchDelta, seconds,
   if (state.swayTarget[0] === 0 && Math.abs(state.sway[0]) < 1e-4) state.sway[0] = 0;
   if (state.swayTarget[1] === 0 && Math.abs(state.sway[1]) < 1e-4) state.sway[1] = 0;
 
-  // Authentic CS:GO bob cycle advances proportionally to grounded running speed.
+  // Each walk cycle advances with the distance travelled on the ground.
   const period = clamp(cycle, 0.1, 2.0);
-  const speedScale = player?.grounded ? clamp(Math.hypot(player?.vx ?? 0, player?.vz ?? 0) / 6.25, 0, 1.35) : 0;
+  const speedScale = player?.grounded ? clamp(Math.hypot(player.vx ?? 0, player.vz ?? 0) / runSpeed, 0, 1.35) : 0;
   if (speedScale > 0.02) {
-    state.bobPhase = (state.bobPhase + seconds * (2 * Math.PI / period) * (0.35 + 0.65 * speedScale)) % (2 * Math.PI);
+    state.bobPhase = (state.bobPhase + seconds * (2 * Math.PI / period) * speedScale) % (2 * Math.PI);
   }
   stepViewmodelTravel(state, player, seconds);
 }
 
 export function stepViewmodelTravel(state, player, seconds) {
   const grounded = Boolean(player?.grounded);
-  const targetBob = grounded ? clamp(Math.hypot(player?.vx ?? 0, player?.vz ?? 0) / 6.25, 0, 1.15) : 0;
+  const travel = clamp(Math.hypot(player?.vx ?? 0, player?.vz ?? 0) / runSpeed, 0, 1.15);
+  const targetBob = grounded ? travel : 0;
   const bobFollow = 1 - Math.exp(-seconds / 0.095);
   state.bobBlend += (targetBob - state.bobBlend) * bobFollow;
   if (state.bobBlend < 1e-4) state.bobBlend = 0;
 
-  if (!state.wasGrounded && grounded) {
-    state.airVelocity -= clamp(Math.abs(player?.vy ?? 0) * 0.010, 0.025, 0.075);
+  // Ground collision has already zeroed vy by the time this pose is sampled.
+  if (player?.teleport || player?.noclipOrigin || player?.ladder || player?.ascender) {
+    state.fallSpeed = 0;
+  } else if (!grounded) {
+    if (state.wasGrounded && player?.vy > 0) {
+      state.airVelocity -= clamp(player.vy * 0.024, 0, 0.13) * travel;
+    }
+    state.fallSpeed = Math.max(0, -(player?.vy ?? 0));
+  } else if (!state.wasGrounded) {
+    state.airVelocity -= clamp((state.fallSpeed - 0.6) * 0.035, 0, 0.34);
+    state.fallSpeed = 0;
   }
   const stiffness = 240;
   const damping = 31;
   state.airVelocity += (stiffness * (0 - state.airY) - damping * state.airVelocity) * seconds;
-  state.airY = clamp(state.airY + state.airVelocity * seconds, -0.012, 0.004);
+  state.airY = clamp(state.airY + state.airVelocity * seconds, -0.009, 0.004);
   if (grounded && Math.abs(state.airY) < 1e-4 && Math.abs(state.airVelocity) < 1e-3) {
     state.airY = state.airVelocity = 0;
   }
   state.wasGrounded = grounded;
 }
 
-export function viewmodelMotion(pose, time) {
+export function viewmodelMotion(pose, time, cyclicBob = true) {
   const raw = pose.viewmodelMotion ?? DEFAULT_VIEWMODEL_MOTION;
   const lateral = raw[0] ?? DEFAULT_VIEWMODEL_MOTION[0];
   const vertical = raw[1] ?? DEFAULT_VIEWMODEL_MOTION[1];
@@ -147,30 +169,27 @@ export function viewmodelMotion(pose, time) {
   const lowerAmt = Number.isFinite(raw[4])
     ? clamp(raw[4], 0, 30)
     : (lateral === 0 && vertical === 0 && scale === 0 ? 0 : DEFAULT_VIEWMODEL_MOTION[4]);
+  const travel = clamp(Math.hypot(pose.vx ?? 0, pose.vz ?? 0) / runSpeed, 0, 1.15);
   const speed = Number.isFinite(pose.bobBlend)
     ? clamp(pose.bobBlend, 0, 1.15)
-    : pose.grounded ? clamp(Math.hypot(pose.vx ?? 0, pose.vz ?? 0) / 6.25, 0, 1.15) : 0;
+    : pose.grounded ? travel : 0;
   const phase = Number.isFinite(pose.bobPhase)
     ? pose.bobPhase
     : time * 2 * Math.PI / clamp(cycle, 0.1, 2.0);
   const [yaw, pitch] = pose.sway ?? [0, 0];
-  const airScale = Math.max(vertical, scale) > 0 ? clamp(Math.max(vertical, scale), 0, 1.0) : 0;
-  const airY = Number.isFinite(pose.airY) ? pose.airY * airScale : 0;
+  const airY = Number.isFinite(pose.airY) ? pose.airY : 0;
 
-  // Bob and sway in the manner of CS:GO:
-  // - cl_bob_lower_amt smoothly pulls the weapon back along +Z while running on ground
-  // - cl_bobamt_lat / cl_bobamt_vert produce tight, crisp CS:GO figure-8 bob with zero roll
-  // - cl_wpn_sway_scale applies subtle positional/angular lag (no exaggerated left-right whip or roll)
-  const latWave = Math.sin(phase) * speed * lateral;
-  const vertWave = (0.5 - 0.5 * Math.cos(2 * phase)) * speed * vertical;
-  const pullBack = (lowerAmt / 21) * 0.038 * speed;
+  const latWave = cyclicBob ? Math.sin(phase) * speed * lateral : 0;
+  const vertWave = cyclicBob ? (0.5 - 0.5 * Math.cos(2 * phase)) * speed * vertical : 0;
+  // Footstep bob decays in air. The forward-speed offset should keep holding the weapon down.
+  const lower = lowerAmt / 21 * 0.021 * travel;
 
   return {
     x: latWave * 0.010 - yaw * scale * 0.015,
-    y: vertWave * 0.012 - pitch * scale * 0.012 + airY,
-    z: pullBack,
+    y: vertWave * 0.012 - lower - pitch * scale * 0.012 + airY,
+    z: 0 - vertWave * 0.004,
     yaw: -yaw * scale * 0.06,
-    pitch: -pitch * scale * 0.05 + airY * 0.25,
+    pitch: -pitch * scale * 0.05 + airY * 0.70,
     roll: 0,
   };
 }
@@ -186,7 +205,7 @@ const fireKickProfiles = {
 
 const heavyAuthoredKick = new Set(['Shorty', 'Bucky', 'Operator', 'Marshal', 'Outlaw']);
 
-export function weaponFireKick(pose, definition) {
+export function weaponFireKick(pose, definition, authoredAttack = false) {
   if (!definition || definition.melee || definition.category === 'Melee' || definition.category === 'Grenade') {
     return { x: 0, y: 0, z: 0, pitch: 0, yaw: 0, roll: 0 };
   }
@@ -194,7 +213,7 @@ export function weaponFireKick(pose, definition) {
   const authoredScale = definition.name === 'Sheriff' ? 1.05 : heavyAuthoredKick.has(definition.name) ? 0.68 : 1;
   const age = pose.fireAge;
   let impulse = 0;
-  if (Number.isFinite(age) && age >= 0 && age < 0.7) {
+  if (!authoredAttack && Number.isFinite(age) && age >= 0 && age < 0.7) {
     const rise = smoothstep(age, 0, profile.attack);
     const decay = Math.exp(-Math.max(0, age - profile.attack) / profile.decay);
     impulse = rise * decay * authoredScale;

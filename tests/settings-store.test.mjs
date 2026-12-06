@@ -52,7 +52,7 @@ test('sensitivity and other preferences survive separate application processes',
   }
   try {
     const userSettings = { sensitivity: '1.25', forward: 'KeyE', rawMouse: false, autoHop: false, sfxVolume: 0,
-      viewmodelOffset: [0.16, 0, -0.12], weaponSkins: { 12: 'Recon Balisong' }, mapId: 'local-bind' };
+      viewmodelOffset: [0.16, 0, -0.12], weaponSkins: { 12: 'Recon Balisong' }, csKnifeSlot: 36, mapId: 'local-bind' };
     assert.deepEqual(launch(userSettings), userSettings);
     assert.deepEqual(launch({ videoFps: '120' }), { ...userSettings, videoFps: '120' });
     assert.deepEqual(launch({}), { ...userSettings, videoFps: '120' });

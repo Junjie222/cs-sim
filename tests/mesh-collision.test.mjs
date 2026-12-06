@@ -11,6 +11,17 @@ function box(scene, name, position, size) {
   scene.add(mesh);
 }
 
+test('decorative lights and fixtures never become player collision', () => {
+  const scene = new Scene();
+  box(scene, 'Ground', [0, -0.2, 0], [14, 0.4, 14]);
+  box(scene, 'StaticMeshActor_12', [0, 1.2, 0], [1.2, 0.3, 1.2]);
+  scene.children.at(-1).material.name = 'ceiling_light_fixture';
+  box(scene, 'Ceiling Light', [2, 1.2, 0], [0.6, 0.25, 0.6]);
+  const { nearbySolids } = deriveMeshCollision(scene, [], [], 'local-mirage');
+  assert.deepEqual(nearbySolids(0, 0, 1, 0.9, 1.6), []);
+  assert.deepEqual(nearbySolids(2, 0, 1, 0.9, 1.6), []);
+});
+
 test('Mirage removes decorative scaffold and tree collision while keeping the path and wall', () => {
   const scene = new Scene();
   box(scene, 'Ground', [0, -0.2, 0], [14, 0.4, 14]);
@@ -23,6 +34,46 @@ test('Mirage removes decorative scaffold and tree collision while keeping the pa
   for (let i = 0; i < 140; i++) stepPlayer(player, { forward: 1 }, nearbySolids(player.x, player.z, 1));
   assert.ok(player.x > 2.4 && player.x < 2.6);
   assert.ok(player.grounded);
+});
+
+test('CS climbing ladder models do not block the player walking up to the wall behind them', () => {
+  const scene = new Scene();
+  box(scene, 'Ground', [0, -0.2, 0], [14, 0.4, 14]);
+  box(scene, 'n0_lr0_agg_prop_metal_ladder_001_0_fragment3', [1, 2, 0], [0.1, 4, 0.7]);
+  box(scene, 'Wall', [1.3, 2, 0], [0.2, 4, 3]);
+  const player = createPlayer({ x: 0, y: 0, z: 0, yaw: -Math.PI / 2 });
+  const { nearbySolids } = deriveMeshCollision(scene, [], [], 'local-nuke');
+  for (let i = 0; i < 140; i++) stepPlayer(player, { forward: 1 }, nearbySolids(player.x, player.z, 1));
+  assert.ok(player.x > 0.8 && player.x < 0.9, `stopped at ${player.x}`);
+});
+
+test('the CS map grid keeps a 19-unit stair climbable and a 20-unit riser solid', () => {
+  const unit = 0.0254;
+  for (const mapId of ['local-mirage', 'local-nuke']) {
+    for (const units of [19, 20]) {
+      const scene = new Scene();
+      const groundY = 0.008;
+      box(scene, 'Ground', [0, groundY - 0.5, 0], [8, 1, 8]);
+      box(scene, 'Stair', [0, groundY + units * unit / 2, -2.5], [3, units * unit, 2]);
+      const { nearbySolids } = deriveMeshCollision(scene, [], [], mapId);
+      const player = createPlayer({ x: 0, y: groundY + 0.1, z: 0 });
+      for (let i = 0; i < 32; i++) stepPlayer(player, {}, nearbySolids(player.x, player.z, 1));
+      for (let i = 0; i < 64; i++) stepPlayer(player, { forward: 1 }, nearbySolids(player.x, player.z, 1));
+      if (units === 19) assert.ok(player.z < -1.8 && player.y > groundY + 0.4, `${mapId} climb at ${player.z}, ${player.y}`);
+      else assert.ok(player.z >= -1.5 + 0.31 && player.y < groundY + 0.02, `${mapId} blocked at ${player.z}, ${player.y}`);
+    }
+  }
+});
+
+test('collision intervals retain high and low floors when their encoded bounds exceed 32 bits', () => {
+  const scene = new Scene();
+  box(scene, 'Attacker Spawn Ground', [0, -0.2, 0], [8, 0.4, 8]);
+  box(scene, 'Upper Floor', [0, 600, 0], [8, 0.4, 8]);
+  const { nearbySolids } = deriveMeshCollision(scene, [], [], 'local-nuke');
+  const low = nearbySolids(0, 0, 0.4, -0.1, 0.1);
+  const high = nearbySolids(0, 0, 0.4, 600.1, 600.3);
+  assert.ok(low.length > 0 && low.every(box => Math.abs(box.y) < 0.1));
+  assert.ok(high.length > 0 && high.every(box => Math.abs(box.y - 600.2) < 0.1));
 });
 
 test('Mirage clears the Catwalk sign and pole while keeping the parapet solid', () => {
@@ -307,4 +358,19 @@ test('non-solid floaters, decals, and foliage cutouts are excluded while solid g
   assert.equal(nearbySolids(4, 0, 0.2, 0.4, 1.8).length, 0, 'Masked foliage cutout should not collide');
   assert.ok(nearbySolids(6, 0, 0.2, 0.4, 1.8).length > 0, 'Transparent solid glass must still collide');
   assert.ok(nearbySolids(-4, 0, 0.2, 0.4, 1.8).length > 0, 'Masked solid fence must still collide');
+});
+
+test('identified CS decorations stay pass-through while adjacent crates stay solid', () => {
+  for (const [map, names] of [
+    ['local-mirage', ['garbage_metalcan001a', 'metalbucket01a', 'magixx_sauce_bottle_breakable_01a']],
+    ['local-nuke', ['n0_lr0_agg_prop_nuke_clipboard_holder_color_0_fragment1', 'n0_lr0_agg_prop_nuke_fire_extinguisher_color_0_fragment6', 'nuke_office_desk_mug']],
+  ]) {
+    const scene = new Scene();
+    box(scene, 'Floor_AttackerSpawn', [0, -0.5, 0], [20, 1, 20]);
+    for (const [index, name] of names.entries()) box(scene, name, [(index + 1) * 2, 0.4, 0], [0.5, 0.8, 0.5]);
+    box(scene, 'Boost_Crate', [-3, 0.5, 0], [0.8, 1, 0.8]);
+    const { nearbySolids } = deriveMeshCollision(scene, [], [], map);
+    for (let i = 1; i <= names.length; i++) assert.equal(nearbySolids(i * 2, 0, 0.2, 0.3, 0.7).length, 0, names[i - 1]);
+    assert.ok(nearbySolids(-3, 0, 0.6, 0.3, 0.7).length > 0);
+  }
 });

@@ -3,7 +3,8 @@ import test from 'node:test';
 import * as THREE from 'three';
 import { directorArmBone, directorHandsAnchor } from '../src/director-clips.mjs';
 import { createView } from '../src/view.mjs';
-import { BOT_FALL_SECONDS, FIREFLY_SLOT, OPERATOR_SLOT } from '../src/match.mjs';
+import { sourceVerticalFov } from '../src/viewmodel-motion.mjs';
+import { AWP_SLOT, BOT_FALL_SECONDS, FIREFLY_SLOT, OPERATOR_SLOT } from '../src/match.mjs';
 
 const map = { solids: [] };
 const pose = { x: 0, y: 0, z: 0, vx: 0, vz: 0, yaw: 0, pitch: 0, grounded: true, health: 100, weapon: 0 };
@@ -12,6 +13,66 @@ const renderer = {
   render(scene) { if (scene.name === 'FirstPersonViewmodels') this.viewmodels = scene; scene.updateMatrixWorld(true); },
   clearDepth() {},
 };
+
+test('the optional bot overlay draws living AI after the viewmodel and skips thumbnails', () => {
+  const world = new THREE.Scene();
+  const view = createView(world, map);
+  const draws = [];
+  const spy = { ...renderer, autoClear: true, render(scene) { draws.push(scene.name); } };
+  const live = [0, 0, -8, 0, 0, 70, false];
+  view.draw(spy, { ...pose, botEsp: true, bots: [live] }, 'pov', 0);
+  assert.deepEqual(draws.slice(-2), ['FirstPersonViewmodels', 'Bot ESP']);
+  assert.equal(spy.autoClear, true);
+  draws.length = 0;
+  view.draw(spy, { ...pose, botEsp: true, bots: [[...live.slice(0, 5), 0, false]] }, 'pov', 0);
+  view.draw(spy, { ...pose, botEsp: true, bots: [live] }, 'pov', 0, { width: 320, height: 180 });
+  view.draw(spy, { ...pose, botEsp: false, bots: [live] }, 'pov', 0);
+  assert.ok(!draws.includes('Bot ESP'));
+  assert.ok(!world.getObjectByName('BotHealthBar'), 'the legacy world-space health bar is absent');
+  view.dispose();
+});
+
+test('hotbar warm-up renders only equipped assets offscreen once and restores the render target', () => {
+  const world = new THREE.Scene();
+  const course = { ...map, weapons: new Map([[0, localWeapon('warm-primary')], [1, localWeapon('warm-sidearm')],
+    [FIREFLY_SLOT, localWeapon('warm-knife')], [4, localWeapon('unselected')]]) };
+  const view = createView(world, course);
+  let target = null;
+  const prepared = [];
+  const spy = { ...renderer, isWebGLRenderer: true, info: {}, autoClear: false,
+    getRenderTarget() { return target; }, setRenderTarget(next) { target = next; },
+    render(scene) {
+      assert.equal(scene.name, 'FirstPersonViewmodels');
+      assert.ok(target?.isXRRenderTarget);
+      prepared.push(['warm-primary', 'warm-sidearm', 'warm-knife', 'unselected'].filter(name => scene.getObjectByName(name)));
+    },
+  };
+  view.warmHotbar(spy, [0, 1, FIREFLY_SLOT]);
+  view.warmHotbar(spy, [0, 1, FIREFLY_SLOT]);
+  assert.deepEqual(prepared, [['warm-primary'], ['warm-sidearm'], ['warm-knife']]);
+  assert.equal(target, null);
+  assert.equal(spy.autoClear, false);
+  view.dispose();
+});
+
+test('a runboost teammate uses the friendly native rig without drawing a bot overlay', () => {
+  const world = new THREE.Scene();
+  const course = { ...map, teamModels: new Map([['t', { ...localWeapon('t-model'), native: true }],
+    ['ct', { ...localWeapon('ct-model'), native: true }]]) };
+  const view = createView(world, course);
+  const boostTeammate = { x: 2, y: 1, z: -4, yaw: 0.5, speed: 0, crouched: true };
+  view.draw(renderer, { ...pose, boostTeammate, team: 'ct' }, 'pov', 0);
+  const actor = world.getObjectByName('RunboostTeammate');
+  assert.deepEqual(actor.position.toArray(), [2, 1, -4]);
+  assert.ok(actor.getObjectByName('ct-model'));
+  assert.equal(actor.getObjectByName('t-model'), undefined);
+  assert.equal(actor.userData.fallbackGlow, null);
+  assert.ok(actor.scale.y < 1);
+  view.draw(renderer, pose, 'pov', 1);
+  assert.equal(actor.visible, false);
+  view.dispose();
+  assert.equal(world.children.length, 0);
+});
 
 test('Mirage uses opposing team models and its own first-person rig with a Director library present', () => {
   const world = new THREE.Scene();
@@ -101,6 +162,17 @@ test('a recorded second Operator zoom magnifies the base camera by five', () => 
   assert.ok(Math.abs(Math.tan(31 * Math.PI / 180) / Math.tan(fovs[0] * Math.PI / 360) - 5) < 1e-10);
 });
 
+test('AWP uses the CS2 40 and 10 degree scope fields of view', () => {
+  const world = new THREE.Scene();
+  const fovs = [];
+  const spy = { ...renderer, render(scene, camera) { if (scene === world) fovs.push(camera.fov); } };
+  const view = createView(world, map);
+  view.draw(spy, { ...pose, weapon: AWP_SLOT, scopeLevel: 1, scoped: true }, 'pov', 0);
+  view.draw(spy, { ...pose, weapon: AWP_SLOT, scopeLevel: 2, scoped: true }, 'pov', 0);
+  assert.ok(Math.abs(fovs[0] - sourceVerticalFov(40)) < 1e-10);
+  assert.ok(Math.abs(fovs[1] - sourceVerticalFov(10)) < 1e-10);
+});
+
 function localWeapon(name) {
   const scene = new THREE.Group();
   scene.name = name;
@@ -119,6 +191,23 @@ function localWeapon(name) {
   ];
   return { scene, animations };
 }
+
+test('evicting one native armory asset detaches its cached viewmodel clone without rebuilding the view', () => {
+  const world = new THREE.Scene();
+  const old = localWeapon('old-native-armory-rig');
+  const current = localWeapon('current-native-armory-rig');
+  const course = { ...map, weapons: new Map([[0, old], [1, current]]) };
+  const view = createView(world, course);
+  view.draw(renderer, pose, 'pov', 0);
+  const clone = renderer.viewmodels.getObjectByName(old.scene.name);
+  assert.ok(clone);
+  view.draw(renderer, { ...pose, weapon: 1 }, 'pov', 0.5);
+  view.releaseWeaponAsset(old);
+  course.weapons.delete(0);
+  assert.equal(clone.parent, null);
+  assert.ok(renderer.viewmodels.getObjectByName(current.scene.name));
+  view.dispose();
+});
 
 test('evicting a map releases its textures and buffers once while its armory can be drawn on another map', () => {
   const world = new THREE.Scene();
@@ -372,6 +461,59 @@ test('reuses the displayed static world across weapon swaps and invalidates it f
   assert.equal(copies, 1);
 });
 
+test('redraws a stationary Mirage world after changing its color grade', () => {
+  const world = new THREE.Scene();
+  world.userData.staticScenery = true;
+  world.userData.mirageColorGrade = { mirageContrast: { value: 1 }, mirageSaturation: { value: 1.1 } };
+  const view = createView(world, { ...map, id: 'local-mirage' });
+  let worldPasses = 0;
+  const spy = {
+    ...renderer,
+    render(scene) { if (scene === world) worldPasses++; },
+    copyFramebufferToTexture() {},
+    getRenderTarget() { return null; },
+  };
+  for (let frame = 0; frame < 3; frame++) view.draw(spy, pose, 'pov', frame / 10);
+  assert.equal(worldPasses, 2);
+  view.setMirageColorGrade(1.4, 0.85);
+  view.draw(spy, pose, 'pov', 0.3);
+  assert.equal(worldPasses, 3);
+  view.dispose();
+});
+
+test('calculated route previews invalidate the still frame and stay out of thumbnails and unmarked takes', () => {
+  const world = new THREE.Scene();
+  world.userData.staticScenery = true;
+  const view = createView(world, map);
+  const rendered = [];
+  const spy = {
+    ...renderer,
+    render(scene) { if (scene === world) rendered.push(Boolean(scene.getObjectByName('Calculated Route Preview'))); },
+    copyFramebufferToTexture() {},
+    getRenderTarget() { return null; },
+  };
+  view.draw(spy, pose, 'pov', 0);
+  view.draw(spy, pose, 'pov', 0.1);
+
+  const points = [{ x: 2, y: 0, z: -3 }];
+  const poses = [pose, { x: 1, y: 0.5, z: -2, grounded: false }, points[0]];
+  view.draw(spy, { ...pose, routePreview: { points, poses } }, 'pov', 0.2);
+  const preview = world.getObjectByName('Calculated Route Preview');
+  const path = preview?.getObjectByName('Calculated Route Path');
+  assert.ok(path?.geometry);
+  let disposed = false;
+  path.geometry.addEventListener('dispose', () => { disposed = true; });
+  view.draw(spy, { ...pose, routePreview: { points, poses } }, 'pov', 0.3);
+  assert.equal(world.getObjectByName('Calculated Route Path'), path);
+
+  view.draw(spy, { ...pose, routePreview: { points, poses } }, 'pov', 0.4, { width: 320, height: 180 });
+  view.draw(spy, pose, 'pov', 0.5);
+  assert.ok(disposed);
+  assert.equal(world.getObjectByName('Calculated Route Preview'), undefined);
+  assert.deepEqual(rendered, [false, false, true, true, false, false]);
+  view.dispose();
+});
+
 test('first-person models render in a dedicated lit pass and preserve map fog and background', () => {
   const world = new THREE.Scene();
   const background = new THREE.Color(0x204060);
@@ -406,6 +548,59 @@ test('first-person models render in a dedicated lit pass and preserve map fog an
   assert.equal(frames[3][3].position.y, 1.25);
   assert.equal(frames[3][3].fov, 62);
   assert.equal(frames[5][3].fov, 65);
+});
+
+test('Counter-Strike uses separate Source world and weapon lenses and restores the camera-space rig origin', () => {
+  const world = new THREE.Scene();
+  const hemisphere = new THREE.HemisphereLight(0xcfe5ff, 0x9c714a, 1.8);
+  const sun = new THREE.DirectionalLight(0xffdfb0, 4);
+  sun.position.set(5, 5, 0);
+  sun.castShadow = true;
+  world.add(hemisphere, sun, sun.target);
+  const asset = localWeapon('counter-strike-native-viewmodel');
+  const source = new THREE.Group();
+  source.name = 'CS2_FirstPerson';
+  source.position.set(0, -0.1, -0.09);
+  const anchor = new THREE.Object3D();
+  anchor.name = 'viewmodel-probe';
+  anchor.position.z = -1;
+  source.add(anchor);
+  asset.firstPerson = { scene: source, animations: [] };
+  asset.cameraSpace = true;
+  const view = createView(world, { ...map, id: 'local-mirage', weapons: new Map([[0, asset]]) });
+  const cameras = new Map();
+  const tracker = {
+    ...renderer,
+    domElement: { width: 1920, height: 1080 },
+    render(scene, camera) {
+      scene.updateMatrixWorld(true);
+      cameras.set(scene, camera);
+    },
+  };
+  const weaponOffset = [0.0635, -0.0381, 0.0254];
+  view.draw(tracker, { ...pose, viewmodelFov: 68, viewmodelOffset: weaponOffset }, 'pov', 0);
+  const worldCamera = cameras.get(world);
+  const [weaponScene, weaponCamera] = [...cameras.entries()].find(([scene]) => scene.name === 'FirstPersonViewmodels');
+  const hFov = (fov, aspect) => 2 * Math.atan(Math.tan(fov * Math.PI / 360) * aspect) * 180 / Math.PI;
+  assert.ok(Math.abs(hFov(worldCamera.fov, 4 / 3) - 90) < 1e-12);
+  assert.ok(Math.abs(hFov(worldCamera.fov, 16 / 9) - 106.26020470831196) < 1e-12);
+  assert.ok(Math.abs(hFov(weaponCamera.fov, 4 / 3) - 68) < 1e-12);
+  assert.equal(weaponCamera.position.z, 0);
+  assert.equal(weaponCamera.view.offsetX, 0);
+  const installedAnchor = weaponScene.getObjectByName(anchor.name);
+  const position = installedAnchor.getWorldPosition(new THREE.Vector3());
+  assert.ok(position.distanceTo(new THREE.Vector3(0.0635, -0.0381, -1.0254)) < 1e-12);
+  const weaponSun = weaponScene.children.find(object => object.isDirectionalLight);
+  const weaponFill = weaponScene.children.find(object => object.isHemisphereLight);
+  assert.ok(weaponFill.groundColor.equals(hemisphere.groundColor));
+  assert.ok(weaponSun.color.equals(sun.color));
+  const firstSunDirection = weaponSun.position.clone();
+
+  view.draw(tracker, { ...pose, yaw: Math.PI / 2, viewmodelFov: 54, viewmodelOffset: [-0.1, 0.1, 0.1] }, 'pov', 0);
+  assert.ok(Math.abs(hFov(weaponCamera.fov, 4 / 3) - 60) < 1e-12);
+  assert.ok(installedAnchor.getWorldPosition(position).distanceTo(new THREE.Vector3(-0.0508, 0.0508, -1.0508)) < 1e-12);
+  assert.ok(weaponSun.position.distanceTo(firstSunDirection) > 0.5);
+  assert.equal(source.position.y, -0.1, 'never modify the shared authored source');
 });
 
 test('prepared hands follow their camera in POV and stay outside the world pass', () => {

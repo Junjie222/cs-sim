@@ -2,7 +2,9 @@ import * as THREE from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { PLAYER_RADIUS, STAND_HEIGHT } from './movement.mjs'
 import { bakeStaticSkins, batchStaticMap } from './static-map.mjs'
+import { restoreMirageMaterialLayers } from './mirage-materials.mjs'
 import { sortOpaqueDraws } from './static-map-materials.mjs'
+import { boundedImageLoader, decodePreparedMapBitmap } from './map-textures.mjs'
 import prepared from './prepared-catalog.cjs'
 
 export const MAX_LOCAL_SCENE_TEXT_BYTES = 1024 ** 2
@@ -174,6 +176,7 @@ function parseGlbChunks(bytes) {
 
   let jsonLength
   let binaryLength = 0
+  let binaryOffset = 0
   for (let start = 12; start < bytes.byteLength;) {
     if (start + 8 > bytes.byteLength) throw new Error('The GLB has a truncated chunk header.')
     const length = layout.getUint32(start, true)
@@ -187,6 +190,7 @@ function parseGlbChunks(bytes) {
     if (type === BIN_CHUNK) {
       if (start !== 20 + jsonLength || length === 0) throw new Error('The GLB has an invalid BIN chunk.')
       binaryLength = length
+      binaryOffset = start + 8
     }
     start = end
   }
@@ -201,7 +205,7 @@ function parseGlbChunks(bytes) {
       (json.asset.minVersion !== undefined && json.asset.minVersion !== '2.0')) {
     throw new Error('The model requires an unsupported glTF version.')
   }
-  return { json, binaryLength }
+  return { json, binaryLength, binaryOffset }
 }
 
 function definitions(json, name) {
@@ -291,22 +295,53 @@ function validateGraph(json) {
   for (let index = 0; index < nodes.length; index += 1) check(index, 0)
 }
 
-export function validateLocalGlb(bytes, { maxAccessorElements = MAX_ACCESSOR_ELEMENTS } = {}) {
-  const { json, binaryLength } = parseGlbChunks(bytes)
-  embeddedResources(json, binaryLength, maxAccessorElements)
-  validateGraph(json)
+function checkedGlb(bytes, { maxAccessorElements = MAX_ACCESSOR_ELEMENTS } = {}) {
+  const chunks = parseGlbChunks(bytes)
+  embeddedResources(chunks.json, chunks.binaryLength, maxAccessorElements)
+  validateGraph(chunks.json)
+  return chunks
+}
+
+export function validateLocalGlb(bytes, options) {
+  checkedGlb(bytes, options)
 }
 
 export async function loadEmbeddedGlb(bytes, options) {
-  validateLocalGlb(bytes, options)
+  const { json, binaryOffset } = checkedGlb(bytes, options)
   const manager = new THREE.LoadingManager().setURLModifier(url => {
     if (url.startsWith('blob:') || IMAGE_DATA.test(url) || BUFFER_DATA.test(url)) return url
     throw new Error('The GLB attempted to load a resource outside its embedded data.')
   })
+  const loader = new GLTFLoader(manager)
+  const boundedImages = options?.textureBudget && typeof createImageBitmap === 'function'
+    ? boundedImageLoader(json, bytes, binaryOffset, options.textureBudget, { releasable: options.releaseAfterUpload === true })
+    : null
+  // Three's binary extension slices the entire BIN chunk before slicing the
+  // vertex views. The original GLB is already validated, so ordinary embedded
+  // models can read each needed region straight from it.
+  let binary = binaryOffset && json.buffers?.[0] && !json.buffers[0].uri && !json.buffers[0].type &&
+      !(Array.isArray(json.extensionsUsed) && json.extensionsUsed.some(name => name === 'EXT_meshopt_compression' || name === 'KHR_meshopt_compression'))
+    ? bytes : null
+  if (binary) loader.register(() => ({
+    name: 'STRAFE_embedded_views',
+    loadBufferView(index) {
+      const view = json.bufferViews[index]
+      if (!binary || view.buffer !== 0) return null
+      const start = binaryOffset + (view.byteOffset ?? 0)
+      return Promise.resolve(binary.slice(start, start + view.byteLength))
+    },
+  }))
+  if (boundedImages) loader.register(boundedImages.plugin)
   try {
-    return await new GLTFLoader(manager).parseAsync(bytes, '')
+    const result = await loader.parseAsync(binary ? json : bytes, '')
+    boundedImages?.own(result.scene)
+    return result
   } catch (error) {
+    boundedImages?.close()
     throw new Error('The GLB could not be loaded. Re-export it with embedded images and without mesh or texture compression.', { cause: error })
+  } finally {
+    binary = null
+    boundedImages?.releaseInput()
   }
 }
 
@@ -321,7 +356,7 @@ async function loadPreparedHavenPng(blob, name, dimensionLimit, colorSpace = THR
       header.getUint32(12) !== 0x49484452 || width < 1 || height < 1 || width > dimensionLimit || height > dimensionLimit) {
     throw new Error('The prepared Haven texture has invalid PNG dimensions.')
   }
-  const bitmap = await createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' })
+  const bitmap = await decodePreparedMapBitmap(blob)
   const texture = new THREE.Texture(bitmap)
   texture.name = name
   texture.colorSpace = colorSpace
@@ -336,11 +371,14 @@ export function loadHavenTerrainTexture(blob) {
 }
 
 // Lightmap UV scale of each exported CS map's irradiance atlas.
-const IRRADIANCE_REPEAT = Object.freeze({ de_mirage: 1.14284, de_nuke: 1 })
+// Source2Viewer's exported second UV set does not line up with the CS2 irradiance atlas for most
+// geometry (Nuke renders scrambled and overexposed with it), so CS maps keep their sun and sky lighting.
+// The 2 MiB image limit already kept Mirage's 19 MB lightmap from ever loading.
+const IRRADIANCE_REPEAT = Object.freeze({ de_mirage: 1.14284 })
 
 export async function loadMapIrradiance(blob, code) {
   if (!IRRADIANCE_REPEAT[code] || !(blob instanceof Blob)) return undefined
-  const texture = await loadPreparedHavenPng(blob, `${code} irradiance`, 4096)
+  const texture = await loadPreparedHavenPng(blob, 'Mirage irradiance', 4096)
   texture.channel = 1
   texture.repeat.setScalar(IRRADIANCE_REPEAT[code])
   texture.wrapS = texture.wrapT = THREE.ClampToEdgeWrapping
@@ -612,8 +650,10 @@ const MAP_LIGHTING = Object.freeze({
   'local-pearl': { hemiSky: '#c7e3fa', hemiGround: '#5d6878', hemiIntensity: 1.65, sunIntensity: 1.95 },
   'local-split': { hemiSky: '#eef5ff', hemiGround: '#686d78', hemiIntensity: 1.72, sunIntensity: 2.08 },
   'local-sunset': { hemiSky: '#ffe2c2', hemiGround: '#7a5d52', hemiIntensity: 1.64, sunIntensity: 2.05 },
-  'local-mirage': { hemiSky: '#f1f5ff', hemiGround: '#856948', hemiIntensity: 0.95, sunIntensity: 1.25 },
-  'local-nuke': { hemiSky: '#eef4ff', hemiGround: '#6f7478', hemiIntensity: 0.95, sunIntensity: 1.25 },
+  'local-mirage': { hemiSky: '#fff5e6', hemiGround: '#d8b894', hemiIntensity: 1.85, sunIntensity: 4.1,
+    zenith: '#579af0', horizon: '#d3e9fb', hazeStart: 25, hazeEnd: 126 },
+  'local-nuke': { hemiSky: '#e5efff', hemiGround: '#91a0a9', hemiIntensity: 1.15, sunIntensity: 1.62,
+    zenith: '#4f79a3', horizon: '#bccddd', hazeStart: 35, hazeEnd: 182 },
 })
 
 const BIND_FLOOR_FIXES = Object.freeze({
@@ -994,6 +1034,7 @@ function applyHavenMaterials(materials, terrainBase, sourceColors, emissive, map
     const fallback = maps.get(material.name.includes('DirtGrass') ? 'Dirt_M2_PackedDirt_DF' : 'Stone_M8_StoneTileWalkway_DF')
     const base = roughStone ? terrainBase ?? fallback : fallback
     if (base && material.map.name === 'Grass_M0_Triad_DF' && !material.transparent && material.alphaTest === 0) {
+      material.havenTerrainBase = base
       const grassKey = material.customProgramCacheKey()
       material.customProgramCacheKey = () => `${grassKey}:prepared-haven-grass`
       material.onBeforeCompile = shader => {
@@ -1047,9 +1088,10 @@ export async function loadHavenSun(file, code = 'Triad') {
   }
 }
 
-function addLocalLights(scene, point, hasAuthoredLights, staticShadows, sun, mapId) {
+function addLocalLights(scene, point, hasAuthoredLights, staticShadows, sun, mapId, usesMapAmbient) {
   const lighting = MAP_LIGHTING[mapId] ?? { hemiSky: '#eff5ff', hemiGround: '#606474', hemiIntensity: 1.75, sunIntensity: 2.1 }
-  scene.add(new THREE.HemisphereLight(lighting.hemiSky, lighting.hemiGround, hasAuthoredLights ? 0.55 : lighting.hemiIntensity))
+  scene.add(new THREE.HemisphereLight(lighting.hemiSky, lighting.hemiGround,
+    hasAuthoredLights && !usesMapAmbient ? 0.55 : lighting.hemiIntensity))
   if (hasAuthoredLights) return
 
   const key = new THREE.DirectionalLight(sun?.color ?? '#fff2db', lighting.sunIntensity)
@@ -1070,9 +1112,145 @@ function addLocalLights(scene, point, hasAuthoredLights, staticShadows, sun, map
   scene.add(key, key.target)
 }
 
+function addImportedAtmosphere(scene, { zenith, horizon, hazeStart, hazeEnd }, sun) {
+  const horizonColor = new THREE.Color(horizon)
+  scene.background = horizonColor
+  scene.fog ??= new THREE.Fog(horizonColor, hazeStart, hazeEnd)
+  const sunDirection = sun ? sun.getWorldPosition(new THREE.Vector3()).sub(sun.target.getWorldPosition(new THREE.Vector3()))
+    : new THREE.Vector3(-25, 36, 12)
+  const sky = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false, toneMapped: false,
+    uniforms: {
+      horizonColor: { value: horizonColor },
+      zenithColor: { value: new THREE.Color(zenith) },
+      sunColor: { value: sun?.color ?? new THREE.Color('#fff2db') },
+      sunDirection: { value: sunDirection.normalize() },
+    },
+    vertexShader: `
+      varying vec3 skyDirection;
+      void main() {
+        skyDirection = position;
+        vec4 clip = projectionMatrix * vec4(mat3(viewMatrix) * position, 1.0);
+        gl_Position = clip.xyww;
+      }`,
+    fragmentShader: `
+      varying vec3 skyDirection;
+      uniform vec3 horizonColor, zenithColor, sunColor, sunDirection;
+      void main() {
+        vec3 direction = normalize(skyDirection);
+        float elevation = smoothstep(0.0, 0.78, direction.y);
+        vec3 color = mix(horizonColor, zenithColor, elevation);
+        float daylight = pow(max(0.0, dot(direction, sunDirection)), 13.0) * elevation;
+        gl_FragColor = vec4(mix(color, sunColor, daylight * 0.28), 1.0);
+        #include <colorspace_fragment>
+      }`,
+  }))
+  sky.name = 'Daylight sky'
+  sky.frustumCulled = false
+  sky.renderOrder = 1000
+  scene.add(sky)
+}
+
+function configureImportedSun(scene, light, model, meshes) {
+  const bounds = new THREE.Box3()
+  const meshBounds = new THREE.Box3()
+  model.updateWorldMatrix(true, true)
+  for (const mesh of meshes) {
+    if (!mesh.castShadow) continue
+    mesh.geometry.boundingBox ?? mesh.geometry.computeBoundingBox()
+    bounds.union(meshBounds.copy(mesh.geometry.boundingBox).applyMatrix4(mesh.matrixWorld))
+  }
+  if (bounds.isEmpty()) return
+
+  const target = bounds.getCenter(new THREE.Vector3())
+  const toLight = light.getWorldPosition(new THREE.Vector3()).sub(light.target.getWorldPosition(new THREE.Vector3()))
+  if (toLight.lengthSq() === 0) return
+
+  // glTF places the target a unit from the light. Move the shadow camera
+  // above the geometry while preserving the imported sunlight direction.
+  scene.add(light, light.target)
+  light.target.position.copy(target)
+  light.position.copy(target).addScaledVector(toLight.normalize(), bounds.getSize(new THREE.Vector3()).length() / 2 + 4)
+  light.castShadow = true
+  const shadow = light.shadow
+  shadow.mapSize.set(2048, 2048)
+  shadow.autoUpdate = false
+  shadow.needsUpdate = true
+  shadow.normalBias = 0.075
+  shadow.bias = -0.0002
+  scene.updateMatrixWorld(true)
+  shadow.updateMatrices(light)
+  bounds.applyMatrix4(shadow.camera.matrixWorldInverse)
+  Object.assign(shadow.camera, {
+    left: bounds.min.x - 2, right: bounds.max.x + 2,
+    bottom: bounds.min.y - 2, top: bounds.max.y + 2,
+    near: -bounds.max.z - 2, far: -bounds.min.z + 2,
+  })
+  shadow.camera.updateProjectionMatrix()
+}
+
+function castsImportedShadow(material) {
+  const exported = material.userData.vmat
+  return !material.transparent && !material.transmission && material.depthWrite && !material.polygonOffset &&
+    !exported?.IntParams?.F_OVERLAY && exported?.ShaderName !== 'csgo_static_overlay.vfx'
+}
+
+export function setMirageColorGrade(scene, contrast, saturation) {
+  const grade = scene.userData.mirageColorGrade
+  if (!grade) return false
+  const nextContrast = Number.isFinite(contrast) ? THREE.MathUtils.clamp(contrast, 0, 2) : grade.mirageContrast.value
+  const nextSaturation = Number.isFinite(saturation) ? THREE.MathUtils.clamp(saturation, 0, 1.6) : grade.mirageSaturation.value
+  if (nextContrast === grade.mirageContrast.value && nextSaturation === grade.mirageSaturation.value) return false
+  grade.mirageContrast.value = nextContrast
+  grade.mirageSaturation.value = nextSaturation
+  return true
+}
+
+function gradeMirageScenery(scene, model) {
+  const grade = { mirageContrast: { value: 1 }, mirageSaturation: { value: 1.1 } }
+  scene.userData.mirageColorGrade = grade
+  const materials = new Set()
+  model.traverse(node => {
+    if (node.isMesh) for (const material of [node.material].flat()) materials.add(material)
+  })
+  for (const material of materials) {
+    if (!material.toneMapped || !(material.isMeshStandardMaterial || material.isMeshBasicMaterial)) continue
+    const compile = material.onBeforeCompile
+    const key = material.customProgramCacheKey()
+    material.customProgramCacheKey = () => `${key}:mirage-daylight`
+    material.onBeforeCompile = function(shader, renderer) {
+      compile.call(this, shader, renderer)
+      Object.assign(shader.uniforms, grade)
+      shader.fragmentShader = 'uniform float mirageContrast;\nuniform float mirageSaturation;\n' +
+        shader.fragmentShader.replace('#include <tonemapping_fragment>', `
+        #ifdef TONE_MAPPING
+          vec3 daylight = pow(max(NeutralToneMapping(max(gl_FragColor.rgb, vec3(0.0)) * 1.2), vec3(0.0)), vec3(0.89));
+          float luminance = dot(daylight, vec3(0.2126, 0.7152, 0.0722));
+          vec3 chroma = daylight - luminance;
+          float contrastLuminance = clamp(luminance + mirageContrast * luminance * (1.0 - luminance) * (luminance - 0.56), 0.0, 1.0);
+          float positive = max(max(chroma.r, chroma.g), chroma.b);
+          float negative = -min(min(chroma.r, chroma.g), chroma.b);
+          float saturation = min(mirageSaturation, min((1.0 - contrastLuminance) / max(0.0001, positive), contrastLuminance / max(0.0001, negative)));
+          gl_FragColor.rgb = contrastLuminance + saturation * chroma;
+        #endif
+      `)
+    }
+  }
+}
+
 export async function createLocalWorld(map, glbArrayBuffer, options) {
   const { scene: model } = await loadEmbeddedGlb(glbArrayBuffer)
   return createLocalWorldFromModel(map, model, options)
+}
+
+// CS2 metals rely on cubemap reflections. With no environment map three.js renders metal black, so CS map
+// materials are shaded as dielectrics (their colour maps already carry the metal's look).
+export function flattenUnmappedMetal(material) {
+  if (!material?.isMeshStandardMaterial) return material
+  material.metalness = 0
+  material.metalnessMap = null
+  material.needsUpdate = true
+  return material
 }
 
 export function createLocalWorldFromModel(map, model, { castShadows = true, terrainBase, sourceColors, multiDraw, materialGroups, sky, fog, emissive, sun, irradiance } = {}) {
@@ -1095,15 +1273,20 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
   }
   let hasGeometry = false
   let hasAuthoredLights = false
+  let importedSun
   let hasSourcePlacements = false
   model.traverse(node => {
     if (node.isLight) {
       hasAuthoredLights = true
-      if (definition?.external) node.intensity = Math.min(node.intensity, MAP_LIGHTING[map.id]?.sunIntensity ?? 1.25)
+      if (definition?.external) {
+        node.intensity = Math.min(node.intensity, MAP_LIGHTING[map.id]?.sunIntensity ?? 1.25)
+        if (node.isDirectionalLight) importedSun ??= node
+      }
     }
     if (typeof node.userData.mvmSourceMap === 'string') hasSourcePlacements = true
     if (node.isMesh && node.geometry.getAttribute('position')?.count >= 3) {
       hasGeometry = true
+      if (definition?.external) [node.material].flat().forEach(flattenUnmappedMetal)
       if (definition?.external && irradiance && node.geometry.hasAttribute('uv1') && !node.isSkinnedMesh) {
         node.material = Array.isArray(node.material) ? node.material.map(importMaterial) : importMaterial(node.material)
       }
@@ -1118,6 +1301,7 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
   })
   if (!hasGeometry) throw new Error('The GLB default scene does not contain any triangle meshes.')
   if (havenMaterials) applyHavenMaterials(havenMaterials, terrainBase, sourceColors, emissive, map.id)
+  if (map.id === 'local-mirage' && havenMaterials) restoreMirageMaterialLayers(havenMeshes, havenMaterials)
   // Older Director environments identify their static placements on nodes, while
   // newer exports also carry the original material paths.
   const staticEnvironment = preparedMap && (definition.external || (!hasAuthoredLights && (hasSourcePlacements ||
@@ -1130,10 +1314,13 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
     }
     for (const mesh of havenMeshes) {
       const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
-      mesh.castShadow = materials.every(material => !material.transparent && !(material.transmission > 0))
+      mesh.castShadow = definition.external ? materials.every(castsImportedShadow)
+        : materials.every(material => !material.transparent && !(material.transmission > 0))
     }
+    if (importedSun) configureImportedSun(scene, importedSun, model, havenMeshes)
     bakeStaticSkins(model)
     batchStaticMap(model, { multiDraw, materialGroups })
+    if (map.id === 'local-mirage') gradeMirageScenery(scene, model)
     if (multiDraw && materialGroups) {
       const configured = new WeakSet()
       scene.onBeforeRender = renderer => {
@@ -1145,7 +1332,9 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
     }
     scene.userData.staticScenery = true
   }
-  addLocalLights(scene, map.spawn, hasAuthoredLights, staticEnvironment, staticEnvironment && sun, map.id)
+  addLocalLights(scene, map.spawn, hasAuthoredLights, staticEnvironment, staticEnvironment && sun, map.id, importedSun?.castShadow)
   scene.add(model)
+  const atmosphere = MAP_LIGHTING[map.id]
+  if (definition?.external && !sky && atmosphere?.horizon) addImportedAtmosphere(scene, atmosphere, importedSun)
   return scene
 }

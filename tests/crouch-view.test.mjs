@@ -94,32 +94,33 @@ test('damps staircase treads in both directions without moving the collision hul
   }
 });
 
-test('eases grounded wall seam shifts on either axis while keeping the hull clear', () => {
-  const wall = { x: 1.5, y: 1.5, z: 0, w: 1, h: 3, d: 4 };
-  const lip = { ...wall, x: 1.375, z: -4 };
-  const rotate = ({ x, z, ...point }) => point.w === undefined
-    ? { ...point, x: z, z: x }
-    : { ...point, x: z, z: x, w: point.d, d: point.w };
-  for (const turn of [false, true]) {
-    const start = { x: 0.68, y: 0, z: -1.66 };
-    const player = createPlayer(turn ? rotate(start) : start);
-    player.grounded = true;
-    player[turn ? 'vx' : 'vz'] = -MOVEMENT.runSpeed;
+test('smooths consecutive full-height steps without snapping the view', () => {
+  for (const direction of [1, -1]) {
+    const player = { x: 0, y: 0, z: 0, grounded: true, crouched: false };
     const camera = createCrouchView(player);
-    const solids = turn ? [floor, wall, lip].map(rotate) : [floor, wall, lip];
-    const axis = turn ? 'z' : 'x';
-    const key = turn ? 'wallCorrectionZ' : 'wallCorrectionX';
-    const input = turn ? { strafe: -1 } : { forward: 1 };
-    stepPlayer(player, input, solids);
-    stepCrouchView(camera, player, solids);
-    assert.ok(player[axis] <= 0.555 && Math.abs(player[turn ? 'vx' : 'vz']) > 6);
-    assert.ok(player[axis] + camera[key] > 0.64 && player[axis] + camera[key] < 0.68);
-    for (let tick = 0; tick < 60; tick++) {
-      stepPlayer(player, input, solids);
-      stepCrouchView(camera, player, solids);
+    for (let i = 0; i < 26; i++) {
+      player.stepOffset = i === 0 || i === 7 ? direction * MOVEMENT.stepHeight : 0;
+      player.y += player.stepOffset;
+      const before = camera.eyeY;
+      stepCrouchView(camera, player, []);
+      assert.ok(Math.abs(camera.eyeY - before) < 0.065, `camera snapped on tick ${i}`);
     }
-    assert.ok(Math.abs(camera[key]) < 0.001);
+    assert.ok(Math.abs(camera.eyeY - defaultEyeY(player)) < 0.1);
   }
+});
+
+test('grounded straight walking does not add camera wall correction on a wall seam', () => {
+  const wall = { x: 1.5, y: 1.5, z: 0, w: 1, h: 3, d: 4 };
+  const lip = { ...wall, x: 1.32, z: -4 };
+  const start = { x: 0.68, y: 0, z: -1.66 };
+  const player = createPlayer(start);
+  player.grounded = true;
+  player.vz = -MOVEMENT.runSpeed;
+  const camera = createCrouchView(player);
+  stepPlayer(player, { forward: 1 }, [floor, wall, lip]);
+  stepCrouchView(camera, player, [floor, wall, lip]);
+  assert.equal(camera.wallCorrectionX, 0);
+  assert.ok(Math.abs(player.x - start.x) < 1e-7);
 });
 
 test('eye heights match CS:GO: 64 units standing and 46 crouched', () => {

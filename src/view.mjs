@@ -3,10 +3,15 @@ import { clone as cloneRig } from 'three/addons/utils/SkeletonUtils.js';
 import { directorArmBone, directorHandsAnchor } from './director-clips.mjs';
 import { applyTeamRimTint, setBotGlowActive } from './director-players.mjs';
 import { mountCosmeticPart } from './cosmetic-components.mjs';
+import { setMirageColorGrade } from './local-scene.mjs';
 import { CROUCH_HEIGHT, SOURCE_UNITS_PER_METER, STAND_HEIGHT } from './movement.mjs';
-import { BOT_FALL_SECONDS, botAgentCodeForSlot, FIREFLY_SLOT, KESTREL_SLOT, OPERATOR_SLOT, P250_SLOT, operatorSteady, usesScope, weaponEquipSeconds, WEAPONS } from './match.mjs';
+import { BOT_FALL_SECONDS, botAgentCodeForSlot, AWP_SLOT, DEAGLE_SLOT, FIREFLY_SLOT, KESTREL_SLOT, OPERATOR_SLOT, P250_SLOT, operatorSteady, usesScope, weaponEquipSeconds, WEAPONS } from './match.mjs';
 import { TRACER_SECONDS } from './replay.mjs';
-import { viewmodelMotion, weaponFireKick } from './viewmodel-motion.mjs';
+import { createMotionBlurPass } from './motion-blur.mjs';
+import { createBotEsp } from './bot-esp.mjs';
+import { createRoutePreview } from './route-preview.mjs';
+import { disposeMapTextureSources, disposePreparedMapBitmap, mapTextureSourcesReleased, releaseUploadedMapTextureSources } from './map-textures.mjs';
+import { clampCs2ViewmodelOffset, CS2_VIEWMODEL_FOV, isCounterStrikeMap, sourceVerticalFov, viewmodelMotion, VIEWMODEL_PRESETS, weaponFireKick } from './viewmodel-motion.mjs';
 
 const poseRotation = new THREE.Euler(0, 0, 0, 'YXZ');
 const vector = new THREE.Vector3();
@@ -21,8 +26,8 @@ const viewmodelNear = 0.027;
 const viewmodelOffsetLimit = 0.3;
 const defaultViewmodelOffset = [0, 0, 0];
 const povFov = 62;
-const scopedFov = Object.fromEntries(WEAPONS.flatMap(weapon => weapon.zoom ?? []).map(zoom => [zoom,
-  THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(povFov / 2)) / zoom))]));
+const counterStrikePovFov = sourceVerticalFov(90);
+const zoomedFov = (fov, zoom) => THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(fov / 2)) / zoom));
 const equipSettleSeconds = 0.085;
 const actionSettleSeconds = 0.08;
 const fireEntrySeconds = 0.016;
@@ -150,7 +155,7 @@ function weaponModel(parent, definition, firstPerson = false) {
     parent.add(weapon);
     return weapon;
   }
-  if (category === 'Melee' || category === 'Grenade' || definition === WEAPONS[P250_SLOT]) {
+  if (category === 'Melee' || category === 'Grenade' || definition === WEAPONS[P250_SLOT] || definition === WEAPONS[AWP_SLOT] || definition === WEAPONS[DEAGLE_SLOT]) {
     weapon.userData = { flash: new THREE.Object3D(), fallback };
     parent.add(weapon);
     return weapon;
@@ -194,6 +199,10 @@ function useLocalWeapon(weapon, source, firstPerson = false) {
   });
   const clips = Object.fromEntries(Object.keys(clipNames).map(name => [name, findWeaponClip(asset.animations, name)]));
   const eye = model.name === directorHandsAnchor && model.getObjectByName(directorArmBone('Camera'));
+  // This wrapper shifts the pack's authored eye origin for older renderers.
+  const cameraOffset = firstPerson && source.cameraSpace
+    ? model.getObjectByName('CS2_FirstPerson')?.position.clone().negate()
+    : undefined;
   const mixer = new THREE.AnimationMixer(model);
   if (firstPerson) {
     for (const clip of new Set(Object.values(clips))) if (clip) mixer.clipAction(clip);
@@ -202,7 +211,7 @@ function useLocalWeapon(weapon, source, firstPerson = false) {
   const muzzle = model.getObjectByName('Muzzle') ?? model.getObjectByName('MuzzlePoint') ?? model.getObjectByName('MuzzlePoint_Silencer');
   const muzzleFlash = muzzle && muzzleFlare();
   if (muzzleFlash) muzzle.add(muzzleFlash);
-  state.local = { source, model, clips, eye, mixer, reloadMagazine, muzzleFlash, action: null };
+  state.local = { source, model, clips, eye, cameraOffset, mixer, reloadMagazine, muzzleFlash, action: null };
   weapon.add(model);
 }
 
@@ -346,7 +355,6 @@ function useLocalActor(actor, source, team, { outline = false } = {}) {
   actor.add(model);
 }
 
-const HP_BAR_WIDTH = 0.62;
 
 function setActorHeldWeapon(actor, asset, melee = true) {
   const state = actor.userData.localActor;
@@ -401,57 +409,6 @@ function setActorHeldWeapon(actor, asset, melee = true) {
     else socket.add(state.knife);
   }
 }
-const HP_BAR_HEIGHT = 0.048;
-
-function createBotHealthBar() {
-  const group = new THREE.Group();
-  group.name = 'BotHealthBar';
-  group.position.set(0, 2.18, 0);
-  const bgMat = new THREE.MeshBasicMaterial({
-    color: 0x0b1219, transparent: true, opacity: 0.84, depthTest: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false,
-  });
-  const trailMat = new THREE.MeshBasicMaterial({
-    color: 0xffffff, transparent: true, opacity: 0.9, depthTest: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false,
-  });
-  const fillMat = new THREE.MeshBasicMaterial({
-    color: 0xff4655, transparent: true, opacity: 0.96, depthTest: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false,
-  });
-  const bg = new THREE.Mesh(new THREE.PlaneGeometry(HP_BAR_WIDTH + 0.055, HP_BAR_HEIGHT + 0.036), bgMat);
-  const trail = new THREE.Mesh(new THREE.PlaneGeometry(HP_BAR_WIDTH, HP_BAR_HEIGHT), trailMat);
-  const fill = new THREE.Mesh(new THREE.PlaneGeometry(HP_BAR_WIDTH, HP_BAR_HEIGHT), fillMat);
-  bg.renderOrder = 24;
-  trail.renderOrder = 25;
-  fill.renderOrder = 26;
-  trail.position.z = 0.002;
-  fill.position.z = 0.004;
-  group.add(bg, trail, fill);
-  group.userData = { fill, fillMat, trail, displayHp: 100 };
-  return group;
-}
-
-function updateBotHealthBar(healthBar, hp, isEnemy, camera, parentQuat) {
-  if (!healthBar) return;
-  const alive = hp > 0;
-  healthBar.visible = alive;
-  if (!alive) {
-    healthBar.userData.displayHp = 0;
-    return;
-  }
-  const ud = healthBar.userData;
-  const clamped = THREE.MathUtils.clamp(hp, 0, 100);
-  // Smooth white damage-drain trail so body/head chunks pop visually on each shot.
-  if (clamped > ud.displayHp) ud.displayHp = clamped;
-  else ud.displayHp += (clamped - ud.displayHp) * 0.14;
-  const frac = Math.max(0.001, clamped / 100);
-  const trailFrac = Math.max(frac, ud.displayHp / 100);
-  ud.fill.scale.x = frac;
-  ud.fill.position.x = -(1 - frac) * HP_BAR_WIDTH * 0.5;
-  ud.trail.scale.x = trailFrac;
-  ud.trail.position.x = -(1 - trailFrac) * HP_BAR_WIDTH * 0.5;
-  ud.fillMat.color.setHex(isEnemy ? (clamped <= 35 ? 0xff7b42 : 0xff4655) : 0x48e0c8);
-  healthBar.quaternion.copy(parentQuat).invert().multiply(camera.quaternion);
-}
-
 function actorModel(color, { botGlow = false } = {}) {
   const actor = new THREE.Group();
   const fallback = new THREE.Group();
@@ -514,12 +471,7 @@ function actorModel(color, { botGlow = false } = {}) {
   }
   const weapon = weaponModel(actor, WEAPONS[0]);
   weapon.position.set(0.23, 1.20, -0.22);
-  let healthBar = null;
-  if (botGlow) {
-    healthBar = createBotHealthBar();
-    actor.add(healthBar);
-  }
-  actor.userData = { fallback, fallbackGlow, healthBar, legs, weapon, vest, prevX: null, prevZ: null, prevTime: null, smoothedSpeed: 0 };
+  actor.userData = { fallback, fallbackGlow, legs, weapon, vest, prevX: null, prevZ: null, prevTime: null, smoothedSpeed: 0 };
   return actor;
 }
 
@@ -733,7 +685,7 @@ function createStillView() {
       rotation.copy(camera.rotation);
     }
   }
-  return { draw, dispose() {
+  return { draw, invalidate() { still = false; }, dispose() {
     texture?.dispose();
     quad.geometry.dispose();
     material.dispose();
@@ -778,8 +730,8 @@ function createScopeView() {
   } };
 }
 
-export function createRenderer(canvas, pixelRatio = 1) {
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, stencil: true, powerPreference: 'high-performance' });
+export function createRenderer(canvas, pixelRatio = 1, { antialias = true } = {}) {
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias, alpha: false, stencil: true, powerPreference: 'high-performance' });
   renderer.setPixelRatio(pixelRatio);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -790,11 +742,16 @@ export function createRenderer(canvas, pixelRatio = 1) {
 
 export function createView(scene, map, { localWeapons = new Map(), localPlayers = new Map() } = {}) {
   const weaponAt = (slot, recorded) => map.weapons?.get(slot) ?? (slot >= P250_SLOT ? undefined : recorded ?? localWeapons.get(slot));
+  const counterStrike = isCounterStrikeMap(map);
+  const worldFov = counterStrike ? counterStrikePovFov : povFov;
   const camera = new THREE.PerspectiveCamera(62, 1, 0.027, 450);
   scene.add(camera);
   const updateShotEffects = createShotEffects(scene);
   const grenadeModels = new Map();
   const stillView = scene.userData.staticScenery ? createStillView() : null;
+  const routePreview = createRoutePreview(scene);
+  let motionBlur;
+  let botEsp;
   const scopeView = createScopeView();
   const viewmodelScene = new THREE.Scene();
   viewmodelScene.name = 'FirstPersonViewmodels';
@@ -802,23 +759,39 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
   viewmodelScene.add(viewmodelCamera);
   const weaponRack = new THREE.Group();
   const viewWeapons = WEAPONS.map(definition => weaponModel(weaponRack, definition, true));
+  const warmedHotbar = new WeakMap();
   let held;
   const viewmodelFill = new THREE.AmbientLight(0xffffff, 1.4);
   const viewmodelKey = new THREE.DirectionalLight(0xffffff, 2.0);
   viewmodelKey.position.set(0, 0, 1);
   viewmodelScene.add(viewmodelFill, viewmodelKey, viewmodelKey.target);
+  const sceneFill = counterStrike && scene.children.find(object => object.isHemisphereLight);
+  const viewmodelHemisphere = sceneFill && new THREE.HemisphereLight(sceneFill.color, sceneFill.groundColor, sceneFill.intensity * 0.75);
+  if (viewmodelHemisphere) {
+    viewmodelScene.add(viewmodelHemisphere);
+    viewmodelFill.visible = false;
+  }
+  const inverseViewRotation = new THREE.Quaternion();
+  const lightTarget = new THREE.Vector3();
+  let sceneKey;
   const staticShadows = [];
-  scene.traverse(object => { if (object.shadow?.autoUpdate === false) staticShadows.push(object.shadow); });
+  scene.traverse(object => {
+    if (object.shadow?.autoUpdate === false) staticShadows.push(object.shadow);
+    if (counterStrike && object.isDirectionalLight && object.castShadow) sceneKey ??= object;
+  });
   let shadowRenderer;
   let shadowRenderInfo;
   const playerModel = actorModel(0xa1ad76);
   const bots = Array.from({ length: 9 }, (_, index) => actorModel(index < 4 ? 0x578785 : 0xb26352, { botGlow: true }));
   scene.add(playerModel, ...bots);
+  let teammateModel;
   const blockers = map.nearbySolids ? null : map.solids.map(solid => setBox(new THREE.Box3(), solid));
   const scratchBox = new THREE.Box3();
 
   function draw(renderer, pose, mode, time, thumbnailSize) {
     const propsChanged = map.mapProps?.show(pose.mapProps);
+    const showBotEsp = pose.botEsp && pose.bots?.length && !thumbnailSize;
+    if (routePreview.show(thumbnailSize ? undefined : pose.routePreview)) stillView?.invalidate();
     if (renderer !== shadowRenderer || renderer.info !== shadowRenderInfo) {
       for (const shadow of staticShadows) shadow.needsUpdate = true;
       shadowRenderer = renderer;
@@ -833,15 +806,16 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     const fall = dead ? THREE.MathUtils.smoothstep(pose.deathAge ?? Infinity, 0, 0.48) : 0;
     camera.aspect = width / height;
     const magnification = WEAPONS[pose.weapon]?.zoom?.[scopeLevel - 1];
-    camera.fov = mode === 'wide' ? 53 : scopedFov[magnification] ?? povFov;
+    const absoluteZoomFov = WEAPONS[pose.weapon]?.zoomFov?.[scopeLevel - 1];
+    camera.fov = mode === 'wide' ? 53 : absoluteZoomFov ? sourceVerticalFov(absoluteZoomFov)
+      : magnification ? zoomedFov(worldFov, magnification) : worldFov;
     camera.far = pose.reducedDistance ? 95 : 450;
     camera.updateProjectionMatrix();
     origin.set(x, pose.eyeY ?? y + (crouched ? CROUCH_HEIGHT : STAND_HEIGHT) - 8 / SOURCE_UNITS_PER_METER, z);
     if (mode === 'pov') {
       camera.position.copy(origin);
       camera.position.y = THREE.MathUtils.lerp(origin.y, y + 0.28, fall);
-      const strafeRoll = Number.isFinite(pose.strafeTilt) && !scopeLevel ? THREE.MathUtils.clamp(pose.strafeTilt, -0.06, 0.06) : 0;
-      camera.rotation.copy(poseRotation.set(pitch - fall * 0.24, yaw, fall * 0.9 + strafeRoll, 'YXZ'));
+      camera.rotation.copy(poseRotation.set(pitch - fall * 0.24, yaw, fall * 0.9, 'YXZ'));
     } else {
       vector.set(mode === 'wide' ? 5.2 : 0.48, mode === 'wide' ? 2.5 : 0.55, mode === 'wide' ? 7.8 : 3.75);
       if (mode === 'follow') vector.applyAxisAngle(THREE.Object3D.DEFAULT_UP, yaw);
@@ -939,13 +913,25 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
         const fall = defeated && !hasDeathClip ? THREE.MathUtils.smoothstep(deathAge, 0, 0.55) : 0;
         model.rotation.set(fall * Math.PI / 2, row[3], 0, 'YXZ');
         model.position.y += fall * 0.19;
-        if (map.teamModels && !pose.practiceBots) ud.healthBar.visible = false;
-        else updateBotHealthBar(ud.healthBar, row[5], isEnemy, camera, model.quaternion);
       } else {
         model.userData.prevX = null;
         model.userData.smoothedSpeed = 0;
       }
     }
+    const teammate = pose.boostTeammate;
+    if (teammate) {
+      if (!teammateModel) {
+        teammateModel = actorModel(0x578785);
+        teammateModel.name = 'RunboostTeammate';
+        scene.add(teammateModel);
+      }
+      const allyCode = botAgentCodeForSlot(0, { playerAgent: pose.agentCode ?? 'Wushu' });
+      const source = map.teamModels ? map.teamModels.get(team) : resolveLocalPlayer(localPlayers, allyCode);
+      useLocalActor(teammateModel, source, 'ally');
+      teammateModel.userData.weapon.visible = !source;
+      teammateModel.visible = true;
+      poseActor(teammateModel, teammate, time, teammate.speed);
+    } else if (teammateModel) teammateModel.visible = false;
     const nextHeld = mode === 'pov' && pose.health > 0 && !scopeLevel ? viewWeapons[pose.weapon] : undefined;
     if (nextHeld !== held) {
       if (held) weaponRack.add(held);
@@ -956,23 +942,21 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       const model = held;
       const index = pose.weapon;
       useLocalWeapon(model, weaponAt(index, pose.weaponAsset), true);
-      const motion = viewmodelMotion(pose, time);
+      const motion = viewmodelMotion(pose, time, !counterStrike);
       const melee = WEAPONS[index].category === 'Melee';
-      const kick = weaponFireKick(pose, WEAPONS[index]);
-      const authored = Boolean(model.userData.local?.eye || model.userData.local?.source.cameraSpace);
-      const cameraSpace = Boolean(model.userData.local?.source.cameraSpace);
-      const [offsetX, offsetY, offsetZ] = pose.viewmodelOffset ?? defaultViewmodelOffset;
-      const [gripX, gripY, gripZ] = model.userData.local?.source.firstPersonOffset ?? [0, 0, 0];
-      // Compensate CS2 POV rig's baked wrapper translation [0, -0.10, -0.09] so CS:GO
-      // Classic (fov 68, x 2.5, y 0, z -1.5) frames identically to real CS:GO without
-      // double-shifting weapons (like Glock-18) that already supply a manifest firstPersonOffset.
-      const baseX = authored ? (cameraSpace && !gripX ? -0.015 : 0) : 0.23;
-      const baseY = authored ? (cameraSpace ? (gripY ? 0.015 : 0.092) : 0) : (melee ? -0.21 : -0.29);
-      const baseZ = authored ? (cameraSpace ? (gripZ ? 0.045 : 0.088) : 0) : (melee ? -0.52 : -0.41);
+      const local = model.userData.local;
+      const authored = Boolean(local?.eye || local?.source.cameraSpace);
+      const attackClip = pose.secondaryShot ? local?.clips.secondary ?? local?.clips.fire : local?.clips.fire;
+      const kick = weaponFireKick(pose, WEAPONS[index], Boolean(local?.source.cameraSpace && attackClip));
+      const offsets = pose.viewmodelOffset ?? (counterStrike ? VIEWMODEL_PRESETS['cs-desktop'].offset : defaultViewmodelOffset);
+      const [offsetX, offsetY, offsetZ] = counterStrike ? clampCs2ViewmodelOffset(offsets) : offsets;
+      const [gripX, gripY, gripZ] = local?.source.firstPersonOffset ?? defaultViewmodelOffset;
+      const baseX = authored ? local.cameraOffset?.x ?? 0 : 0.23;
+      const baseY = authored ? local.cameraOffset?.y ?? 0 : melee ? -0.21 : -0.29;
+      const baseZ = authored ? local.cameraOffset?.z ?? 0 : melee ? -0.52 : -0.41;
       model.position.set(baseX + gripX + motion.x + kick.x + localOffset(offsetX),
         baseY + gripY + motion.y + kick.y + localOffset(offsetY),
         baseZ + gripZ + (motion.z ?? 0) + kick.z - localOffset(offsetZ));
-      const local = model.userData.local;
       const inspect = (index === KESTREL_SLOT || (local && !local.clips.inspect)) && pose.inspectAge >= 0 && pose.inspectAge < fallbackInspectSeconds
         ? Math.sin(Math.PI * pose.inspectAge / fallbackInspectSeconds) : 0;
       model.rotation.set(kick.pitch - 0.19 * inspect + motion.pitch, kick.yaw - 0.36 * inspect + motion.yaw, kick.roll + 0.24 * inspect + motion.roll);
@@ -1006,31 +990,61 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       model.position.set(grenade.x, grenade.y + .055, grenade.z);
       model.rotation.set(grenade.age * 9, grenade.age * 5, 0.3);
     }
-    if (stillView && renderer.copyFramebufferToTexture) {
-      const stillWorld = !thumbnailSize && mode === 'pov' && !propsChanged && !pose.bots?.length && !pose.tracers?.length &&
-        !grenades.length && !renderer.getRenderTarget();
-      stillView.draw(renderer, scene, camera, stillWorld);
-    } else renderer.render(scene, camera);
+    const blurStrength = Number.isFinite(pose.motionBlur)
+      ? THREE.MathUtils.clamp(pose.motionBlur, 0, 1.5) : 0;
+    const canBlur = blurStrength > 0 && renderer.isWebGLRenderer && !thumbnailSize &&
+      mode === 'pov' && !renderer.getRenderTarget();
+    let blurred = false;
+    if (canBlur) {
+      motionBlur ??= createMotionBlurPass();
+      blurred = motionBlur.renderWorld(renderer, scene, camera, blurStrength, time, pose.motionBlurReset);
+    } else motionBlur?.release();
+    if (blurred) stillView?.invalidate();
+    else {
+      if (stillView && renderer.copyFramebufferToTexture) {
+        const stillWorld = !thumbnailSize && mode === 'pov' && !propsChanged && !teammate && !pose.bots?.length && !pose.tracers?.length &&
+          !grenades.length && !renderer.getRenderTarget();
+        stillView.draw(renderer, scene, camera, stillWorld);
+      } else renderer.render(scene, camera);
+    }
     if (scopeLevel) scopeView.draw(renderer, camera.aspect, pose.weapon === OPERATOR_SLOT || operatorSteady(pose));
-    if (!held) return;
+    if (!held) {
+      if (showBotEsp) (botEsp ??= createBotEsp()).draw(renderer, camera, pose);
+      return;
+    }
 
     const { autoClear } = renderer;
     const authored = Boolean(held.userData.local?.eye);
     const cameraSpace = Boolean(held.userData.local?.source.cameraSpace);
     const leftHand = Boolean(pose.leftHand);
     const { category } = WEAPONS[pose.weapon];
-    const baseShift = authored && category !== 'Melee' ? 0.045 : 0;
+    const baseShift = !counterStrike && authored && category !== 'Melee' ? 0.045 : 0;
     const shift = leftHand ? -baseShift : baseShift;
-    const distance = authored && category !== 'Pistol' ? 0.1 : 0;
+    const distance = !counterStrike && authored && category !== 'Pistol' ? 0.1 : 0;
     viewmodelCamera.position.z = distance;
     viewmodelCamera.near = viewmodelNear + distance;
-    const requestedFov = Number.isFinite(pose.viewmodelFov) ? THREE.MathUtils.clamp(pose.viewmodelFov, 46, 68) : defaultViewmodelFov;
-    // CS:GO viewmodel_fov (54..68) is 4:3 horizontal FOV -> convert to Three.js vertical FOV
-    // (68 -> 53.67°, 60 -> 46.83°, 54 -> 41.80°) so CS2 rigs match real CS:GO framing.
-    viewmodelCamera.fov = cameraSpace
-      ? (2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(requestedFov) * 0.5) * 0.75)) * (180 / Math.PI)
-      : requestedFov;
+    const { min, max } = CS2_VIEWMODEL_FOV;
+    const requestedFov = Number.isFinite(pose.viewmodelFov) ? THREE.MathUtils.clamp(pose.viewmodelFov, counterStrike ? min : 46, max)
+      : counterStrike ? VIEWMODEL_PRESETS['cs-desktop'].fov : defaultViewmodelFov;
+    // Convert Counter-Strike's 4:3 horizontal FOV to Three.js vertical FOV for camera-space rigs.
+    viewmodelCamera.fov = counterStrike || cameraSpace ? sourceVerticalFov(requestedFov) : requestedFov;
     viewmodelCamera.setViewOffset(width, height, width * shift, 0, width, height);
+    if (viewmodelHemisphere || sceneKey) {
+      inverseViewRotation.copy(camera.quaternion).invert();
+      // The weapon pass uses camera coordinates. Rotate the world's light directions into those coordinates.
+      if (viewmodelHemisphere) {
+        viewmodelHemisphere.position.set(0, 1, 0).applyQuaternion(inverseViewRotation);
+        if (leftHand) viewmodelHemisphere.position.x *= -1;
+      }
+      if (sceneKey) {
+        sceneKey.getWorldPosition(viewmodelKey.position);
+        sceneKey.target.getWorldPosition(lightTarget);
+        viewmodelKey.position.sub(lightTarget).normalize().applyQuaternion(inverseViewRotation);
+        if (leftHand) viewmodelKey.position.x *= -1;
+        viewmodelKey.color.copy(sceneKey.color);
+        viewmodelKey.intensity = sceneKey.intensity * 0.55;
+      }
+    }
     viewmodelScene.scale.x = leftHand ? -1 : 1;
     try {
       renderer.autoClear = false;
@@ -1040,6 +1054,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       viewmodelScene.scale.x = 1;
       renderer.autoClear = autoClear;
     }
+    if (showBotEsp) (botEsp ??= createBotEsp()).draw(renderer, camera, pose);
   }
 
   function dispose() {
@@ -1050,11 +1065,14 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     grenadeModels.clear();
     // Detach cloned rigs first. Their geometry, textures and team materials belong to the shared armory.
     for (const weapon of viewWeapons) useLocalWeapon(weapon);
-    for (const actor of [playerModel, ...bots]) {
+    for (const actor of [playerModel, ...bots, ...(teammateModel ? [teammateModel] : [])]) {
       useLocalWeapon(actor.userData.weapon);
       useLocalActor(actor);
     }
     stillView?.dispose();
+    routePreview.dispose();
+    motionBlur?.dispose();
+    botEsp?.dispose();
     scopeView.dispose();
     const geometries = new Set();
     const materials = new Set();
@@ -1071,6 +1089,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
           for (const material of [node.material].flat()) materials.add(material);
         }
       });
+      disposeMapTextureSources(root);
       root.clear();
     }
     for (const material of materials) {
@@ -1079,26 +1098,21 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       }
       material.dispose();
     }
-    for (const texture of textures) texture.dispose();
+    for (const texture of textures) {
+      texture.dispose();
+      disposePreparedMapBitmap(texture);
+    }
     for (const geometry of geometries) geometry.dispose();
   }
 
   // Compiles map shaders on the driver's parallel path and uploads map textures a few at a time,
   // so the first drawn frame doesn't stall on hundreds of uploads. Stops early when cancelled.
-  async function prewarm(renderer, { budgetMs = 6, cancelled = () => false } = {}) {
+  async function prewarm(renderer, { budgetMs = 6, uploadTextures = true, cancelled = () => false } = {}) {
     await renderer.compileAsync(scene, camera)
     if (cancelled()) return false
-    const textures = new Set()
-    scene.traverse(node => {
-      for (const material of node.material ? [node.material].flat() : []) {
-        for (const value of Object.values(material)) if (value?.isTexture) textures.add(value)
-        for (const uniform of Object.values(material.uniforms ?? {})) {
-          for (const value of [uniform?.value].flat()) if (value?.isTexture) textures.add(value)
-        }
-      }
-    })
+    if (!uploadTextures) return true
     let sliceStart = performance.now()
-    for (const texture of textures) {
+    for (const texture of sceneTextures()) {
       if (texture.isRenderTargetTexture || texture.isVideoTexture) continue
       renderer.initTexture(texture)
       if (performance.now() - sliceStart < budgetMs) continue
@@ -1109,5 +1123,92 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     return true
   }
 
-  return { draw, dispose, prewarm };
+  function sceneTextures() {
+    const textures = new Set()
+    scene.traverse(node => {
+      for (const material of node.material ? [node.material].flat() : []) {
+        for (const value of Object.values(material)) if (value?.isTexture) textures.add(value)
+        for (const uniform of Object.values(material.uniforms ?? {})) {
+          for (const value of [uniform?.value].flat()) if (value?.isTexture) textures.add(value)
+        }
+      }
+    })
+    return textures
+  }
+
+  // Map textures upload lazily on first sight. Upload the rest a couple of milliseconds
+  // per frame, then close the decoded bitmaps: the GPU copy is the only one drawing reads.
+  async function releaseTextureSources(renderer, { budgetMs = 2, cancelled = () => false } = {}) {
+    const uploaded = texture => renderer.properties.get(texture).__version === texture.version
+    let sliceStart = performance.now()
+    for (const texture of sceneTextures()) {
+      if (texture.isRenderTargetTexture || texture.isVideoTexture || uploaded(texture)) continue
+      if (performance.now() - sliceStart >= budgetMs) {
+        await new Promise(resolve => requestAnimationFrame(resolve))
+        if (cancelled()) return 0
+        sliceStart = performance.now()
+      }
+      renderer.initTexture(texture)
+    }
+    return cancelled() ? 0 : releaseUploadedMapTextureSources(scene, uploaded)
+  }
+
+  function warmHotbar(renderer, slots) {
+    if (!renderer.isWebGLRenderer || renderer.getRenderTarget()) return;
+    const pending = [...new Set(slots)].map(slot => [slot, weaponAt(slot)])
+      .filter(([slot, asset]) => viewWeapons[slot] && asset && warmedHotbar.get(asset) !== renderer.info);
+    if (!pending.length) return;
+    // Use the display shader path in a tiny target. Weapons still upload their original textures and buffers.
+    const target = new THREE.WebGLRenderTarget(4, 4, { colorSpace: renderer.outputColorSpace, internalFormat: 'RGBA8' });
+    target.isXRRenderTarget = true;
+    const autoClear = renderer.autoClear;
+    try {
+      renderer.autoClear = true;
+      renderer.setRenderTarget(target);
+      for (const [slot, asset] of pending) {
+        const model = viewWeapons[slot];
+        useLocalWeapon(model, asset, true);
+        poseWeapon(model, { weapon: slot }, 0);
+        const parent = model.parent;
+        const restoreCulling = [];
+        model.traverse(node => {
+          if (node.isMesh && node.frustumCulled) {
+            restoreCulling.push(node);
+            node.frustumCulled = false;
+          }
+        });
+        try {
+          if (parent !== viewmodelScene) viewmodelScene.add(model);
+          renderer.render(viewmodelScene, viewmodelCamera);
+          warmedHotbar.set(asset, renderer.info);
+        } finally {
+          if (parent !== viewmodelScene) parent.add(model);
+          for (const node of restoreCulling) node.frustumCulled = true;
+        }
+      }
+    } finally {
+      renderer.setRenderTarget(null);
+      renderer.autoClear = autoClear;
+      target.dispose();
+    }
+  }
+
+  function releaseWeaponAsset(asset) {
+    if (!asset) return;
+    for (const weapon of viewWeapons) {
+      if (weapon.userData.local?.source === asset) useLocalWeapon(weapon);
+    }
+    for (const actor of [playerModel, teammateModel, ...bots]) {
+      const weapon = actor?.userData.weapon;
+      if (weapon?.userData.local?.source === asset) useLocalWeapon(weapon);
+      if (actor?.userData.localActor?.heldAsset === asset) setActorHeldWeapon(actor);
+    }
+  }
+
+  return { draw, dispose, prewarm, warmHotbar, releaseWeaponAsset, releaseTextureSources,
+    textureSourcesReleased: () => mapTextureSourcesReleased(scene),
+    setMirageColorGrade(contrast, saturation) {
+      if (setMirageColorGrade(scene, contrast, saturation)) stillView?.invalidate();
+    },
+  };
 }

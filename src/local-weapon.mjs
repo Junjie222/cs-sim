@@ -1,5 +1,6 @@
 import { Box3, DataTexture, EquirectangularReflectionMapping } from 'three'
 import { loadEmbeddedGlb } from './local-scene.mjs'
+import { disposeMapTextureSources } from './map-textures.mjs'
 
 export const MAX_LOCAL_WEAPON_GLB_BYTES = 64 * 1024 ** 2
 const MAX_WEAPON_ACCESSOR_ELEMENTS = 8_000_000
@@ -87,6 +88,7 @@ async function limitTextureSize(scene, size) {
 }
 
 const DARK_NATIVE_METALS = /^weapon_(?:knife_m9|knife_default_ct|knife_butterfly|smokegrenade)$/
+const BRIGHT_NATIVE_METALS = /^weapon_pist_deagle$/
 
 export function createNativeWeaponLighting() {
   const width = 64, height = 32
@@ -105,7 +107,22 @@ export function createNativeWeaponLighting() {
   return scene => {
     scene.traverse(node => {
       for (const material of Array.isArray(node.material) ? node.material : [node.material]) {
-        if (material?.isMeshStandardMaterial && material.metalnessMap && DARK_NATIVE_METALS.test(material.name)) {
+        if (!material?.isMeshStandardMaterial || !material.metalnessMap) continue
+        if (BRIGHT_NATIVE_METALS.test(material.name)) {
+          // Source 2 packs metalness into the blue channel of this map; the
+          // CS2 Deagle atlas leaves it at zero, which makes the silver slide
+          // render as flat paper. Drive metalness from the material instead
+          // and keep the map's green channel for roughness variation. The
+          // viewmodel pass has no baked environment for this material, so a
+          // tinted gunmetal finish plus the normal map gives it readable
+          // shading without adding an envMap that breaks the skinned mesh.
+          material.metalnessMap = null
+          material.metalness = 0.22
+          material.roughness = 0.52
+          material.color?.setRGB(0.66, 0.69, 0.74)
+          material.normalScale?.set(1.25, 1.25)
+          material.needsUpdate = true
+        } else if (DARK_NATIVE_METALS.test(material.name)) {
           material.envMap = environment
         }
       }
@@ -113,14 +130,44 @@ export function createNativeWeaponLighting() {
   }
 }
 
-export async function loadLocalWeapon(bytes, { maxTextureSize, lightWeapon } = {}) {
+export async function loadLocalWeapon(bytes, { maxTextureSize, textureBudget, lightWeapon } = {}) {
   if (!(bytes instanceof ArrayBuffer) || bytes.byteLength > MAX_LOCAL_WEAPON_GLB_BYTES) {
     throw new Error('Choose a weapon GLB file up to 64 MiB.')
   }
-  const { scene, animations } = await loadEmbeddedGlb(bytes, { maxAccessorElements: MAX_WEAPON_ACCESSOR_ELEMENTS })
-  validateMeshBounds(scene)
-  nameAnimationTargets(scene, animations)
-  if (maxTextureSize) await limitTextureSize(scene, maxTextureSize)
-  lightWeapon?.(scene)
-  return { scene, animations }
+  const { scene, animations } = await loadEmbeddedGlb(bytes, { maxAccessorElements: MAX_WEAPON_ACCESSOR_ELEMENTS, textureBudget })
+  try {
+    validateMeshBounds(scene)
+    nameAnimationTargets(scene, animations)
+    if (maxTextureSize) await limitTextureSize(scene, maxTextureSize)
+    lightWeapon?.(scene)
+    return { scene, animations }
+  } catch (error) {
+    disposeLocalWeapon({ scene })
+    throw error
+  }
+}
+
+export function disposeLocalWeapon(asset) {
+  const textures = new Set()
+  const materials = new Set()
+  const geometries = new Set()
+  for (const scene of [asset.scene, asset.firstPerson?.scene].filter(Boolean)) {
+    disposeMapTextureSources(scene)
+    scene.traverse(node => {
+      if (node.geometry) geometries.add(node.geometry)
+      for (const material of Array.isArray(node.material) ? node.material : [node.material]) {
+        if (material) materials.add(material)
+      }
+    })
+    scene.clear()
+  }
+  for (const material of materials) {
+    for (const [key, value] of Object.entries(material)) {
+      // The armory owns a shared fallback for reflective equipment.
+      if (key !== 'envMap' && value?.isTexture) textures.add(value)
+    }
+    material.dispose()
+  }
+  for (const texture of textures) texture.dispose()
+  for (const geometry of geometries) geometry.dispose()
 }

@@ -15,6 +15,7 @@ function validLadder(row) {
   const height = row.top[1] - row.bottom[1];
   return height >= 0.5 && height <= 30 &&
     Math.hypot(row.top[0] - row.bottom[0], row.top[2] - row.bottom[2]) <= height * 0.5 &&
+    (row.reach === undefined || (Number.isFinite(row.reach) && row.reach >= 0.3 && row.reach <= 1.5)) &&
     (row.landing === undefined || (coordinate(row.landing) &&
       Math.hypot(...row.landing.map((value, axis) => value - row.top[axis])) < 2));
 }
@@ -58,6 +59,10 @@ const JUMP = 270 / SOURCE_UNITS_PER_METER, KICK = 200 / SOURCE_UNITS_PER_METER; 
 const ladderReach = PLAYER_RADIUS + 0.10;
 const ladderSideReach = PLAYER_RADIUS * 0.5;
 const LADDER_TOP_REACH = 0.40;
+// A ladder may reach further out (a ledge in front of its rails); the climber then eases in to here.
+const LADDER_CLIMB_GAP = ladderReach - 0.1;
+const LADDER_EASE_SPEED = 1.5;
+const LADDER_OUTWARD_SLACK = 0.45;
 const MAX_LADDER_SIDE_SPEED = 2.2;
 
 // The push of the keys is split into a part into the ladder, which becomes height, and a part along it.
@@ -83,7 +88,7 @@ function approachLadder(player, ladders, wishX, wishZ) {
     const [x, z] = ladderCenter(ladder, player.y);
     const dx = player.x - x, dz = player.z - z;
     const gap = dx * nx + dz * nz;
-    if (gap >= 0.02 && gap <= ladderReach && Math.abs(dx * nz - dz * nx) <= ladder.width / 2 + ladderSideReach) {
+    if (gap >= 0.02 && gap <= (ladder.reach ?? ladderReach) && Math.abs(dx * nz - dz * nx) <= ladder.width / 2 + ladderSideReach) {
       return { ladder, gap };
     }
   }
@@ -182,17 +187,29 @@ export function stepLadder(player, { forward = 0, strafe = 0, jump = false, walk
   let z = centerZ + nz * gap - nx * slide;
   const height = player.crouched ? CROUCH_HEIGHT : STAND_HEIGHT;
   if (blockedAt(nearbySolids, x, y, z, height)) {
-    // Treads can protrude in front of the compiled plane. Only move outward
-    // enough to clear them, and only while the corrected pose remains in reach.
-    const clearance = Math.min(0.04, ladderReach - gap);
-    x += nx * clearance;
-    z += nz * clearance;
-    if (clearance <= 0 || blockedAt(nearbySolids, x, y, z, height)) {
+    // Treads, ledges and hatch lips can sit in the climb path. Step outward until the hull fits, as far as
+    // LADDER_OUTWARD_SLACK beyond the ladder's reach, and release the ladder only if nothing fits.
+    const limit = (ladder.reach ?? ladderReach) + LADDER_OUTWARD_SLACK - gap;
+    let clearance = 0;
+    for (let step = 0.04; step <= limit + 1e-9; step += 0.04) {
+      if (!blockedAt(nearbySolids, x + nx * step, y, z + nz * step, height)) { clearance = step; break; }
+    }
+    if (clearance <= 0) {
       player.ladder = null;
       player.ladderCooldown = 0.18;
       return false;
     }
+    x += nx * clearance;
+    z += nz * clearance;
     contact.gap += clearance;
+  } else if (contact.gap > LADDER_CLIMB_GAP) {
+    const eased = Math.max(LADDER_CLIMB_GAP, contact.gap - LADDER_EASE_SPEED * TICK);
+    const easedX = x - nx * (contact.gap - eased), easedZ = z - nz * (contact.gap - eased);
+    if (!blockedAt(nearbySolids, easedX, y, easedZ, height)) {
+      x = easedX;
+      z = easedZ;
+      contact.gap = eased;
+    }
   }
   const vy = (y - player.y) / TICK;
   const vx = (x - player.x) / TICK;

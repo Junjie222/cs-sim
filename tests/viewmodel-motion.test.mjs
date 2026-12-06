@@ -1,14 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createViewmodelState, csgoOffsetToMeters, metersToCsgoOffset, readCustomViewmodel, stepViewmodelState, stepViewmodelSway, viewmodelMotion, weaponFireKick } from '../src/viewmodel-motion.mjs';
+import { createViewmodelState, csgoOffsetToMeters, metersToCsgoOffset, readCustomViewmodel, stepViewmodelState, stepViewmodelSway, viewmodelMotion, VIEWMODEL_PRESETS, weaponFireKick } from '../src/viewmodel-motion.mjs';
 import { FIREFLY_SLOT, WEAPONS } from '../src/match.mjs';
+import { MOVEMENT } from '../src/movement.mjs';
 
 test('a saved viewmodel owns a copy of its sliders and handedness', () => {
   const controls = { fov: 61, offset: [0.12, -0.06, 0.17], motion: [0, 0.2, 0.98, 0.7], leftHand: true, strafeTilt: 0.2 };
   const saved = readCustomViewmodel(controls);
   const expected = structuredClone(controls);
+  delete expected.strafeTilt;
   controls.offset[0] = 0;
   controls.motion[2] = 1.5;
+  assert.deepEqual(saved, expected);
   assert.deepEqual(readCustomViewmodel(JSON.parse(JSON.stringify(saved))), expected);
   assert.equal(readCustomViewmodel({ ...saved, offset: [0, 0, null] }), null);
   assert.equal(readCustomViewmodel({ ...saved, fov: 200 }), null);
@@ -20,7 +23,7 @@ test('bob and sway controls can zero the viewmodel motion without editing aim', 
   assert.ok(sway[0] > 0 && sway[1] > 0);
   const pose = { yaw: 1.2, grounded: true, vx: 6.25, sway };
   const motion = viewmodelMotion(pose, 0.2);
-  assert.ok(motion.x > 0 && motion.y > 0 && motion.yaw < 0);
+  assert.ok(motion.x > 0 && motion.y < 0 && motion.yaw < 0);
   assert.equal(motion.roll, 0);
   assert.ok(Math.abs(motion.x) < 0.006 && Math.abs(motion.yaw) < 0.01);
   const disabled = viewmodelMotion({ ...pose, viewmodelMotion: [0, 0, 0.78, 0] }, 0.2);
@@ -40,12 +43,46 @@ test('viewmodel state smooths airborne bob transitions, turn sway, and landing d
   assert.ok(state.bobBlend > 0.5 && state.bobBlend < runningBob);
   assert.ok(state.sway[0] > 0 && state.sway[0] < state.swayTarget[0]);
   // Landing triggers a smooth downward dip that settles back to rest.
-  stepViewmodelState(state, { grounded: true, vx: 0, vy: -5, vz: 0 }, 0, 0, 1 / 128);
+  stepViewmodelState(state, { grounded: false, vx: 4, vy: -5, vz: 0 }, 0, 0, 1 / 128);
+  stepViewmodelState(state, { grounded: true, vx: 0, vy: 0, vz: 0 }, 0, 0, 1 / 128);
   for (let i = 0; i < 6; i++) stepViewmodelState(state, { grounded: true, vx: 0, vy: 0, vz: 0 }, 0, 0, 1 / 128);
-  assert.ok(state.airY < -0.0005 && state.airY > -0.003);
+  assert.ok(state.airY < -0.002 && state.airY > -0.008);
   for (let i = 0; i < 128; i++) stepViewmodelState(state, { grounded: true, vx: 0, vy: 0, vz: 0 }, 0, 0, 1 / 128);
   assert.equal(state.airY, 0);
   assert.equal(state.bobBlend, 0);
+});
+
+test('landing moves the held weapon in proportion to the fall, with no dip from a tiny step', () => {
+  function dip(vy) {
+    const state = createViewmodelState();
+    stepViewmodelState(state, { grounded: false, vy }, 0, 0, 1 / 128);
+    for (let i = 0; i < 6; i++) stepViewmodelState(state, { grounded: true, vy: 0 }, 0, 0, 1 / 128);
+    return viewmodelMotion({ grounded: true, airY: state.airY }, 0);
+  }
+  assert.ok(dip(-9).y < dip(-4).y);
+  assert.ok(dip(-4).y < -0.0015);
+  assert.equal(dip(-0.2).y, 0);
+  assert.equal(dip(-9).roll, 0);
+});
+
+test('forward takeoff keeps the running lower offset and dips the weapon', () => {
+  const state = createViewmodelState();
+  const run = { grounded: true, vy: 0, vz: -MOVEMENT.runSpeed };
+  for (let i = 0; i < 128; i++) stepViewmodelState(state, run, 0, 0, 1 / 128);
+  const runningOffset = viewmodelMotion({ ...run, ...state, bobPhase: 0 }, 0).y;
+  const jump = { ...run, grounded: false, vy: 7 };
+  for (let i = 0; i < 8; i++) stepViewmodelState(state, jump, 0, 0, 1 / 128);
+  const jumpingOffset = viewmodelMotion({ ...jump, ...state, bobPhase: 0 }, 0).y;
+  assert.ok(jumpingOffset < runningOffset - 0.001);
+});
+
+test('Counter-Strike can keep speed lowering and landing motion without cyclic bob', () => {
+  const running = { grounded: true, vz: -MOVEMENT.runSpeed, airY: -0.004 };
+  const first = viewmodelMotion({ ...running, bobPhase: 0 }, 0, false);
+  const second = viewmodelMotion({ ...running, bobPhase: Math.PI / 2 }, 0, false);
+  assert.deepEqual(first, second);
+  assert.ok(first.y < -0.02);
+  assert.ok(viewmodelMotion({ ...running, bobPhase: Math.PI / 2 }, 0).y > first.y);
 });
 
 test('weaponFireKick punches rearward and pitches up smoothly on shots and stays zero for melee', () => {
@@ -63,14 +100,32 @@ test('weaponFireKick punches rearward and pitches up smoothly on shots and stays
   assert.ok(Object.values(melee).every(value => value === 0));
 });
 
-test('CS:GO offset units convert accurately and cl_bob_lower_amt pulls weapon back while running', () => {
+test('CS:GO offset units convert accurately and cl_bob_lower_amt lowers the weapon while running', () => {
   const meters = csgoOffsetToMeters(2.5, 2.0, -2.0);
   assert.deepEqual(metersToCsgoOffset(meters), [2.5, 2.0, -2.0]);
   assert.deepEqual(metersToCsgoOffset(csgoOffsetToMeters(4, 2.0, -2.0)), [4, 2.0, -2.0]);
   const runningHigh = viewmodelMotion({ grounded: true, vx: 6.25, viewmodelMotion: [0.4, 0.25, 0.98, 0.65, 21] }, 0.2);
-  const runningLow = viewmodelMotion({ grounded: true, vx: 6.25, viewmodelMotion: [0.1, 0.1, 0.98, 0.3, 5] }, 0.2);
+  const runningLow = viewmodelMotion({ grounded: true, vx: 6.25, viewmodelMotion: [0.4, 0.25, 0.98, 0.65, 5] }, 0.2);
   const airborne = viewmodelMotion({ grounded: false, vx: 6.25, viewmodelMotion: [0.4, 0.25, 0.98, 0.65, 21] }, 0.2);
-  assert.ok(runningHigh.z > 0.035, 'cl_bob_lower_amt 21 must pull weapon back along +Z while running');
-  assert.ok(runningLow.z > 0.005 && runningLow.z < runningHigh.z * 0.4, 'cl_bob_lower_amt 5 must pull back proportionally less');
-  assert.equal(airborne.z, 0, 'pull-back must return to 0 while airborne');
+  assert.ok(runningHigh.y < runningLow.y && runningHigh.y < 0);
+  assert.ok(airborne.y < 0, 'the running lower offset stays in place while moving through the air');
+  assert.equal(airborne.z, 0);
+});
+
+test('a native attack keeps camera recoil and avoids stacking the fallback viewmodel impulse', () => {
+  const rifle = { name: 'AK-47', category: 'Rifle' };
+  const pose = { fireAge: 0.025, recoilPitch: 0.045, recoilYaw: -0.01 };
+  const native = weaponFireKick(pose, rifle, true);
+  const fallback = weaponFireKick(pose, rifle);
+  assert.deepEqual(native, weaponFireKick({ ...pose, fireAge: Infinity }, rifle));
+  assert.ok(fallback.z > native.z);
+  assert.ok(fallback.pitch > native.pitch);
+  assert.ok(native.z > 0 && native.pitch > 0);
+});
+
+test('Desktop and Classic apply their own Counter-Strike framing values', () => {
+  assert.equal(VIEWMODEL_PRESETS['cs-desktop'].fov, 60);
+  assert.deepEqual(metersToCsgoOffset(VIEWMODEL_PRESETS['cs-desktop'].offset), [1, 1, -1]);
+  assert.equal(VIEWMODEL_PRESETS['cs-classic'].fov, 68);
+  assert.deepEqual(metersToCsgoOffset(VIEWMODEL_PRESETS['cs-classic'].offset), [2.5, 0, -1.5]);
 });

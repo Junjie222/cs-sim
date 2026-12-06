@@ -1,0 +1,54 @@
+// Builds the Tauri frontend into build/tauri-web: the unchanged game renderer, plus build/studio.js,
+// which provides window.studio by running the pack readers over the Rust file primitives.
+const esbuild = require('esbuild');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+
+const root = path.resolve(__dirname, '..');
+const out = path.join(root, 'build', 'tauri-web');
+const shims = path.join(root, 'src', 'tauri', 'shims');
+const aliases = {
+  'node:fs': 'fs.mjs', fs: 'fs.mjs',
+  'node:fs/promises': 'fs-promises.mjs', 'fs/promises': 'fs-promises.mjs',
+  'node:path': 'path.mjs', path: 'path.mjs',
+  'node:crypto': 'crypto.mjs', crypto: 'crypto.mjs',
+  'node:child_process': 'child-process.mjs', child_process: 'child-process.mjs',
+  'node:util': 'util.mjs', util: 'util.mjs',
+};
+
+const nodeShims = {
+  name: 'node-shims',
+  setup(build) {
+    build.onResolve({ filter: /^(node:)?(fs|fs\/promises|path|crypto|child_process|util)$/ }, args =>
+      ({ path: path.join(shims, aliases[args.path]) }));
+    build.onResolve({ filter: /^node:/ }, args => ({ errors: [{ text: `${args.path} has no Tauri shim` }] }));
+  },
+};
+
+async function main() {
+  await fs.rm(out, { recursive: true, force: true });
+  for (const rel of ['src/styles.css', 'assets/icon.svg']) {
+    await fs.mkdir(path.dirname(path.join(out, rel)), { recursive: true });
+    await fs.copyFile(path.join(root, rel), path.join(out, rel));
+  }
+  const html = await fs.readFile(path.join(root, 'index.html'), 'utf8');
+  const tauriHtml = html
+    .replace('connect-src blob: data:', 'connect-src blob: data: ipc: http://ipc.localhost')
+    .replace('<script src="build/renderer.js" defer></script>', '<script src="build/studio.js" defer></script>');
+  if (tauriHtml === html || !tauriHtml.includes('build/studio.js') || !tauriHtml.includes('http://ipc.localhost')) {
+    throw new Error('index.html changed shape; update tools/build-tauri-web.cjs.');
+  }
+  await fs.writeFile(path.join(out, 'index.html'), tauriHtml);
+
+  await esbuild.build({
+    entryPoints: [path.join(root, 'src', 'app.mjs')], bundle: true, platform: 'browser', format: 'iife',
+    outfile: path.join(out, 'build', 'renderer.js'), logLevel: 'warning',
+  });
+  await esbuild.build({
+    entryPoints: [path.join(root, 'src', 'tauri', 'studio.mjs')], bundle: true, platform: 'browser', format: 'iife',
+    outfile: path.join(out, 'build', 'studio.js'), logLevel: 'warning', plugins: [nodeShims],
+    inject: [path.join(shims, 'globals.mjs')], mainFields: ['browser', 'module', 'main'],
+  });
+}
+
+main().catch(error => { console.error(error); process.exitCode = 1; });

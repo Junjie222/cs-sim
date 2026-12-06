@@ -1,27 +1,42 @@
 import { Box3, Matrix4, Vector3 } from 'three';
-import { MOVEMENT, PLAYER_RADIUS, STAND_HEIGHT } from './movement.mjs';
+import { MOVEMENT, PLAYER_RADIUS, SOURCE_UNITS_PER_METER, STAND_HEIGHT } from './movement.mjs';
 
 const CELL = 0.30;
 const HEIGHT = 0.05;
+const CS_HEIGHT = 1 / (4 * SOURCE_UNITS_PER_METER);
 const SUB_MAX = 255;
 const MIN_CLIP_SPAN = 0.002;
 const TRIANGLE_CELL_LIMIT = 40_000_000;
+const INTERVAL_REF_STRIDE = TRIANGLE_CELL_LIMIT + 1;
+const INTERVAL_PAGE_SHIFT = 14;
+const INTERVAL_PAGE_SIZE = 1 << INTERVAL_PAGE_SHIFT;
+const INTERVAL_PAGE_MASK = INTERVAL_PAGE_SIZE - 1;
+const INTERVAL_SCAN_LIMIT = 16;
 const MAX_OCCUPIED_COLUMNS = 1_200_000;
 const MAX_FLAT_GRID_CELLS = 6_000_000;
 const MAX_COORDINATE = 100_000;
 const EPSILON = 1e-6;
-export const COLLISION_CACHE_VERSION = 8;
+export const COLLISION_CACHE_VERSION = 12;
 const FLOOR_NAME = /(?:floor|ground|terrain|walkway|platform)/i;
 const SPAWN_NAME = /(?:atk|attack(?:er)?)[_\s-]*spawn/i;
-const DECORATION = /(?:^|[_\s])(?:sky(?:box|dome)?|fog|decal|floater|puddle|tiretrack|graffiti|mural|billboard|leaves|foliage|canopy|plant|bush|vine|ivy|flower|grass|papers?|poster|banner|flag|cloth|curtain|cobweb|trash|debris|wires?|cables?|ropes?|chains?|cloud|vfx|fx|water|vista|background|snowpile)(?:$|[_\s\d])|mesh_overlay/i;
+const DECORATION = /(?:^|[_\s])(?:sky(?:box|dome)?|fog|decal|floater|puddle|tiretrack|graffiti|mural|billboard|leaves|foliage|canopy|plant|bush|vine|ivy|flower|grass|papers?|poster|banner|flag|cloth|curtain|cobweb|trash|debris|wires?|cables?|ropes?|chains?|cloud|vfx|fx|water|vista|background|snowpile|lights?|lamps?|lanterns?|fixtures?|chandeliers?|bulbs?|neon|fluorescent|spotlights?|streetlights?|ceiling_?lights?|wall_?lights?)(?:$|[_\s\d])|mesh_overlay/i;
 const OVERLAY_MATERIAL = /(?:overlay|decal|poster|graffiti|stain|puddle|tiretrack|mural)/i;
 const GLASS_MATERIAL = /(?:glass|window|pane|tank|pod|aquarium|shield|screen|barrier)/i;
 const SOLID_MASK = /(?:fence|grate|rail|chainlink|walkway|gate|vent|cage|bar|mesh|grid|ladder|stair|bridge|platform)/i;
-const NON_SOLID_MASK = /(?:decal|floater|foliage|leaf|leaves|grass|plant|bush|tree|vine|ivy|flower|paper|poster|cloth|flag|banner|curtain|tape|cable|wire|rope|trash|debris|sign|snow.*(?:alpha|blend))/i;
+const NON_SOLID_MASK = /(?:decal|floater|foliage|leaf|leaves|grass|plant|bush|tree|vine|ivy|flower|paper|poster|cloth|flag|banner|curtain|tape|cable|wire|rope|trash|debris|sign|snow.*(?:alpha|blend)|lights?|lamps?|lanterns?|fixtures?|chandeliers?|bulbs?|neon|fluorescent|spotlights?|streetlights?)/i;
+const NON_SOLID_ALWAYS = /(?:^|[_\s])(?:lights?|lamps?|lanterns?|fixtures?|chandeliers?|bulbs?|neon|fluorescent|spotlights?|streetlights?|ceiling_?lights?|wall_?lights?)(?:$|[_\s\d])/i;
 const COLLISION_HELPER = /blocking[_ ]?volume|player[_ ]?clip|collision[_ ]?(?:proxy|volume)|invisible[_ ]?wall/i;
 const SCENERY_LEVEL = /(?:vista|background|skybox|skydome)/i;
 const MARKER_OWNER = /^(?:BombSpawnLocation|BombDestination|BP_PlayerKillVolume)(?:_|\d|$)/i;
+// CS2 climbing ladders are props the player passes through and attaches to; their rails and rungs must
+// not hold the player out from the wall (Nuke's ladders would sit under beams they climb past).
+const CS_CLIMBING_LADDER = /(?:^|_)metal_ladder_\d/i;
 const MIRAGE_SCENERY = /(?:^|_)(?:aztec_scaffolding_system|(?:mall|urban)_trees_(?:barks|branches)\d*|urban_palm_trunkdust|telephone_pole\d*)(?:_|$)/i;
+// Render-only clutter tracked by model name in the prepared CS map exports.
+const CS_DECORATIVE_PROPS = new Map([
+  ['local-mirage', /(?:^|_)(?:garbage_(?:sodacup|metalcan|plasticbottle|glassbottle|spraypaintcan|coffeemug)\d+a|magixx_sauce_bottle_breakable_01a|metalbucket01a|paper_towels)(?:[_.]|$)/i],
+  ['local-nuke', /(?:^|_)(?:nuke_clipboard(?:_holder)?|nuke_fire_extinguisher|nuke_office_desk_mug)(?:[_.]|$)/i],
+]);
 // The B sign and nearby pole share merged render meshes with other panels
 // and railings. Keep only their individual triangles out of player collision.
 const MIRAGE_CATWALK_DECORATION = new Map([
@@ -38,6 +53,7 @@ function isNonSolidMaterial(material) {
   if (!material) return false;
   if (material.visible === false || material.polygonOffset === true) return true;
   const name = material.name ?? '';
+  if (NON_SOLID_ALWAYS.test(name) && !SOLID_MASK.test(name)) return true;
   if (OVERLAY_MATERIAL.test(name) && !SOLID_MASK.test(name)) return true;
   if (material.transparent) {
     if (material.opacity < 0.05) return true;
@@ -50,6 +66,7 @@ function isNonSolidMaterial(material) {
 }
 
 function inspectMeshes(scene, mapId) {
+  const decorativeProp = CS_DECORATIVE_PROPS.get(mapId);
   const meshes = [];
   const markers = [];
   const matrix = new Matrix4();
@@ -68,7 +85,11 @@ function inspectMeshes(scene, mapId) {
     if (SCENERY_LEVEL.test(level) || MARKER_OWNER.test(mvmSourceOwner ?? '') ||
         DECORATION.test(mvmSourceOwner ?? '') ||
         [node.name, mvmSourceOwner, mvmSourceComponent].some(name => COLLISION_HELPER.test(name ?? ''))) return;
+    if (CS_CLIMBING_LADDER.test(node.name)) return;
+    if (decorativeProp && (decorativeProp.test(node.name) || decorativeProp.test(node.parent?.name ?? '') ||
+        decorativeProp.test(mvmSourceOwner ?? ''))) return;
     const materials = Array.isArray(node.material) ? node.material : [node.material];
+    if (materials.every(material => NON_SOLID_ALWAYS.test(material?.name ?? '') && !SOLID_MASK.test(material?.name ?? ''))) return;
     if (mapId === 'local-mirage' && (MIRAGE_SCENERY.test(node.name) ||
         materials.every(material => MIRAGE_SCENERY.test(material?.name ?? '')))) return;
     if (materials.every(isNonSolidMaterial)) return;
@@ -129,7 +150,7 @@ function clipPolygon(input, output, count, axis, plane, direction) {
 }
 
 function buildGridQuery(gridData) {
-  const { startX, startZ, width, depth, lowY, columnKeys, offsets, solidBounds, solidXY } = gridData;
+  const { startX, startZ, width, depth, lowY, height, columnKeys, offsets, solidBounds, solidXY } = gridData;
   const landingSurfaces = gridData.landingSurfaces ?? [];
   const numCols = columnKeys.length;
   const numSolids = solidBounds.length >> 1;
@@ -153,7 +174,7 @@ function buildGridQuery(gridData) {
     if (!box) {
       const bottom = solidBounds[i * 2];
       const top = solidBounds[i * 2 + 1];
-      const h = (top - bottom) * HEIGHT;
+      const h = (top - bottom) * height;
       const xy = solidXY ? solidXY[i] : 0xff00ff00;
       const minX = cellMinX + (xy & 0xff) * invSub;
       const maxX = cellMinX + ((xy >>> 8) & 0xff) * invSub;
@@ -161,7 +182,7 @@ function buildGridQuery(gridData) {
       const maxZ = cellMinZ + ((xy >>> 24) & 0xff) * invSub;
       box = {
         x: (minX + maxX) * 0.5,
-        y: lowY + top * HEIGHT - h * 0.5,
+        y: lowY + top * height - h * 0.5,
         z: (minZ + maxZ) * 0.5,
         w: Math.max(MIN_CLIP_SPAN, maxX - minX),
         h,
@@ -207,7 +228,7 @@ function buildGridQuery(gridData) {
         for (let i = offsets[idx]; i < end; i++) {
           const bottom = solidBounds[i * 2];
           const top = solidBounds[i * 2 + 1];
-          if (lowY + top * HEIGHT < minY || lowY + bottom * HEIGHT > maxY) continue;
+          if (lowY + top * height < minY || lowY + bottom * height > maxY) continue;
           nearby.push(boxAt(i, cellMinX, cellMinZ));
           if (nearby.length >= limit) return nearby;
         }
@@ -226,7 +247,11 @@ function buildGridQuery(gridData) {
   return { materializeSolids, nearbySolids, gridData };
 }
 
-function collisionGrid(meshes) {
+function collisionGrid(meshes, csMap) {
+  // Keep CS treads and their risers on the same vertical grid. Inflating a riser
+  // above its tread can turn a legal 18-unit step into a wall.
+  const height = csMap ? CS_HEIGHT : HEIGHT;
+  const solidTop = csMap ? Math.round : Math.ceil;
   const landingSurfaces = [];
   const world = new Box3();
   for (const mesh of meshes) world.union(mesh.bounds);
@@ -234,10 +259,16 @@ function collisionGrid(meshes) {
   const startZ = Math.floor(world.min.z / CELL) * CELL;
   const width = Math.floor((world.max.x - startX) / CELL) + 1;
   const depth = Math.floor((world.max.z - startZ) / CELL) + 1;
-  const lowY = Math.floor(world.min.y / HEIGHT) * HEIGHT - HEIGHT;
-  const highY = Math.ceil(world.max.y / HEIGHT) * HEIGHT + HEIGHT;
-  const heightStride = Math.ceil((highY - lowY) / HEIGHT) + 2;
+  const lowY = Math.floor(world.min.y / height) * height - height;
+  const highY = Math.ceil(world.max.y / height) * height + height;
+  const heightStride = Math.ceil((highY - lowY) / height) + 2;
   const columns = new Map();
+  // Raster hits stay in typed pages until the column is merged. Keeping each
+  // column's head and short duplicate-scan count in a single number avoids
+  // allocating and growing a separate JS array for every occupied cell.
+  const IntervalPage = heightStride ** 2 <= 2 ** 32 ? Uint32Array : Float64Array;
+  const pages = [];
+  let intervalCount = 0;
   const vector = new Vector3();
   const triangle = new Float64Array(9);
   const polygon = new Float64Array(24);
@@ -247,7 +278,7 @@ function collisionGrid(meshes) {
   const spanStep = new Float64Array(3);
   const halfCell = CELL * 0.5;
   const invCell = 1 / CELL;
-  const invHeight = 1 / HEIGHT;
+  const invHeight = 1 / height;
   let vertices = new Float64Array(0);
   let cellVisits = 0;
 
@@ -370,7 +401,7 @@ function collisionGrid(meshes) {
       }
 
       const lower = Math.floor((minY - lowY) * invHeight + EPSILON);
-      const upper = Math.max(lower + 1, Math.ceil((maxY - lowY) * invHeight - EPSILON));
+      const upper = Math.max(lower + 1, solidTop((maxY - lowY) * invHeight - EPSILON));
       triangle[0] = ax; triangle[1] = ay; triangle[2] = az;
       triangle[3] = bx; triangle[4] = by; triangle[5] = bz;
       triangle[6] = cx; triangle[7] = cy; triangle[8] = cz;
@@ -472,7 +503,7 @@ function collisionGrid(meshes) {
                 if (spanX < MIN_CLIP_SPAN && spanZ < MIN_CLIP_SPAN) continue;
               }
               bottom = Math.min(upper - 1, Math.max(lower, Math.floor((cMinY - lowY) * invHeight + EPSILON)));
-              top = Math.min(upper, Math.max(bottom + 1, Math.ceil((cMaxY - lowY) * invHeight - EPSILON)));
+              top = Math.min(upper, Math.max(bottom + 1, solidTop((cMaxY - lowY) * invHeight - EPSILON)));
             }
             x0q = Math.max(0, Math.min(SUB_MAX, Math.floor((cMinX - cellMinX) * invCell * SUB_MAX)));
             x1q = Math.max(x0q, Math.min(SUB_MAX, Math.ceil((cMaxX - cellMinX) * invCell * SUB_MAX)));
@@ -488,21 +519,30 @@ function collisionGrid(meshes) {
           const xyPacked = (x0q | (x1q << 8) | (z0q << 16) | (z1q << 24)) >>> 0;
           const key = rowBase + col;
           const encoded = bottom * heightStride + top;
-          let bucket = columns.get(key);
-          if (bucket === undefined) {
-            if (columns.size >= MAX_OCCUPIED_COLUMNS) throw new Error('The scene has too many occupied collision cells. Supply a collision manifest.');
-            columns.set(key, [encoded, xyPacked]);
-          } else {
-            // Check duplicate or append pair (encoded, xyPacked)
-            let dup = false;
-            const len = bucket.length;
-            if (len <= 32) {
-              for (let p = 0; p < len; p += 2) {
-                if (bucket[p] === encoded && bucket[p + 1] === xyPacked) { dup = true; break; }
-              }
-            }
-            if (!dup) bucket.push(encoded, xyPacked);
+          const bucket = columns.get(key) ?? 0;
+          const head = bucket % INTERVAL_REF_STRIDE;
+          const count = Math.floor(bucket / INTERVAL_REF_STRIDE);
+          if (!head && columns.size >= MAX_OCCUPIED_COLUMNS) {
+            throw new Error('The scene has too many occupied collision cells. Supply a collision manifest.');
           }
+          if (count <= INTERVAL_SCAN_LIMIT) {
+            let ref = head;
+            while (ref) {
+              const page = pages[ref >>> INTERVAL_PAGE_SHIFT];
+              const offset = (ref & INTERVAL_PAGE_MASK) * 3;
+              if (page[offset] === encoded && page[offset + 1] === xyPacked) break;
+              ref = page[offset + 2];
+            }
+            if (ref) continue;
+          }
+          const ref = ++intervalCount;
+          const pageIndex = ref >>> INTERVAL_PAGE_SHIFT;
+          const page = pages[pageIndex] ?? (pages[pageIndex] = new IntervalPage(INTERVAL_PAGE_SIZE * 3));
+          const offset = (ref & INTERVAL_PAGE_MASK) * 3;
+          page[offset] = encoded;
+          page[offset + 1] = xyPacked;
+          page[offset + 2] = head;
+          columns.set(key, Math.min(count + 1, INTERVAL_SCAN_LIMIT + 1) * INTERVAL_REF_STRIDE + ref);
         }
       }
     }
@@ -542,6 +582,7 @@ function collisionGrid(meshes) {
   }
 
   const merged = [];
+  const order = [];
   function mergeIntervalList(list) {
     if (!list.length) return;
     if (list.length === 2) {
@@ -553,7 +594,7 @@ function collisionGrid(meshes) {
     // face down into a path beside a narrower wall.
     merged.length = 0;
     const count = list.length >> 1;
-    const order = new Int32Array(count);
+    order.length = count;
     for (let i = 0; i < count; i++) order[i] = i;
     order.sort((a, b) => list[a * 2 + 1] - list[b * 2 + 1] || list[a * 2] - list[b * 2]);
     let low = -Infinity;
@@ -597,28 +638,29 @@ function collisionGrid(meshes) {
   for (const [key, bucket] of columns) {
     columnKeys[columnIndex] = key;
     offsets[columnIndex++] = solidCount;
-    if (bucket.length === 2) {
-      const encoded = bucket[0];
-      appendSolid(Math.floor(encoded / heightStride), encoded % heightStride, bucket[1]);
-      continue;
-    }
     slabs.length = 0;
     walls.length = 0;
-    for (let p = 0; p < bucket.length; p += 2) {
-      const encoded = bucket[p];
+    let ref = bucket % INTERVAL_REF_STRIDE;
+    while (ref) {
+      const page = pages[ref >>> INTERVAL_PAGE_SHIFT];
+      const offset = (ref & INTERVAL_PAGE_MASK) * 3;
+      const encoded = page[offset];
       const bottom = Math.floor(encoded / heightStride);
       const top = encoded % heightStride;
-      if (top - bottom <= 1) slabs.push(encoded, bucket[p + 1]);
-      else walls.push(encoded, bucket[p + 1]);
+      if (top - bottom <= 1) slabs.push(encoded, page[offset + 1]);
+      else walls.push(encoded, page[offset + 1]);
+      ref = page[offset + 2];
     }
     mergeIntervalList(slabs);
     mergeIntervalList(walls);
   }
   offsets[columnIndex] = solidCount;
+  pages.length = 0;
+  columns.clear();
 
   const trimmedBounds = solidBounds.slice(0, solidCount * 2);
   const trimmedXY = solidXY.slice(0, solidCount);
-  return buildGridQuery({ startX, startZ, width, depth, lowY, columnKeys, offsets,
+  return buildGridQuery({ startX, startZ, width, depth, lowY, height, columnKeys, offsets,
     solidBounds: trimmedBounds, solidXY: trimmedXY, landingSurfaces });
 }
 
@@ -650,7 +692,7 @@ export function resolveTeamSpawns(teams, nearbySolids) {
   return t.length === 5 && ct.length === 5 ? { t, ct } : undefined;
 }
 
-function pickSpawn(markers, nearbySolids, radii = [0, 1, 2, 4, 7, 11], floorDepth = 1.3) {
+function pickSpawn(markers, nearbySolids, { radii = [0, 1, 2, 4, 7, 11], floorDepth = 1.3, allowPosition } = {}) {
   for (const mark of markers.slice(0, 10)) {
     let preferred;
     let score = -Infinity;
@@ -660,6 +702,7 @@ function pickSpawn(markers, nearbySolids, radii = [0, 1, 2, 4, 7, 11], floorDept
         const angle = 2 * Math.PI * index / samples;
         const x = mark.x + Math.cos(angle) * radius;
         const z = mark.z + Math.sin(angle) * radius;
+        if (allowPosition && !allowPosition(x, z)) continue;
         const y = findStandingHeight(x, z, mark.y, floorDepth, MOVEMENT.stepHeight, nearbySolids);
         if (y === undefined) continue;
         for (let heading = 0; heading < 8; heading++) {
@@ -697,9 +740,10 @@ function pickCheckpoints(markers, nearbySolids, spawn, authored) {
   for (const mark of markers.slice(0, 60)) {
     if (count >= fallbackIds.length) break;
     if (checkpoints.some(other => Math.hypot(mark.x - other.x, mark.z - other.z) < 16)) continue;
-    const candidate = pickSpawn([mark], nearbySolids);
+    const candidate = pickSpawn([mark], nearbySolids, {
+      allowPosition: (x, z) => !checkpoints.some(other => Math.hypot(x - other.x, z - other.z) < 14),
+    });
     if (!candidate) continue;
-    if (checkpoints.some(other => Math.hypot(candidate.x - other.x, candidate.z - other.z) < 14)) continue;
     checkpoints.push({ ...candidate, id: fallbackIds[count], name: `Practice spot ${count + 1}`,
       description: 'Start here to practice movement.' });
     count++;
@@ -935,7 +979,8 @@ export function restoreMeshCollision(cached) {
     return null;
   }
   if (!Number.isFinite(g.startX) || !Number.isFinite(g.startZ) || !Number.isInteger(g.width) || g.width < 1 ||
-      !Number.isInteger(g.depth) || g.depth < 1 || !Number.isFinite(g.lowY) || g.offsets.length !== g.columnKeys.length + 1) {
+      !Number.isInteger(g.depth) || g.depth < 1 || !Number.isFinite(g.lowY) ||
+      (g.height !== HEIGHT && g.height !== CS_HEIGHT) || g.offsets.length !== g.columnKeys.length + 1) {
     return null;
   }
   const { materializeSolids, nearbySolids } = buildGridQuery(g);
@@ -953,11 +998,11 @@ export function restoreMeshCollision(cached) {
 export function deriveMeshCollision(scene, sites = [], areaEntrances = [], mapId) {
   const { meshes, markers } = inspectMeshes(scene, mapId);
   if (!markers.length) throw new Error('No walkable floor was found in the scene. Choose a collision manifest.');
-  const { materializeSolids, nearbySolids, gridData } = collisionGrid(meshes);
+  const { materializeSolids, nearbySolids, gridData } = collisionGrid(meshes, mapId === 'local-mirage' || mapId === 'local-nuke');
   const authored = [];
   const anchors = [...areaEntrances, ...sites.map(site => ({ ...site, id: `site-${site.id}` }))];
   for (const anchor of anchors) {
-    const pose = pickSpawn([anchor], nearbySolids, [0, 0.75, 1.5, 3], 2.5);
+    const pose = pickSpawn([anchor], nearbySolids, { radii: [0, 0.75, 1.5, 3], floorDepth: 2.5 });
     if (pose && !authored.some(point => point.id === anchor.id)) {
       authored.push({ ...pose, id: anchor.id, name: anchor.name, description: `Start at ${anchor.name}.` });
     }

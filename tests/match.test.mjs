@@ -1,13 +1,46 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  AIM_ASSIST_PRESETS, aimAssistSlowdown, applyAimAssist, BOT_FALL_SECONDS, createMatch, createPracticeLoadout, createPracticeRange, equipWeapon, findAimAssistTarget, FIREFLY_SLOT, MAP_SITES, matchSnapshot, OPERATOR_SLOT,
-  P250_SLOT, cycleGrenade, placePracticeBot, resetRound, selectCourseTeam, setMatchSite, shotAim, stepMatch, stepPracticeLoadout, stepPracticeRange, tracePracticeShot, visibleAgentCodes, weaponFor, WEAPONS, weaponReadySeconds,
+  AIM_ASSIST_PRESETS, aimAssistSlowdown, applyAimAssist, AWP_SLOT, BOT_FALL_SECONDS, createMatch, createPracticeLoadout, createPracticeRange, DEAGLE_SLOT, equipWeapon, findAimAssistTarget, FIREFLY_SLOT, infiniteAmmoEnabled, MAP_SITES, matchSnapshot, OPERATOR_SLOT,
+  P250_SLOT, cycleGrenade, placePracticeBot, resetRound, respawnAllPracticeTargets, respawnPracticeTarget, respawnPracticeTargets, selectCourseTeam, setInfiniteAmmo, setMatchSite, shotAim, stepMatch, stepPracticeLoadout, stepPracticeRange, tracePracticeShot, visibleAgentCodes, weaponFor, weaponReadySeconds, weaponSupportsAimAssist, WEAPONS,
 } from '../src/match.mjs';
 import { TICK_RATE } from '../src/movement.mjs';
 
 const player = { x: 0, y: 0, z: 9, yaw: 0, pitch: 0, crouched: false };
 const ground = { x: 0, y: -0.5, z: 0, w: 28, h: 1, d: 30 };
+
+test('only firearms can use aim assist', () => {
+  for (const slot of [0, 1, P250_SLOT, OPERATOR_SLOT]) assert.equal(weaponSupportsAimAssist(slot), true);
+  const grenade = WEAPONS.findIndex(weapon => weapon.category === 'Grenade');
+  assert.ok(grenade >= 0);
+  for (const slot of [FIREFLY_SLOT, grenade, -1]) assert.equal(weaponSupportsAimAssist(slot), false);
+});
+
+test('practice target respawn restores defeated bots at their placed position', () => {
+  const range = createPracticeRange({ spawn: player, solids: [ground] });
+  const point = { x: 3, y: 0, z: 4, yaw: 0.5 };
+  assert.equal(placePracticeBot(range, point), true);
+  const bot = range.bots[0];
+  Object.assign(bot, { health: 0, alive: false, deathAge: 0, deathZone: 'head', yaw: 2 });
+  range.playerKills = 3;
+  stepPracticeRange(range, player, {}, false);
+  assert.equal(bot.alive, false);
+  assert.equal(respawnPracticeTargets(range), 1);
+  assert.equal(respawnPracticeTargets(range), 0);
+  const respawned = range.bots[0];
+  assert.deepEqual([respawned.x, respawned.y, respawned.z, respawned.yaw], [3, 0, 4, 0.5]);
+  assert.equal(respawned.id, bot.id);
+  assert.equal(respawned.health, 100);
+  assert.equal(respawned.deathZone, undefined);
+  assert.equal(range.playerKills, 3);
+  Object.assign(respawned, { health: 0, alive: false, deathAge: 0 });
+  stepPracticeRange(range, player, {}, false, { respawnTargets: true });
+  assert.equal(range.bots[0].alive, false);
+  for (let i = 0; i < Math.ceil(BOT_FALL_SECONDS * TICK_RATE); i++) {
+    stepPracticeRange(range, player, {}, false, { respawnTargets: true });
+  }
+  assert.equal(range.bots[0].alive, true);
+});
 
 test('team selection swaps the player and opposing bot spawn groups', () => {
   const t = Array.from({length: 5}, (_, i) => ({ x: i }));
@@ -38,8 +71,35 @@ test('Mirage uses authentic CS2 AK-47 (30/90) and Glock-18 (20/120) weapon specs
   assert.equal(range.sidearmWeapon, P250_SLOT);
   assert.equal(range.ammo, 13);
   assert.equal(range.reserve, 26);
+  assert.equal(equipWeapon(range, AWP_SLOT), false);
+  mirage.weapons.set(AWP_SLOT, {});
+  assert.equal(equipWeapon(range, AWP_SLOT), true);
+  const awp = weaponFor(range, range.weapon);
+  assert.equal(awp.name, 'AWP');
+  assert.equal(range.weapon, AWP_SLOT);
+  assert.equal(range.primaryWeapon, AWP_SLOT);
+  assert.equal(range.ammo, 5);
+  assert.equal(range.reserve, 10);
+  assert.equal(awp.headDamage, 460);
+  assert.equal(awp.legDamage, 86);
+  assert.deepEqual(awp.zoom, [2.05, 8.52]);
+  assert.deepEqual(awp.zoomFov, [40, 10]);
+  assert.equal(awp.unzoomOnShot, true);
+  assert.equal(awp.equip, 0.9);
+  assert.equal(awp.ready, 0.9);
+  assert.equal(equipWeapon(range, DEAGLE_SLOT), false);
+  mirage.weapons.set(DEAGLE_SLOT, {});
+  assert.equal(equipWeapon(range, DEAGLE_SLOT), true);
+  const deagle = weaponFor(range, range.weapon);
+  assert.equal(deagle.name, 'Desert Eagle');
+  assert.equal(range.weapon, DEAGLE_SLOT);
+  assert.equal(range.sidearmWeapon, DEAGLE_SLOT);
+  assert.equal(range.ammo, 7);
+  assert.equal(range.reserve, 21);
+  assert.equal(deagle.headDamage, 207);
+  assert.equal(deagle.legDamage, 40);
   equipWeapon(range, 0);
-  assert.equal(range.sidearmWeapon, P250_SLOT);
+  assert.equal(range.sidearmWeapon, DEAGLE_SLOT);
 
   const haven = { id: 'local-haven', spawn: player, solids: [ground] };
   const valRange = createPracticeRange(haven);
@@ -139,6 +199,20 @@ test('defeated bots stay at the hit location and finish falling even after the w
   assert.ok(match.bots.every(bot => bot.alive && bot.deathAge === undefined));
 });
 
+test('checkpoint respawn restores every practice target at its spawned position', () => {
+  const range = createPracticeRange({ id: 'local-mirage', solids: [ground] });
+  placePracticeBot(range, { x: 1, y: 0, z: -9, yaw: Math.PI });
+  placePracticeBot(range, { x: -2, y: 0, z: -6, yaw: 0.4 });
+  const before = range.bots.map(({ x, y, z }) => [x, y, z]);
+  for (const bot of range.bots) Object.assign(bot, { alive: false, health: 0 });
+  assert.equal(respawnAllPracticeTargets(range), 2);
+  assert.deepEqual(range.bots.map(({ x, y, z }) => [x, y, z]), before);
+  assert.ok(range.bots.every(bot => bot.alive && bot.health === 100));
+  range.bots[0].alive = false;
+  assert.equal(respawnPracticeTarget(range, 0, { force: true }), true);
+  assert.equal(range.bots[0].alive, true);
+});
+
 test('the sidearm uses a fresh click and weapons preserve their own magazine state', () => {
   const match = createMatch(arena());
   stepMatch(match, player, { weapon: 1, fire: true });
@@ -197,6 +271,28 @@ test('Mirage stocks the team knife and cycles available grenades without replaci
   assert.equal(range.primaryWeapon, 0);
   assert.equal(range.sidearmWeapon, 1);
   assert.equal(range.meleeWeapon, 33);
+});
+
+test('CS armories restore the saved knife in new sessions and retain the choice between rounds', () => {
+  const team = Array.from({ length: 5 }, (_, i) => ({ ...player, x: i * 2 - 4 }));
+  const mirage = { id: 'local-mirage', team: 'ct', spawn: player, solids: [ground],
+    matchSpawns: [team.slice(1), team], weapons: new Map([0, 1, 12, 33, 35, 36, 37].map(slot => [slot, {}])) };
+  const nuke = { ...mirage, id: 'local-nuke', team: 't', weapons: new Map([0, 1, 12, 33, 34].map(slot => [slot, {}])) };
+  const match = createMatch(mirage, { meleeWeapon: 36 });
+  assert.equal(match.meleeWeapon, 36);
+  assert.equal(match.weapon, 0);
+
+  assert.equal(equipWeapon(match, 33), true);
+  assert.equal(equipWeapon(match, 1), true);
+  resetRound(match);
+  assert.equal(match.meleeWeapon, 33);
+  assert.equal(match.weapon, 0);
+  assert.equal(createMatch(nuke, { meleeWeapon: 33 }).meleeWeapon, 33);
+  assert.equal(createPracticeLoadout(nuke, 33).meleeWeapon, 33);
+
+  assert.equal(createPracticeLoadout(nuke, 36).meleeWeapon, 34);
+  assert.equal(createPracticeLoadout(mirage, 37).meleeWeapon, 35);
+  assert.equal(createPracticeLoadout({ id: 'local-haven' }, 33).meleeWeapon, FIREFLY_SLOT);
 });
 
 test('sustained fire and movement widen the deterministic tracer direction', () => {
@@ -289,6 +385,29 @@ test('practice reuses weapon switching, shot pulses and magazine reload', () => 
   assert.equal(loadout.reloading, false);
   assert.equal(loadout.ammo, WEAPONS[1].magazine);
   assert.equal(loadout.reserve, WEAPONS[1].reserve - 1);
+});
+
+test('infinite ammo keeps magazines full while a manual reload still plays', () => {
+  const loadout = createPracticeLoadout();
+  setInfiniteAmmo(true);
+  try {
+    assert.equal(infiniteAmmoEnabled(), true);
+    for (let shot = 0; shot < 3; shot += 1) {
+      stepPracticeLoadout(loadout, { fire: true, firePressed: true });
+      assert.equal(loadout.shot, true);
+      for (let t = 0; t < 35; t += 1) stepPracticeLoadout(loadout, { fire: false });
+    }
+    assert.equal(loadout.ammo, WEAPONS[0].magazine);
+    assert.equal(loadout.reserve, WEAPONS[0].reserve);
+    stepPracticeLoadout(loadout, { reload: true });
+    assert.equal(loadout.reloading, true);
+    for (let t = 0; t < Math.ceil(WEAPONS[0].reload * TICK_RATE) + 3; t += 1) stepPracticeLoadout(loadout);
+    assert.equal(loadout.reloading, false);
+    assert.equal(loadout.ammo, WEAPONS[0].magazine);
+    assert.equal(loadout.reserve, WEAPONS[0].reserve);
+  } finally {
+    setInfiniteAmmo(false);
+  }
 });
 
 test('emptying a magazine lets the last shot animate before empty-click reload and switching cancels reload', () => {
@@ -795,11 +914,11 @@ test('aim assist bullet magnetism and air accuracy turn near-miss airborne shots
   assert.equal(range.shotTrace?.headshot, true);
   assert.equal(range.bots[0].health, 0);
 
-  // 4. Never curves shots outside the assist FOV cone.
+  // 4. Never curves shots outside the fire assist cone.
   const farOffMatch = createMatch(arena());
   for (const bot of farOffMatch.bots.slice(5)) Object.assign(bot, { alive: false, health: 0 });
   equipWeapon(farOffMatch, 1);
-  stepMatch(farOffMatch, { ...airborneNearMiss, yaw: 0.45 }, { fire: true, firePressed: true }, { aimAssist: AIM_ASSIST_PRESETS.cinematic });
+  stepMatch(farOffMatch, { ...airborneNearMiss, yaw: 0.9 }, { fire: true, firePressed: true }, { aimAssist: AIM_ASSIST_PRESETS.cinematic });
   assert.equal(farOffMatch.shot.hit, false);
   assert.equal(farOffMatch.bots[4].health, 100);
 
@@ -809,6 +928,18 @@ test('aim assist bullet magnetism and air accuracy turn near-miss airborne shots
   stepMatch(walledMatch, airborneNearMiss, { fire: true, firePressed: true }, { aimAssist: AIM_ASSIST_PRESETS.lock });
   assert.equal(walledMatch.shot.hit, false);
   assert.equal(walledMatch.bots[4].health, 100);
+});
+
+test('mouse 1 fire assist snaps a wide near-miss onto the target head', () => {
+  const range = createPracticeRange(arena());
+  placePracticeBot(range, { x: 0, y: 0, z: -9, yaw: Math.PI });
+  equipWeapon(range, 0);
+  stepPracticeRange(range, { x: 0, y: 0, z: 0, yaw: 0.45, pitch: 0, grounded: true, vx: 0, vz: 0, crouched: false },
+    { fire: true, firePressed: true }, false,
+    { aimAssist: { enabled: true, strength: 1, fov: 25, target: 'head', magnet: true } });
+  assert.equal(range.shotTrace?.hit, true);
+  assert.equal(range.shotTrace?.headshot, true);
+  assert.equal(range.bots[0].health, 0);
 });
 
 test('1v5 solo mode removes teammates, splits enemies across tactical lanes, and keeps player unlocked after round end', () => {

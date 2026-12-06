@@ -191,7 +191,52 @@ export function createMapProps(definitions, models, staticNearby) {
   return { root, nearby, step, use, damage, reset, show, snapshot: () => [...rows.values()].map(r=>r.pose) };
 }
 
+async function prepareNukeWindows(geometry, hash) {
+  if (!/^[a-f0-9]{64}$/.test(hash ?? '')) return;
+  const originalName = node => node.userData.name ?? node.name;
+  const panes = geometry.children.filter(node => node.isMesh &&
+    /^nuke_window_(?:93x76|63x76)\.unnamed_1$|^nuke_window_84x68\.window$/.test(originalName(node)));
+  if (!panes.length || panes.length > 32) return;
+  geometry.updateMatrixWorld(true);
+  const definitions = [];
+  const models = new Map();
+  const removed = new Set(panes);
+  const encode = new TextEncoder();
+  for (const [index, pane] of panes.entries()) {
+    const id = `nuke-window-${index + 1}`;
+    const bytes = await crypto.subtle.digest('SHA-256', encode.encode(`${hash}:${id}`));
+    const meshSha256 = Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
+    const bounds = new Box3().setFromObject(pane);
+    const definition = {
+      id, meshSha256, kind: 'break', hp: 1, sourceNodes: [pane.name],
+      bounds: { min: bounds.min.toArray(), max: bounds.max.toArray() },
+      base: { p: [0, 0, 0], q: [0, 0, 0, 1], s: [1, 1, 1] },
+    };
+    if (!allowed(definition)) return;
+    const model = new Group();
+    const copy = pane.clone(false);
+    copy.matrixWorld.decompose(copy.position, copy.quaternion, copy.scale);
+    copy.matrixAutoUpdate = true;
+    copy.material = pane.material.clone();
+    Object.assign(copy.material, { metalness: 0, metalnessMap: null, transparent: true,
+      opacity: Math.min(pane.material.opacity, 0.42), depthWrite: false });
+    model.add(copy);
+    models.set(meshSha256, model);
+    definitions.push(definition);
+    if (originalName(pane).endsWith('.window')) {
+      const center = bounds.getCenter(new Vector3());
+      for (const node of geometry.children) {
+        if (node.isMesh && /^\d+_window_additive_\d+_2\.hammer_mesh_0$/.test(originalName(node)) &&
+            new Box3().setFromObject(node).getCenter(new Vector3()).distanceTo(center) < 0.3) removed.add(node);
+      }
+    }
+  }
+  for (const node of removed) node.removeFromParent();
+  return { definitions, models, staticExclusions: [...removed].map(node => node.name).sort() };
+}
+
 export async function prepareMapProps(files, codename, hash, geometry) {
+  if (!files?.length && codename === 'de_nuke') return prepareNukeWindows(geometry, hash);
   if (!files?.length) return;
   const metadata = files.find(f=>f.name==='props.json');
   if (!metadata || metadata.size > 32*1024) return;

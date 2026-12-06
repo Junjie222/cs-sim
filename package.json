@@ -1,15 +1,21 @@
 {
   "name": "cs-sim",
-  "version": "0.29.17",
+  "version": "0.29.43",
   "private": true,
   "description": "An offline movement sandbox and cinematic replay studio.",
   "main": "src/main.cjs",
   "scripts": {
     "build": "esbuild src/app.mjs --bundle --platform=browser --format=iife --outfile=build/renderer.js",
+    "prestart": "node tools/build-cursor-guard.cjs",
     "start": "npm run build && electron .",
+    "pretauri:dev": "node tools/build-cursor-guard.cjs",
+    "tauri:dev": "tauri dev",
     "test": "node --test \"tests/*.test.mjs\"",
+    "prepackage:win": "node tools/build-cursor-guard.cjs",
     "package:win": "npm run build && electron-builder --win portable --x64 --publish never",
-    "postpackage:win": "node tools/update-portable-launcher.cjs"
+    "postpackage:win": "node tools/update-portable-launcher.cjs",
+    "prepackage:tauri": "node tools/build-cursor-guard.cjs",
+    "package:tauri": "node tools/package-tauri.cjs"
   },
   "build": {
     "appId": "local.cssim.sandbox",
@@ -23,6 +29,7 @@
       "build/renderer.js",
       "src/main.cjs",
       "src/director-files.cjs",
+      "src/cursor-guard.cjs",
       "src/preload.cjs",
       "src/settings-store.cjs",
       "src/located-pack.cjs",
@@ -33,10 +40,18 @@
       "!node_modules/**"
     ],
     "win": {
+      "extraResources": [
+        {
+          "from": "build/cursor-guard/StrafeCursorGuard.exe",
+          "to": "StrafeCursorGuard.exe"
+        }
+      ],
       "signAndEditExecutable": false
     }
   },
   "devDependencies": {
+    "@tauri-apps/cli": "2.12.6",
+    "buffer": "6.0.3",
     "electron": "42.11.18",
     "electron-builder": "26.18.0",
     "esbuild": "0.28.1",

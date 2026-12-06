@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { BoxGeometry, DirectionalLight, Group, Mesh, MeshStandardMaterial, Texture } from 'three'
-import { createLocalWorld, createLocalWorldFromModel, loadHavenFog, loadHavenSky, loadHavenSourceColors, loadHavenSun, loadHavenTerrainTexture, loadMapLocations, loadMapSites, parseLocalScene, validateLocalGlb } from '../src/local-scene.mjs'
+import { BoxGeometry, DirectionalLight, Group, Mesh, MeshStandardMaterial, Texture, Vector3 } from 'three'
+import { createLocalWorld, createLocalWorldFromModel, flattenUnmappedMetal, loadHavenFog, loadHavenSky, loadHavenSourceColors, loadHavenSun, loadHavenTerrainTexture, loadMapLocations, loadMapSites, parseLocalScene, setMirageColorGrade, validateLocalGlb } from '../src/local-scene.mjs'
 
 const floor = { x: 0, y: -1, z: 0, w: 20, h: 2, d: 20 }
 
@@ -96,10 +96,99 @@ test('Mirage uses the irradiance atlas without feeding glTF sun energy into dyna
   const irradiance = new Texture()
   model.add(sun, baked, dynamic)
   createLocalWorldFromModel(parseLocalScene(scene({ id: 'mirage' })), model, { irradiance })
-  assert.equal(sun.intensity, 1.25)
+  assert.equal(sun.intensity, 4.1)
   assert.equal(baked.material.lightMap, irradiance)
   assert.equal(dynamic.material.isMeshStandardMaterial, true)
 })
+
+test('external map daylight keeps the imported direction and covers static geometry beyond spawn', () => {
+  for (const id of ['mirage', 'nuke']) {
+    const model = new Group()
+    model.position.set(31, -14, 9)
+    model.rotation.y = 0.4
+    const sun = new DirectionalLight(0xffd8a0, 1600)
+    sun.position.set(1, 2, 0)
+    sun.target.position.set(3, -1, -1)
+    const ground = new Mesh(new BoxGeometry(140, 1, 160), new MeshStandardMaterial())
+    const overlayMaterial = new MeshStandardMaterial({ alphaTest: 0.5 })
+    overlayMaterial.userData.vmat = { IntParams: { F_OVERLAY: 1 } }
+    const overlay = new Mesh(new BoxGeometry(), overlayMaterial)
+    const grate = new Mesh(new BoxGeometry(), new MeshStandardMaterial({ alphaTest: 0.5 }))
+    model.add(sun, sun.target, ground, overlay, grate)
+    const toSun = () => sun.getWorldPosition(new Vector3()).sub(sun.target.getWorldPosition(new Vector3())).normalize()
+    const incoming = toSun()
+
+    const world = createLocalWorldFromModel(parseLocalScene(scene({ id })), model, { castShadows: false })
+    world.updateMatrixWorld(true)
+    assert.ok(toSun().distanceTo(incoming) < 1e-6)
+    assert.equal(sun.color.getHex(), 0xffd8a0)
+    assert.equal(sun.castShadow, true)
+    assert.equal(sun.shadow.autoUpdate, false)
+    assert.equal(sun.shadow.needsUpdate, true)
+    assert.deepEqual(sun.shadow.mapSize.toArray(), [2048, 2048])
+    assert.equal(ground.castShadow, true)
+    assert.equal(overlay.castShadow, false)
+    assert.equal(grate.castShadow, true)
+    sun.shadow.updateMatrices(sun)
+    for (const x of [-70, 70]) for (const z of [-80, 80]) {
+      const corner = ground.localToWorld(new Vector3(x, 0, z)).project(sun.shadow.camera)
+      assert.ok(corner.toArray().every(value => Math.abs(value) < 1))
+    }
+  }
+})
+
+test('CS map daylight adds a texture-free sky and distance haze with distinct mapside colors', () => {
+  const palettes = new Map()
+  for (const id of ['mirage', 'nuke']) {
+    const model = new Group()
+    model.add(new Mesh(new BoxGeometry(4, 1, 4), new MeshStandardMaterial()))
+    const world = createLocalWorldFromModel(parseLocalScene(scene({ id })), model)
+    const sky = world.getObjectByName('Daylight sky')
+    assert.equal(sky?.material.isShaderMaterial, true)
+    assert.equal(sky.material.depthWrite, false)
+    assert.equal(sky.castShadow, false)
+    assert.equal(sky.frustumCulled, false)
+    assert.ok(Object.values(sky.material.uniforms).every(({ value }) => !value?.isTexture))
+    assert.ok(world.fog.near >= 24 && world.fog.far > 120)
+    assert.ok(world.fog.color.equals(sky.material.uniforms.horizonColor.value))
+    const lighting = world.children.find(node => node.isHemisphereLight)
+    const sun = world.children.find(node => node.isDirectionalLight)
+    assert.ok(sun.intensity > lighting.intensity)
+    palettes.set(id, sky.material.uniforms.horizonColor.value.getHex())
+  }
+  assert.notEqual(palettes.get('mirage'), palettes.get('nuke'))
+})
+
+test('Mirage preserves highlight color in its scenery shader without grading other maps or the renderer', () => {
+  for (const id of ['mirage', 'nuke']) {
+    const model = new Group();
+    const material = new MeshStandardMaterial();
+    model.add(new Mesh(new BoxGeometry(4, 1, 4), material));
+    const world = createLocalWorldFromModel(parseLocalScene(scene({ id })), model);
+    const shader = { uniforms: {}, fragmentShader: '#include <tonemapping_fragment>\n#include <colorspace_fragment>' };
+    material.onBeforeCompile(shader);
+    if (id === 'mirage') {
+      assert.match(shader.fragmentShader, /NeutralToneMapping/);
+      assert.match(shader.fragmentShader, /#ifdef TONE_MAPPING/);
+      assert.match(material.customProgramCacheKey(), /mirage-daylight/);
+      assert.equal(shader.uniforms.mirageContrast.value, 1);
+      assert.equal(shader.uniforms.mirageSaturation.value, 1.1);
+      const version = material.version;
+      setMirageColorGrade(world, 1.4, 0);
+      assert.equal(shader.uniforms.mirageContrast.value, 1.4);
+      assert.equal(shader.uniforms.mirageSaturation.value, 0);
+      setMirageColorGrade(world, 3, 2);
+      assert.equal(shader.uniforms.mirageContrast.value, 2);
+      assert.equal(shader.uniforms.mirageSaturation.value, 1.6);
+      assert.equal(material.version, version);
+    } else {
+      setMirageColorGrade(world, 1.4, 0);
+      assert.deepEqual(shader.uniforms, {});
+      assert.match(shader.fragmentShader, /#include <tonemapping_fragment>/);
+    }
+    assert.match(shader.fragmentShader, /#include <colorspace_fragment>/);
+  }
+});
 
 function glb(document, binary = null) {
   const json = Buffer.from(JSON.stringify(document))
@@ -134,6 +223,21 @@ function triangle(overrides = {}) {
     ...overrides,
   }
 }
+
+test('loads binary geometry without copying the full GLB body', async () => {
+  const payload = Buffer.alloc(1024 * 1024)
+  Buffer.from(new Float32Array([-2, 0, -2, 2, 0, -2, 0, 0, 2]).buffer).copy(payload)
+  const bytes = glb(triangle({ buffers: [{ byteLength: payload.length }] }), payload)
+  const copied = []
+  bytes.slice = (start, end) => {
+    copied.push(end - start)
+    return ArrayBuffer.prototype.slice.call(bytes, start, end)
+  }
+  const world = await createLocalWorld(parseLocalScene(scene()), bytes)
+  const mesh = world.getObjectByProperty('isMesh', true)
+  assert.deepEqual(Array.from(mesh.geometry.attributes.position.array), [-2, 0, -2, 2, 0, -2, 0, 0, 2])
+  assert.ok(copied.length && Math.max(...copied) <= 36, `Copied ranges: ${copied}`)
+})
 
 test('prepared map geometry starts loading while optional layers are still being read', async () => {
   const { prepareLocalMap } = await import('../src/map-load.mjs')
@@ -476,4 +580,15 @@ test('Breeze, Sunset, and universal fixture polish restores ocean water, warm sa
   createLocalWorldFromModel(parseLocalScene(scene({ id: 'sunset' })), sunsetModel)
   assert.ok(adobeBlue.color.b > adobeBlue.color.r)
   assert.ok(floater.color.r < 0.85)
+})
+
+test('CS map metals render as dielectrics instead of black without an environment map', () => {
+  const plain = new MeshStandardMaterial({ metalness: 1, roughness: 0.6 })
+  flattenUnmappedMetal(plain)
+  assert.equal(plain.metalness, 0)
+  assert.equal(plain.roughness, 0.6)
+  const mapped = new MeshStandardMaterial({ metalness: 1, metalnessMap: new Texture() })
+  flattenUnmappedMetal(mapped)
+  assert.equal(mapped.metalness, 0)
+  assert.equal(mapped.metalnessMap, null)
 })

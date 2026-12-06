@@ -2,7 +2,7 @@ const { constants, createReadStream, readFileSync } = require('node:fs');
 const { open, readdir, realpath, rename, stat, writeFile } = require('node:fs/promises');
 const { createHash } = require('node:crypto');
 const path = require('node:path');
-const { maps, addedFirearms, weaponCodeToSlot, agentCatalog, skinDisplayNames, meleeDisplayNames, butterflyCombVariant, p250Slot, mirageEquipment } = require('./prepared-catalog.cjs');
+const { maps, addedFirearms, weaponCodeToSlot, agentCatalog, skinDisplayNames, meleeDisplayNames, butterflyCombVariant, p250Slot, awpSlot, deagleSlot, mirageEquipment } = require('./prepared-catalog.cjs');
 const { selectClipRanges } = require('./director-clip-data.cjs');
 
 const directorProject = ['Director'];
@@ -88,17 +88,23 @@ async function mapConcurrent(items, limit, worker) {
 const verifiedSha256Cache = new Map();
 let hashCacheFile = null;
 let hashCacheSave = null;
-function verifiedSha256(record) {
+function fileHashKey(record) {
   const info = record?.info;
-  const key = info && record.filename ? `${record.filename}|${info.dev}|${info.ino}|${info.size}|${info.mtimeNs}` : null;
-  if (key && verifiedSha256Cache.has(key)) return verifiedSha256Cache.get(key);
-  const hash = sha256(record.bytes);
+  return info && record.filename ? `${record.filename}|${info.dev}|${info.ino}|${info.size}|${info.mtimeNs}` : null;
+}
+
+function rememberVerifiedSha256(key, hash) {
   if (key) {
     if (verifiedSha256Cache.size >= 2048) verifiedSha256Cache.clear();
     verifiedSha256Cache.set(key, hash);
     if (hashCacheFile && !hashCacheSave) hashCacheSave = setTimeout(() => void flushHashCache(), 1000);
   }
   return hash;
+}
+
+function verifiedSha256(record) {
+  const key = fileHashKey(record);
+  return verifiedSha256Cache.get(key) ?? rememberVerifiedSha256(key, sha256(record.bytes));
 }
 
 // Hashes are keyed by the file's device, inode, size and nanosecond mtime, so an edited or
@@ -236,9 +242,15 @@ function supportedMap(id) {
 }
 
 // armorySlots limits the weapons read with the scene; null reads the full armory.
-async function readDirectorMap(documents, id, { armorySlots = null } = {}) {
+async function readDirectorMap(documents, id, { armorySlots = null, lightmap = true, stageScene } = {}) {
   const map = supportedMap(id);
-  return transferable((await readPreparedMap(documents, map, armorySlots)).records);
+  const { records, staged } = await readPreparedMap(documents, map, armorySlots, lightmap,
+    map.external && typeof stageScene === 'function');
+  if (!staged) return transferable(records);
+  const [scene, ...rest] = records;
+  const token = stageScene(scene);
+  return [{ relativePath: scene.relativePath, sceneSha256: scene.sceneSha256,
+    sceneSize: Number(scene.info.size), sceneToken: token }, ...transferable(rest)];
 }
 
 // Reads the remaining weapons of a map that was loaded with a partial armory.
@@ -260,13 +272,14 @@ async function readDirectorMapArmory(documents, id, slots) {
   throw lastError ?? new Error(`No prepared ${map.name} pack was found.`);
 }
 
-async function readPreparedMap(documents, map, armorySlots = null) {
+async function readPreparedMap(documents, map, armorySlots = null, lightmap = true, stageScene = false) {
   const locations = await mapLocations(documents);
   let lastError;
   for (const { root, directory } of locations.get(map.code)) {
     try {
       const located = await inspectMapLocation(root, directory, map);
-      const scenePromise = readBoundedFile(located.scene);
+      const staged = stageScene && !located.legacy;
+      const scenePromise = staged ? verifyStagedMapScene(located.scene) : readBoundedFile(located.scene);
       const extrasPromise = map === maps[0] ? readHavenExtras(documents, root, directory) : Promise.resolve([]);
       if (located.legacy) {
         const scene = await scenePromise;
@@ -280,13 +293,19 @@ async function readPreparedMap(documents, map, armorySlots = null) {
       const expectedHash = located.manifest.scene.sha256;
       const [scene, mapLayers, mapExtras] = await Promise.all([
         scenePromise,
-        readPreparedMapLayers(root, { relativePath: located.scene.relativePath }, map, located.manifest, documents, expectedHash, armorySlots),
+        readPreparedMapLayers(root, { relativePath: located.scene.relativePath }, map, located.manifest, documents, expectedHash, armorySlots, lightmap),
         extrasPromise,
       ]);
-      const actualHash = verifiedSha256(scene);
+      const actualHash = staged ? scene.sceneSha256 : verifiedSha256(scene);
       if (actualHash !== expectedHash) throw new Error(`The prepared ${map.name} scene does not match its manifest.`);
       scene.sceneSha256 = actualHash;
-      return { directory, legacy: false, records: [scene, ...mapExtras, ...mapLayers] };
+      const records = [scene, ...mapExtras, ...mapLayers];
+      if (map.external && armorySlots) {
+        const entries = mapArmoryEntries(located.manifest.armory).map(({ slot, name }) => [slot, name]);
+        records.push({ relativePath: `${path.posix.dirname(scene.relativePath)}/source-armory/armory-index.json`,
+          bytes: new TextEncoder().encode(JSON.stringify(entries)).buffer });
+      }
+      return { directory, legacy: false, records, staged };
     } catch (error) {
       if (error.code !== 'ENOENT') lastError = error;
     }
@@ -344,6 +363,27 @@ async function findDirectorExecutable(documents) {
   return (await inspectFile(preview, 'Director.exe', 128 * megabyte)).filename;
 }
 
+// Counter-Strike takes open in Director, which records its executable in %LOCALAPPDATA%\Director\install.json on
+// every launch. SOURCE_DIRECTOR_EXE overrides it.
+function isCounterStrikeMap(mapId) {
+  return maps.some(row => row.id === mapId && row.region === 'Counter-Strike 2');
+}
+
+async function findSourceDirectorExecutable(localAppData, environment = process.env) {
+  const candidates = [];
+  if (environment.SOURCE_DIRECTOR_EXE) candidates.push(environment.SOURCE_DIRECTOR_EXE);
+  try {
+    const registration = JSON.parse(readFileSync(path.join(localAppData, 'Director', 'install.json'), 'utf8'));
+    if (typeof registration?.executable === 'string') candidates.push(registration.executable);
+  } catch { /* Not registered yet. */ }
+  for (const candidate of candidates) {
+    if (!/\.exe$/i.test(candidate)) continue;
+    const info = await stat(candidate).catch(() => null);
+    if (info?.isFile() && info.size > 0 && info.size < 512 * megabyte) return candidate;
+  }
+  return null;
+}
+
 // Include the same pinned Lotus map and agent locations as Director's preview launcher.
 const directorLauncherRoots = [
   '.local/lotus-native-template-20261108/app-root/packs',
@@ -379,6 +419,58 @@ function sameFile(expected, current) {
     && expected.size === current.size && expected.mtimeNs === current.mtimeNs;
 }
 
+const MAP_SCENE_CHUNK_BYTES = 4 * megabyte;
+
+async function withUnchangedFile(record, read) {
+  const { filename, relativePath, info } = record;
+  const handle = await open(filename, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const changed = () => new Error(`The prepared file changed during loading: ${relativePath}. Try again.`);
+    if (!sameFile(info, await handle.stat({ bigint: true }))) throw changed();
+    const result = await read(handle, changed);
+    if (!sameFile(info, await handle.stat({ bigint: true }))) throw changed();
+    return result;
+  } finally {
+    await handle.close();
+  }
+}
+
+async function readFileRange(handle, buffer, start, changed) {
+  let offset = 0;
+  while (offset < buffer.length) {
+    const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, start + offset);
+    if (bytesRead === 0) throw changed();
+    offset += bytesRead;
+  }
+}
+
+async function verifyStagedMapScene(scene) {
+  const key = fileHashKey(scene);
+  const hash = await withUnchangedFile(scene, async (handle, changed) => {
+    if (verifiedSha256Cache.has(key)) return verifiedSha256Cache.get(key);
+    const digest = createHash('sha256');
+    const size = Number(scene.info.size);
+    const buffer = Buffer.allocUnsafe(Math.min(size, MAP_SCENE_CHUNK_BYTES));
+    for (let offset = 0; offset < size; offset += buffer.length) {
+      const chunk = buffer.subarray(0, Math.min(buffer.length, size - offset));
+      await readFileRange(handle, chunk, offset, changed);
+      digest.update(chunk);
+    }
+    return digest.digest('hex');
+  });
+  return { ...scene, sceneSha256: rememberVerifiedSha256(key, hash) };
+}
+
+async function readStagedMapSceneChunk(scene, offset) {
+  const size = Number(scene.info.size);
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset >= size) throw new Error('Invalid map scene offset.');
+  return withUnchangedFile(scene, async (handle, changed) => {
+    const buffer = new Uint8Array(Math.min(MAP_SCENE_CHUNK_BYTES, size - offset));
+    await readFileRange(handle, buffer, offset, changed);
+    return buffer.buffer;
+  });
+}
+
 async function directorCapabilities(executable) {
   const unavailable = { actorPov: false, sourceTake: false, mapProps: false };
   if (!executable) return unavailable;
@@ -394,22 +486,11 @@ async function directorCapabilities(executable) {
 }
 
 async function readBoundedFile({ filename, relativePath, info }) {
-  const handle = await open(filename, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-  try {
-    const changed = () => new Error(`The prepared file changed during loading: ${relativePath}. Try again.`);
-    if (!sameFile(info, await handle.stat({ bigint: true }))) throw changed();
+  return withUnchangedFile({ filename, relativePath, info }, async (handle, changed) => {
     const buffer = new Uint8Array(Number(info.size));
-    let offset = 0;
-    while (offset < buffer.length) {
-      const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, offset);
-      if (bytesRead === 0) throw changed();
-      offset += bytesRead;
-    }
-    if (!sameFile(info, await handle.stat({ bigint: true }))) throw changed();
+    await readFileRange(handle, buffer, 0, changed);
     return { relativePath, bytes: buffer.buffer, filename, info };
-  } finally {
-    await handle.close();
-  }
+  });
 }
 
 function sha256(bytes) {
@@ -429,7 +510,7 @@ async function readMapManifest(root, scenePath, map, suppliedManifest) {
   return { manifest, read };
 }
 
-async function readPreparedMapLayers(root, scene, map = maps[0], suppliedManifest, documents, expectedSceneHash = null, armorySlots = null) {
+async function readPreparedMapLayers(root, scene, map = maps[0], suppliedManifest, documents, expectedSceneHash = null, armorySlots = null, loadLightmap = true) {
   const { manifest, read } = await readMapManifest(root, scene.relativePath, map, suppliedManifest);
   const sceneHash = expectedSceneHash ?? verifiedSha256(scene);
   if (manifest.scene.sha256 !== sceneHash) throw new Error(`The prepared ${map.name} scene does not match its manifest.`);
@@ -452,7 +533,7 @@ async function readPreparedMapLayers(root, scene, map = maps[0], suppliedManifes
     readMapArmory(read, manifest.armory, armorySlots),
     map.external ? readMapArmoryAudio(read, manifest.armoryAudio) : [],
     map.external ? readMapTeamModels(read, manifest.teamModels) : [],
-    map.external ? readPinnedLayer(read, manifest.layers?.irradiance, 'source-lighting/irradiance.png', 24 * megabyte).catch(() => []) : [],
+    map.external && loadLightmap ? readPinnedLayer(read, manifest.layers?.irradiance, 'source-lighting/irradiance.png', 24 * megabyte).catch(() => []) : [],
   ]);
   const siteFile = siteAssets[0];
   if (siteFile) {
@@ -463,8 +544,8 @@ async function readPreparedMapLayers(root, scene, map = maps[0], suppliedManifes
   return [...colors, ...skyAssets, ...fogAsset, ...emissive, ...sunAsset, ...siteAssets, ...traversal, ...props, ...armory, ...armoryAudio, ...teams, ...lightmap];
 }
 
-const mapAudioActions = ['fire', 'secondary', 'equip', 'reload', 'hit'];
-const mapArmorySlots = new Set([0, 1, 12, p250Slot, ...mirageEquipment.map(item => item.slot)]);
+const mapAudioActions = ['fire', 'secondary', 'equip', 'reload', 'hit', 'zoomIn', 'zoomOut'];
+const mapArmorySlots = new Set([0, 1, 12, p250Slot, awpSlot, deagleSlot, ...mirageEquipment.map(item => item.slot)]);
 const wavHeader = Buffer.from('RIFF', 'ascii');
 const waveFormat = Buffer.from('WAVE', 'ascii');
 const isWavBuffer = bytes => {
@@ -505,15 +586,19 @@ async function readMapTeamModels(read, teams) {
   return assets.filter(Boolean);
 }
 
-async function readMapArmory(read, armory, slots = null) {
+function mapArmoryEntries(armory) {
   if (!Array.isArray(armory) || armory.length > mapArmorySlots.size) return [];
+  return armory.filter(entry => entry && mapArmorySlots.has(entry.slot) &&
+    entry.file === `source-armory/slot-${entry.slot}.glb` && typeof entry.name === 'string' &&
+    /^[\w .'-]{1,60}$/.test(entry.name) && /^[a-f0-9]{64}$/.test(entry.sha256));
+}
+
+async function readMapArmory(read, armory, slots = null) {
   const models = [];
   const used = new Set();
   const wanted = slots ? new Set(slots) : null;
-  for (const { slot, file, name, sha256, firstPersonOffset, firstPerson } of armory.filter(Boolean)) {
-    if (wanted && !wanted.has(slot)) continue;
-    if (!mapArmorySlots.has(slot) || used.has(slot) || file !== `source-armory/slot-${slot}.glb` ||
-        typeof name !== 'string' || !/^[\w .'-]{1,60}$/.test(name) || !/^[a-f0-9]{64}$/.test(sha256)) continue;
+  for (const { slot, file, name, sha256, firstPersonOffset, firstPerson } of mapArmoryEntries(armory)) {
+    if (used.has(slot) || (wanted && !wanted.has(slot))) continue;
     const model = await read(file, 64 * megabyte).catch(() => null);
     if (!model || verifiedSha256(model) !== sha256) continue;
     used.add(slot);
@@ -1482,8 +1567,8 @@ async function directorHasActorPov(executable) {
 
 module.exports = {
   directorHasActorPov, flushHashCache, useHashCache,
-  directorCapabilities, directorLaunchEnvironment, directorSourceSceneManifest, findDirectorExecutable, findDirectorMapDemo, findDirectorPack, inspectLocalVrfDemo,
+  directorCapabilities, directorLaunchEnvironment, directorSourceSceneManifest, findDirectorExecutable, findDirectorMapDemo, findDirectorPack, findSourceDirectorExecutable, inspectLocalVrfDemo, isCounterStrikeMap,
   listDirectorCosmetics, listDirectorMaps, listDirectorPlayers, listWeaponAudio,
-  readDirectorAgentHands, readDirectorCosmetic, readDirectorMap, readDirectorMapArmory, readDirectorPack,
+  readDirectorAgentHands, readDirectorCosmetic, readDirectorMap, readDirectorMapArmory, readDirectorPack, readStagedMapSceneChunk,
   readDirectorPlayerAgent, readDirectorPlayerShared, readWeaponAudioClip,
 };
