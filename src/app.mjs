@@ -25,6 +25,7 @@ import { csBotName, killFeedAt, killWindow, takeKills } from './kill-feed.mjs';
 import { describeMusic, GAME_VOLUMES, mixClipAudio, MUSIC_MAX_SECONDS, MUSIC_VOLUMES, musicPreviewRate, normalizeMusicOffset,
   normalizeVolume, peakBetween } from './clip-music.mjs';
 import { createReplayEditor } from './replay-editor.mjs';
+import { autosaveName, createAutosaver, parseAutosaveName } from './take-autosave.mjs';
 import { clearDistance } from './editor-camera.mjs';
 import { DEFAULT_LOOK, normalizeLook } from './editor-look.mjs';
 import { createReplayKnifeCache } from './replay-knife.mjs';
@@ -428,6 +429,16 @@ const matchSidearm = savedSlot(stored.matchSidearm, 1);
 let lastWeaponSlot = 1;
 let replay = null;
 let pendingTake = null;
+// Recent takes: the take under review is kept on disk with its edit whenever either changes (take-autosave.mjs).
+const takeAutosave = createAutosaver(async (name, text) => {
+  if (!window.studio?.autosaveTake) return;
+  await window.studio.autosaveTake(name, text);
+  void refreshTakeLibrary();
+}, { onError: error => tell(`Could not keep a copy of this take: ${error?.message ?? error}`) });
+let takeAutosaveName = null;
+let takeEditRevision = 0;
+let takeAutosaveQuick = '';
+let takeAutosaveSignature = '';
 let recorder = null;
 let moveRecorder = null;
 let recordedTicks = 0;
@@ -1293,6 +1304,7 @@ function goMenu() {
     stopRoutePlayback(routePlayback);
     if (take && replayDuration(take) > 0) { openReplay(take); return; }
   }
+  void closeTakeAutosave();
   if (moveRecorder) stopMoveRecorder(false);
   stopRoutePlayback(routePlayback);
   resetRouteDraft();
@@ -1302,6 +1314,8 @@ function goMenu() {
     if (def) {
       lobbyGame = def.external ? 'cs2' : 'valorant';
       lastMapByGame[lobbyGame] = def.id;
+      // Back on the map just left (also after a take opened from a file), so the tab, title and Play agree.
+      if (availableStandardMaps().some(row => row.id === def.id)) $('map-choice').value = def.id;
     }
   }
   atMenu = true;
@@ -1488,6 +1502,7 @@ function markerLimit(events) {
 }
 
 function updateTimeline() {
+  noteTakeEdit();
   const duration = replay ? replayDuration(replay) : 0;
   elements.clock.textContent = `${clock(time)} / ${clock(duration)}`;
   elements.seek.value = Math.min(time, duration);
@@ -1928,7 +1943,8 @@ function refresh() {
   updateTimeline();
 }
 
-function openReplay(take) {
+function openReplay(take, { saved = false } = {}) {
+  void closeTakeAutosave();
   replayKnives.clear();
   replayHands = undefined;
   if (!reviewing && !atMenu && map && player) {
@@ -1990,27 +2006,70 @@ function openReplay(take) {
   if (ebCount) stats.push(counted(ebCount, 'edgebug'));
   elements['take-summary'].replaceChildren(...stats.map(text =>
     Object.assign(document.createElement('span'), { textContent: text })));
-  elements.seek.max = String(trimOut);
+  // The seek bar and markers span the whole take, like the trim track, even when the edit saved an out mark.
+  const takeLength = replayDuration(take);
+  elements.seek.max = String(takeLength);
   const counterStrike = isCounterStrikeMap(map);
   elements.markers.replaceChildren(...markerLimit(replay.events).map(event => {
     const mark = document.createElement('i');
     mark.className = `marker ${event.type}`;
-    mark.style.left = `${100 * event.tick / replay.tickRate / trimOut}%`;
+    mark.style.left = `${100 * event.tick / replay.tickRate / takeLength}%`;
     mark.title = eventNames[event.type];
     return mark;
   }), ...kills.map(kill => {
     // Kills stand out from the movement highlights: white, or red for a headshot.
     const mark = document.createElement('i');
     mark.className = `marker kill${kill.headshot ? ' headshot' : ''}`;
-    mark.style.left = `${100 * kill.t / trimOut}%`;
+    mark.style.left = `${100 * kill.t / takeLength}%`;
     mark.title = `${counterStrike ? csBotName(kill.bot) : victimDisplayName(kill.bot, kill.practice)} · ${weaponBaseName(kill.weapon)}` +
       (kill.headshot ? ' · headshot' : '');
     return mark;
   }));
   replayEditor.refreshKeys();
+  takeAutosaveName = autosaveName(take, takeLength);
+  takeAutosaveQuick = `${takeEditRevision}|${trimIn}|${trimOut}`;
+  takeAutosaveSignature = JSON.stringify(replayEditor.snapshot(currentTrim()));
+  // A new recording is kept at once; a take opened from a file only once it is edited.
+  if (!saved) scheduleTakeAutosave();
   refresh();
   elements.director.focus();
 }
+
+// The marks as the saved edit stores them: only those moved off the take's ends.
+function currentTrim() {
+  const duration = replayDuration(replay);
+  return { ...(trimIn > 1e-4 && { trimIn }), ...(trimOut < duration - 1e-4 && { trimOut }) };
+}
+
+function scheduleTakeAutosave() {
+  const take = replay;
+  takeAutosave.schedule(takeAutosaveName, () => replay === take ? JSON.stringify(takeWithEdit()) : null);
+}
+
+// Runs with every timeline refresh; autosaves only when the edit or the marks really changed.
+function noteTakeEdit() {
+  if (!reviewing || !replay || !takeAutosaveName) return;
+  const quick = `${takeEditRevision}|${trimIn}|${trimOut}`;
+  if (quick === takeAutosaveQuick) return;
+  takeAutosaveQuick = quick;
+  const signature = JSON.stringify(replayEditor.snapshot(currentTrim()));
+  if (signature === takeAutosaveSignature) return;
+  takeAutosaveSignature = signature;
+  scheduleTakeAutosave();
+}
+
+// Writes the take's autosave now, including a change made since the last timeline refresh.
+function flushTakeAutosave() {
+  noteTakeEdit();
+  return takeAutosave.flush();
+}
+// Leaving a take writes its pending autosave first, while `replay` is still that take.
+function closeTakeAutosave() {
+  const kept = flushTakeAutosave();
+  takeAutosaveName = null;
+  return kept;
+}
+window.addEventListener('beforeunload', () => { void flushTakeAutosave(); });
 
 function scrapActiveRecording() {
   if (!recorder || busy) return;
@@ -2024,6 +2083,7 @@ function scrapActiveRecording() {
 }
 
 function returnToSandbox() {
+  void closeTakeAutosave();
   replayKnives.clear();
   replayHands = undefined;
   reviewing = playing = false;
@@ -3651,7 +3711,7 @@ async function openTakeText(text) {
     const ok = await ensureMenuMap(def);
     if (!ok) throw new Error(startupError || `Could not load ${def.name}.`);
   }
-  openReplay(parsed);
+  openReplay(parsed, { saved: true });
 }
 
 let takeLibraryRequest = 0;
@@ -3674,9 +3734,20 @@ async function refreshTakeLibrary() {
       const button = document.createElement('button');
       button.type = 'button';
       const title = document.createElement('span');
-      title.textContent = row.name;
       const meta = document.createElement('small');
-      meta.textContent = `${Math.max(1, Math.round(row.size / 1024))} KB · ${new Date(row.modified).toLocaleDateString()}`;
+      const size = `${Math.max(1, Math.round(row.size / 1024))} KB`;
+      const kept = row.recent ? parseAutosaveName(row.name) : null;
+      if (kept) {
+        // Kept automatically by the editor: name it by map and length, and say when it was last edited.
+        const mapName = prepared.maps.find(def => def.id === kept.mapId)?.name ?? kept.mapId;
+        title.textContent = `${mapName} take · ${Math.floor(kept.seconds / 60)}:${String(kept.seconds % 60).padStart(2, '0')}`;
+        meta.textContent = `Recent · ${new Date(row.modified).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })} · ${size}`;
+        button.classList.add('recent');
+        button.title = 'Kept automatically with its latest edit. Save take to keep it for good: only the newest 12 stay here.';
+      } else {
+        title.textContent = row.name;
+        meta.textContent = `${size} · ${new Date(row.modified).toLocaleDateString()}`;
+      }
       button.append(title, meta);
       button.onclick = async () => {
         if (busy || restoringLibrary) return;
@@ -3746,7 +3817,7 @@ replayEditor = createReplayEditor({
     return clearDistance(solids, from, to);
   },
   view: () => map && viewFor(map),
-  changed: () => { needsDraw = true; motionBlurCut = true; refreshVideoSummary(); },
+  changed: () => { needsDraw = true; motionBlurCut = true; takeEditRevision++; noteTakeEdit(); refreshVideoSummary(); },
   notify: tell,
   saveLook: look => { editorLook = look; saveSettings(); },
 });
@@ -3870,8 +3941,7 @@ function takeName(suffix) { return `${map.id}-${suffix}-${Date.now()}`; }
 // The saved take carries the camera path, look and trim so it reopens exactly as it was left.
 function takeWithEdit() {
   if (!replay) return replay;
-  const duration = replayDuration(replay);
-  const trim = { ...(trimIn > 1e-4 && { trimIn }), ...(trimOut < duration - 1e-4 && { trimOut }) };
+  const trim = currentTrim();
   if (!replayEditor.hasEdit() && !Object.keys(trim).length) {
     const { edit: _edit, ...plain } = replay;
     return plain;

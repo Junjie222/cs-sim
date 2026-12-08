@@ -81,7 +81,7 @@ The packer hides entities a competitive round never shows (disabled brushes such
 
 ## Edit clips
 
-Press **F9** to stop recording, or use **Load take**, then choose **Review clip** to open the editor. Everything below is saved inside the take, so **Save take** keeps your camera path and look for next time.
+Press **F9** to stop recording, or use **Load take**, then choose **Review clip** to open the editor. Everything below is saved inside the take, so **Save take** keeps your camera path and look for next time. Leaving the editor never loses work: every take you review is kept with its latest edit under **Recent** in the **Take library** (a new recording straight away, a take opened from a file once you change it, and a change made just before you leave or close the app). The newest 12 stay there; **Save take** keeps one for good.
 
 **Camera.** Keys **1** to **5** choose **POV**, **Follow**, **Wide**, **Free cam** and **Camera path**.
 

@@ -35,6 +35,7 @@
       "src/located-pack.cjs",
       "src/director-clip-data.cjs",
       "src/prepared-catalog.cjs",
+    "src/recent-takes.cjs",
       "src/styles.css",
       "assets/icon.svg",
       "!node_modules/**"

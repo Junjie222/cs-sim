@@ -1,5 +1,5 @@
 const { app, BrowserWindow, dialog, nativeImage, net, protocol, session, shell } = require('electron');
-const { access, mkdir, open, readdir, rename, rm, stat, writeFile } = require('node:fs/promises');
+const { access, mkdir, open, readdir, rename, rm, writeFile } = require('node:fs/promises');
 const { createHash, randomUUID } = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
@@ -13,6 +13,7 @@ const {
 } = require('./located-pack.cjs');
 const { saveDirectorPair, saveDirectorThumbnail, sidecarFor } = require('./director-files.cjs');
 const { createCursorGuard } = require('./cursor-guard.cjs');
+const { listTakeFiles, validRecentName, writeRecentTake } = require('./recent-takes.cjs');
 
 const origin = 'sandbox://studio';
 const entry = `${origin}/index.html`;
@@ -76,20 +77,15 @@ async function directorProjectChoices() {
   });
 }
 
+// Takes the editor kept automatically (see recent-takes.cjs); smoke runs have their own profile, so their own folder.
+const recentTakeFolder = () => path.join(app.getPath('userData'), 'Recent takes');
+// Writes queue, so two quick saves of one take never race on its file, and quitting waits for the last one.
+let recentTakeWrites = Promise.resolve();
+
 async function takeLibraryChoices() {
-  const folder = path.join(app.getPath('documents'), directorFolder, 'Projects');
-  const entries = await readdir(folder, { withFileTypes: true }).catch(() => []);
-  const files = [];
-  for (const entry of entries) {
-    if (!entry.isFile() || !/\.take\.json$/i.test(entry.name)) continue;
-    const filePath = path.join(folder, entry.name);
-    try {
-      const info = await stat(filePath);
-      if (!info.isFile() || info.size === 0 || info.size > 32 * 1024 ** 2) continue;
-      files.push({ path: filePath, name: entry.name.replace(/\.take\.json$/i, ''), size: info.size, modified: info.mtimeMs });
-    } catch { /* Skip unreadable takes. */ }
-  }
-  return files.sort((a, b) => b.modified - a.modified).slice(0, 48);
+  const saved = await listTakeFiles(path.join(app.getPath('documents'), directorFolder, 'Projects'));
+  const recent = (await listTakeFiles(recentTakeFolder())).map(file => ({ ...file, recent: true }));
+  return [...saved, ...recent].sort((a, b) => b.modified - a.modified).slice(0, 48);
 }
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'sandbox', privileges: { standard: true, secure: true } }]);
@@ -177,7 +173,13 @@ app.whenReady().then(() => {
   ipcMain.handle('list-takes', async event => {
     if (!fromStudio(event)) throw new Error('The take library is unavailable.');
     takeLibrary = await takeLibraryChoices();
-    return takeLibrary.map(({ name, size, modified }, id) => ({ id, name, size, modified }));
+    return takeLibrary.map(({ name, size, modified, recent }, id) => ({ id, name, size, modified, recent: recent === true }));
+  });
+  ipcMain.handle('autosave-take', (event, name, text) => {
+    if (!fromStudio(event) || !validRecentName(name) || typeof text !== 'string') throw new Error('Autosave is unavailable.');
+    const job = recentTakeWrites.then(() => writeRecentTake(recentTakeFolder(), name, text)).then(() => true);
+    recentTakeWrites = job.catch(() => {});
+    return job;
   });
   ipcMain.handle('read-take', async (event, id) => {
     const entry = Number.isInteger(id) ? takeLibrary[id] : null;
@@ -223,6 +225,14 @@ app.whenReady().then(() => {
   });
   useHashCache(path.join(app.getPath('userData'), 'pack-hashes.json'));
   app.on('before-quit', () => { void flushHashCache(); });
+  // The editor saves its take as the window closes; give that write up to 3 s to land before exiting.
+  let recentTakesSettled = false;
+  app.on('will-quit', event => {
+    if (recentTakesSettled) return;
+    recentTakesSettled = true;
+    event.preventDefault();
+    void Promise.race([recentTakeWrites, new Promise(resolve => setTimeout(resolve, 3000))]).finally(() => app.quit());
+  });
   const slotList = slots => Array.isArray(slots) && slots.length <= 64 && slots.every(Number.isInteger) ? slots : null;
   ipcMain.handle('read-director-map', async (event, id, options) => {
     if (!fromStudio(event)) throw new Error('Prepared Director maps are unavailable.');

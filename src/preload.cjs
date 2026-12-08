@@ -34,4 +34,5 @@ contextBridge.exposeInMainWorld('studio', {
   readDirectorProject: id => ipcRenderer.invoke('read-director-project', id),
   listTakes: () => ipcRenderer.invoke('list-takes'),
   readTake: id => ipcRenderer.invoke('read-take', id),
+  autosaveTake: (name, text) => ipcRenderer.invoke('autosave-take', name, text),
 });
