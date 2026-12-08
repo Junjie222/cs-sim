@@ -1979,18 +1979,29 @@ function openReplay(take) {
   const jbCount = replay.events.filter(e => e.type === 'jumpbug').length;
   const ebCount = replay.events.filter(e => e.type === 'edgebug').length;
   const counted = (count, word) => `${count} ${count === 1 ? word : `${word}s`}`;
+  const kills = takeKills(replay);
   const stats = [map.name, clock(trimOut)];
+  if (kills.length) stats.push(counted(kills.length, 'kill'));
   if (bhopCount) stats.push(counted(bhopCount, 'bhop'));
   if (jbCount) stats.push(counted(jbCount, 'jumpbug'));
   if (ebCount) stats.push(counted(ebCount, 'edgebug'));
   elements['take-summary'].replaceChildren(...stats.map(text =>
     Object.assign(document.createElement('span'), { textContent: text })));
   elements.seek.max = String(trimOut);
+  const counterStrike = isCounterStrikeMap(map);
   elements.markers.replaceChildren(...markerLimit(replay.events).map(event => {
     const mark = document.createElement('i');
     mark.className = `marker ${event.type}`;
     mark.style.left = `${100 * event.tick / replay.tickRate / trimOut}%`;
     mark.title = eventNames[event.type];
+    return mark;
+  }), ...kills.map(kill => {
+    // Kills stand out from the movement highlights: white, or red for a headshot.
+    const mark = document.createElement('i');
+    mark.className = `marker kill${kill.headshot ? ' headshot' : ''}`;
+    mark.style.left = `${100 * kill.t / trimOut}%`;
+    mark.title = `${counterStrike ? csBotName(kill.bot) : victimDisplayName(kill.bot, kill.practice)} · ${weaponBaseName(kill.weapon)}` +
+      (kill.headshot ? ' · headshot' : '');
     return mark;
   }));
   replayEditor.refreshKeys();
@@ -3744,7 +3755,8 @@ $('loop').onclick = () => { loopPlayback = !loopPlayback; refreshLoopButton(); s
 // Seeks to the previous or next highlight (bhop, jumpbug, edgebug and the other timeline markers).
 function jumpToEvent(direction) {
   const tick = Math.round(time * replay.tickRate);
-  const ticks = replay.events.map(event => event.tick);
+  const ticks = [...new Set([...replay.events.map(event => event.tick),
+    ...takeKills(replay).map(kill => Math.round(kill.t * replay.tickRate))])].sort((a, b) => a - b);
   const target = direction > 0 ? ticks.find(t => t > tick) : ticks.findLast(t => t < tick);
   if (target === undefined) tell(direction > 0 ? 'No later highlight in this take.' : 'No earlier highlight in this take.');
   else seekReview(target / replay.tickRate);

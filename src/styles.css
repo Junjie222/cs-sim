@@ -1208,6 +1208,8 @@ body:not(.screen-menu) .lobby,
 .marker.jumpbug { background: #c59bff; }
 .marker.edgebug { background: var(--teal); }
 .marker.bhop { background: var(--ind-hit); }
+.marker.kill { width: 3px; margin-left: -1px; background: #fff; box-shadow: 0 0 0 1px #e1352b; opacity: 1; z-index: 3; }
+.marker.kill.headshot { background: #e1352b; box-shadow: 0 0 0 1px #fff; }
 
 .transport { flex-wrap: wrap; }
 .transport #play { min-width: 86px; font-weight: 600; }
