@@ -4,7 +4,7 @@ const path = require('node:path');
 
 // The editor keeps a copy of each take it opens (with the latest edit) in the app's data folder, newest first.
 const RECENT_TAKE_LIMIT = 12;
-const MAX_TAKE_BYTES = 32 * 1024 ** 2;
+const MAX_TAKE_BYTES = 128 * 1024 ** 2;
 const validRecentName = name => typeof name === 'string' && /^[a-z0-9-]{1,80}$/.test(name);
 
 /** The take files in `folder`, newest first, as `{ path, name, size, modified }`. */

@@ -8,7 +8,7 @@ import { selectDirectorClipSlices } from './director-clips.mjs';
 import { loadDirectorPlayerModel } from './director-players.mjs';
 import { MOVEMENT_PRESETS, SOURCE_UNITS_PER_METER, STAND_HEIGHT, TICK, TICK_RATE, createPlayer, mirageMovement, resolvePhysics, standingPosition, stepPlayer, stepThrownGrenade, toggleNoclip } from './movement.mjs';
 import { bindingKeys, loadMovementBindings, mouseButtonInput, movementActionsForInput, movementKeyLabel, movementKeyPressed, rebindMovementKey, wheelInput } from './movement-bindings.mjs';
-import { AIM_ASSIST_PRESETS, botAgentCodeForSlot, createMatch, createPracticeLoadout, createPracticeRange, cycleGrenade, equipWeapon, findAimAssistTarget, FIREFLY_SLOT, KESTREL_SLOT, MAX_PRACTICE_BOTS, P250_SLOT, infiniteAmmoEnabled, setInfiniteAmmo, matchSnapshot, placePracticeBot, resetRound, respawnAllPracticeTargets, respawnPracticeTarget, respawnPracticeTargets, selectCourseTeam, setMatchSite, shotAim, stepMatch, stepPracticeRange, tracePracticeShot, usesScope, visibleAgentCodes, weaponFor, WEAPONS, weaponReadySeconds, weaponSupportsAimAssist } from './match.mjs';
+import { AIM_ASSIST_PRESETS, botAgentCodeForSlot, createMatch, createPracticeLoadout, createPracticeRange, cycleGrenade, equipWeapon, findAimAssistTarget, FIREFLY_SLOT, KESTREL_SLOT, MAX_PRACTICE_BOTS, P250_SLOT, infiniteAmmoEnabled, setInfiniteAmmo, matchSnapshot, placePracticeBot, resetRound, respawnAllPracticeTargets, respawnPracticeTarget, respawnPracticeTargets, selectCourseTeam, setMatchSite, shotAim, stepMatch, stepPracticeRange, traceBulletSurface, tracePracticeShot, usesScope, visibleAgentCodes, weaponFor, WEAPONS, weaponReadySeconds, weaponSupportsAimAssist } from './match.mjs';
 import { createRecorder, parseReplay, replayDuration, sampleReplay, TRACER_SECONDS } from './replay.mjs';
 import { applyWeaponLoadout, readPracticeSpawns, readSessionLoadouts, sessionKey, snapshotPracticeSpawns, snapshotWeaponLoadout } from './session-loadout.mjs';
 import { aimWithRecoil, cameraRecoilPitch, cameraWithRecoil, createRecoil, stepRecoil } from './recoil.mjs';
@@ -484,6 +484,8 @@ let toastUntil = 0;
 let shotAt = -Infinity;
 let secondaryShot = false;
 const recentTracers = [];
+const recentImpacts = [];
+let pendingResetTeleport = false;
 let reloadAt = -Infinity;
 let equipAt = 0;
 let weaponReadyAt = 0;
@@ -559,7 +561,7 @@ function spawnPlayer(point) {
   return state;
 }
 function basePose() {
-  return { ...player, eyeY: crouchView.eyeY, stanceBlend: crouchView.stanceBlend, scopeLevel, team: map?.team };
+  return { ...player, ladder: Boolean(player.ladder), eyeY: crouchView.eyeY, stanceBlend: crouchView.stanceBlend, scopeLevel, team: map?.team };
 }
 function gameplayPose() {
   return cameraWithRecoil(basePose(), recoil);
@@ -1478,6 +1480,7 @@ function selectMap(course, waypoint = course.checkpoints.find(point => point.id 
   scopeLevel = 0;
   deathAt = Infinity;
   recentTracers.length = 0;
+  recentImpacts.length = 0;
   thrownGrenades.length = 0;
   equipAt = simulated;
   weaponReadyAt = simulated + weaponReadySeconds((match ?? practiceLoadout).weapon);
@@ -1861,10 +1864,11 @@ function refresh() {
     $('take-popup-open').disabled = busy;
     $('take-popup-discard').disabled = busy;
   }
-  elements.record.disabled = busy || reviewing || atMenu;
-  elements.record.textContent = recorder ? 'Stop (F9)' : 'Record (F9)';
+  elements.record.disabled = busy || reviewing || atMenu || Boolean(recorder);
+  elements.record.textContent = recorder ? 'Recording…' : 'Record (F9)';
   $('discard-rec').hidden = !recorder || reviewing || atMenu;
   $('discard-rec').disabled = busy;
+  $('return-menu').textContent = recorder ? 'End game (save rec)' : 'End game';
   for (const id of ['seek', 'play', 'camera', 'rate', 'mark-in', 'mark-out', 'live', 'save', 'director', 'loop', 'video-still',
     'video', 'review-save', 'review-director', 'review-take', 'resume-take', 'review-motion-blur', 'review-bot-esp']) $(id).disabled = !available;
   $('trim-kills').disabled = $('video-kills').disabled = !available || !takeKills(replay).length;
@@ -1899,8 +1903,8 @@ function refresh() {
   elements.practice.setAttribute('aria-pressed', String(mode === 'practice'));
   elements.match.setAttribute('aria-pressed', String(mode === 'match'));
   $('lobby-mode').value = lobbyMode;
-  elements.reset.disabled = busy || reviewing || Boolean(recorder);
-  elements.reset.textContent = mode === 'match' ? 'Restart round' : 'Reset';
+  elements.reset.disabled = busy || reviewing;
+  elements.reset.textContent = mode === 'match' ? 'Restart round (Enter)' : 'Reset';
   elements.routes.hidden = mode === 'match';
   $('practice-bots').hidden = mode !== 'practice';
   const botCount = practiceLoadout?.bots.length ?? 0;
@@ -1915,8 +1919,10 @@ function refresh() {
   elements.checkpoints.replaceChildren(...(map?.checkpoints ?? []).map(point => new Option(point.name, point.id)));
   elements.checkpoints.value = checkpoint?.id ?? '';
   elements['route-info'].textContent = checkpoint?.description ?? '';
-  const mapOptions = availableStandardMaps().map(row => new Option(row.name, row.id));
+  const activeGame = map ? (isCounterStrikeMap(map) ? 'cs2' : 'valorant') : lobbyGame;
+  const mapOptions = availableStandardMaps(activeGame).map(row => new Option(row.name, row.id));
   $('live-map-switch').replaceChildren(...mapOptions);
+  $('live-map-switch').disabled = busy || reviewing || Boolean(recorder);
   if (map) $('live-map-switch').value = map.id;
   elements['sensitivity-value'].textContent = Number(elements.sensitivity.value).toFixed(2);
   const counterStrike = isCounterStrikeMap(map);
@@ -2167,7 +2173,15 @@ function combatSnapshot(equip = false, inspect = false, tracer, routePose = rout
   };
 }
 
-function shotTracer({ from, to, impact }, yaw) {
+function pushSurfaceImpacts(impacts, atSeconds) {
+  if (!impacts?.length) return;
+  for (const ev of impacts) {
+    recentImpacts.push({ pos: ev.pos, normal: ev.normal, kind: ev.kind, seconds: atSeconds });
+  }
+  while (recentImpacts.length > 128) recentImpacts.shift();
+}
+
+function shotTracer({ from, to, impact, impacts }, yaw) {
   const distance = Math.hypot(to[0] - from[0], to[1] - from[1], to[2] - from[2]);
   const forward = distance > 0 ? Math.min(0.55 / distance, 0.5) : 0;
   const offset = Math.min(1, distance / 1.5);
@@ -2176,11 +2190,13 @@ function shotTracer({ from, to, impact }, yaw) {
       from[1] + (to[1] - from[1]) * forward - 0.14 * offset,
       from[2] + (to[2] - from[2]) * forward - Math.sin(yaw) * 0.18 * offset],
     end: to, impact,
+    ...(impacts?.length ? { impacts } : {}),
   };
 }
 
 function startTakeRecorder() {
   return createRecorder({ mapId: map.id, sceneSha256: map.sceneSha256, checkpointId: checkpoint.id, tickRate: TICK_RATE,
+    maxSeconds: Infinity,
     readMapProps: map.mapProps?.snapshot,
     ...(map.teamModels ? { team: map.team } : {
       agentCode: selectedAgentCode, weaponSkins: { ...Object.fromEntries(selectedSkinBySlot),
@@ -2213,19 +2229,9 @@ function discardPendingTake() {
 function record() {
   if (atMenu || reviewing || busy) return;
   if (recorder) {
-    const take = recorder.finish();
-    recorder = null;
-    stopRoutePlayback(routePlayback);
-    calculatedRun = null;
-    if (!take || replayDuration(take) <= 0) {
-      toast('Move before stopping recording', 1.6);
-      tell('Enter the sandbox and move before stopping the take.');
-      refresh();
-      return;
-    }
-    pendingTake = take;
-    tell('Recording ready — press Tab to open or Backspace to discard.');
-    refresh();
+    // Recording stays continuous until End game is pressed.
+    toast('Recording stays active until End game', 1.8);
+    tell('Recording continues across rounds until you press End game.');
     return;
   }
   pendingTake = null;
@@ -2233,6 +2239,7 @@ function record() {
   recordedTicks = 0;
   elements['rec-time'].textContent = clock(0);
   recorder.capture(gameplayPose(), [], combatSnapshot(false, hasActiveInspect()));
+  toast('Recording started · Press End game to finish', 1.8);
   tell();
   refresh();
   if (!active()) lock();
@@ -2311,7 +2318,9 @@ function resetPosition() {
   scopeLevel = 0;
   deathAt = Infinity;
   recentTracers.length = 0;
+  recentImpacts.length = 0;
   thrownGrenades.length = 0;
+  pendingResetTeleport = true;
   equipAt = simulated;
   weaponReadyAt = simulated + weaponReadySeconds((match ?? practiceLoadout).weapon);
   inspectAt = -Infinity;
@@ -2341,7 +2350,8 @@ function advance(yawDelta = 0) {
   let routeFinished = false;
   let routeBlocked = false;
   let playedPose;
-  player.teleport = false;
+  player.teleport = pendingResetTeleport;
+  pendingResetTeleport = false;
   tickKeys = 0;
 
   if (routePlayback.active && canMove) {
@@ -2370,14 +2380,8 @@ function advance(yawDelta = 0) {
       crouchView.wallCorrectionX = crouchView.wallCorrectionZ = 0;
     }
     if (step?.finished) {
-      const shouldFinishTake = routePlayback.recordToTake && Boolean(recorder);
       stopRoutePlayback(routePlayback);
-      if (shouldFinishTake) {
-        recorder.capture(gameplayPose(), events, combatSnapshot(false, false, undefined, playedPose));
-        record();
-        return;
-      }
-      toast('Route finished', 1.2);
+      toast(recorder ? 'Route finished · Recording continues until End game' : 'Route finished', 1.6);
       refresh();
     }
   } else {
@@ -2491,10 +2495,11 @@ function advance(yawDelta = 0) {
   else stepPracticeRange(practiceLoadout, shotPose, input, Boolean(recorder) || $('live-bot-fire').checked, stepOptions);
   if (!wasReloading && loadout.reloading) sfx.reload(weaponFor(loadout, loadout.weapon), loadout.weapon);
 
-  // Render bot muzzle tracers during 5v5 & practice combat
+  // Render bot muzzle tracers and surface impacts during 5v5 & practice combat
   if (loadout.botTracers?.length) {
     for (const bt of loadout.botTracers) {
       recentTracers.push({ tracer: { start: bt.from, end: bt.to, impact: bt.impact }, seconds: simulated + TICK });
+      if (bt.impacts?.length) pushSurfaceImpacts(bt.impacts, simulated + TICK);
     }
   }
 
@@ -2503,7 +2508,7 @@ function advance(yawDelta = 0) {
     pushKillfeed({
       killer: $('fake-player-name').value.trim() || 'Player',
       victim: victimDisplayName(kill?.victimId, !match),
-      weaponLabel: weaponBaseName(loadout.weapon),
+      weaponLabel: `${weaponBaseName(loadout.weapon)}${kill?.wallbang ? ' [WB]' : ''}`,
       headshot: Boolean(kill?.headshot),
     });
   }
@@ -2548,12 +2553,14 @@ function advance(yawDelta = 0) {
         triggerHitmarker(Boolean(shotResult.headshot || shotResult.killed));
       }
       const attack = secondaryShot && usedWeapon.secondary ? usedWeapon.secondary : usedWeapon;
-      const shot = shotResult ?? tracePracticeShot(map, shotAim(shotPose, loadout, aimSettings), attack.range);
+      const shot = shotResult ?? traceBulletSurface(map, shotAim(shotPose, loadout, aimSettings), attack.range);
       map.mapProps?.damage(shot, attack.damage);
       if (!usedWeapon.melee) {
         tracer = shotTracer(shot, aim.yaw);
         if (shot.headshot) tracer.headshot = true;
+        if (shot.hit) tracer.hit = true;
         recentTracers.push({ tracer, seconds: shotAt });
+        if (shot.impacts?.length) pushSurfaceImpacts(shot.impacts, shotAt);
       }
     }
   }
@@ -2589,6 +2596,7 @@ function advance(yawDelta = 0) {
   if (!deferSwitch) weapon = undefined;
   simulated += TICK;
   while (recentTracers.length && simulated - recentTracers[0].seconds >= TRACER_SECONDS) recentTracers.shift();
+  while (recentImpacts.length && simulated - recentImpacts[0].seconds >= 45) recentImpacts.shift();
   if (loadout.health > 0 && !player.noclipOrigin && player.y < map.spawn.y - 45) {
     player = spawnPlayer(mode === 'match' ? map.spawn : checkpoint);
     crouchView = createCrouchView(player);
@@ -2600,7 +2608,6 @@ function advance(yawDelta = 0) {
   if (recorder) {
     recorder.capture(gameplayPose(), events, snap);
     recordedTicks += 1;
-    if (recorder.full) record();
   }
   if (moveRecorder) {
     moveRecorder.capture(gameplayPose(), events, snap);
@@ -2821,8 +2828,7 @@ function startCalculatedRun(recordToTake = false) {
 function finishCalculatedRun(message, keepRecording = false) {
   const save = calculatedRun?.recordToTake && recorder;
   calculatedRun = null;
-  if (save && !keepRecording) record();
-  toast(save && keepRecording ? `${message} · F9 stops recording` : message, 2.4);
+  toast(save ? `${message} · Recording continues until End game` : message, 2.4);
   refreshRouteCalculator();
 }
 
@@ -3075,7 +3081,7 @@ function syncBotSiteControls() {
   ];
   select.replaceChildren(...options);
   select.value = options.some(o => o.value === botSite) ? botSite : 'auto';
-  select.disabled = busy || reviewing || Boolean(recorder);
+  select.disabled = busy || reviewing;
 }
 
 $('lobby-mode').onchange = () => {
@@ -3267,7 +3273,8 @@ for (const btn of document.querySelectorAll('[data-weapon-cat]')) {
 
 // Live map switcher inside Settings
 $('live-map-switch').onchange = async () => {
-  const def = standardMaps.find(row => row.id === $('live-map-switch').value);
+  const activeGame = map ? (isCounterStrikeMap(map) ? 'cs2' : 'valorant') : lobbyGame;
+  const def = availableStandardMaps(activeGame).find(row => row.id === $('live-map-switch').value);
   if (!def || def.id === map?.id || busy || recorder) return;
   const team = map?.team ?? $('lobby-team').value;
   if (!maps.has(def.id)) {
@@ -3689,8 +3696,12 @@ document.addEventListener('keydown', event => {
       headshot: true,
     });
   }
-  else if (event.code === 'Enter' && match?.phase === 'ended') { resetPosition(); openBuy(); }
-  else if (event.code === 'Enter' && practiceLoadout?.health <= 0 && !recorder) resetPosition();
+  else if (event.code === 'Enter' && match) {
+    const ended = match.phase === 'ended';
+    resetPosition();
+    if (ended && !recorder) openBuy();
+  }
+  else if (event.code === 'Enter' && practiceLoadout?.health <= 0) resetPosition();
 }, true);
 
 // ── Take Loading (.json) ──
@@ -4274,8 +4285,8 @@ function clipHudState(pose, { speedo, keys, crosshair, killFeed, caption }, clip
   mode = replayEditor?.modeAt(pose.replayTime ?? time) ?? elements.camera.value) {
   hudFont ??= getComputedStyle($('ind-speed')).fontFamily || 'Verdana';
   const alpha = caption?.text ? clipTime ? captionAlpha(clipTime.seconds, clipTime.duration, caption.timing) : 1 : 0;
-  // Like the live crosshair: hidden while scoped and after death.
-  const aiming = crosshair && mode === 'pov' && !pose.scopeLevel && !pose.scoped && !(pose.health <= 0);
+  // Like the live crosshair: hidden for unscoped snipers, while scoped, and after death.
+  const aiming = crosshair && mode === 'pov' && !usesScope(pose.weapon) && !pose.scopeLevel && !pose.scoped && !(pose.health <= 0);
   return {
     speed: speedo ? speedUnits(pose) : null,
     keys: keys && replay && takeHasKeys(replay) ? pose.keys ?? 0 : null,
@@ -5744,7 +5755,7 @@ function frame(now) {
       previousPose = { x: player.x + (crouchView.wallCorrectionX ?? 0), y: player.y,
         z: player.z + (crouchView.wallCorrectionZ ?? 0), vx: player.vx, vz: player.vz,
         eyeY: crouchView.eyeY, stanceBlend: crouchView.stanceBlend,
-        bobBlend: viewmodelState.bobBlend, bobPhase: viewmodelState.bobPhase, airY: viewmodelState.airY,
+        bobBlend: viewmodelState.bobBlend, lowerBlend: viewmodelState.lowerBlend, bobPhase: viewmodelState.bobPhase, airY: viewmodelState.airY,
         swayX: sway[0], swayY: sway[1], bots: accumulator < TICK ? matchSnapshot(match ?? practiceLoadout) : null };
       const { yaw, pitch } = player;
       const routeInput = calculatedRun?.route.inputs[calculatedRun.tick];
@@ -5818,9 +5829,11 @@ function frame(now) {
     thrownGrenades,
     deathAge: renderTime - deathAt,
     secondaryShot, tracers: recentTracers.map(({ tracer, seconds }) => ({ ...tracer, age: renderTime - seconds })),
+    impacts: recentImpacts.map(ev => ({ pos: ev.pos, normal: ev.normal, kind: ev.kind, age: renderTime - ev.seconds })),
     reloadAge: renderTime - reloadAt, equipAge: renderTime - equipAt, inspectAge: renderTime - inspectAt,
     sway: previousPose && alpha < 1 ? [lerp(previousPose.swayX, sway[0]), lerp(previousPose.swayY, sway[1])] : sway,
     bobBlend: previousPose && alpha < 1 ? lerp(previousPose.bobBlend, viewmodelState.bobBlend) : viewmodelState.bobBlend,
+    lowerBlend: previousPose && alpha < 1 ? lerp(previousPose.lowerBlend, viewmodelState.lowerBlend) : viewmodelState.lowerBlend,
     bobPhase: previousPose && alpha < 1 ? previousPose.bobPhase + ((viewmodelState.bobPhase - previousPose.bobPhase + Math.PI * 3) % (Math.PI * 2) - Math.PI) * alpha : viewmodelState.bobPhase,
     airY: previousPose && alpha < 1 ? lerp(previousPose.airY, viewmodelState.airY) : viewmodelState.airY,
   };
@@ -5908,7 +5921,8 @@ function frame(now) {
   $('fps-readout').textContent = fps ? `${Math.round(fps.fps)} FPS` : '';
 
   const editingHud = overlay === 'settings' && activeSettingsPage === 'hud';
-  const chHidden = reviewing || (!running && !editingHud) || Boolean(pose.scopeLevel) || pose.health <= 0 || (crosshairConfig.length === 0 && !crosshairConfig.dot);
+  const sniperUnscoped = usesScope(pose.weapon) && !pose.scopeLevel;
+  const chHidden = reviewing || (!running && !editingHud) || Boolean(pose.scopeLevel) || (sniperUnscoped && !editingHud) || pose.health <= 0 || (crosshairConfig.length === 0 && !crosshairConfig.dot);
   elements.crosshair.hidden = chHidden;
   if (!chHidden && crosshairConfig.dynamic) {
     const moveSpread = Math.min(10, Math.hypot(pose.vx ?? 0, pose.vz ?? 0) * 0.9 + (pose.grounded ? 0 : 4));

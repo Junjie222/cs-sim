@@ -68,7 +68,7 @@ export function createStudio(info) {
       const filePath = path.join(projectsFolder, entry.name)
       try {
         const fileInfo = await stat(filePath)
-        if (!fileInfo.isFile() || fileInfo.size === 0 || fileInfo.size > 32 * 1024 ** 2) continue
+        if (!fileInfo.isFile() || fileInfo.size === 0 || fileInfo.size > 128 * 1024 ** 2) continue
         files.push({ path: filePath, name: entry.name.replace(/\.take\.json$/i, ''), size: fileInfo.size, modified: fileInfo.mtimeMs })
       } catch { /* Skip unreadable takes. */ }
     }
@@ -143,7 +143,7 @@ export function createStudio(info) {
     if (!label || !validName || !bytes?.length || bytes.length > 550 * 1024 ** 2) throw new Error('Invalid export data.')
     if (openDirector === true && !forDirector) throw new Error('Only Director projects can be opened in Director.')
     if (openDirector === true && (typeof exportFile.take !== 'string' || !exportFile.take.length ||
-        Buffer.byteLength(exportFile.take) > 32 * 1024 ** 2)) throw new Error('The movement take could not be saved for handoff.')
+        Buffer.byteLength(exportFile.take) > 128 * 1024 ** 2)) throw new Error('The movement take could not be saved for handoff.')
     if (forDirector && !isNewDirector && (typeof basePath !== 'string' || !path.isAbsolute(basePath) || path.extname(basePath).toLowerCase() !== '.mvmcine')) {
       throw new Error('Choose a saved Director project first.')
     }
@@ -304,7 +304,7 @@ export function createStudio(info) {
     readTake: async id => {
       const entry = Number.isInteger(id) ? takeLibrary[id] : null
       if (!entry) throw new Error('Choose an available take.')
-      return { name: entry.name, text: await readJsonText(entry.path, 32 * 1024 ** 2) }
+      return { name: entry.name, text: await readJsonText(entry.path, 128 * 1024 ** 2) }
     },
     reload: () => { void settingsQueue.then(() => location.reload()) },
   }

@@ -184,7 +184,7 @@ app.whenReady().then(() => {
   ipcMain.handle('read-take', async (event, id) => {
     const entry = Number.isInteger(id) ? takeLibrary[id] : null;
     if (!fromStudio(event) || !entry) throw new Error('Choose an available take.');
-    return { name: entry.name, text: await readJsonText(entry.path, 32 * 1024 ** 2) };
+    return { name: entry.name, text: await readJsonText(entry.path, 128 * 1024 ** 2) };
   });
   ipcMain.handle('director-projects', async event => {
     if (!fromStudio(event)) throw new Error('Director projects are unavailable.');
@@ -361,7 +361,7 @@ app.whenReady().then(() => {
     }
     if (openDirector === true && !forDirector) throw new Error('Only Director projects can be opened in Director.');
     if (openDirector === true && (typeof exportFile.take !== 'string' || !exportFile.take.length ||
-        Buffer.byteLength(exportFile.take) > 32 * 1024 ** 2)) throw new Error('The movement take could not be saved for handoff.');
+        Buffer.byteLength(exportFile.take) > 128 * 1024 ** 2)) throw new Error('The movement take could not be saved for handoff.');
     if (forDirector && !isNewDirector && (typeof basePath !== 'string' || !path.isAbsolute(basePath) || path.extname(basePath).toLowerCase() !== '.mvmcine')) {
       throw new Error('Choose a saved Director project first.');
     }

@@ -137,14 +137,29 @@ test('retains the faster equip timing on saved new takes and keeps older takes a
   assert.equal(sampleReplay(parseReplay(jsonReplay(), ['harbor']), 1 / 128).quickEquip, undefined);
 });
 
-test('allows the pose at exactly 180 seconds, then caps the recording', () => {
-  const take = createRecorder({ mapId: 'harbor', tickRate: 128 });
+test('allows the pose at exactly the configured limit, then caps the recording (and supports unlimited recording)', () => {
+  const take = createRecorder({ mapId: 'harbor', tickRate: 128, maxSeconds: 180 });
   for (let i = 0; i <= 23040; i++) {
     assert.equal(take.capture(pose), true);
   }
   assert.equal(take.full, true);
   assert.equal(take.capture(pose), false);
   assert.equal(replayDuration(take.finish()), 180);
+
+  const continuous = createRecorder({ mapId: 'harbor', tickRate: 128, maxSeconds: Infinity });
+  continuous.capture(pose);
+  assert.equal(continuous.full, false);
+});
+
+test('mid-recording round restart teleport cuts both player and bots cleanly without lerping across the map', () => {
+  const take = createRecorder({ mapId: 'harbor', tickRate: 128 });
+  take.capture(pose, [], { weapon: 0, bots: [[0, 0, -9, 0, 0, 100, false]] });
+  take.capture({ ...pose, x: 20, z: 20, teleport: true }, [], { weapon: 0, bots: [[15, 0, 15, 0, 0, 100, false]] });
+  const loaded = parseReplay(JSON.stringify(take.finish()), ['harbor']);
+  const mid = sampleReplay(loaded, 0.5 / 128);
+  assert.equal(mid.x, pose.x);
+  assert.equal(mid.bots[0][0], 0);
+  assert.equal(mid.bots[0][2], -9);
 });
 
 test('keeps both Operator zoom stages when saving and scrubbing a take', () => {
@@ -283,12 +298,12 @@ test('samples positions and velocities between ticks and takes the shorter yaw p
   assert.ok(Math.abs(Math.abs(middle.yaw) - Math.PI) < 1e-12);
 
   assert.deepEqual(sampleReplay(replay, -1), {
-    ...replay.frames[0], bobBlend: 0, airY: 0, fireAge: Infinity, reloadAge: Infinity, equipAge: 0, inspectAge: Infinity,
+    ...replay.frames[0], bobBlend: 0, lowerBlend: 0, airY: 0, fireAge: Infinity, reloadAge: Infinity, equipAge: 0, inspectAge: Infinity,
   });
   const moved = createViewmodelState();
   stepViewmodelState(moved, replay.frames[0], 0, 0, 1 / 128);
   assert.deepEqual(sampleReplay(replay, 1), {
-    ...replay.frames[1], bobBlend: Math.fround(moved.bobBlend), airY: Math.fround(moved.airY),
+    ...replay.frames[1], bobBlend: Math.fround(moved.bobBlend), lowerBlend: Math.fround(moved.lowerBlend), airY: Math.fround(moved.airY),
     fireAge: Infinity, reloadAge: Infinity, equipAge: 1 / 128, inspectAge: Infinity,
   });
 });

@@ -21,9 +21,11 @@ const BOT_PITCH_LIMIT = Math.floor(Math.PI * 500) / 1000;
 const weaponTimings = new WeakMap();
 const viewmodelTracks = new WeakMap();
 
-export const MAX_REPLAY_SECONDS = 180;
-export const MAX_REPLAY_TEXT_LENGTH = 32 * 1024 * 1024;
+export const MAX_REPLAY_SECONDS = 3600;
+export const MAX_REPLAY_TEXT_LENGTH = 128 * 1024 * 1024;
 export const TRACER_SECONDS = 0.18;
+const REPLAY_IMPACT_SECONDS = 25;
+const IMPACT_KINDS = new Set(['wall', 'exit', 'flesh', 'headshot']);
 
 function normalizeYaw(yaw) {
   if (yaw >= -Math.PI && yaw < Math.PI) {
@@ -103,7 +105,7 @@ function checkedCombat(combat, tick) {
     fields.recoilYaw = compact(combat.recoilYaw);
   }
   if (combat.tracer !== undefined) {
-    const { start, end, impact } = combat.tracer ?? {};
+    const { start, end, impact, impacts } = combat.tracer ?? {};
     const checkedPoint = point => {
       if (!Array.isArray(point) || point.length !== 3) throw invalid();
       return Array.from(point, coordinate => {
@@ -112,7 +114,24 @@ function checkedCombat(combat, tick) {
       });
     };
     if (impact !== undefined && typeof impact !== 'boolean') throw invalid();
-    fields.tracer = { start: checkedPoint(start), end: checkedPoint(end), ...(impact !== undefined && { impact }) };
+    let checkedImpacts;
+    if (impacts !== undefined) {
+      if (!Array.isArray(impacts) || impacts.length > 18) throw invalid();
+      checkedImpacts = impacts.map(ev => {
+        if (!ev || typeof ev !== 'object' || !IMPACT_KINDS.has(ev.kind)) throw invalid();
+        return {
+          pos: checkedPoint(ev.pos),
+          ...(ev.normal ? { normal: checkedPoint(ev.normal) } : {}),
+          kind: ev.kind,
+        };
+      });
+    }
+    fields.tracer = {
+      start: checkedPoint(start),
+      end: checkedPoint(end),
+      ...(impact !== undefined && { impact }),
+      ...(checkedImpacts?.length && { impacts: checkedImpacts }),
+    };
   }
   if (combat.boostTeammate !== undefined) {
     const { x, y, z, yaw, speed, crouched } = combat.boostTeammate ?? {};
@@ -176,6 +195,7 @@ function checkedFrame(frame, tick, combat = frame) {
       !bounded(yaw, 1000000) || !bounded(pitch, Math.PI / 2) ||
       typeof grounded !== 'boolean' || typeof crouched !== 'boolean' ||
       (frame.teleport !== undefined && typeof frame.teleport !== 'boolean') ||
+      (frame.ladder !== undefined && typeof frame.ladder !== 'boolean') ||
       (eyeY !== undefined && (!Number.isFinite(eyeY) || !bounded(eyeY - y, 2.5))) ||
       (stanceBlend !== undefined && (!Number.isFinite(stanceBlend) || stanceBlend < 0 || stanceBlend > 1))) {
     throw new Error(`Invalid replay frame ${tick}.`);
@@ -184,6 +204,7 @@ function checkedFrame(frame, tick, combat = frame) {
   return {
     x, y, z, vx, vy, vz, yaw: normalizeYaw(yaw), pitch, grounded, crouched,
     ...(frame.teleport && { teleport: true }),
+    ...(frame.ladder && { ladder: true }),
     ...(eyeY !== undefined && { eyeY: compact(eyeY) }),
     ...(stanceBlend !== undefined && { stanceBlend: compact(stanceBlend) }),
     ...checkedCombat(combat, tick),
@@ -234,10 +255,12 @@ function recordedLoadout(agentCode, weaponSkins) {
   return loadout;
 }
 
-export function createRecorder({ mapId, sceneSha256, checkpointId = null, tickRate, quickEquip = false, agentCode, weaponSkins, readMapProps, team }) {
+export function createRecorder({ mapId, sceneSha256, checkpointId = null, tickRate, quickEquip = false, agentCode, weaponSkins, readMapProps, team, maxSeconds = MAX_REPLAY_SECONDS }) {
   validateIdentifiers(mapId, checkpointId);
   const loadout = recordedLoadout(agentCode, weaponSkins);
-  const limit = frameLimit(tickRate);
+  const baseLimit = frameLimit(tickRate);
+  const limit = maxSeconds === Infinity ? Infinity
+    : (Number.isFinite(maxSeconds) && maxSeconds > 0 ? Math.min(baseLimit, Math.round(maxSeconds * tickRate) + 1) : baseLimit);
   const frames = [];
   const events = [];
   const propRecorder = createMapPropRecorder(sceneSha256 && readMapProps);
@@ -425,6 +448,7 @@ function viewmodelTrackFor(replay) {
   const cached = viewmodelTracks.get(replay);
   if (cached) return cached;
   const bob = new Float32Array(replay.frames.length);
+  const lower = new Float32Array(replay.frames.length);
   const air = new Float32Array(replay.frames.length);
   const state = createViewmodelState();
   const steps = Math.ceil(TICK_RATE / replay.tickRate);
@@ -438,9 +462,10 @@ function viewmodelTrackFor(replay) {
       for (let step = 0; step < steps; step++) stepViewmodelTravel(state, replay.frames[i - 1], dt);
     }
     bob[i] = state.bobBlend;
+    lower[i] = state.lowerBlend;
     air[i] = state.airY;
   }
-  const track = { bob, air };
+  const track = { bob, lower, air };
   viewmodelTracks.set(replay, track);
   return track;
 }
@@ -458,9 +483,10 @@ export function sampleReplay(replay, seconds) {
   const lerpYaw = (start, end) => normalizeYaw(start + normalizeYaw(end - start) * blend);
 
   const sample = { ...a, ...(replay.agentCode && { agentCode: replay.agentCode }), ...(replay.team && { team: replay.team }) };
-  const { bob, air } = viewmodelTrackFor(replay);
+  const { bob, lower, air } = viewmodelTrackFor(replay);
   const next = b.teleport ? index : Math.min(index + 1, lastTick);
   sample.bobBlend = lerp(bob[index], bob[next]);
+  sample.lowerBlend = lerp(lower[index], lower[next]);
   sample.airY = lerp(air[index], air[next]);
   if (replay.mapProps) sample.mapProps = sampledMapProps(replay.mapProps, tick);
   if (sample.skin === undefined && replay.weaponSkins?.[a.weapon] !== undefined) sample.skin = replay.weaponSkins[a.weapon];
@@ -520,6 +546,20 @@ export function sampleReplay(replay, seconds) {
     const tracer = replay.frames[shotTick].tracer;
     if (tracer) (sample.tracers ??= []).push({ ...tracer, age: (tick - shotTick) / replay.tickRate });
   }
+  // Collect persistent surface impacts within the current round (stopping at any round-restart teleport cut).
+  const firstImpactTick = Math.max(0, Math.floor(tick - REPLAY_IMPACT_SECONDS * replay.tickRate));
+  for (let shotTick = index; shotTick >= firstImpactTick; shotTick -= 1) {
+    const frame = replay.frames[shotTick];
+    if (frame.tracer?.impacts?.length) {
+      const age = (tick - shotTick) / replay.tickRate;
+      const list = (sample.impacts ??= []);
+      for (const ev of frame.tracer.impacts) {
+        if (list.length >= 128) break;
+        list.push({ ...ev, age });
+      }
+    }
+    if (shotTick > firstImpactTick && frame.teleport) break;
+  }
 
   if (a.bots) {
     if (a.bots.some(row => row[5] === 0)) {
@@ -540,7 +580,8 @@ export function sampleReplay(replay, seconds) {
     });
     sample.bots = a.bots.map((row, botIndex) => {
       const next = b.bots?.[botIndex];
-      const target = row[5] > 0 && next?.[5] > 0 ? next : row;
+      const jumped = !next || b.teleport || Math.hypot(next[0] - row[0], next[2] - row[2]) > 3.5;
+      const target = row[5] > 0 && next?.[5] > 0 && !jumped ? next : row;
       return [
         lerp(row[0], target[0]), lerp(row[1], target[1]), lerp(row[2], target[2]),
         lerpYaw(row[3], target[3]), lerp(row[4], target[4]), row[5],
