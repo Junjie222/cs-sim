@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { BoxGeometry, DirectionalLight, Group, Mesh, MeshStandardMaterial, Texture, Vector3 } from 'three'
-import { BAKED_LIGHT_RANGE, createLocalWorld, createLocalWorldFromModel, flattenUnmappedMetal, loadHavenFog, loadHavenSky, loadHavenSourceColors, loadHavenSun, loadHavenTerrainTexture, loadMapLocations, loadMapSites, parseLocalScene, setMirageColorGrade, validateLocalGlb } from '../src/local-scene.mjs'
+import { BAKED_LIGHT_RANGE, createLocalWorld, createLocalWorldFromModel, flattenUnmappedMetal, loadHavenFog, loadHavenSky, loadHavenSourceColors, loadHavenSun, loadHavenTerrainTexture, loadMapLocations, loadMapSites, parseLocalScene, setMirageColorGrade, shadeCsWater, validateLocalGlb } from '../src/local-scene.mjs'
 
 const floor = { x: 0, y: -1, z: 0, w: 20, h: 2, d: 20 }
 
@@ -596,6 +596,26 @@ test('Breeze, Sunset, and universal fixture polish restores ocean water, warm sa
   createLocalWorldFromModel(parseLocalScene(scene({ id: 'sunset' })), sunsetModel)
   assert.ok(adobeBlue.color.b > adobeBlue.color.r)
   assert.ok(floater.color.r < 0.85)
+})
+
+test('CS2 water shades as tinted see-through gloss instead of a white sheet', () => {
+  const vmat = (strength, fog) => ({ ShaderName: 'csgo_water_fancy.vfx', FloatParams: { g_flWaterFogStrength: strength },
+    VectorParams: { g_vWaterFogColor: fog } })
+  const shallow = new MeshStandardMaterial({ transparent: true })
+  shallow.userData.vmat = vmat(0.7, [0.592157, 0.490196, 0.34902, 1])
+  assert.equal(shadeCsWater(shallow), true)
+  assert.ok(shallow.transparent && !shallow.depthWrite)
+  assert.ok(shallow.opacity > 0.25 && shallow.opacity < 0.45)
+  assert.ok(shallow.color.r < 0.5 && shallow.color.r > shallow.color.b, 'tinted by the fog colour')
+  assert.ok(shallow.roughness < 0.2)
+  const spill = new MeshStandardMaterial()
+  spill.userData.vmat = vmat(16, [0.8, 0.44, 0.23, 1])
+  shadeCsWater(spill)
+  assert.equal(spill.opacity, 0.9)
+  const ground = new MeshStandardMaterial()
+  ground.userData.vmat = { ShaderName: 'csgo_environment.vfx' }
+  assert.equal(shadeCsWater(ground), false)
+  assert.equal(ground.transparent, false)
 })
 
 test('CS map metals render as dielectrics instead of black without an environment map', () => {

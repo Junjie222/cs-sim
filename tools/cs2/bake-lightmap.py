@@ -25,7 +25,7 @@ from PIL import Image  # noqa: E402
 
 RANGE = 2.0
 SIZE = 4096
-BYTE_LIMIT = 24 * 1024 ** 2
+BYTE_LIMIT = 48 * 1024 ** 2
 
 parser = argparse.ArgumentParser()
 parser.add_argument('vpk', type=Path)

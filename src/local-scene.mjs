@@ -406,7 +406,7 @@ export function bakeLighting(material) {
 // up and stay unused.
 export async function loadMapIrradiance(blob, code) {
   if (!(blob instanceof Blob) || blob.name !== BAKED_LIGHTING_FILE) return undefined
-  const texture = await loadPreparedHavenPng(blob, `${code} baked lighting`, 4096, THREE.SRGBColorSpace, 24 * 1024 ** 2)
+  const texture = await loadPreparedHavenPng(blob, `${code} baked lighting`, 4096, THREE.SRGBColorSpace, 48 * 1024 ** 2)
   texture.channel = 1
   texture.wrapS = texture.wrapT = THREE.ClampToEdgeWrapping
   texture.generateMipmaps = true
@@ -1296,6 +1296,29 @@ export function flattenUnmappedMetal(material) {
   return material
 }
 
+// csgo_water_fancy exports as a blank white blend material: CS2 draws it from its own parameters. Shade it as a
+// glossy, tinted, see-through surface: the tint is the water's fog colour and the water fog strength sets how much
+// of the bed shows through.
+export const CS_WATER_SHADER = 'csgo_water_fancy.vfx'
+export function shadeCsWater(material) {
+  const vmat = material?.userData?.vmat
+  if (!material?.isMeshStandardMaterial || vmat?.ShaderName !== CS_WATER_SHADER || material.map) return false
+  const fogColor = vmat.VectorParams?.g_vWaterFogColor
+  const tint = Array.isArray(fogColor) && fogColor.slice(0, 3).every(Number.isFinite)
+    ? new THREE.Color().setRGB(...fogColor.slice(0, 3), THREE.SRGBColorSpace) : new THREE.Color(0x6b6250)
+  const strength = Number(vmat.FloatParams?.g_flWaterFogStrength)
+  material.color.copy(tint).multiplyScalar(0.5)
+  material.opacity = THREE.MathUtils.clamp(1 - Math.exp(-0.6 * (Number.isFinite(strength) ? strength : 1)), 0.2, 0.9)
+  material.transparent = true
+  material.depthWrite = false
+  material.roughness = 0.12
+  material.metalness = 0
+  material.roughnessMap = null
+  material.metalnessMap = null
+  material.needsUpdate = true
+  return true
+}
+
 export function createLocalWorldFromModel(map, model, { castShadows = true, terrainBase, sourceColors, multiDraw, materialGroups, sky, fog, emissive, sun, irradiance } = {}) {
   const scene = new THREE.Scene()
   scene.background = new THREE.Color(map.palette.sky)
@@ -1332,7 +1355,12 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
     if (typeof node.userData.mvmSourceMap === 'string') hasSourcePlacements = true
     if (node.isMesh && node.geometry.getAttribute('position')?.count >= 3) {
       hasGeometry = true
-      if (definition?.external) [node.material].flat().forEach(flattenUnmappedMetal)
+      if (definition?.external) {
+        for (const material of [node.material].flat()) {
+          flattenUnmappedMetal(material)
+          shadeCsWater(material)
+        }
+      }
       const baked = definition?.external && irradiance && node.geometry.hasAttribute('uv1') && !node.isSkinnedMesh
       if (baked) node.material = Array.isArray(node.material) ? node.material.map(bakeMaterial) : bakeMaterial(node.material)
       node.castShadow = castShadows

@@ -653,7 +653,7 @@ async function readSourceTraversal(documents, map, scenePath, sceneHash) {
 
 // The baked-lighting atlas. Older packs' irradiance layer never lined up with the exported UVs and is not read.
 function readLightmapLayer(read, layers) {
-  return readPinnedLayer(read, layers?.baked_lighting, 'source-lighting/baked-irradiance.png', 24 * megabyte);
+  return readPinnedLayer(read, layers?.baked_lighting, 'source-lighting/baked-irradiance.png', 48 * megabyte);
 }
 
 async function readPinnedLayer(read, layer, fileName, limit = 32 * 1024) {

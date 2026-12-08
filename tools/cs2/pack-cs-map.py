@@ -3,10 +3,11 @@
 usage: python pack-cs-map.py <export world.glb> <output scene.glb> [--entities default_ents.vents] [--budget-mib 250]
 
 - Drops TANGENT attributes (the renderer derives normal-map frames; lightmapped surfaces ignore them).
-- Drops UV sets above TEXCOORD_0 that no material samples. With --keep-lightmap-uv, TEXCOORD_1 stays as
-  16-bit normalized values on primitives whose coordinates all lie in 0..1: those are the lightmapped world
-  surfaces' baked-lighting atlas coordinates; props lit by light probes carry other values there. Also
-  stores normals as normalized 8-bit vectors (KHR_mesh_quantization), which cuts large maps by ~25%.
+- Drops UV sets above TEXCOORD_0 that no material samples. With --keep-lightmap-uv, the last UV set of a
+  primitive with two or more becomes TEXCOORD_1, stored as 16-bit normalized values, when its coordinates
+  all lie in 0..1: Source2Viewer writes the baked-lighting atlas coordinates there (TEXCOORD_2 on surfaces
+  with a second texture mapping). Also stores normals as normalized 8-bit vectors (KHR_mesh_quantization),
+  which cuts large maps by ~25%.
 - Stores indices as 16-bit values wherever a primitive has fewer than 65536 vertices.
 - Drops exporter-specific attributes (_TEXCOORD_4 vertex paint, _COLOR_0) the app does not read; the paint stays
   only on two-layer csgo_lightmappedgeneric blends.
@@ -175,16 +176,20 @@ def lightmap_uv(index):
 
 for mesh in doc['meshes']:
     for primitive in mesh['primitives']:
-        for name in list(primitive['attributes']):
-            if not name.startswith('TEXCOORD_') or int(name.split('_')[1]) in sampled_sets:
-                continue
-            if args.keep_lightmap_uv and name == 'TEXCOORD_1':
-                kept = lightmap_uv(primitive['attributes'][name])
-                if kept is not None:
-                    primitive['attributes'][name] = kept
-                    continue
-            primitive['attributes'].pop(name)
-            dropped_sets.add(name)
+        uv_sets = sorted(int(name.split('_')[1]) for name in primitive['attributes'] if name.startswith('TEXCOORD_'))
+        # Source2Viewer writes the baked-lighting atlas coordinates as the last UV set. On world surfaces with
+        # a second texture mapping (most csgo_environment geometry) that is TEXCOORD_2, not TEXCOORD_1.
+        atlas = None
+        if args.keep_lightmap_uv and len(uv_sets) >= 2 and uv_sets[-1] not in sampled_sets:
+            atlas = lightmap_uv(primitive['attributes'][f'TEXCOORD_{uv_sets[-1]}'])
+        for number in uv_sets:
+            if number not in sampled_sets:
+                primitive['attributes'].pop(f'TEXCOORD_{number}')
+                dropped_sets.add(f'TEXCOORD_{number}')
+        if atlas is not None:
+            if 1 in sampled_sets:
+                raise SystemExit('A material samples TEXCOORD_1, which baked lighting needs.')
+            primitive['attributes']['TEXCOORD_1'] = atlas
 if extra:
     binary = memoryview(bytes(binary) + bytes(extra))
 print(f'dropped unsampled UV sets: {sorted(dropped_sets)}')
