@@ -20,7 +20,7 @@ import { renderVideo, videoSize, VIDEO_SPEEDS } from './video.mjs';
 import { blendOffsets, createFrameBlender, fadeAudio, fadeLevel, FADE_CHOICES, normalizeBlend } from './export-effects.mjs';
 import { EXPORT_PRESET_FIELDS, EXPORT_PRESETS, matchExportPreset } from './export-presets.mjs';
 import { cuesBetween, exportCueTimes, mixTakeAudio, takeSoundCues } from './take-audio.mjs';
-import { drawClipHud, keyBits } from './clip-hud.mjs';
+import { CAPTION_PLACES, CAPTION_TIMES, captionAlpha, drawClipHud, keyBits, normalizeCaption } from './clip-hud.mjs';
 import { createReplayEditor } from './replay-editor.mjs';
 import { DEFAULT_LOOK, normalizeLook } from './editor-look.mjs';
 import { createReplayKnifeCache } from './replay-knife.mjs';
@@ -320,10 +320,12 @@ for (const [id, value] of [['video-fps', stored.videoFps],
   ['camera', stored.reviewCamera], ['rate', stored.reviewRate], ['video-resolution', stored.videoResolution],
   ['video-aspect', stored.videoAspect], ['video-quality', stored.videoQuality], ['video-speed', stored.videoSpeed],
   ['video-blend', stored.videoBlend], ['video-shutter', stored.videoShutter], ['video-fade-in', stored.videoFadeIn],
-  ['video-fade-out', stored.videoFadeOut]]) {
+  ['video-fade-out', stored.videoFadeOut], ['video-caption-place', stored.videoCaptionPlace],
+  ['video-caption-time', stored.videoCaptionTime]]) {
   if ([...$(id).options].some(option => option.value === value)) $(id).value = value;
 }
 if ($('camera').value === 'path') $('camera').value = 'pov';
+$('video-caption').value = normalizeCaption(stored.videoCaption);
 $('video-speedo').checked = stored.videoSpeedo === true;
 $('video-keys').checked = stored.videoKeys === true;
 $('video-audio').checked = stored.videoAudio !== false;
@@ -598,6 +600,9 @@ function settingsSnapshot() {
     videoShutter: $('video-shutter').value,
     videoFadeIn: $('video-fade-in').value,
     videoFadeOut: $('video-fade-out').value,
+    videoCaption: normalizeCaption($('video-caption').value),
+    videoCaptionPlace: $('video-caption-place').value,
+    videoCaptionTime: $('video-caption-time').value,
     videoSpeedo: $('video-speedo').checked,
     videoKeys: $('video-keys').checked,
     videoAudio: $('video-audio').checked,
@@ -2874,9 +2879,11 @@ $('raw-mouse').onchange = saveSettings;
 $('left-hand').onchange = () => { needsDraw = true; saveSettings(); refresh(); };
 for (const id of ['video-fps', 'rate', 'director-export-camera', 'video-resolution', 'video-aspect', 'video-quality',
   'video-speed', 'video-speedo', 'video-keys', 'video-hide-viewmodel', 'video-audio', 'video-blend', 'video-shutter',
-  'video-fade-in', 'video-fade-out']) {
+  'video-fade-in', 'video-fade-out', 'video-caption-place', 'video-caption-time']) {
   $(id).onchange = () => { needsDraw = true; saveSettings(); refreshVideoSummary(); };
 }
+$('video-caption').oninput = () => { needsDraw = true; refreshVideoSummary(); };
+$('video-caption').onchange = () => { $('video-caption').value = normalizeCaption($('video-caption').value); saveSettings(); };
 // Aim Assist controls
 for (const btn of document.querySelectorAll('[data-aim-preset]')) {
   btn.onclick = () => applyAimAssistPreset(btn.dataset.aimPreset);
@@ -3846,7 +3853,12 @@ function exportSettings() {
   return { fps, speed, width, height, quality: $('video-quality').value, speedo: $('video-speedo').checked,
     keys: $('video-keys').checked, audio: $('video-audio').checked,
     blend: normalizeBlend(Number($('video-blend').value), Number($('video-shutter').value)),
-    fadeIn: fade('video-fade-in'), fadeOut: fade('video-fade-out') };
+    fadeIn: fade('video-fade-in'), fadeOut: fade('video-fade-out'),
+    caption: {
+      text: normalizeCaption($('video-caption').value),
+      place: Object.hasOwn(CAPTION_PLACES, $('video-caption-place').value) ? $('video-caption-place').value : 'lower-left',
+      timing: Object.hasOwn(CAPTION_TIMES, $('video-caption-time').value) ? $('video-caption-time').value : 'clip',
+    } };
 }
 
 // The take's weapon sounds for [trimIn, trimOut] on the export's time map, or null when there are none.
@@ -3890,7 +3902,8 @@ function refreshVideoSummary() {
   $('video-shutter').disabled = blend.samples === 1;
   const blended = blend.samples > 1 ? ` · ${blend.samples}× frame blending` : '';
   const faded = fadeIn || fadeOut ? ' · fade' : '';
-  summary.textContent = `${width}×${height} · ${fps} fps · ${clock(seconds)} · ${Math.ceil(seconds * fps).toLocaleString()} frames${ramp}${blended}${faded}`;
+  const captioned = exportSettings().caption.text ? ' · caption' : '';
+  summary.textContent = `${width}×${height} · ${fps} fps · ${clock(seconds)} · ${Math.ceil(seconds * fps).toLocaleString()} frames${ramp}${blended}${faded}${captioned}`;
 }
 
 // Shows the render's framing over the viewport (vertical and square renders crop the sides) and the speed counter.
@@ -3903,8 +3916,8 @@ function refreshReviewOverlays(pose) {
   guide.hidden = aspect >= stageAspect - 0.01;
   if (!guide.hidden) guide.style.width = `${(100 * aspect / stageAspect).toFixed(2)}%`;
   const hud = $('review-hud');
-  const state = clipHudState(pose, settings);
-  hud.hidden = state.speed === null && state.keys === null;
+  const state = clipHudState(pose, settings, previewClipTime(settings));
+  hud.hidden = state.speed === null && state.keys === null && !state.caption;
   if (hud.hidden) return;
   // The HUD covers the exported framing, at the same proportions the render uses.
   const cssHeight = stage.clientHeight;
@@ -3912,7 +3925,8 @@ function refreshReviewOverlays(pose) {
   const ratio = window.devicePixelRatio || 1;
   const w = Math.max(1, Math.round(cssWidth * ratio));
   const h = Math.max(1, Math.round(cssHeight * ratio));
-  const key = `${w}x${h}:${state.speed}:${state.keys}`;
+  const caption = state.caption && `${state.caption.text}:${state.caption.place}:${state.caption.alpha.toFixed(2)}`;
+  const key = `${w}x${h}:${state.speed}:${state.keys}:${caption}`;
   if (key === lastHudState) return;
   lastHudState = key;
   hud.width = w;
@@ -3921,6 +3935,20 @@ function refreshReviewOverlays(pose) {
   const context = hud.getContext('2d');
   context.clearRect(0, 0, w, h);
   drawClipHud(context, state, w, h);
+}
+
+// Where the playhead falls in the rendered clip, as { seconds, duration }, for timing the caption preview.
+// The time map is rebuilt only when the marks, speed or ramp change.
+let previewTimeMap = {};
+function previewClipTime(settings) {
+  if (!replayEditor || !settings.caption.text || settings.caption.timing === 'clip') return null;
+  const ramp = replayEditor.speedKeys;
+  if (previewTimeMap.start !== trimIn || previewTimeMap.end !== trimOut || previewTimeMap.speed !== settings.speed ||
+      previewTimeMap.ramp !== ramp) {
+    previewTimeMap = { start: trimIn, end: trimOut, speed: settings.speed, ramp, map: replayEditor.timeMap(trimIn, trimOut, settings.speed) };
+  }
+  const { map } = previewTimeMap;
+  return { seconds: map.outputTimeAt(Math.min(trimOut, Math.max(trimIn, time))), duration: map.duration };
 }
 
 function speedUnits(pose) { return Math.round(Math.hypot(pose.vx ?? 0, pose.vz ?? 0) * SOURCE_UNITS_PER_METER); }
@@ -3932,12 +3960,16 @@ function takeHasKeys(take) {
 }
 
 let hudFont;
-// What the clip HUD shows for a pose: the speed counter and the key overlay (takes recorded before keys were saved have none).
-function clipHudState(pose, { speedo, keys }) {
+// What the clip HUD shows for a pose: the speed counter, the key overlay (takes recorded before keys were saved
+// have none) and the caption. `clipTime` ({ seconds, duration } into the rendered clip) times a start or end
+// caption; without it the caption shows in full.
+function clipHudState(pose, { speedo, keys, caption }, clipTime = null) {
   hudFont ??= getComputedStyle($('ind-speed')).fontFamily || 'Verdana';
+  const alpha = caption?.text ? clipTime ? captionAlpha(clipTime.seconds, clipTime.duration, caption.timing) : 1 : 0;
   return {
     speed: speedo ? speedUnits(pose) : null,
     keys: keys && replay && takeHasKeys(replay) ? pose.keys ?? 0 : null,
+    caption: alpha > 0 ? { text: caption.text, place: caption.place, alpha } : null,
     font: hudFont,
   };
 }
@@ -3976,7 +4008,7 @@ function videoStreamFactory(name, onOpened) {
 elements.video.onclick = async () => {
   const settings = exportSettings();
   const { fps, speed, width, height, quality, blend, fadeIn, fadeOut } = settings;
-  const hud = settings.speedo || settings.keys;
+  const hud = settings.speedo || settings.keys || Boolean(settings.caption.text);
   const fading = fadeIn > 0 || fadeOut > 0;
   const timeMap = replayEditor.timeMap(trimIn, trimOut, speed);
   const duration = timeMap.duration;
@@ -4037,7 +4069,7 @@ elements.video.onclick = async () => {
         blender?.finish(renderer);
         if (context) {
           context.drawImage(renderer.domElement, 0, 0, width, height);
-          if (hud) drawClipHud(context, clipHudState(framePose, settings), width, height);
+          if (hud) drawClipHud(context, clipHudState(framePose, settings, { seconds, duration }), width, height);
           const level = fadeLevel(seconds, duration, fadeIn, fadeOut);
           if (level < 1) {
             context.fillStyle = `rgba(0, 0, 0, ${(1 - level).toFixed(4)})`;
@@ -4086,7 +4118,7 @@ $('video-still').onclick = async () => {
     const canvas = new OffscreenCanvas(width, height);
     const context = canvas.getContext('2d', { alpha: false });
     context.drawImage(renderer.domElement, 0, 0, width, height);
-    drawClipHud(context, clipHudState(pose, settings), width, height);
+    drawClipHud(context, clipHudState(pose, settings, previewClipTime(settings)), width, height);
     const blob = await canvas.convertToBlob({ type: 'image/png' });
     await saveFile('png', await blob.arrayBuffer(), 'frame');
   } catch (error) { tell(error.message); }

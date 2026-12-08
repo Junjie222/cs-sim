@@ -386,6 +386,13 @@
           <label class="look video-settings" for="video-shutter" title="How much of each frame's time the blend covers. 360° is the smoothest; 180° is crisper, like a film camera."><span>Shutter</span><select id="video-shutter">
             <option value="1" selected>360°</option><option value="0.5">180°</option>
           </select></label>
+          <label class="look video-settings span-2" for="video-caption" title="Text burned into the video, such as a title, your name or a handle. Leave it empty for none."><span>Caption</span><input id="video-caption" type="text" maxlength="60" placeholder="Title, name or @handle (optional)" spellcheck="false" autocomplete="off"></label>
+          <label class="look video-settings" for="video-caption-place"><span>Caption place</span><select id="video-caption-place">
+            <option value="lower-left" selected>Lower left</option><option value="lower-right">Lower right</option><option value="lower-center">Bottom center</option><option value="upper-left">Upper left</option><option value="upper-right">Upper right</option><option value="center">Center</option>
+          </select></label>
+          <label class="look video-settings" for="video-caption-time"><span>Caption shows</span><select id="video-caption-time">
+            <option value="clip" selected>Whole clip</option><option value="start">First 3 s</option><option value="end">Last 3 s</option>
+          </select></label>
         </div>
         <label class="check"><input id="video-audio" type="checkbox" checked> Game sound in the video</label>
         <label class="check"><input id="video-speedo" type="checkbox"> Speed counter in the video</label>

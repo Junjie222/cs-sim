@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { KEY_BITS, keyBits, speedColor } from '../src/clip-hud.mjs';
+import { CAPTION_LIMIT, KEY_BITS, captionAlpha, drawClipHud, keyBits, normalizeCaption, speedColor } from '../src/clip-hud.mjs';
 import { createRecorder, parseReplay, sampleReplay } from '../src/replay.mjs';
 
 const pose = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, yaw: 0, pitch: 0, grounded: true, crouched: false };
@@ -26,4 +26,38 @@ test('the speed counter colours match the live indicator', () => {
   assert.equal(speedColor(100), '#ffffff');
   assert.equal(speedColor(250), '#ffe27a');
   assert.equal(speedColor(300), '#7dff8a');
+});
+
+test('captions are one trimmed line of at most the limit', () => {
+  assert.equal(normalizeCaption('  ace\n on   b\t'), 'ace on b');
+  assert.equal(normalizeCaption(undefined), '');
+  assert.equal(normalizeCaption('x'.repeat(CAPTION_LIMIT + 9)).length, CAPTION_LIMIT);
+});
+
+test('start and end captions fade over their three seconds', () => {
+  assert.equal(captionAlpha(5, 10, 'clip'), 1);
+  assert.equal(captionAlpha(0, 10, 'start'), 1);
+  assert.ok(captionAlpha(2.8, 10, 'start') > 0 && captionAlpha(2.8, 10, 'start') < 1);
+  assert.equal(captionAlpha(3.2, 10, 'start'), 0);
+  assert.equal(captionAlpha(6.9, 10, 'end'), 0);
+  assert.ok(captionAlpha(7.2, 10, 'end') > 0 && captionAlpha(7.2, 10, 'end') < 1);
+  assert.equal(captionAlpha(10, 10, 'end'), 1);
+  // A clip shorter than the window shows the caption from the first or to the last frame.
+  assert.equal(captionAlpha(0, 2, 'end'), 0);
+  assert.equal(captionAlpha(2, 2, 'end'), 1);
+  assert.equal(captionAlpha(0, 0, 'clip'), 0);
+});
+
+test('a long caption shrinks to fit the frame', () => {
+  const fonts = [];
+  const context = new Proxy({}, {
+    get: (target, name) => name in target ? target[name] : name === 'measureText' ? text => ({ width: text.length * 40 }) : () => {},
+    set: (target, name, value) => { if (name === 'font') fonts.push(value); target[name] = value; return true; },
+  });
+  drawClipHud(context, { caption: { text: 'x'.repeat(60), place: 'lower-right', alpha: 1 } }, 1280, 720);
+  // The stub measures every font at 40 px per character, so the fitted width scales with the size ratio.
+  const sizes = fonts.map(font => Number(/(\d+)px/.exec(font)[1]));
+  const fitted = 60 * 40 * sizes.at(-1) / sizes[0];
+  assert.ok(sizes.at(-1) < sizes[0] && fitted <= 1280, `fitted width ${fitted}`);
+  assert.equal(context.textAlign, 'right');
 });
