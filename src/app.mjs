@@ -18,6 +18,7 @@ import { createCrouchView, stepCrouchView } from './crouch-view.mjs';
 import { createRenderer, createView, findWeaponClip } from './view.mjs';
 import { renderVideo, videoSize, VIDEO_SPEEDS } from './video.mjs';
 import { blendOffsets, createFrameBlender, fadeAudio, fadeLevel, FADE_CHOICES, normalizeBlend } from './export-effects.mjs';
+import { EXPORT_PRESET_FIELDS, EXPORT_PRESETS, matchExportPreset } from './export-presets.mjs';
 import { cuesBetween, exportCueTimes, mixTakeAudio, takeSoundCues } from './take-audio.mjs';
 import { drawClipHud, keyBits } from './clip-hud.mjs';
 import { createReplayEditor } from './replay-editor.mjs';
@@ -3856,7 +3857,25 @@ async function exportAudio(timeMap, duration) {
   return placed.length ? mixTakeAudio(placed, duration, cue => sfx.clipForCue(cue, cueWeapon(cue.slot))) : null;
 }
 
+// The preset selector shows which preset the controls match, or Custom. The summary refresh can run while the app
+// is still starting, so the options are filled on first use.
+function refreshExportPreset() {
+  const select = $('video-preset');
+  if (select.options.length === 1) for (const [id, preset] of Object.entries(EXPORT_PRESETS)) select.add(new Option(preset.name, id));
+  select.value = matchExportPreset(Object.fromEntries(EXPORT_PRESET_FIELDS.map(id => [id, $(id).value])));
+}
+refreshExportPreset();
+$('video-preset').onchange = () => {
+  const preset = EXPORT_PRESETS[$('video-preset').value];
+  if (!preset) return;
+  for (const [id, value] of Object.entries(preset.values)) $(id).value = value;
+  needsDraw = true;
+  saveSettings();
+  refreshVideoSummary();
+};
+
 function refreshVideoSummary() {
+  refreshExportPreset();
   const summary = $('video-summary');
   if (!summary) return;
   if (!replay || !reviewing) {

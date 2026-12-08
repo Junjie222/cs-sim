@@ -352,6 +352,9 @@
         <div class="row"><button id="review-save" type="button" disabled>Save take</button><button id="video" class="primary" type="button" disabled>Render video</button></div>
         <div class="row"><button id="video-still" type="button" disabled>Save frame (PNG)</button></div>
         <div class="export-grid">
+          <label class="look video-settings span-2" for="video-preset" title="Sets resolution, aspect, frame rate, quality, frame blending and fades in one go."><span>Preset</span><select id="video-preset">
+            <option value="custom">Custom</option>
+          </select></label>
           <label class="look video-settings" for="video-resolution"><span>Resolution</span><select id="video-resolution">
             <option value="720">720p</option><option value="1080" selected>1080p</option><option value="1440">1440p</option><option value="2160">4K</option>
           </select></label>

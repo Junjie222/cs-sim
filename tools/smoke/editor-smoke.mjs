@@ -105,6 +105,13 @@ try {
   results.savedEdit = { keys: take.edit?.cameraKeys?.length, speedKeys: take.edit?.speedKeys, look: take.edit?.look?.preset,
     track: take.edit?.track };
 
+  // Export presets fill the render controls; editing one turns the preset back to Custom.
+  await setValue('video-preset', 'shorts');
+  results.presetShorts = await evaluate(`[document.getElementById('video-aspect').value, document.getElementById('video-fps').value].join(' ')`);
+  await setValue('video-fps', '30');
+  results.presetAfterEdit = await evaluate(`document.getElementById('video-preset').value`);
+  await setValue('video-preset', 'youtube');
+
   await evaluate(`document.getElementById('video-still').click(), true`);
   await waitFor(`/Saved .*\\.png/.test(document.getElementById('status').textContent)`, 20_000, 'frame save');
   results.still = (await fs.readdir(saveDir)).filter(name => name.endsWith('.png'));
