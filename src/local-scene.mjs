@@ -1319,6 +1319,48 @@ export function shadeCsWater(material) {
   return true
 }
 
+// csgo_glass exports as an opaque white blend material too. Panes are mostly clear with a faint tint; frosted, dirty
+// and wet panes let less through.
+export const CS_GLASS_SHADER = 'csgo_glass.vfx'
+export function shadeCsGlass(material) {
+  const vmat = material?.userData?.vmat
+  if (!material?.isMeshStandardMaterial || vmat?.ShaderName !== CS_GLASS_SHADER || material.map) return false
+  const tint = vmat.VectorParams?.GlassTintColor
+  if (Array.isArray(tint) && tint.slice(0, 3).every(Number.isFinite)) {
+    material.color.multiply(new THREE.Color().setRGB(...tint.slice(0, 3), THREE.SRGBColorSpace))
+  }
+  material.color.multiplyScalar(0.6)
+  material.opacity = /frost|dirty|wet|grime/i.test(material.name) ? 0.5 : 0.28
+  material.transparent = true
+  material.depthWrite = false
+  material.roughness = 0.06
+  material.metalness = 0
+  material.roughnessMap = null
+  material.metalnessMap = null
+  material.needsUpdate = true
+  return true
+}
+
+// csgo_black_unlit seals the world's outside faces and gaps; CS2 draws it plain black.
+export const CS_BLACK_SHADER = 'csgo_black_unlit.vfx'
+export function shadeCsBlack(material) {
+  if (!material?.isMeshStandardMaterial || material.userData?.vmat?.ShaderName !== CS_BLACK_SHADER) return false
+  material.color.setRGB(0, 0, 0)
+  material.map = null
+  material.roughness = 1
+  material.metalness = 0
+  material.needsUpdate = true
+  return true
+}
+
+// Materials are shared between meshes, so each one is shaded once.
+export function shadeCsSurface(material) {
+  if (!material?.userData || material.userData.csSurfaceShaded) return false
+  const shaded = shadeCsWater(material) || shadeCsGlass(material) || shadeCsBlack(material)
+  if (shaded) material.userData.csSurfaceShaded = true
+  return shaded
+}
+
 export function createLocalWorldFromModel(map, model, { castShadows = true, terrainBase, sourceColors, multiDraw, materialGroups, sky, fog, emissive, sun, irradiance } = {}) {
   const scene = new THREE.Scene()
   scene.background = new THREE.Color(map.palette.sky)
@@ -1358,7 +1400,7 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
       if (definition?.external) {
         for (const material of [node.material].flat()) {
           flattenUnmappedMetal(material)
-          shadeCsWater(material)
+          shadeCsSurface(material)
         }
       }
       const baked = definition?.external && irradiance && node.geometry.hasAttribute('uv1') && !node.isSkinnedMesh

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { BoxGeometry, DirectionalLight, Group, Mesh, MeshStandardMaterial, Texture, Vector3 } from 'three'
-import { BAKED_LIGHT_RANGE, createLocalWorld, createLocalWorldFromModel, flattenUnmappedMetal, loadHavenFog, loadHavenSky, loadHavenSourceColors, loadHavenSun, loadHavenTerrainTexture, loadMapLocations, loadMapSites, parseLocalScene, setMirageColorGrade, shadeCsWater, validateLocalGlb } from '../src/local-scene.mjs'
+import { BAKED_LIGHT_RANGE, createLocalWorld, createLocalWorldFromModel, flattenUnmappedMetal, loadHavenFog, loadHavenSky, loadHavenSourceColors, loadHavenSun, loadHavenTerrainTexture, loadMapLocations, loadMapSites, parseLocalScene, setMirageColorGrade, shadeCsSurface, shadeCsWater, validateLocalGlb } from '../src/local-scene.mjs'
 
 const floor = { x: 0, y: -1, z: 0, w: 20, h: 2, d: 20 }
 
@@ -616,6 +616,29 @@ test('CS2 water shades as tinted see-through gloss instead of a white sheet', ()
   ground.userData.vmat = { ShaderName: 'csgo_environment.vfx' }
   assert.equal(shadeCsWater(ground), false)
   assert.equal(ground.transparent, false)
+})
+
+test('CS2 glass turns see-through, black_unlit turns black, and shared materials shade once', () => {
+  const glass = new MeshStandardMaterial({ transparent: true })
+  glass.name = 'inferno_glass_01'
+  glass.userData.vmat = { ShaderName: 'csgo_glass.vfx', VectorParams: { GlassTintColor: [1, 1, 1, 0] } }
+  assert.equal(shadeCsSurface(glass), true)
+  assert.equal(shadeCsSurface(glass), false, 'a second mesh sharing the material leaves it alone')
+  assert.ok(Math.abs(glass.color.r - 0.6) < 1e-6)
+  assert.ok(glass.transparent && !glass.depthWrite && glass.opacity < 0.4 && glass.roughness < 0.1)
+  const frosted = new MeshStandardMaterial()
+  frosted.name = 'hr_glass_frosted_004'
+  frosted.userData.vmat = { ShaderName: 'csgo_glass.vfx' }
+  shadeCsSurface(frosted)
+  assert.equal(frosted.opacity, 0.5)
+  const black = new MeshStandardMaterial()
+  black.userData.vmat = { ShaderName: 'csgo_black_unlit.vfx' }
+  assert.equal(shadeCsSurface(black), true)
+  assert.equal(black.color.getHex(), 0)
+  const plain = new MeshStandardMaterial()
+  plain.userData.vmat = { ShaderName: 'csgo_environment.vfx' }
+  assert.equal(shadeCsSurface(plain), false)
+  assert.equal(plain.color.getHex(), 0xffffff)
 })
 
 test('CS map metals render as dielectrics instead of black without an environment map', () => {
