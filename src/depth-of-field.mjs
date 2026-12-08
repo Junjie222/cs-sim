@@ -20,7 +20,7 @@ const fragmentShader = `
   #include <packing>
   uniform sampler2D worldColor, worldDepth;
   uniform vec2 cameraRange, pixelSize;
-  uniform float maxRadius, focus;
+  uniform float maxRadius, focus, radiusStep;
   varying vec2 screenUv;
 
   float distanceAt(vec2 uv) {
@@ -48,7 +48,7 @@ const fragmentShader = `
       if (radius >= maxRadius) break;
       vec2 uv = screenUv + vec2(cos(angle), sin(angle)) * pixelSize * radius;
       angle += 2.39996323;
-      radius += 2.0 / radius;
+      radius += radiusStep / radius;
       if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) continue;
       float sampleDistance = distanceAt(uv);
       float sampleSize = min(1.0, abs(1.0 - focusDistance / sampleDistance)) * maxRadius;
@@ -74,6 +74,7 @@ export function createDepthOfFieldPass() {
       cameraRange: { value: new THREE.Vector2() },
       pixelSize: { value: new THREE.Vector2() },
       maxRadius: { value: 0 },
+      radiusStep: { value: 2 },
       focus: { value: 0 },
     },
     depthTest: false,
@@ -106,6 +107,8 @@ export function createDepthOfFieldPass() {
     uniforms.pixelSize.value.set(1 / width, 1 / height);
     uniforms.cameraRange.value.set(camera.near, camera.far);
     uniforms.maxRadius.value = Math.max(0, amount) * DOF_MAX_RADIUS * height / 1080;
+    // Taps spread with the resolution, so a 4K render takes the same number of taps and blurs as far as the preview.
+    uniforms.radiusStep.value = 2 * (height / 1080) ** 2;
     uniforms.focus.value = Math.max(0, focus);
     const previousTarget = renderer.getRenderTarget();
     try {
