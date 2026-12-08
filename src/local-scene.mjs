@@ -739,7 +739,9 @@ const MAP_LIGHTING = Object.freeze({
   'local-sunset': { hemiSky: '#ffe2c2', hemiGround: '#7a5d52', hemiIntensity: 1.64, sunIntensity: 2.05 },
   'local-mirage': { hemiSky: '#fff5e6', hemiGround: '#d8b894', hemiIntensity: 1.85, sunIntensity: 4.1,
     zenith: '#579af0', horizon: '#d3e9fb', hazeStart: 25, hazeEnd: 126 },
-  'local-nuke': { hemiSky: '#e5efff', hemiGround: '#91a0a9', hemiIntensity: 1.15, sunIntensity: 1.62,
+  // CS2's Nuke bake keeps its shade at about an eighth of the sunlit level; bakedScale lifts the shade toward
+  // CS:GO's bright, readable Nuke without blowing out the sunlit concrete.
+  'local-nuke': { hemiSky: '#e5efff', hemiGround: '#91a0a9', hemiIntensity: 1.15, sunIntensity: 2.1, bakedScale: 2.5,
     zenith: '#4f79a3', horizon: '#bccddd', hazeStart: 35, hazeEnd: 182 },
   'local-dust2': { hemiSky: '#fff3e0', hemiGround: '#cdb089', hemiIntensity: 1.3, sunIntensity: 2.6,
     zenith: '#4f8fd4', horizon: '#d8e6f1', hazeStart: 45, hazeEnd: 240 },
@@ -1484,7 +1486,8 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
   if (!hasGeometry) throw new Error('The GLB default scene does not contain any triangle meshes.')
   // The atlas stores sky and bounce light relative to the map's sun brightness.
   const sunIntensity = importedSun?.intensity ?? MAP_LIGHTING[map.id]?.sunIntensity ?? 2.1
-  for (const baked of bakedMaterials.values()) baked.lightMapIntensity = sunIntensity * BAKED_LIGHT_RANGE
+  const bakedScale = MAP_LIGHTING[map.id]?.bakedScale ?? 1
+  for (const baked of bakedMaterials.values()) baked.lightMapIntensity = sunIntensity * BAKED_LIGHT_RANGE * bakedScale
   if (havenMaterials) applyHavenMaterials(havenMaterials, terrainBase, sourceColors, emissive, map.id)
   // Two-layer csgo_lightmappedgeneric blends paint their second layer in where its texture is in the scene.
   if (definition?.external && havenMaterials) restoreMirageMaterialLayers(havenMeshes, havenMaterials)
