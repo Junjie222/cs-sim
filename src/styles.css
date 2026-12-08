@@ -1304,6 +1304,10 @@ dialog .row { justify-content: flex-end; margin-top: 14px; }
   position: absolute; top: 0; width: 9px; height: 9px; margin-left: -4.5px;
   background: var(--accent-ink); transform: rotate(45deg) scale(0.75); box-shadow: 0 0 0 1px #0b0d10;
 }
+.speed-key-marker {
+  position: absolute; top: 1px; width: 7px; height: 7px; margin-left: -3.5px; border-radius: 50%;
+  background: var(--out); box-shadow: 0 0 0 1px #0b0d10;
+}
 .look-controls .look output { color: var(--muted); font-variant-numeric: tabular-nums; }
 .look input[type=color] { width: 44px; height: 24px; padding: 0 2px; border: 1px solid var(--border-hi); border-radius: var(--radius); background: var(--surface-2); }
 .export-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }

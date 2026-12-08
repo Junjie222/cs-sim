@@ -299,7 +299,7 @@
           <button id="live" type="button" disabled>Back to sandbox</button>
         </div>
         <p id="trim-label" class="fine-print">Record a take, or load one, to scrub and export it.</p>
-        <p class="fine-print editor-keys">Space play · ←/→ step a tick (Shift: 1 s) · Home/End jump to in/out · [/] previous/next highlight · I/O mark · L loop · 1–5 cameras · K camera key · Ctrl+Z / Ctrl+Shift+Z undo / redo</p>
+        <p class="fine-print editor-keys">Space play · ←/→ step a tick (Shift: 1 s) · Home/End jump to in/out · [/] previous/next highlight · I/O mark · L loop · 1–5 cameras · K camera key · Shift+K speed key · Ctrl+Z / Ctrl+Shift+Z undo / redo</p>
       </div>
     </section>
 
@@ -327,6 +327,16 @@
           <button id="cam-shot-add" type="button" disabled>Create shot</button>
         </div>
         <ol id="cam-key-list" class="cam-key-list"></ol>
+      </details>
+      <details class="exports editor-section" id="editor-speed" open>
+        <summary><h2>Speed ramp</h2><span id="speed-key-count" class="fine-print">Off</span></summary>
+        <p class="fine-print">Sets the playback speed from the playhead on, easing between keys: slow motion into a shot, then back to 1×. The video and its sound follow the ramp.</p>
+        <div class="row">
+          <select id="speed-key-value" aria-label="Speed from the playhead" disabled></select>
+          <button id="speed-key-add" type="button" title="Add or update a speed key at the playhead (Shift+K)" disabled>Add speed key</button>
+          <button id="speed-key-clear" type="button" disabled>Clear</button>
+        </div>
+        <ol id="speed-key-list" class="cam-key-list"></ol>
       </details>
       <details class="exports editor-section" id="editor-look" open>
         <summary><h2>Look</h2><span id="look-preset-label" class="fine-print">Map default</span></summary>

@@ -68,11 +68,12 @@ export function cuesBetween(cues, from, to) {
  * Sounds keep their pitch in slow motion.
  */
 export function exportCueTimes(cues, start, end, speed = 1) {
+  // `speed` is a constant speed or a speed-ramp time map (createTimeMap).
+  const outputTimeAt = typeof speed === 'number' ? t => (t - start) / speed : speed.outputTimeAt;
   const placed = [];
   for (const cue of cues) {
     if (cue.t > end || cue.t < start - MAX_LEAD_SECONDS) continue;
-    const at = (cue.t - start) / speed;
-    placed.push(at >= 0 ? { cue, at, offset: 0 } : { cue, at: 0, offset: -at * speed });
+    placed.push(cue.t >= start ? { cue, at: outputTimeAt(cue.t), offset: 0 } : { cue, at: 0, offset: start - cue.t });
   }
   return placed;
 }

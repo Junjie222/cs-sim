@@ -3667,7 +3667,7 @@ replayEditor = createReplayEditor({
   outMark: () => trimOut,
   playerPose: seconds => sampleReplay(replay, seconds),
   view: () => map && viewFor(map),
-  changed: () => { needsDraw = true; motionBlurCut = true; },
+  changed: () => { needsDraw = true; motionBlurCut = true; refreshVideoSummary(); },
   notify: tell,
   saveLook: look => { editorLook = look; saveSettings(); },
 });
@@ -3837,11 +3837,11 @@ function exportSettings() {
     keys: $('video-keys').checked, audio: $('video-audio').checked };
 }
 
-// The take's weapon sounds for [trimIn, trimOut] at the export speed, or null when there are none.
-async function exportAudio(speed, duration) {
+// The take's weapon sounds for [trimIn, trimOut] on the export's time map, or null when there are none.
+async function exportAudio(timeMap, duration) {
   const cues = soundCuesFor(replay);
   await sfx.loadCueClips(cues, cueWeapon);
-  const placed = exportCueTimes(cues, trimIn, trimOut, speed);
+  const placed = exportCueTimes(cues, trimIn, trimOut, timeMap);
   return placed.length ? mixTakeAudio(placed, duration, cue => sfx.clipForCue(cue, cueWeapon(cue.slot))) : null;
 }
 
@@ -3853,8 +3853,11 @@ function refreshVideoSummary() {
     return;
   }
   const { fps, speed, width, height } = exportSettings();
-  const seconds = Math.max(0, trimOut - trimIn) / speed;
-  summary.textContent = `${width}×${height} · ${fps} fps · ${clock(seconds)} · ${Math.ceil(seconds * fps).toLocaleString()} frames`;
+  // The editor calls back here while it is still being built.
+  if (!replayEditor) return;
+  const seconds = replayEditor.timeMap(trimIn, Math.max(trimIn, trimOut), speed).duration;
+  const ramp = replayEditor.snapshot().speedKeys.length ? ' · speed ramp' : '';
+  summary.textContent = `${width}×${height} · ${fps} fps · ${clock(seconds)} · ${Math.ceil(seconds * fps).toLocaleString()} frames${ramp}`;
 }
 
 // Shows the render's framing over the viewport (vertical and square renders crop the sides) and the speed counter.
@@ -3941,7 +3944,8 @@ elements.video.onclick = async () => {
   const settings = exportSettings();
   const { fps, speed, width, height, quality } = settings;
   const hud = settings.speedo || settings.keys;
-  const duration = (trimOut - trimIn) / speed;
+  const timeMap = replayEditor.timeMap(trimIn, trimOut, speed);
+  const duration = timeMap.duration;
   playing = false;
   busy = true;
   videoJob = new AbortController();
@@ -3957,7 +3961,7 @@ elements.video.onclick = async () => {
   const stream = videoStreamFactory(takeName('video'), onOpened);
   try {
     await ensureDirectorPlayerModels(replay);
-    const audio = settings.audio ? await exportAudio(speed, duration).catch(error => {
+    const audio = settings.audio ? await exportAudio(timeMap, duration).catch(error => {
       console.warn('Game sound could not be mixed', error);
       return null;
     }) : null;
@@ -3976,7 +3980,7 @@ elements.video.onclick = async () => {
     const result = await renderVideo({
       canvas: composite ?? renderer.domElement, duration, fps, signal, quality, stream, audio,
       async draw(seconds) {
-        const replayTime = Math.min(trimOut, trimIn + seconds * speed);
+        const replayTime = Math.min(trimOut, timeMap.replayTimeAt(seconds));
         const { pose, mode } = exportPose(replayTime, frameIndex++, playbackMotionBlur);
         const knife = knifeForPlayback(pose);
         if (knife) {
@@ -5311,7 +5315,8 @@ function frame(now) {
 
   let playbackPose;
   if (reviewing && playing) {
-    const candidate = Math.min(trimOut, time + elapsed * Number(elements.rate.value));
+    // Playback follows the speed ramp so the preview times shots like the render.
+    const candidate = Math.min(trimOut, time + elapsed * Number(elements.rate.value) * replayEditor.rampAt(time));
     playbackPose = sampleReplay(replay, candidate);
     const candidateKnife = knifeForPlayback(playbackPose);
     if (candidateKnife?.ready && !candidateKnife.asset && !candidateKnife.error) return;
