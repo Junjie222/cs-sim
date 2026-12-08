@@ -1,4 +1,4 @@
-import { MAX_LOCAL_SCENE_GLB_BYTES, MAX_LOCAL_SCENE_TEXT_BYTES } from './local-scene.mjs';
+import { BAKED_LIGHTING_FILE, MAX_LOCAL_SCENE_GLB_BYTES, MAX_LOCAL_SCENE_TEXT_BYTES } from './local-scene.mjs';
 import { openLocalLibrary } from './local-library.mjs';
 import { createNativeWeaponLighting, disposeLocalWeapon, loadLocalWeapon } from './local-weapon.mjs';
 import { prepareLocalMap } from './map-load.mjs';
@@ -4534,7 +4534,7 @@ function preparedLayers(files, model) {
   const sitesFile = layer('source-sites', '.json');
   const traversalFile = layer('source-traversal', '.json');
   const propFiles = files.filter(file => file.webkitRelativePath.startsWith(`${prefix}source-props/`));
-  const lightmapFile = files.find(file => file.webkitRelativePath === `${prefix}source-lighting/irradiance.png`);
+  const lightmapFile = files.find(file => file.webkitRelativePath === `${prefix}source-lighting/${BAKED_LIGHTING_FILE}`);
   return { sceneSha256: model.sceneSha256, terrainBase, colourFiles, skyModel, skyTexture, skyParts, fogFile, emissiveManifest, emissiveMasks, sunFile, sitesFile, traversalFile, propFiles, lightmapFile };
 }
 
@@ -4653,7 +4653,7 @@ function ensureNativeMapWeapon(course, slot) {
 async function loadAdditionalMap(definition) {
   try {
     const files = localFiles(await window.studio.readDirectorMap(definition.id,
-      definition.external ? { armorySlots: [], lightmap: false, streamScene: Boolean(window.studio.readDirectorMapChunk) }
+      definition.external ? { armorySlots: [], lightmap: true, streamScene: Boolean(window.studio.readDirectorMapChunk) }
         : undefined), definition.external);
     const model = files.find(file => file.name === 'scene.glb');
     if (!model) throw new Error(`The prepared ${definition.name} scene could not be found.`);

@@ -345,8 +345,8 @@ export async function loadEmbeddedGlb(bytes, options) {
   }
 }
 
-async function loadPreparedHavenPng(blob, name, dimensionLimit, colorSpace = THREE.SRGBColorSpace) {
-  if (!(blob instanceof Blob) || blob.size < 24 || blob.size > 2 * 1024 ** 2) {
+async function loadPreparedHavenPng(blob, name, dimensionLimit, colorSpace = THREE.SRGBColorSpace, byteLimit = 2 * 1024 ** 2) {
+  if (!(blob instanceof Blob) || blob.size < 24 || blob.size > byteLimit) {
     throw new Error('Invalid prepared Haven texture.')
   }
   const header = new DataView(await blob.slice(0, 24).arrayBuffer())
@@ -370,18 +370,47 @@ export function loadHavenTerrainTexture(blob) {
   return loadPreparedHavenPng(blob, 'Stone_M1_RoughStoneTiles_DF', 4096)
 }
 
-// Lightmap UV scale of each exported CS map's irradiance atlas.
-// Source2Viewer's exported second UV set does not line up with the CS2 irradiance atlas for most
-// geometry (Nuke renders scrambled and overexposed with it), so CS maps keep their sun and sky lighting.
-// The 2 MiB image limit already kept Mirage's 19 MB lightmap from ever loading.
-const IRRADIANCE_REPEAT = Object.freeze({ de_mirage: 1.14284 })
+export const BAKED_LIGHTING_FILE = 'baked-irradiance.png'
+// bake-lightmap.py stores irradiance / (sun brightness * BAKED_LIGHT_RANGE).
+export const BAKED_LIGHT_RANGE = 2
 
+const BAKED_SUN = 'getDirectionalLightInfo( directionalLight, directLight );'
+
+// CS2 lights a lightmapped surface with albedo * (baked sky and bounce light + sun * N.L * baked sun shadow).
+// The baked light replaces ambient and hemisphere light, and the sun is darkened by the shadow the atlas keeps
+// in alpha.
+export function bakeLighting(material) {
+  const prepare = material.onBeforeCompile
+  const key = material.customProgramCacheKey()
+  material.customProgramCacheKey = () => `${key}:baked-lighting`
+  material.onBeforeCompile = function(shader, renderer) {
+    prepare.call(this, shader, renderer)
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <lights_fragment_begin>', `#ifdef USE_LIGHTMAP
+          float bakedSun = texture2D( lightMap, vLightMapUv ).a;
+        #else
+          float bakedSun = 1.0;
+        #endif
+        ${THREE.ShaderChunk.lights_fragment_begin.replace(BAKED_SUN, `${BAKED_SUN}\n\t\tdirectLight.color *= bakedSun;`)}`)
+      .replace('#include <lights_fragment_maps>',
+        THREE.ShaderChunk.lights_fragment_maps.replace('irradiance += lightMapIrradiance;', 'irradiance = lightMapIrradiance;'))
+  }
+  material.needsUpdate = true
+  return material
+}
+
+// The CS2 baked-lighting atlas. Lightmapped world surfaces keep their atlas coordinates in the second
+// UV set at scale 1 (the world's m_vLightmapUvScale of 8/7 does not apply to the exported coordinates),
+// and pack-cs-map.py --keep-lightmap-uv keeps that set only on lightmapped primitives, so meshes lit by
+// light probes still use the sun and sky. Older irradiance layers paired with every UV set never lined
+// up and stay unused.
 export async function loadMapIrradiance(blob, code) {
-  if (!IRRADIANCE_REPEAT[code] || !(blob instanceof Blob)) return undefined
-  const texture = await loadPreparedHavenPng(blob, 'Mirage irradiance', 4096)
+  if (!(blob instanceof Blob) || blob.name !== BAKED_LIGHTING_FILE) return undefined
+  const texture = await loadPreparedHavenPng(blob, `${code} baked lighting`, 4096, THREE.SRGBColorSpace, 24 * 1024 ** 2)
   texture.channel = 1
-  texture.repeat.setScalar(IRRADIANCE_REPEAT[code])
   texture.wrapS = texture.wrapT = THREE.ClampToEdgeWrapping
+  texture.generateMipmaps = true
+  texture.minFilter = THREE.LinearMipmapLinearFilter
   return texture
 }
 
@@ -1275,15 +1304,18 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
   if (sky && preparedMap) scene.add(sky)
   const havenMaterials = preparedMap ? new Set() : null
   const havenMeshes = havenMaterials ? [] : null
-  const convertedMaterials = new Map()
-  const importMaterial = material => {
-    if (!material.isMeshStandardMaterial || material.transparent || material.polygonOffset) return material
-    if (!convertedMaterials.has(material)) {
-      const { name, color, map, alphaMap, alphaTest, side, depthWrite, vertexColors } = material
-      convertedMaterials.set(material, new THREE.MeshBasicMaterial({ name, color, map, alphaMap,
-        alphaTest, side, depthWrite, vertexColors, lightMap: irradiance, lightMapIntensity: 4.4 }))
+  // Lightmapped surfaces get their own copy of each material: one without atlas coordinates would sample the
+  // atlas corner.
+  const bakedMaterials = new Map()
+  const bakeMaterial = material => {
+    if (!material.isMeshStandardMaterial) return material
+    if (!bakedMaterials.has(material)) {
+      const baked = material.clone()
+      baked.lightMap = irradiance
+      bakeLighting(baked)
+      bakedMaterials.set(material, baked)
     }
-    return convertedMaterials.get(material)
+    return bakedMaterials.get(material)
   }
   let hasGeometry = false
   let hasAuthoredLights = false
@@ -1301,11 +1333,11 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
     if (node.isMesh && node.geometry.getAttribute('position')?.count >= 3) {
       hasGeometry = true
       if (definition?.external) [node.material].flat().forEach(flattenUnmappedMetal)
-      if (definition?.external && irradiance && node.geometry.hasAttribute('uv1') && !node.isSkinnedMesh) {
-        node.material = Array.isArray(node.material) ? node.material.map(importMaterial) : importMaterial(node.material)
-      }
+      const baked = definition?.external && irradiance && node.geometry.hasAttribute('uv1') && !node.isSkinnedMesh
+      if (baked) node.material = Array.isArray(node.material) ? node.material.map(bakeMaterial) : bakeMaterial(node.material)
       node.castShadow = castShadows
-      node.receiveShadow = true
+      // The atlas carries the sun's shadow for the static world, which is all the static shadow map holds.
+      node.receiveShadow = !baked
       if (havenMaterials) {
         havenMeshes.push(node)
         const materials = Array.isArray(node.material) ? node.material : [node.material]
@@ -1314,6 +1346,9 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
     }
   })
   if (!hasGeometry) throw new Error('The GLB default scene does not contain any triangle meshes.')
+  // The atlas stores sky and bounce light relative to the map's sun brightness.
+  const sunIntensity = importedSun?.intensity ?? MAP_LIGHTING[map.id]?.sunIntensity ?? 2.1
+  for (const baked of bakedMaterials.values()) baked.lightMapIntensity = sunIntensity * BAKED_LIGHT_RANGE
   if (havenMaterials) applyHavenMaterials(havenMaterials, terrainBase, sourceColors, emissive, map.id)
   if (map.id === 'local-mirage' && havenMaterials) restoreMirageMaterialLayers(havenMeshes, havenMaterials)
   // Older Director environments identify their static placements on nodes, while

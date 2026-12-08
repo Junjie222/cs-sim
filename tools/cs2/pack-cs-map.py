@@ -3,8 +3,10 @@
 usage: python pack-cs-map.py <export world.glb> <output scene.glb> [--entities default_ents.vents] [--budget-mib 250]
 
 - Drops TANGENT attributes (the renderer derives normal-map frames; lightmapped surfaces ignore them).
-- Drops UV sets above TEXCOORD_0 that no material samples (the lightmap UVs, unless --keep-lightmap-uv),
-  and stores normals as normalized 8-bit vectors (KHR_mesh_quantization), which cuts large maps by ~25%.
+- Drops UV sets above TEXCOORD_0 that no material samples. With --keep-lightmap-uv, TEXCOORD_1 stays as
+  16-bit normalized values on primitives whose coordinates all lie in 0..1: those are the lightmapped world
+  surfaces' baked-lighting atlas coordinates; props lit by light probes carry other values there. Also
+  stores normals as normalized 8-bit vectors (KHR_mesh_quantization), which cuts large maps by ~25%.
 - Stores indices as 16-bit values wherever a primitive has fewer than 65536 vertices.
 - Embeds every exported texture. Opaque colour maps become JPEG; normal, occlusion and other data maps
   are downscaled to 1024 and re-encoded. If the scene is still too large, colour maps step down to 2048,
@@ -24,7 +26,7 @@ parser.add_argument('source', type=Path)
 parser.add_argument('target', type=Path)
 parser.add_argument('--budget-mib', type=float, default=440)
 parser.add_argument('--entities', type=Path, help='decompiled default_ents.vents; hides disabled brushes and doors')
-parser.add_argument('--keep-lightmap-uv', action='store_true', help='keep TEXCOORD_1 and up for an irradiance atlas')
+parser.add_argument('--keep-lightmap-uv', action='store_true', help='keep baked-lighting atlas coordinates (TEXCOORD_1)')
 parser.add_argument('--float-normals', action='store_true', help='keep 32-bit normals instead of 8-bit quantized ones')
 args = parser.parse_args()
 
@@ -145,14 +147,49 @@ def collect_uv_sets(value):
 
 collect_uv_sets(doc['materials'])
 dropped_sets = set()
-if not args.keep_lightmap_uv:
-    for mesh in doc['meshes']:
-        for primitive in mesh['primitives']:
-            for name in list(primitive['attributes']):
-                if name.startswith('TEXCOORD_') and int(name.split('_')[1]) not in sampled_sets:
-                    primitive['attributes'].pop(name)
-                    dropped_sets.add(name)
+extra = bytearray()
+extra_base = len(binary)
+lightmap_uvs = {}
+
+
+def lightmap_uv(index):
+    """The accessor as 16-bit normalized atlas coordinates, or None when it is not an atlas mapping."""
+    global extra
+    if index not in lightmap_uvs:
+        lightmap_uvs[index] = None
+        values = read_accessor(index).astype(np.float32)
+        if values.size and values.shape[1] == 2 and values.min() >= -1e-4 and values.max() <= 1 + 1e-4:
+            data = np.clip(np.round(values * 65535), 0, 65535).astype(np.uint16).tobytes()
+            while len(extra) % 4:
+                extra.append(0)
+            doc['bufferViews'].append({'buffer': 0, 'byteOffset': extra_base + len(extra), 'byteLength': len(data),
+                                       'byteStride': 4, 'target': 34962})
+            extra.extend(data)
+            doc['accessors'].append({'bufferView': len(doc['bufferViews']) - 1, 'componentType': 5123,
+                                     'normalized': True, 'count': int(values.shape[0]), 'type': 'VEC2'})
+            lightmap_uvs[index] = len(doc['accessors']) - 1
+    return lightmap_uvs[index]
+
+
+for mesh in doc['meshes']:
+    for primitive in mesh['primitives']:
+        for name in list(primitive['attributes']):
+            if not name.startswith('TEXCOORD_') or int(name.split('_')[1]) in sampled_sets:
+                continue
+            if args.keep_lightmap_uv and name == 'TEXCOORD_1':
+                kept = lightmap_uv(primitive['attributes'][name])
+                if kept is not None:
+                    primitive['attributes'][name] = kept
+                    continue
+            primitive['attributes'].pop(name)
+            dropped_sets.add(name)
+if extra:
+    binary = memoryview(bytes(binary) + bytes(extra))
 print(f'dropped unsampled UV sets: {sorted(dropped_sets)}')
+if args.keep_lightmap_uv:
+    kept = sum(1 for mesh in doc['meshes'] for primitive in mesh['primitives']
+               if primitive['attributes'].get('TEXCOORD_1') in set(v for v in lightmap_uvs.values() if v is not None))
+    print(f'kept baked-lighting coordinates on {kept} primitives')
 
 # 1d. 8-bit normals, padded to 4-byte vertices as glTF requires.
 if not args.float_normals:

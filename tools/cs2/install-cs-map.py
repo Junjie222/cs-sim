@@ -2,7 +2,8 @@
 
 usage: python install-cs-map.py <prepared-dir> <entities.vents> <maps-root> <codename> <display name> <source vpk>
 
-<prepared-dir> holds scene.glb from pack-cs-map.py (and traversal.json from derive-ladders.mjs, once derived). The CS2 armory, weapon audio and
+<prepared-dir> holds scene.glb from pack-cs-map.py (and traversal.json from derive-ladders.mjs, once derived, and
+baked-irradiance.png from bake-lightmap.py when the scene keeps its lightmap coordinates). The CS2 armory, weapon audio and
 team models are shared with the installed de_mirage pack through hard links, so they cost no extra space.
 """
 import hashlib
@@ -87,6 +88,10 @@ if traversal.exists():
     data = json.loads(traversal.read_text(encoding='utf-8'))
     data['scene'] = scene['sha256']
     layers['source_traversal'] = place('source-traversal/traversal.json', payload=data)
+# The baked-lighting atlas from bake-lightmap.py, for a scene packed with --keep-lightmap-uv.
+baked = prepared / 'baked-irradiance.png'
+if baked.exists():
+    layers['baked_lighting'] = place('source-lighting/baked-irradiance.png', baked)
 
 # Shared CS2 armory, audio and team rigs.
 shared = {}

@@ -533,7 +533,7 @@ async function readPreparedMapLayers(root, scene, map = maps[0], suppliedManifes
     readMapArmory(read, manifest.armory, armorySlots),
     map.external ? readMapArmoryAudio(read, manifest.armoryAudio) : [],
     map.external ? readMapTeamModels(read, manifest.teamModels) : [],
-    map.external && loadLightmap ? readPinnedLayer(read, manifest.layers?.irradiance, 'source-lighting/irradiance.png', 24 * megabyte).catch(() => []) : [],
+    map.external && loadLightmap ? readLightmapLayer(read, manifest.layers).catch(() => []) : [],
   ]);
   const siteFile = siteAssets[0];
   if (siteFile) {
@@ -649,6 +649,11 @@ async function readSourceTraversal(documents, map, scenePath, sceneHash) {
   const data = parseLocalJson(record);
   if (data?.schema !== 'valorant-source-traversal-1' || data.codename !== map.code || data.scene !== sceneHash) return [];
   return [{ relativePath: `${path.posix.dirname(scenePath)}/source-traversal/traversal.json`, bytes: record.bytes }];
+}
+
+// The baked-lighting atlas. Older packs' irradiance layer never lined up with the exported UVs and is not read.
+function readLightmapLayer(read, layers) {
+  return readPinnedLayer(read, layers?.baked_lighting, 'source-lighting/baked-irradiance.png', 24 * megabyte);
 }
 
 async function readPinnedLayer(read, layer, fileName, limit = 32 * 1024) {

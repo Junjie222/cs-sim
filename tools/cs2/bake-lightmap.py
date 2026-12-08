@@ -1,0 +1,104 @@
+"""Bake a CS2 map's lightmaps into the cs-sim baked-lighting layer (baked-irradiance.png).
+
+usage: python bake-lightmap.py <map vpk> <codename> <entities.vents> <output png> --s2v <Source2Viewer-CLI.exe> --work <dir>
+
+CS2 lights a lightmapped surface as albedo * (irradiance + sun * N.L * baked sun shadow). irradiance.vtex_c holds the
+sky light and bounces (HDR) and the red channel of direct_light_shadows.vtex_c holds the sun's baked shadow; the sun
+itself is applied at runtime. The output is a 4096 RGBA PNG on the same atlas the scene's TEXCOORD_1 indexes
+(pack-cs-map.py --keep-lightmap-uv):
+
+- RGB: irradiance divided by the light_environment brightness and by RANGE, sRGB encoded, so the app restores it as
+  lightMapIntensity = sun intensity * RANGE and the sky-to-sun balance stays the map's own.
+- A: the sun's baked shadow (1 lit, 0 shadowed).
+"""
+import argparse
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+os.environ['OPENCV_IO_ENABLE_OPENEXR'] = '1'
+import cv2  # noqa: E402
+import numpy as np  # noqa: E402
+from PIL import Image  # noqa: E402
+
+RANGE = 2.0
+SIZE = 4096
+BYTE_LIMIT = 24 * 1024 ** 2
+
+parser = argparse.ArgumentParser()
+parser.add_argument('vpk', type=Path)
+parser.add_argument('code')
+parser.add_argument('entities', type=Path)
+parser.add_argument('output', type=Path)
+parser.add_argument('--s2v', type=Path, required=True)
+parser.add_argument('--work', type=Path, required=True)
+args = parser.parse_args()
+work = args.work.resolve()
+work.mkdir(parents=True, exist_ok=True)
+
+
+def decode(name):
+    """Decode one lightmap texture with Source 2 Viewer, running from the work directory."""
+    entry = f'maps/{args.code}/lightmaps/{name}.vtex_c'
+    subprocess.run([str(args.s2v), '-i', str(args.vpk.resolve()), '-f', entry, '-d', '-o', str(work)],
+                   cwd=work, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    found = sorted((work / 'maps' / args.code / 'lightmaps').glob(f'{name}.*'))
+    return found[0] if found else None
+
+
+def sun_brightness():
+    text = args.entities.read_text(encoding='utf-8', errors='replace')
+    for block in re.split(r'\n====\d+====\n', text):
+        if not re.search(r'^classname\s+"light_environment"', block, re.M):
+            continue
+        brightness = re.search(r'^brightness\s+(-?[\d.]+)\s*$', block, re.M)
+        scale = re.search(r'^brightnessscale\s+(-?[\d.]+)\s*$', block, re.M)
+        value = float(brightness[1]) * (float(scale[1]) if scale else 1.0) if brightness else 0.0
+        if value > 0:
+            return value
+    print('no light_environment brightness; using 1.0', file=sys.stderr)
+    return 1.0
+
+
+def srgb(linear):
+    linear = np.clip(linear, 0.0, 1.0)
+    return np.where(linear <= 0.0031308, linear * 12.92, 1.055 * np.power(linear, 1 / 2.4) - 0.055)
+
+
+irradiance_path = decode('irradiance')
+if irradiance_path is None:
+    sys.exit(f'{args.code} has no irradiance lightmap')
+irradiance = cv2.imread(str(irradiance_path), cv2.IMREAD_UNCHANGED)
+if irradiance is None or irradiance.ndim != 3:
+    sys.exit(f'could not read {irradiance_path}')
+size = min(SIZE, irradiance.shape[0], irradiance.shape[1])
+rgb = cv2.resize(irradiance[..., 2::-1].astype(np.float32), (size, size), interpolation=cv2.INTER_AREA)
+del irradiance
+if irradiance_path.suffix.lower() != '.exr':
+    rgb = rgb / 255.0 if rgb.max() > 1.5 else rgb
+    rgb = np.where(rgb <= 0.04045, rgb / 12.92, np.power((rgb + 0.055) / 1.055, 2.4))
+brightness = sun_brightness()
+encoded = np.round(srgb(rgb / (brightness * RANGE)) * 255).astype(np.uint8)
+clipped = float((rgb / (brightness * RANGE) > 1).mean())
+del rgb
+
+shadows_path = decode('direct_light_shadows')
+if shadows_path is not None:
+    shadows = np.asarray(Image.open(shadows_path).convert('RGBA'))[..., 0]
+    alpha = cv2.resize(shadows, (size, size), interpolation=cv2.INTER_AREA)
+    del shadows
+else:
+    print('no direct_light_shadows lightmap; the sun is unshadowed', file=sys.stderr)
+    alpha = np.full((size, size), 255, np.uint8)
+
+image = Image.fromarray(np.dstack([encoded, alpha]), 'RGBA')
+args.output.parent.mkdir(parents=True, exist_ok=True)
+while True:
+    image.save(args.output, optimize=True)
+    if args.output.stat().st_size <= BYTE_LIMIT or image.width <= 1024:
+        break
+    image = image.resize((image.width // 2, image.height // 2), Image.BOX)
+print(f'{args.output} {image.width}x{image.height} {args.output.stat().st_size / 1024 ** 2:.1f} MiB, '
+      f'sun brightness {brightness}, {clipped:.4%} clipped, shadows {"yes" if shadows_path else "no"}')

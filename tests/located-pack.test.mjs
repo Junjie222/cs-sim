@@ -32,7 +32,7 @@ async function put(root, relativePath, data = relativePath) {
   await writeFile(filename, data);
 }
 
-test('Mirage transfers only verified weapons, first-person rigs, team models and irradiance', async t => {
+test('Mirage transfers only verified weapons, first-person rigs, team models and baked lighting', async t => {
   const { documents } = await fixture(t);
   const root = path.join(documents, 'Valorant-Source', 'maps', 'de_mirage');
   const hash = data => createHash('sha256').update(data).digest('hex');
@@ -42,10 +42,12 @@ test('Mirage transfers only verified weapons, first-person rigs, team models and
   await put(root, 'source-armory/slot-12.glb', 'changed knife');
   await put(root, 'source-teams/t.glb', 't rig');
   await put(root, 'source-teams/ct.glb', 'changed ct rig');
-  await put(root, 'source-lighting/irradiance.png', 'lightmap');
+  await put(root, 'source-lighting/irradiance.png', 'old lightmap');
+  await put(root, 'source-lighting/baked-irradiance.png', 'lightmap');
   await put(root, 'map-manifest.json', JSON.stringify({schema: 'mvm-map-pack-1', name: 'Mirage', codename: 'de_mirage',
     scene: {file: 'scene.glb', sha256: hash('map')},
-    layers: {irradiance: {file: 'source-lighting/irradiance.png', sha256: hash('lightmap')}},
+    layers: {irradiance: {file: 'source-lighting/irradiance.png', sha256: hash('old lightmap')},
+      baked_lighting: {file: 'source-lighting/baked-irradiance.png', sha256: hash('lightmap')}},
     teamModels: {
       t: {file: 'source-teams/t.glb', sha256: hash('t rig')},
       ct: {file: 'source-teams/ct.glb', sha256: hash('ct rig')},
@@ -59,7 +61,9 @@ test('Mirage transfers only verified weapons, first-person rigs, team models and
   assert.deepEqual(records.filter(record => record.weaponSlot != null).map(({weaponSlot, weaponName}) => [weaponSlot, weaponName]), [[0, 'AK-47']]);
   assert.deepEqual(records.flatMap(record => record.weaponPovSlot == null ? [] : [record.weaponPovSlot]), [0]);
   assert.deepEqual(records.flatMap(record => record.teamModel ? [record.teamModel] : []), ['t']);
-  assert.ok(records.some(record => record.relativePath.endsWith('/source-lighting/irradiance.png')));
+  assert.ok(records.some(record => record.relativePath.endsWith('/source-lighting/baked-irradiance.png')));
+  // The older irradiance layer never lined up with the exported UVs and is not transferred.
+  assert.ok(!records.some(record => record.relativePath.endsWith('/source-lighting/irradiance.png')));
 });
 
 test('Mirage defers armory slots that are not requested and reads them later on their own', async t => {
