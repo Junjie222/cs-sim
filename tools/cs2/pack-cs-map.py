@@ -21,7 +21,7 @@ import json
 import struct
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageFile
 
 Image.MAX_IMAGE_PIXELS = None
 parser = argparse.ArgumentParser()
@@ -346,7 +346,16 @@ def encode(index, colour_limit, data_limit):
             image.save(out, format='PNG', optimize=True)
             mime = 'image/png'
         else:
-            image.convert('RGB').save(out, format='JPEG', quality=92 if is_colour else 88, subsampling=0, optimize=True)
+            # An optimized JPEG is written in one block, which must hold the whole encoded image (8K textures
+            # overflow Pillow's default); a plain baseline encode is the fallback.
+            ImageFile.MAXBLOCK = max(ImageFile.MAXBLOCK, image.width * image.height * 4)
+            rgb = image.convert('RGB')
+            options = dict(format='JPEG', quality=92 if is_colour else 88, subsampling=0)
+            try:
+                rgb.save(out, optimize=True, **options)
+            except OSError:
+                out = io.BytesIO()
+                rgb.save(out, **options)
             mime = 'image/jpeg'
     encoded = out.getvalue()
     if len(encoded) >= len(data) and limit >= 8192 and data[:8] == b'\x89PNG\r\n\x1a\n':
