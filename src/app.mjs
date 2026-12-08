@@ -18,6 +18,7 @@ import { createCrouchView, stepCrouchView } from './crouch-view.mjs';
 import { createRenderer, createView, findWeaponClip } from './view.mjs';
 import { renderVideo, videoSize, VIDEO_SPEEDS } from './video.mjs';
 import { cuesBetween, exportCueTimes, mixTakeAudio, takeSoundCues } from './take-audio.mjs';
+import { drawClipHud, keyBits } from './clip-hud.mjs';
 import { createReplayEditor } from './replay-editor.mjs';
 import { DEFAULT_LOOK, normalizeLook } from './editor-look.mjs';
 import { createReplayKnifeCache } from './replay-knife.mjs';
@@ -320,11 +321,14 @@ for (const [id, value] of [['video-fps', stored.videoFps],
 }
 if ($('camera').value === 'path') $('camera').value = 'pov';
 $('video-speedo').checked = stored.videoSpeedo === true;
+$('video-keys').checked = stored.videoKeys === true;
 $('video-audio').checked = stored.videoAudio !== false;
 $('video-hide-viewmodel').checked = stored.videoHideViewmodel === true;
 let editorLook = normalizeLook(stored.editorLook ?? DEFAULT_LOOK);
 let replayEditor;
 let loopPlayback = stored.reviewLoop === true;
+// Movement keys held this tick, recorded into takes for the key overlay.
+let tickKeys = 0;
 const appliedLooks = new WeakMap();
 const takeCues = new WeakMap();
 // Weapon sound cues a take implies, computed once per take.
@@ -587,6 +591,7 @@ function settingsSnapshot() {
     videoQuality: $('video-quality').value,
     videoSpeed: $('video-speed').value,
     videoSpeedo: $('video-speedo').checked,
+    videoKeys: $('video-keys').checked,
     videoAudio: $('video-audio').checked,
     videoHideViewmodel: $('video-hide-viewmodel').checked,
     editorLook,
@@ -2039,7 +2044,7 @@ function combatSnapshot(equip = false, inspect = false, tracer, routePose = rout
     ...(sway.some(Boolean) && { sway }), health: loadout.health,
     ...(recoil.pitch && { recoilPitch: recoil.pitch }), ...(recoil.yaw && { recoilYaw: recoil.yaw }),
     weapon: loadout.weapon, skin: equippedSkin(loadout.weapon), shot: Boolean(loadout.shot || loadout.grenadeThrown), reloading: loadout.reloading,
-    ...(equip && { equip }), ...(inspect && { inspect }), ...(scopeLevel > 0 && { scoped: true }),
+    ...(equip && { equip }), ...(inspect && { inspect }), ...(scopeLevel > 0 && { scoped: true }), ...(tickKeys && { keys: tickKeys }),
     ...(scopeLevel === 2 && { scopeLevel }),
     ...(loadout.shotSecondary && { secondaryShot: true }), ...(tracer && { tracer }),
   };
@@ -2220,11 +2225,13 @@ function advance(yawDelta = 0) {
   let routeBlocked = false;
   let playedPose;
   player.teleport = false;
+  tickKeys = 0;
 
   if (routePlayback.active && canMove) {
     const step = stepRoutePlayback(routePlayback, TICK);
     if (step?.pose) {
       const p = playedRoutePose = playedPose = step.pose;
+      tickKeys = p.keys ?? 0;
       player.x = p.x;
       player.y = p.y;
       player.z = p.z;
@@ -2287,6 +2294,7 @@ function advance(yawDelta = 0) {
       surfHeadTap: $('surf-head-tap').checked,
       pixelSurfMode: $('pixel-surf-mode').value,
     };
+    tickKeys = keyBits(moveInput);
     let boostTakeoffSpeed;
     if (canMove && !climbing) {
       if (runboostTeammate && !player.noclipOrigin) {
@@ -2857,7 +2865,7 @@ $('cs-mouse-smoothing').onchange = saveSettings;
 $('raw-mouse').onchange = saveSettings;
 $('left-hand').onchange = () => { needsDraw = true; saveSettings(); refresh(); };
 for (const id of ['video-fps', 'rate', 'director-export-camera', 'video-resolution', 'video-aspect', 'video-quality',
-  'video-speed', 'video-speedo', 'video-hide-viewmodel', 'video-audio']) {
+  'video-speed', 'video-speedo', 'video-keys', 'video-hide-viewmodel', 'video-audio']) {
   $(id).onchange = () => { needsDraw = true; saveSettings(); refreshVideoSummary(); };
 }
 // Aim Assist controls
@@ -3669,6 +3677,15 @@ function refreshLoopButton() {
 refreshLoopButton();
 $('loop').onclick = () => { loopPlayback = !loopPlayback; refreshLoopButton(); saveSettings(); };
 
+// Seeks to the previous or next highlight (bhop, jumpbug, edgebug and the other timeline markers).
+function jumpToEvent(direction) {
+  const tick = Math.round(time * replay.tickRate);
+  const ticks = replay.events.map(event => event.tick);
+  const target = direction > 0 ? ticks.find(t => t > tick) : ticks.findLast(t => t < tick);
+  if (target === undefined) tell(direction > 0 ? 'No later highlight in this take.' : 'No earlier highlight in this take.');
+  else seekReview(target / replay.tickRate);
+}
+
 // Transport shortcuts for the replay editor. The editor's own camera keys are handled in replay-editor.mjs.
 document.addEventListener('keydown', event => {
   if (!reviewing || !reviewDetails || !replay || busy || videoJob || event.defaultPrevented || event.ctrlKey || event.metaKey ||
@@ -3684,6 +3701,8 @@ document.addEventListener('keydown', event => {
     KeyI: () => $('mark-in').click(),
     KeyO: () => $('mark-out').click(),
     KeyL: () => $('loop').click(),
+    BracketLeft: () => jumpToEvent(-1),
+    BracketRight: () => jumpToEvent(1),
   }[event.code];
   if (!handled) return;
   event.preventDefault();
@@ -3812,7 +3831,8 @@ function exportSettings() {
   const fps = Number($('video-fps').value);
   const speed = VIDEO_SPEEDS.includes(Number($('video-speed').value)) ? Number($('video-speed').value) : 1;
   const { width, height } = videoSize(Number($('video-resolution').value), $('video-aspect').value);
-  return { fps, speed, width, height, quality: $('video-quality').value, speedo: $('video-speedo').checked, audio: $('video-audio').checked };
+  return { fps, speed, width, height, quality: $('video-quality').value, speedo: $('video-speedo').checked,
+    keys: $('video-keys').checked, audio: $('video-audio').checked };
 }
 
 // The take's weapon sounds for [trimIn, trimOut] at the export speed, or null when there are none.
@@ -3836,40 +3856,52 @@ function refreshVideoSummary() {
 }
 
 // Shows the render's framing over the viewport (vertical and square renders crop the sides) and the speed counter.
+let lastHudState = '';
 function refreshReviewOverlays(pose) {
   const guide = $('frame-guide');
-  const { width, height, speedo } = exportSettings();
+  const settings = exportSettings();
   const stageAspect = stage.clientWidth / Math.max(1, stage.clientHeight);
-  const aspect = width / height;
+  const aspect = settings.width / settings.height;
   guide.hidden = aspect >= stageAspect - 0.01;
   if (!guide.hidden) guide.style.width = `${(100 * aspect / stageAspect).toFixed(2)}%`;
-  const speedEl = $('review-speedo');
-  speedEl.hidden = !speedo;
-  if (speedo) {
-    const units = speedUnits(pose);
-    speedEl.textContent = String(units);
-    speedEl.classList.toggle('mid', units >= 220 && units < 280);
-    speedEl.classList.toggle('high', units >= 280);
-  }
+  const hud = $('review-hud');
+  const state = clipHudState(pose, settings);
+  hud.hidden = state.speed === null && state.keys === null;
+  if (hud.hidden) return;
+  // The HUD covers the exported framing, at the same proportions the render uses.
+  const cssHeight = stage.clientHeight;
+  const cssWidth = Math.min(stage.clientWidth, cssHeight * aspect);
+  const ratio = window.devicePixelRatio || 1;
+  const w = Math.max(1, Math.round(cssWidth * ratio));
+  const h = Math.max(1, Math.round(cssHeight * ratio));
+  const key = `${w}x${h}:${state.speed}:${state.keys}`;
+  if (key === lastHudState) return;
+  lastHudState = key;
+  hud.width = w;
+  hud.height = h;
+  hud.style.width = `${cssWidth}px`;
+  const context = hud.getContext('2d');
+  context.clearRect(0, 0, w, h);
+  drawClipHud(context, state, w, h);
 }
 
 function speedUnits(pose) { return Math.round(Math.hypot(pose.vx ?? 0, pose.vz ?? 0) * SOURCE_UNITS_PER_METER); }
 
-// Burns the speed counter into a rendered frame, styled like the live indicator.
-function drawSpeedo(context, pose, width, height) {
-  const units = speedUnits(pose);
-  const size = Math.round(height * 0.042);
-  context.save();
-  context.font = `700 ${size}px ${getComputedStyle($('ind-speed')).fontFamily || 'Verdana'}, sans-serif`;
-  context.textAlign = 'center';
-  context.textBaseline = 'middle';
-  context.lineWidth = Math.max(2, size * 0.12);
-  context.strokeStyle = 'rgba(0, 0, 0, 0.75)';
-  context.fillStyle = units >= 280 ? '#7dff8a' : units >= 220 ? '#ffe27a' : '#ffffff';
-  const y = height * 0.62;
-  context.strokeText(String(units), width / 2, y);
-  context.fillText(String(units), width / 2, y);
-  context.restore();
+const takesWithKeys = new WeakMap();
+function takeHasKeys(take) {
+  if (!takesWithKeys.has(take)) takesWithKeys.set(take, take.frames.some(frame => frame.keys));
+  return takesWithKeys.get(take);
+}
+
+let hudFont;
+// What the clip HUD shows for a pose: the speed counter and the key overlay (takes recorded before keys were saved have none).
+function clipHudState(pose, { speedo, keys }) {
+  hudFont ??= getComputedStyle($('ind-speed')).fontFamily || 'Verdana';
+  return {
+    speed: speedo ? speedUnits(pose) : null,
+    keys: keys && replay && takeHasKeys(replay) ? pose.keys ?? 0 : null,
+    font: hudFont,
+  };
 }
 
 function exportPose(replayTime, frameIndex, playbackMotionBlur) {
@@ -3905,7 +3937,8 @@ function videoStreamFactory(name, onOpened) {
 
 elements.video.onclick = async () => {
   const settings = exportSettings();
-  const { fps, speed, width, height, quality, speedo } = settings;
+  const { fps, speed, width, height, quality } = settings;
+  const hud = settings.speedo || settings.keys;
   const duration = (trimOut - trimIn) / speed;
   playing = false;
   busy = true;
@@ -3934,7 +3967,7 @@ elements.video.onclick = async () => {
     view.setLook(replayEditor.look);
     appliedLooks.set(view, replayEditor.look);
     const playbackMotionBlur = reviewMotionBlurControl.valueAsNumber;
-    const composite = speedo ? new OffscreenCanvas(width, height) : null;
+    const composite = hud ? new OffscreenCanvas(width, height) : null;
     const context = composite?.getContext('2d', { alpha: false });
     const started = performance.now();
     let frameIndex = 0;
@@ -3953,7 +3986,7 @@ elements.video.onclick = async () => {
         view.draw(renderer, pose, mode, replayTime);
         if (context) {
           context.drawImage(renderer.domElement, 0, 0, width, height);
-          drawSpeedo(context, pose, width, height);
+          drawClipHud(context, clipHudState(pose, settings), width, height);
         }
       },
       onProgress(fraction) {
@@ -3982,7 +4015,8 @@ elements.video.onclick = async () => {
 
 $('video-still').onclick = async () => {
   if (!replay || busy) return;
-  const { width, height, speedo } = exportSettings();
+  const settings = exportSettings();
+  const { width, height } = settings;
   busy = true;
   refresh();
   try {
@@ -3995,7 +4029,7 @@ $('video-still').onclick = async () => {
     const canvas = new OffscreenCanvas(width, height);
     const context = canvas.getContext('2d', { alpha: false });
     context.drawImage(renderer.domElement, 0, 0, width, height);
-    if (speedo) drawSpeedo(context, pose, width, height);
+    drawClipHud(context, clipHudState(pose, settings), width, height);
     const blob = await canvas.convertToBlob({ type: 'image/png' });
     await saveFile('png', await blob.arrayBuffer(), 'frame');
   } catch (error) { tell(error.message); }
@@ -5364,7 +5398,7 @@ function frame(now) {
   // Hold-only movement indicators update instantaneously every frame
   renderIndicators(pose, running);
   if (reviewing && reviewDetails) refreshReviewOverlays(pose);
-  else if (!$('frame-guide').hidden || !$('review-speedo').hidden) $('frame-guide').hidden = $('review-speedo').hidden = true;
+  else if (!$('frame-guide').hidden || !$('review-hud').hidden) $('frame-guide').hidden = $('review-hud').hidden = true;
 
   if (!redraw && !updateHud) return;
   if (redraw) {

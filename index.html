@@ -141,7 +141,7 @@
       <div id="stage" class="stage">
         <canvas id="arena" aria-label="First-person sandbox"></canvas>
         <div id="frame-guide" class="frame-guide" aria-hidden="true" hidden></div>
-        <output id="review-speedo" class="review-speedo" aria-hidden="true" hidden></output>
+        <canvas id="review-hud" class="review-hud" aria-hidden="true" hidden></canvas>
         <output id="fps-readout" class="fps-readout" aria-label="Frames per second" hidden></output>
 
         <!-- Crosshair -->
@@ -299,7 +299,7 @@
           <button id="live" type="button" disabled>Back to sandbox</button>
         </div>
         <p id="trim-label" class="fine-print">Record a take, or load one, to scrub and export it.</p>
-        <p class="fine-print editor-keys">Space play · ←/→ step a tick (Shift: 1 s) · Home/End jump to in/out · I/O mark · L loop · 1–5 cameras · K camera key</p>
+        <p class="fine-print editor-keys">Space play · ←/→ step a tick (Shift: 1 s) · Home/End jump to in/out · [/] previous/next highlight · I/O mark · L loop · 1–5 cameras · K camera key</p>
       </div>
     </section>
 
@@ -360,6 +360,7 @@
         </div>
         <label class="check"><input id="video-audio" type="checkbox" checked> Game sound in the video</label>
         <label class="check"><input id="video-speedo" type="checkbox"> Speed counter in the video</label>
+        <label class="check"><input id="video-keys" type="checkbox"> Key overlay in the video (WASD, jump, duck)</label>
         <label class="check"><input id="video-hide-viewmodel" type="checkbox"> Hide the weapon in first person</label>
         <label class="check"><input id="review-bot-esp" type="checkbox"> Bot ESP in replay</label>
         <p id="video-summary" class="fine-print"></p>

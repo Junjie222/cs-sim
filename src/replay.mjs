@@ -1,3 +1,4 @@
+import { MAX_KEY_BITS } from './clip-hud.mjs';
 import { defaultEyeY } from './crouch-view.mjs';
 import { normalizeTakeEdit } from './take-edit.mjs';
 import { BOT_FALL_SECONDS, WEAPONS } from './match.mjs';
@@ -78,6 +79,10 @@ function checkedCombat(combat, tick) {
       throw invalid();
     }
     fields[flag] = value;
+  }
+  if (combat.keys !== undefined) {
+    if (!Number.isInteger(combat.keys) || combat.keys < 0 || combat.keys > MAX_KEY_BITS) throw invalid();
+    if (combat.keys) fields.keys = combat.keys;
   }
   if (combat.scopeLevel !== undefined) {
     const allowed = WEAPONS[weapon]?.zoom?.length ?? 0;

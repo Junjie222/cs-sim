@@ -1318,9 +1318,4 @@ dialog .row { justify-content: flex-end; margin-top: 14px; }
   position: absolute; top: 0; bottom: 0; left: 50%; transform: translateX(-50%); pointer-events: none; z-index: 3;
   box-shadow: 0 0 0 100vmax rgba(5, 7, 10, 0.55); outline: 1px solid rgba(255, 255, 255, 0.35);
 }
-.review-speedo {
-  position: absolute; left: 50%; top: 62%; transform: translate(-50%, -50%); pointer-events: none; z-index: 4;
-  font: 700 clamp(18px, 4.2vh, 42px) var(--font-ind); color: #fff; text-shadow: 0 0 3px #000, 0 1px 2px #000;
-}
-.review-speedo.mid { color: #ffe27a; }
-.review-speedo.high { color: #7dff8a; }
+.review-hud { position: absolute; top: 0; left: 50%; height: 100%; transform: translateX(-50%); pointer-events: none; z-index: 4; }
