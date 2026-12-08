@@ -86,8 +86,71 @@ test('a pinned ladder catches movement toward its front, climbs, reverses and re
   assert.ok(player.y < height);
   assert.equal(stepLadder(player, { ...forward, jump: true }, ladders, nearby), true);
   assert.equal(player.ladder, null);
-  assert.ok(player.vx > 0 && player.vy > 0);
+  // Source: jumping sets 270 u/s straight out along the ladder normal, with no upward kick.
+  assert.ok(Math.abs(player.vx * SOURCE_UNITS_PER_METER - 270) < 1e-6);
+  assert.equal(player.vy, 0);
+  assert.equal(player.vz, 0);
   assert.equal(stepLadder(player, forward, ladders, nearby), false);
+});
+
+const flatLadder = (extra = {}) => [{ bottom: [0, 0, 0], top: [0, 6, 0], width: 1.2, normal: [1, 0], ...extra }];
+const ground = { x: 0, y: -0.5, z: 0, w: 20, h: 1, d: 20 };
+
+test('strafing on a ladder slides at the full climb speed, and drift is damped while pushing into it', () => {
+  const ladders = flatLadder();
+  const player = createPlayer({ x: 0.38, y: 1, z: 0, yaw: Math.PI / 2 });
+  stepLadder(player, { forward: 1 }, ladders, () => []);
+  const z = player.z;
+  stepLadder(player, { strafe: 1 }, ladders, () => []);
+  assert.ok(Math.abs(Math.abs(player.vz) * SOURCE_UNITS_PER_METER - 200) < 1e-6, `slid at ${player.vz * SOURCE_UNITS_PER_METER} u/s`);
+  assert.ok(Math.abs(player.vy) < 1e-9);
+  // Looking 30 degrees off the ladder with W pushes mostly into it, so only a fifth of the sideways part is left.
+  const angled = createPlayer({ x: 0.38, y: 1, z, yaw: Math.PI / 2 + Math.PI / 6 });
+  stepLadder(angled, { forward: 1 }, ladders, () => []);
+  assert.ok(Math.abs(Math.abs(angled.vz) * SOURCE_UNITS_PER_METER - 200 * 0.5 * 0.2) < 1e-6, `drift ${angled.vz * SOURCE_UNITS_PER_METER}`);
+});
+
+test('backing away from a ladder while standing on the floor walks off it', () => {
+  const ladders = flatLadder();
+  const nearby = () => [ground];
+  const standing = createPlayer({ x: 0.38, y: 0, z: 0, yaw: Math.PI / 2 });
+  stepLadder(standing, { forward: 1 }, ladders, nearby);
+  standing.y = 0;
+  assert.equal(stepLadder(standing, { forward: -1 }, ladders, nearby), false);
+  assert.equal(standing.ladder, null);
+  assert.ok(Math.abs(standing.vx * SOURCE_UNITS_PER_METER - 200) < 1e-6);
+  assert.equal(standing.y, 0);
+});
+
+test('climbing past the top hops up and over onto the floor behind the ladder', () => {
+  // A 2 m wall behind the ladder with its top floor running back from x = -0.1.
+  const ladders = flatLadder({ top: [0, 2, 0], landing: [-0.5, 2, 0] });
+  const wall = { x: -2.1, y: 1, z: 0, w: 4, h: 2, d: 8 };
+  const nearby = () => [ground, wall];
+  const player = createPlayer({ x: 0.38, y: 0, z: 0, yaw: Math.PI / 2 });
+  let hopped = false;
+  for (let tick = 0; tick < 128 && !hopped; tick++) {
+    stepLadder(player, { forward: 1 }, ladders, nearby);
+    hopped = !player.ladder && player.y >= 2;
+  }
+  assert.ok(hopped, `stopped at ${player.y}`);
+  assert.ok(player.vy > 0 && player.vx < 0, 'the hop keeps the climb speed and heads for the floor behind');
+  assert.ok(player.ladderCooldown > 0);
+});
+
+test('walking out over the top of a ladder catches it and climbs down', () => {
+  const ladders = flatLadder({ top: [0, 2, 0], landing: [-0.5, 2, 0] });
+  const wall = { x: -2.1, y: 1, z: 0, w: 4, h: 2, d: 8 };
+  const nearby = () => [ground, wall];
+  // On the top floor facing out (+X, yaw -PI/2), walking toward the edge.
+  const player = createPlayer({ x: -0.4, y: 2, z: 0, yaw: -Math.PI / 2 });
+  assert.equal(stepLadder(player, { forward: 1 }, ladders, nearby), true);
+  assert.ok(player.ladder?.mounting);
+  for (let tick = 0; tick < 64; tick++) stepLadder(player, { forward: 1 }, ladders, nearby);
+  assert.ok(player.x > 0.3 && player.x < 0.4, `hangs in front of the rails at ${player.x}`);
+  assert.ok(player.y < 1.2, `climbed down to ${player.y}`);
+  // Walking out level with no ladder below is left alone.
+  assert.equal(stepLadder(createPlayer({ x: -0.4, y: 2, z: 3, yaw: -Math.PI / 2 }), { forward: 1 }, ladders, nearby), false);
 });
 
 test('CS:GO fast ladder climbs at 200 u/s straight and ~282.8 u/s (~1.414x) diagonally with W+A or W+D', async () => {

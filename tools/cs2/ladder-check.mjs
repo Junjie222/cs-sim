@@ -21,7 +21,7 @@ const grid = deriveMeshCollision(scene, [], sites.checkpoints, mapId);
 const traversal = await loadMapTraversal(new Blob([await fs.readFile(path.join(pack, 'source-traversal/traversal.json'))]),
   codename, manifest.scene.sha256);
 if (!traversal) throw new Error('traversal.json did not validate');
-const physics = MOVEMENT_PRESETS['csgo-kz'].physics;
+const physics = MOVEMENT_PRESETS[process.env.PRESET ?? 'csgo-kz'].physics;
 const near = (x, z, r, lo, hi) => grid.nearbySolids(x, z, r, lo, hi);
 
 let passed = 0;
@@ -34,7 +34,7 @@ for (const [index, ladder] of traversal.ladders.entries()) {
   let reachedTop = false;
   for (let tick = 0; tick < 900; tick++) {
     const solids = near(player.x, player.z, 1.2, player.y - 2.6, player.y + 3.6);
-    const climbing = tick > 64 && stepLadder(player, { forward: 1 }, traversal.ladders, near);
+    const climbing = tick > 64 && stepLadder(player, { forward: 1, ladderScale: physics.ladderScale }, traversal.ladders, near);
     if (climbing && attachedAt < 0) attachedAt = tick;
     if (!climbing) stepPlayer(player, tick > 64 ? { forward: 1, yaw } : { yaw }, solids, { physics });
     if (tick === 64) startY = player.y;

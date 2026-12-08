@@ -54,8 +54,9 @@ export async function loadMapTraversal(file, code, sceneHash) {
   return { portals: data.portals, ascenders, ladders };
 }
 
+// Ladders feel as in Counter-Strike: pushing into the ladder climbs, strafing slides along it at full speed but hardly while
+// climbing, a jump leaves it at 270 u/s, and moving away from it at its foot walks off.
 const LADDER_SPEED = 200 / SOURCE_UNITS_PER_METER;
-const JUMP = 270 / SOURCE_UNITS_PER_METER, KICK = 200 / SOURCE_UNITS_PER_METER; // jumping off: away from the ladder and up
 const ladderReach = PLAYER_RADIUS + 0.10;
 const ladderSideReach = PLAYER_RADIUS * 0.5;
 const LADDER_TOP_REACH = 0.40;
@@ -63,15 +64,32 @@ const LADDER_TOP_REACH = 0.40;
 const LADDER_CLIMB_GAP = ladderReach - 0.1;
 const LADDER_EASE_SPEED = 1.5;
 const LADDER_OUTWARD_SLACK = 0.45;
-const MAX_LADDER_SIDE_SPEED = 2.2;
+// Walking out over the top of a ladder catches it, as the Source hull does when it sweeps into the ladder volume.
+const TOP_MOUNT_BEHIND = PLAYER_RADIUS + 0.25;
+const GRAVITY = MOVEMENT.gravity;
+
+const JUMP = 270 / SOURCE_UNITS_PER_METER;
+const DRIFT = 0.2; // sideways share left while climbing
+const EPS = 1e-9; // rounding must not decide between along and away, nor at exactly 45 degrees
 
 // The push of the keys is split into a part into the ladder, which becomes height, and a part along it.
-function climb({ forward, strafe, yaw, pitch, nx, nz, speed }) {
+function climb({ forward, strafe, yaw, pitch, nx, nz, speed, atFoot }) {
   const sin = Math.sin(yaw), cos = Math.cos(yaw), level = forward * Math.cos(pitch);
   const px = strafe * cos - level * sin, pz = -strafe * sin - level * cos;
   const into = -(px * nx + pz * nz);
-  const along = px * nz - pz * nx; // on the level tangent (nz, -nx)
-  return { lift: (into + forward * Math.sin(pitch)) * speed, along: along * speed };
+  let along = px * nz - pz * nx; // on the level tangent (nz, -nx)
+  if (into > EPS && into + EPS >= Math.abs(along)) along *= DRIFT;
+  const leaves = Boolean(atFoot) && into < -EPS;
+  const out = leaves ? speed : 0;
+  let y = leaves ? 0 : (into + forward * Math.sin(pitch)) * speed;
+  if (atFoot) y = Math.max(0, y);
+  along *= speed;
+  // + 0 turns -0 into 0.
+  return { x: along * nz + out * nx + 0, y: y + 0, z: out * nz - along * nx + 0, leaves };
+}
+
+function pushOff(nx, nz) {
+  return { x: nx * JUMP + 0, y: 0, z: nz * JUMP + 0 };
 }
 
 function ladderCenter(ladder, y) {
@@ -92,6 +110,30 @@ function approachLadder(player, ladders, wishX, wishZ) {
       return { ladder, gap };
     }
   }
+}
+
+function mountFromTop(player, ladders, wishX, wishZ) {
+  const wish = Math.hypot(wishX, wishZ);
+  if (wish < 1e-6) return undefined;
+  for (const ladder of ladders) {
+    const [nx, nz] = ladder.normal;
+    const floor = Math.min(ladder.top[1], ladder.landing?.[1] ?? ladder.top[1]);
+    if (wishX * nx + wishZ * nz < 0.42 * wish || player.y < floor - 0.1 || player.y > ladder.top[1] + 0.1) continue;
+    const [x, z] = ladderCenter(ladder, ladder.top[1]);
+    const dx = player.x - x, dz = player.z - z;
+    const gap = dx * nx + dz * nz;
+    if (gap < 0.02 && gap >= -TOP_MOUNT_BEHIND && Math.abs(dx * nz - dz * nx) <= ladder.width / 2) {
+      return { ladder, gap, mounting: true };
+    }
+  }
+}
+
+// Landings beside or in front of the rails (hatches) cannot be reached by stepping off the top; the climber
+// is carried across to them instead.
+function landingBehind(ladder) {
+  if (!ladder.landing) return true;
+  const [x, z] = ladderCenter(ladder, ladder.top[1]);
+  return (ladder.landing[0] - x) * ladder.normal[0] + (ladder.landing[2] - z) * ladder.normal[1] < -0.1;
 }
 
 function leaveLadderAtTop(player, contact, nearbySolids, exitSpeed = LADDER_SPEED) {
@@ -123,6 +165,22 @@ function leaveLadderAtTop(player, contact, nearbySolids, exitSpeed = LADDER_SPEE
   return true;
 }
 
+// Climbing past the top of the ladder lets go with the climb speed still upward, as Source does when the hull
+// leaves the ladder volume. Pushing into the ladder carries the hop onto the floor behind the top.
+function hopOffTop(player, ladder, x, y, z, lift, pushing, alongX, alongZ) {
+  let vx = alongX, vz = alongZ;
+  if (pushing && ladder.landing) {
+    const dx = ladder.landing[0] - x, dz = ladder.landing[2] - z;
+    const distance = Math.hypot(dx, dz);
+    const rise = y - ladder.landing[1];
+    const airtime = (lift + Math.sqrt(lift * lift + 2 * GRAVITY * Math.max(0, rise))) / GRAVITY;
+    const speed = Math.min(LADDER_SPEED, distance / Math.max(airtime, 0.05));
+    if (distance > 1e-6) { vx += dx / distance * speed; vz += dz / distance * speed; }
+  }
+  Object.assign(player, { x, y, z, vx, vy: lift, vz, ladder: null, ladderCooldown: 0.25, grounded: false,
+    pixelSurfing: false, edgebugSkid: false, stepOffset: 0 });
+}
+
 export function stepLadder(player, { forward = 0, strafe = 0, jump = false, walk = false, ladderScale = 1 }, ladders, nearbySolids) {
   if (!ladders?.length || player.noclipOrigin || player.ascender) {
     player.ladder = null;
@@ -146,29 +204,52 @@ export function stepLadder(player, { forward = 0, strafe = 0, jump = false, walk
     if (player.y >= y - 0.3 && Math.hypot(player.x - x, player.z - z) < 1.25) return false;
     player.ladderExit = null;
   }
-  const contact = player.ladder ?? (!jump && approachLadder(player, ladders, wishX, wishZ));
+  const moving = forward !== 0 || strafe !== 0;
+  const contact = player.ladder ??
+    (!jump && moving && (approachLadder(player, ladders, wishX, wishZ) ?? mountFromTop(player, ladders, wishX, wishZ)));
   if (!contact) return false;
 
-  const { ladder, gap } = contact;
+  const { ladder } = contact;
   const [nx, nz] = ladder.normal;
-  if (jump && !player.previousJump) {
+  if (jump) {
+    const out = pushOff(nx, nz);
     Object.assign(player, { ladder: null, ladderCooldown: 0.25, grounded: false, previousJump: true,
-      vx: nx * JUMP, vy: KICK, vz: nz * JUMP });
+      vx: out.x, vy: out.y, vz: out.z });
     return true;
   }
-  player.previousJump = jump;
+  player.previousJump = false;
+  const height = player.crouched ? CROUCH_HEIGHT : STAND_HEIGHT;
 
-  const { lift, along } = climb({ forward: ahead, strafe: aside, yaw: player.yaw, pitch, nx, nz, speed: LADDER_SPEED });
-  const away = wishX * nx + wishZ * nz, sideways = Math.max(-MAX_LADDER_SIDE_SPEED, Math.min(MAX_LADDER_SIDE_SPEED, along));
-  const y = player.y + lift * TICK;
-  if (lift > 0 && (contact.exitFloor || player.y >= ladder.top[1]) &&
+  if (contact.mounting) {
+    // Step out over the top until the hull hangs in front of the rails, then climb as usual.
+    const target = Math.min(contact.gap + LADDER_SPEED * TICK, LADDER_CLIMB_GAP);
+    const x = player.x + nx * (target - contact.gap), z = player.z + nz * (target - contact.gap);
+    if (blockedAt(nearbySolids, x, player.y, z, height)) {
+      player.ladder = null;
+      player.ladderCooldown = 0.18;
+      return false;
+    }
+    if (target >= LADDER_CLIMB_GAP) delete contact.mounting;
+    contact.gap = target;
+    Object.assign(player, { x, z, vx: (x - player.x) / TICK, vy: 0, vz: (z - player.z) / TICK, ladder: contact,
+      grounded: false, pixelSurfing: false, edgebugSkid: false, stepOffset: 0 });
+    return true;
+  }
+
+  const atFoot = player.y <= ladder.bottom[1] + 1e-3 || blockedAt(nearbySolids, player.x, player.y - 0.02, player.z, height);
+  const move = climb({ forward: ahead, strafe: aside, yaw: player.yaw, pitch, nx, nz, speed: LADDER_SPEED, atFoot });
+  const { x: alongX, y: lift, z: alongZ } = move;
+  if (move.leaves) {
+    Object.assign(player, { ladder: null, ladderCooldown: 0.1, vx: alongX, vy: 0, vz: alongZ });
+    return false;
+  }
+  const sideways = alongX * nz - alongZ * nx;
+  const pushingIn = wishX * nx + wishZ * nz < 0;
+  if (!landingBehind(ladder) && lift > 0 && (contact.exitFloor || player.y >= ladder.top[1]) &&
       leaveLadderAtTop(player, contact, nearbySolids, Math.abs(lift))) return true;
+  const y = player.y + lift * TICK;
   if (y < ladder.bottom[1] - 0.08 || y > ladder.top[1] + LADDER_TOP_REACH) {
-    player.ladder = null;
-    player.ladderCooldown = 0.22;
-    player.vx = wishX;
-    player.vy = y > ladder.top[1] ? Math.max(0, lift * 0.65) : 0;
-    player.vz = wishZ;
+    Object.assign(player, { ladder: null, ladderCooldown: 0.22, vx: alongX, vy: lift, vz: alongZ });
     return false;
   }
   const [priorX, priorZ] = ladderCenter(ladder, player.y);
@@ -176,20 +257,16 @@ export function stepLadder(player, { forward = 0, strafe = 0, jump = false, walk
   const side = (player.x - priorX) * nz - (player.z - priorZ) * nx;
   const slide = side + sideways * TICK;
   if (Math.abs(slide) > ladder.width / 2 + ladderSideReach) {
-    player.ladder = null;
-    player.ladderCooldown = 0.18;
-    player.vx = nz * sideways + nx * Math.max(0, away);
-    player.vy = Math.max(0, lift * 0.75);
-    player.vz = -nx * sideways + nz * Math.max(0, away);
+    // Slid off the side: the ladder lets go and the move carries on under gravity.
+    Object.assign(player, { ladder: null, ladderCooldown: 0.18, vx: alongX, vy: lift, vz: alongZ });
     return false;
   }
-  let x = centerX + nx * gap + nz * slide;
-  let z = centerZ + nz * gap - nx * slide;
-  const height = player.crouched ? CROUCH_HEIGHT : STAND_HEIGHT;
+  let x = centerX + nx * contact.gap + nz * slide;
+  let z = centerZ + nz * contact.gap - nx * slide;
   if (blockedAt(nearbySolids, x, y, z, height)) {
     // Treads, ledges and hatch lips can sit in the climb path. Step outward until the hull fits, as far as
     // LADDER_OUTWARD_SLACK beyond the ladder's reach, and release the ladder only if nothing fits.
-    const limit = (ladder.reach ?? ladderReach) + LADDER_OUTWARD_SLACK - gap;
+    const limit = (ladder.reach ?? ladderReach) + LADDER_OUTWARD_SLACK - contact.gap;
     let clearance = 0;
     for (let step = 0.04; step <= limit + 1e-9; step += 0.04) {
       if (!blockedAt(nearbySolids, x + nx * step, y, z + nz * step, height)) { clearance = step; break; }
@@ -210,6 +287,10 @@ export function stepLadder(player, { forward = 0, strafe = 0, jump = false, walk
       z = easedZ;
       contact.gap = eased;
     }
+  }
+  if (lift > 0 && y >= ladder.top[1] && landingBehind(ladder)) {
+    hopOffTop(player, ladder, x, y, z, lift, pushingIn, alongX, alongZ);
+    return true;
   }
   const vy = (y - player.y) / TICK;
   const vx = (x - player.x) / TICK;
