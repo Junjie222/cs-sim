@@ -199,14 +199,62 @@ export const CAMERA_SHOTS = Object.freeze({
   side: 'Side track',
   flyby: 'Fly-by',
   pushin: 'Push-in',
+  dollyzoom: 'Dolly zoom',
 });
+
+/**
+ * How far a ray from `from` toward `to` travels before it enters one of `solids` (boxes centred on
+ * { x, y, z } with sizes { w, h, d }), up to the full distance. Boxes that hold `from` are skipped,
+ * as the Follow camera does, so a player brushing a wall still gets a clear line.
+ */
+export function clearDistance(solids, from, to) {
+  const origin = [from.x, from.y, from.z];
+  const delta = [to.x - from.x, to.y - from.y, to.z - from.z];
+  const length = Math.hypot(...delta);
+  if (!(length > 0)) return 0;
+  let reach = 1;
+  for (const { x, y, z, w, h, d } of solids ?? []) {
+    const low = [x - w / 2, y - h / 2, z - d / 2];
+    const high = [x + w / 2, y + h / 2, z + d / 2];
+    if (origin.every((value, axis) => value >= low[axis] && value <= high[axis])) continue;
+    let enter = 0;
+    let leave = reach;
+    for (let axis = 0; axis < 3 && enter <= leave; axis++) {
+      if (Math.abs(delta[axis]) < 1e-12) {
+        if (origin[axis] < low[axis] || origin[axis] > high[axis]) enter = Infinity;
+        continue;
+      }
+      const a = (low[axis] - origin[axis]) / delta[axis];
+      const b = (high[axis] - origin[axis]) / delta[axis];
+      enter = Math.max(enter, Math.min(a, b));
+      leave = Math.min(leave, Math.max(a, b));
+    }
+    if (enter <= leave) reach = enter;
+  }
+  return reach * length;
+}
+
+// Dolly zoom: from 30 degrees at the far key to 100 degrees once 2.2 m from the player.
+const DOLLY_NARROW = 30;
+const DOLLY_WIDE = 100;
+const DOLLY_NEAR = 2.2;
+const halfTan = degrees => Math.tan(degrees * Math.PI / 360);
+const dollySize = DOLLY_NEAR * halfTan(DOLLY_WIDE);
+const dollyFov = distance => clamp(Math.atan(dollySize / distance) * 360 / Math.PI, FREE_CAMERA_FOV.min, FREE_CAMERA_FOV.max);
+// Keys never sit closer to a wall than this, so the near plane stays out of it.
+const WALL_GAP = 0.2;
+const MIN_SHOT_DISTANCE = 0.35;
 
 /**
  * Camera keys for a ready-made shot of the player between `start` and `end` (seconds). `samplePlayer(t)`
  * returns the player's pose ({ x, y, z, eyeY, yaw, vx, vz }). Each key looks at the player, so the
  * shot also works with "Aim at the player" switched off.
+ *
+ * `clearance(from, to)` (optional) returns how far the line from the player toward a key is clear of
+ * the map. When a shot's first heading runs into walls, the others around the player are tried and
+ * the most open one wins; any key still behind a wall is then pulled in front of it.
  */
-export function cameraShotKeys(shot, samplePlayer, start, end, { fov = FREE_CAMERA_FOV.initial } = {}) {
+export function cameraShotKeys(shot, samplePlayer, start, end, { fov = FREE_CAMERA_FOV.initial, clearance } = {}) {
   if (!CAMERA_SHOTS[shot] || !(end > start)) return [];
   const target = t => {
     const pose = samplePlayer(t);
@@ -214,41 +262,88 @@ export function cameraShotKeys(shot, samplePlayer, start, end, { fov = FREE_CAME
   };
   // The direction of travel at the start (the view direction when standing still), flattened.
   const first = samplePlayer(start);
-  const heading = Math.hypot(first.vx ?? 0, first.vz ?? 0) > 1 ? Math.atan2(-(first.vx ?? 0), -(first.vz ?? 0)) : first.yaw ?? 0;
-  const ahead = { x: -Math.sin(heading), z: -Math.cos(heading) };
-  const right = { x: Math.cos(heading), z: -Math.sin(heading) };
-  const key = (t, place) => {
-    const aim = target(t);
-    const position = place(aim);
-    return { t, ...position, ...lookAtAngles(position, aim), roll: 0, fov };
-  };
+  const travel = Math.hypot(first.vx ?? 0, first.vz ?? 0) > 1 ? Math.atan2(-(first.vx ?? 0), -(first.vz ?? 0)) : first.yaw ?? 0;
   const span = end - start;
   const times = count => Array.from({ length: count + 1 }, (_, i) => start + span * i / count);
-  let keys;
-  if (shot === 'orbit') {
-    // One turn around the player, starting behind them.
-    const count = Math.max(8, Math.min(24, Math.round(span * 3)));
-    keys = times(count).map((t, i) => {
-      const angle = heading + Math.PI * 2 * i / count;
-      return key(t, aim => ({ x: aim.x + Math.sin(angle) * 3.2, y: aim.y + 0.9, z: aim.z + Math.cos(angle) * 3.2 }));
-    });
-  } else if (shot === 'side') {
-    keys = times(Math.max(2, Math.min(24, Math.round(span * 2)))).map(t =>
-      key(t, aim => ({ x: aim.x + right.x * 3, y: aim.y + 0.35, z: aim.z + right.z * 3 })));
-  } else if (shot === 'flyby') {
+  // Each place is { t, aim, x, y, z }: where the camera sits at time t, looking at `aim`.
+  const places = heading => {
+    const ahead = { x: -Math.sin(heading), z: -Math.cos(heading) };
+    const right = { x: Math.cos(heading), z: -Math.sin(heading) };
+    const at = (t, place) => {
+      const aim = target(t);
+      return { t, aim, ...place(aim) };
+    };
+    if (shot === 'orbit') {
+      // One turn around the player, starting behind them.
+      const count = Math.max(8, Math.min(24, Math.round(span * 3)));
+      return times(count).map((t, i) => {
+        const angle = heading + Math.PI * 2 * i / count;
+        return at(t, aim => ({ x: aim.x + Math.sin(angle) * 3.2, y: aim.y + 0.9, z: aim.z + Math.cos(angle) * 3.2 }));
+      });
+    }
+    if (shot === 'side') {
+      return times(Math.max(2, Math.min(24, Math.round(span * 2)))).map(t =>
+        at(t, aim => ({ x: aim.x + right.x * 3, y: aim.y + 0.35, z: aim.z + right.z * 3 })));
+    }
+    if (shot === 'flyby') {
+      const [a, b, c] = times(2);
+      return [
+        at(a, aim => ({ x: aim.x + ahead.x * 6 + right.x * 1.5, y: aim.y + 0.6, z: aim.z + ahead.z * 6 + right.z * 1.5 })),
+        at(b, aim => ({ x: aim.x + right.x * 2.2, y: aim.y + 0.3, z: aim.z + right.z * 2.2 })),
+        at(c, aim => ({ x: aim.x - ahead.x * 6 + right.x * 1.5, y: aim.y + 0.9, z: aim.z - ahead.z * 6 + right.z * 1.5 })),
+      ];
+    }
+    if (shot === 'dollyzoom') {
+      // From behind, the camera pushes in while the view widens: every key keeps
+      // distance * tan(fov / 2) the same, so the player holds their size while the scene stretches.
+      const count = Math.max(6, Math.min(16, Math.round(span * 4)));
+      return times(count).map((t, i) => {
+        const s = i / count;
+        const distance = dollySize / halfTan(DOLLY_NARROW + (DOLLY_WIDE - DOLLY_NARROW) * s * s * (3 - 2 * s));
+        return at(t, aim => ({ x: aim.x - ahead.x * distance, y: aim.y + 0.25, z: aim.z - ahead.z * distance }));
+      });
+    }
     const [a, b, c] = times(2);
-    keys = [
-      key(a, aim => ({ x: aim.x + ahead.x * 6 + right.x * 1.5, y: aim.y + 0.6, z: aim.z + ahead.z * 6 + right.z * 1.5 })),
-      key(b, aim => ({ x: aim.x + right.x * 2.2, y: aim.y + 0.3, z: aim.z + right.z * 2.2 })),
-      key(c, aim => ({ x: aim.x - ahead.x * 6 + right.x * 1.5, y: aim.y + 0.9, z: aim.z - ahead.z * 6 + right.z * 1.5 })),
+    return [
+      at(a, aim => ({ x: aim.x - ahead.x * 8, y: aim.y + 1.8, z: aim.z - ahead.z * 8 })),
+      at(b, aim => ({ x: aim.x - ahead.x * 4, y: aim.y + 0.9, z: aim.z - ahead.z * 4 })),
+      at(c, aim => ({ x: aim.x - ahead.x * 1.8, y: aim.y + 0.35, z: aim.z - ahead.z * 1.8 })),
     ];
-  } else {
-    const [a, b, c] = times(2);
-    keys = [
-      key(a, aim => ({ x: aim.x - ahead.x * 8, y: aim.y + 1.8, z: aim.z - ahead.z * 8 })),
-      key(b, aim => ({ x: aim.x - ahead.x * 4, y: aim.y + 0.9, z: aim.z - ahead.z * 4 })),
-      key(c, aim => ({ x: aim.x - ahead.x * 1.8, y: aim.y + 0.35, z: aim.z - ahead.z * 1.8 })),
-    ];
+  };
+  const reach = place => Math.hypot(place.x - place.aim.x, place.y - place.aim.y, place.z - place.aim.z);
+  const clear = place => Math.min(reach(place), Math.max(0, clearance(place.aim, place)));
+  let chosen = places(travel);
+  if (clearance) {
+    // Share of each key's line that is clear, averaged: 1 when nothing is in the way. Nearer
+    // headings come first and keep their place unless another is clearly more open.
+    const openness = list => list.reduce((sum, place) => sum + clear(place) / Math.max(1e-6, reach(place)), 0) / list.length;
+    let best = openness(chosen);
+    for (let step = 1; step <= 8 && best < 0.999; step++) {
+      for (const sign of step === 8 ? [1] : [1, -1]) {
+        const list = places(travel + sign * step * Math.PI / 8);
+        const score = openness(list);
+        if (score > best + 0.02) {
+          best = score;
+          chosen = list;
+        }
+      }
+    }
   }
+  // Push-ins only ever close in, so a key pulled in front of a wall caps the keys after it.
+  const closing = shot === 'pushin' || shot === 'dollyzoom';
+  let previous = Infinity;
+  const keys = chosen.map(place => {
+    const full = reach(place);
+    let distance = full;
+    if (clearance) {
+      const open = clear(place);
+      if (open < full) distance = Math.max(MIN_SHOT_DISTANCE, open - WALL_GAP);
+    }
+    if (closing) previous = distance = Math.min(distance, previous);
+    const scale = distance / Math.max(1e-6, full);
+    const position = { x: place.aim.x + (place.x - place.aim.x) * scale, y: place.aim.y + (place.y - place.aim.y) * scale,
+      z: place.aim.z + (place.z - place.aim.z) * scale };
+    return { t: place.t, ...position, ...lookAtAngles(position, place.aim), roll: 0, fov: shot === 'dollyzoom' ? dollyFov(distance) : fov };
+  });
   return normalizeCameraKeys(keys);
 }

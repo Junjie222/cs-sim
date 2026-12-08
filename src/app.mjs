@@ -23,6 +23,7 @@ import { cuesBetween, exportCueTimes, mixTakeAudio, takeSoundCues } from './take
 import { CAPTION_PLACES, CAPTION_TIMES, captionAlpha, drawClipHud, keyBits, normalizeCaption } from './clip-hud.mjs';
 import { csBotName, killFeedAt, takeKills } from './kill-feed.mjs';
 import { createReplayEditor } from './replay-editor.mjs';
+import { clearDistance } from './editor-camera.mjs';
 import { DEFAULT_LOOK, normalizeLook } from './editor-look.mjs';
 import { createReplayKnifeCache } from './replay-knife.mjs';
 import { buildDirectorProject, createStandaloneDirectorProject, forStockDirector, inspectDirectorProject } from './director.mjs';
@@ -3692,6 +3693,14 @@ replayEditor = createReplayEditor({
   duration: () => replay ? replayDuration(replay) : 0,
   outMark: () => trimOut,
   playerPose: seconds => sampleReplay(replay, seconds),
+  // Ready-made shots test their keys against the map's collision, like the Follow camera.
+  clearance: (from, to) => {
+    if (!map) return Infinity;
+    const radius = Math.hypot(to.x - from.x, to.z - from.z) / 2 + 0.5;
+    const solids = map.nearbySolids?.((from.x + to.x) / 2, (from.z + to.z) / 2, radius,
+      Math.min(from.y, to.y) - 0.5, Math.max(from.y, to.y) + 0.5) ?? map.solids;
+    return clearDistance(solids, from, to);
+  },
   view: () => map && viewFor(map),
   changed: () => { needsDraw = true; motionBlurCut = true; refreshVideoSummary(); },
   notify: tell,

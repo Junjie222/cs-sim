@@ -26,7 +26,8 @@ const formatSeconds = seconds => {
  * Owns the replay editor's camera (free cam, keyed path, tracking and handheld) and the look panel.
  * The app supplies the clock and the view; the editor answers which camera to draw each frame.
  */
-export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTime, seek, duration, outMark, playerPose, view, changed, notify, saveLook }) {
+export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTime, seek, duration, outMark, playerPose, clearance, view, changed, notify,
+  saveLook }) {
   const keysDown = new Set();
   let free = createFreeCamera({ fov: 90 });
   let freeReady = false;
@@ -226,7 +227,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     const end = out - start >= 0.5 ? out : Math.min(duration(), start + 4);
     if (end - start < 0.25) return notify('Move the playhead earlier to make room for the shot.');
     const shot = $('cam-shot').value;
-    const created = cameraShotKeys(shot, playerPose, start, end, { fov: free.fov });
+    const created = cameraShotKeys(shot, playerPose, start, end, { fov: free.fov, clearance });
     remember();
     keys = normalizeCameraKeys([...keys.filter(key => key.t < start - 1e-3 || key.t > end + 1e-3), ...created]);
     track = true;

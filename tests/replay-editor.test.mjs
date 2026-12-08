@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
 import {
-  adjustCameraFov, CAMERA_SHOTS, cameraForward, cameraShotKeys, createFreeCamera, handheldOffset, lookAtAngles, normalizeCameraKeys,
+  adjustCameraFov, CAMERA_SHOTS, cameraForward, cameraShotKeys, clearDistance, createFreeCamera, handheldOffset, lookAtAngles, normalizeCameraKeys,
   removeCameraKey, sampleCameraPath, stepFreeCamera, upsertCameraKey,
 } from '../src/editor-camera.mjs';
 import {
@@ -212,7 +212,7 @@ test('ready-made shots span the range and keep the player in frame', () => {
       const length = Math.hypot(to.x, to.y, to.z);
       const forward = cameraForward(key.yaw, key.pitch);
       assert.ok((forward.x * to.x + forward.y * to.y + forward.z * to.z) / length > 0.999, `${shot} key at ${key.t} looks at the player`);
-      assert.equal(key.fov, 75);
+      if (shot !== 'dollyzoom') assert.equal(key.fov, 75);
     }
   }
   // The orbit starts behind the runner and the push-in ends closer than it starts.
@@ -221,6 +221,61 @@ test('ready-made shots span the range and keep the player in frame', () => {
   const push = cameraShotKeys('pushin', player, 0, 2);
   const distance = key => Math.hypot(key.x - player(key.t).x, key.z - player(key.t).z);
   assert.ok(distance(push[0]) > distance(push.at(-1)) * 3);
+  // The dolly zoom widens the view as it closes in, keeping the player's size.
+  const dolly = cameraShotKeys('dollyzoom', player, 0, 2);
+  assert.ok(dolly[0].fov < 35 && dolly.at(-1).fov > 95);
+  assert.ok(distance(dolly[0]) > distance(dolly.at(-1)) * 3);
+  const size = key => Math.hypot(key.x - player(key.t).x, key.y - (player(key.t).eyeY - 0.45), key.z - player(key.t).z) *
+    Math.tan(key.fov * Math.PI / 360);
+  for (const key of dolly) assert.ok(Math.abs(size(key) / size(dolly[0]) - 1) < 0.02, `size at ${key.t}`);
   assert.deepEqual(cameraShotKeys('orbit', player, 2, 2), []);
   assert.deepEqual(cameraShotKeys('unknown', player, 0, 2), []);
+});
+
+test('clear distance stops at the first box on the line', () => {
+  const origin = { x: 0, y: 0, z: 0 };
+  const wall = { x: 5, y: 0, z: 0, w: 1, h: 4, d: 4 };
+  assert.equal(clearDistance([wall], origin, { x: 10, y: 0, z: 0 }), 4.5);
+  assert.equal(clearDistance([wall], origin, { x: 3, y: 0, z: 0 }), 3);
+  assert.equal(clearDistance([wall], { x: 0, y: 3, z: 0 }, { x: 10, y: 3, z: 0 }), 10);
+  assert.equal(clearDistance([], origin, { x: 3, y: 4, z: 0 }), 5);
+  // A box around the start is skipped, as the Follow camera does.
+  assert.equal(clearDistance([{ x: 0, y: 0, z: 0, w: 1, h: 1, d: 1 }, wall], origin, { x: 10, y: 0, z: 0 }), 4.5);
+});
+
+test('ready-made shots turn away from walls and pull keys in front of them', () => {
+  // A player standing at the origin facing +X, with a wall 2.5 m behind them.
+  const player = () => ({ x: 0, y: 0, z: 0, eyeY: 1.6, yaw: -Math.PI / 2, vx: 0, vz: 0 });
+  const aim = { x: 0, y: 1.15, z: 0 };
+  const reach = key => Math.hypot(key.x - aim.x, key.y - aim.y, key.z - aim.z);
+  const behind = [{ x: -2.75, y: 0, z: 0, w: 0.5, h: 20, d: 40 }];
+  for (const shot of ['pushin', 'dollyzoom']) {
+    const keys = cameraShotKeys(shot, player, 0, 2, { clearance: (from, to) => clearDistance(behind, from, to) });
+    for (const key of keys) assert.ok(clearDistance(behind, aim, key) >= reach(key) - 1e-6, `${shot} key at ${key.t} is in the open`);
+    assert.ok(reach(keys[0]) > 6, `${shot} keeps its long start`);
+  }
+  // Boxed in on every side, every key comes in front of the walls.
+  const room = [[-3, 0], [3, 0], [0, -3], [0, 3]].map(([x, z]) => ({ x, y: 0, z, w: x ? 0.5 : 8, h: 20, d: z ? 0.5 : 8 }));
+  const boxed = (from, to) => clearDistance(room, from, to);
+  for (const shot of Object.keys(CAMERA_SHOTS)) {
+    for (const key of cameraShotKeys(shot, player, 0, 2, { clearance: boxed })) {
+      // The line runs on past the key by the wall gap before it meets a wall.
+      const past = (reach(key) + 0.19) / reach(key);
+      const beyond = { x: aim.x + (key.x - aim.x) * past, y: aim.y + (key.y - aim.y) * past, z: aim.z + (key.z - aim.z) * past };
+      assert.ok(boxed(aim, beyond) >= reach(key) + 0.19 - 1e-6, `${shot} key at ${key.t} sits in front of the wall`);
+    }
+  }
+  // The dolly zoom still keeps the player's size: pulled-in keys widen their view to match.
+  const dolly = cameraShotKeys('dollyzoom', player, 0, 2, { clearance: boxed });
+  const size = key => reach(key) * Math.tan(key.fov * Math.PI / 360);
+  for (const key of dolly) assert.ok(Math.abs(size(key) / size(dolly.at(-1)) - 1) < 0.02, `size at ${key.t}`);
+  // Walls that crowd only the start cap the keys after them, so a push never backs off.
+  const runner = t => ({ x: 5 * t, y: 0, z: 0, eyeY: 1.6, yaw: -Math.PI / 2, vx: 5, vz: 0 });
+  const crowded = from => from.x < 2 ? 3 : Infinity;
+  for (const shot of ['pushin', 'dollyzoom']) {
+    const keys = cameraShotKeys(shot, runner, 0, 2, { clearance: crowded });
+    const away = key => Math.hypot(key.x - runner(key.t).x, key.y - 1.15, key.z);
+    assert.ok(away(keys[0]) < 3);
+    for (let i = 1; i < keys.length; i++) assert.ok(away(keys[i]) <= away(keys[i - 1]) + 1e-9, `${shot} key ${i} closes in`);
+  }
 });
