@@ -399,6 +399,14 @@
           <label class="look video-settings" for="video-caption-time"><span>Caption shows</span><select id="video-caption-time">
             <option value="clip" selected>Whole clip</option><option value="start">First 3 s</option><option value="end">Last 3 s</option>
           </select></label>
+          <div class="look video-settings span-2" title="A song under the video. Play the preview to hear where it lands: slow motion and speed ramps change the video, never the song."><span>Music</span><div class="music-row"><output id="video-music-name">None</output><button id="video-music-pick" type="button">Choose…</button><button id="video-music-clear" type="button" hidden>Remove</button></div><input id="video-music-file" type="file" accept="audio/*,.mp3,.wav,.ogg,.flac,.m4a,.aac,.opus" hidden></div>
+          <label class="look video-settings" for="video-music-start" title="How far into the song the video begins, in seconds."><span>Song starts at (s)</span><input id="video-music-start" type="number" min="0" max="3600" step="0.1" value="0"></label>
+          <label class="look video-settings" for="video-music-volume"><span>Music volume</span><select id="video-music-volume">
+            <option value="0.25">25%</option><option value="0.5">50%</option><option value="0.75">75%</option><option value="1" selected>100%</option><option value="1.25">125%</option><option value="1.5">150%</option>
+          </select></label>
+          <label class="look video-settings" for="video-game-volume" title="How loud the game sound is in the video, for example under music. Turn game sound off below to leave only the song."><span>Game volume</span><select id="video-game-volume">
+            <option value="0.25">25%</option><option value="0.5">50%</option><option value="0.75">75%</option><option value="1" selected>100%</option>
+          </select></label>
         </div>
         <label class="check" title="Videos and frames go straight to Videos › cs-sim, named after the take, instead of opening a Save dialog."><input id="video-quick-save" type="checkbox"> Save to Videos › cs-sim without asking</label>
         <label class="check"><input id="video-audio" type="checkbox" checked> Game sound in the video</label>

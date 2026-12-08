@@ -22,6 +22,8 @@ import { EXPORT_PRESET_FIELDS, EXPORT_PRESETS, matchExportPreset } from './expor
 import { cuesBetween, exportCueTimes, mixTakeAudio, takeSoundCues } from './take-audio.mjs';
 import { CAPTION_PLACES, CAPTION_TIMES, captionAlpha, drawClipHud, keyBits, normalizeCaption } from './clip-hud.mjs';
 import { csBotName, killFeedAt, takeKills } from './kill-feed.mjs';
+import { describeMusic, GAME_VOLUMES, mixClipAudio, MUSIC_MAX_SECONDS, MUSIC_VOLUMES, musicPreviewRate, normalizeMusicOffset,
+  normalizeVolume } from './clip-music.mjs';
 import { createReplayEditor } from './replay-editor.mjs';
 import { clearDistance } from './editor-camera.mjs';
 import { DEFAULT_LOOK, normalizeLook } from './editor-look.mjs';
@@ -323,11 +325,13 @@ for (const [id, value] of [['video-fps', stored.videoFps],
   ['video-aspect', stored.videoAspect], ['video-quality', stored.videoQuality], ['video-speed', stored.videoSpeed],
   ['video-blend', stored.videoBlend], ['video-shutter', stored.videoShutter], ['video-fade-in', stored.videoFadeIn],
   ['video-fade-out', stored.videoFadeOut], ['video-caption-place', stored.videoCaptionPlace],
-  ['video-caption-time', stored.videoCaptionTime]]) {
+  ['video-caption-time', stored.videoCaptionTime], ['video-music-volume', stored.videoMusicVolume],
+  ['video-game-volume', stored.videoGameVolume]]) {
   if ([...$(id).options].some(option => option.value === value)) $(id).value = value;
 }
 if ($('camera').value === 'path') $('camera').value = 'pov';
 $('video-caption').value = normalizeCaption(stored.videoCaption);
+$('video-music-start').value = String(normalizeMusicOffset(stored.videoMusicStart));
 $('video-speedo').checked = stored.videoSpeedo === true;
 $('cam-path-show').checked = stored.cameraPathShow !== false;
 $('video-keys').checked = stored.videoKeys === true;
@@ -452,6 +456,12 @@ let inspectRequested = false;
 let weapon;
 let binding = null;
 let videoJob = null;
+// The song under rendered clips (session only): decoded at 48 kHz for the render, with an <audio>
+// element that plays it in step with the preview.
+const MUSIC_SAMPLE_RATE = 48000;
+let clipMusic = null;
+const musicPlayer = new Audio();
+musicPlayer.preload = 'auto';
 let busy = false;
 let restoringLibrary = true;
 let startupError = '';
@@ -609,6 +619,9 @@ function settingsSnapshot() {
     videoCaption: normalizeCaption($('video-caption').value),
     videoCaptionPlace: $('video-caption-place').value,
     videoCaptionTime: $('video-caption-time').value,
+    videoMusicStart: normalizeMusicOffset($('video-music-start').value),
+    videoMusicVolume: $('video-music-volume').value,
+    videoGameVolume: $('video-game-volume').value,
     videoSpeedo: $('video-speedo').checked,
     cameraPathShow: $('cam-path-show').checked,
     videoKeys: $('video-keys').checked,
@@ -2889,9 +2902,23 @@ $('raw-mouse').onchange = saveSettings;
 $('left-hand').onchange = () => { needsDraw = true; saveSettings(); refresh(); };
 for (const id of ['video-fps', 'rate', 'director-export-camera', 'video-resolution', 'video-aspect', 'video-quality',
   'video-speed', 'video-speedo', 'video-keys', 'video-crosshair', 'video-killfeed', 'video-quick-save', 'video-hide-viewmodel', 'video-audio', 'video-blend', 'video-shutter',
-  'video-fade-in', 'video-fade-out', 'video-caption-place', 'video-caption-time']) {
+  'video-fade-in', 'video-fade-out', 'video-caption-place', 'video-caption-time', 'video-music-volume', 'video-game-volume']) {
   $(id).onchange = () => { needsDraw = true; saveSettings(); refreshVideoSummary(); };
 }
+$('video-music-start').onchange = () => {
+  $('video-music-start').value = String(normalizeMusicOffset($('video-music-start').value));
+  saveSettings();
+};
+$('video-music-pick').onclick = () => $('video-music-file').click();
+$('video-music-file').onchange = () => {
+  const file = $('video-music-file').files[0];
+  $('video-music-file').value = '';
+  if (file) loadClipMusic(file);
+};
+$('video-music-clear').onclick = () => {
+  setClipMusic(null);
+  tell('Removed the music.');
+};
 $('cam-path-show').onchange = () => { needsDraw = true; saveSettings(); };
 $('video-caption').oninput = () => { needsDraw = true; refreshVideoSummary(); };
 $('video-caption').onchange = () => { $('video-caption').value = normalizeCaption($('video-caption').value); saveSettings(); };
@@ -3879,6 +3906,8 @@ function exportSettings() {
   return { fps, speed, width, height, quality: $('video-quality').value, speedo: $('video-speedo').checked,
     keys: $('video-keys').checked, audio: $('video-audio').checked, crosshair: $('video-crosshair').checked,
     killFeed: $('video-killfeed').checked,
+    music: { start: normalizeMusicOffset($('video-music-start').value), volume: normalizeVolume($('video-music-volume').value, MUSIC_VOLUMES),
+      gameVolume: normalizeVolume($('video-game-volume').value, GAME_VOLUMES) },
     blend: normalizeBlend(Number($('video-blend').value), Number($('video-shutter').value)),
     fadeIn: fade('video-fade-in'), fadeOut: fade('video-fade-out'),
     caption: {
@@ -3886,6 +3915,83 @@ function exportSettings() {
       place: Object.hasOwn(CAPTION_PLACES, $('video-caption-place').value) ? $('video-caption-place').value : 'lower-left',
       timing: Object.hasOwn(CAPTION_TIMES, $('video-caption-time').value) ? $('video-caption-time').value : 'clip',
     } };
+}
+
+function setClipMusic(music) {
+  musicPlayer.pause();
+  if (clipMusic) URL.revokeObjectURL(clipMusic.url);
+  clipMusic = music;
+  if (music) musicPlayer.src = music.url;
+  else {
+    musicPlayer.removeAttribute('src');
+    musicPlayer.load();
+  }
+  $('video-music-name').value = music?.name ?? 'None';
+  $('video-music-name').title = music ? describeMusic(music.name, music.duration) : '';
+  $('video-music-clear').hidden = !music;
+  refreshVideoSummary();
+}
+
+async function loadClipMusic(file) {
+  tell(`Loading ${file.name}…`);
+  try {
+    const decoded = await new OfflineAudioContext(2, 1, MUSIC_SAMPLE_RATE).decodeAudioData(await file.arrayBuffer());
+    const length = Math.min(decoded.length, Math.round(MUSIC_MAX_SECONDS * MUSIC_SAMPLE_RATE));
+    if (!(length > 0)) throw new Error('The file has no sound.');
+    const channels = Array.from({ length: Math.min(2, decoded.numberOfChannels) }, (_, index) => {
+      const data = decoded.getChannelData(index);
+      return length < data.length ? data.slice(0, length) : data;
+    });
+    setClipMusic({ name: file.name, duration: length / MUSIC_SAMPLE_RATE, channels, url: URL.createObjectURL(file) });
+    tell(`${file.name} plays under the video. Play the preview to hear where it lands.`);
+  } catch (error) {
+    console.warn('Music could not be loaded', error);
+    tell(`${file.name} could not be read as audio. Try an MP3, WAV, OGG, FLAC or M4A file.`);
+  }
+}
+
+// The clip's own clock at take time `t`, on the export's time map for `speed`.
+function clipTimeMap(speed) {
+  const ramp = replayEditor.speedKeys;
+  if (previewTimeMap.start !== trimIn || previewTimeMap.end !== trimOut || previewTimeMap.speed !== speed ||
+      previewTimeMap.ramp !== ramp) {
+    previewTimeMap = { start: trimIn, end: trimOut, speed, ramp, map: replayEditor.timeMap(trimIn, trimOut, speed) };
+  }
+  return previewTimeMap.map;
+}
+
+// Keeps the song in step with preview playback, and quiet otherwise. Runs every frame.
+function syncClipMusic() {
+  if (!clipMusic) return;
+  const settings = reviewing && playing && !busy && !videoJob && replayEditor ? exportSettings() : null;
+  const pace = settings && musicPreviewRate(Number(elements.rate.value), settings.speed);
+  const target = pace ? settings.music.start + clipTimeMap(settings.speed).outputTimeAt(Math.min(trimOut, Math.max(trimIn, time))) : 0;
+  if (!pace || target >= clipMusic.duration) {
+    if (!musicPlayer.paused) musicPlayer.pause();
+    return;
+  }
+  musicPlayer.volume = Math.min(1, settings.music.volume);
+  if (musicPlayer.playbackRate !== pace) musicPlayer.playbackRate = pace;
+  if (musicPlayer.paused) {
+    musicPlayer.currentTime = target;
+    musicPlayer.play().catch(() => {});
+  } else if (!musicPlayer.seeking && musicPlayer.readyState >= 3 && Math.abs(musicPlayer.currentTime - target) > 0.2) {
+    musicPlayer.currentTime = target;
+  }
+}
+
+// The video's sound track: game sound at its volume with the song under it, or null for silence.
+function clipSoundTrack(game, duration, { start, volume, gameVolume }) {
+  if (!clipMusic && gameVolume === 1) return game;
+  const sampleRate = game?.sampleRate ?? MUSIC_SAMPLE_RATE;
+  const length = Math.max(1, Math.round(duration * sampleRate));
+  const mixed = mixClipAudio({ length, sampleRate, offset: start, musicVolume: volume, gameVolume,
+    game: game && Array.from({ length: game.numberOfChannels }, (_, index) => game.getChannelData(index)),
+    music: sampleRate === MUSIC_SAMPLE_RATE ? clipMusic?.channels : null });
+  if (!mixed) return null;
+  const track = new AudioBuffer({ length, numberOfChannels: 2, sampleRate });
+  mixed.forEach((data, channel) => track.copyToChannel(data, channel));
+  return track;
 }
 
 // The take's weapon sounds for [trimIn, trimOut] on the export's time map, or null when there are none.
@@ -3930,7 +4036,8 @@ function refreshVideoSummary() {
   const blended = blend.samples > 1 ? ` · ${blend.samples}× frame blending` : '';
   const faded = fadeIn || fadeOut ? ' · fade' : '';
   const captioned = exportSettings().caption.text ? ' · caption' : '';
-  summary.textContent = `${width}×${height} · ${fps} fps · ${clock(seconds)} · ${Math.ceil(seconds * fps).toLocaleString()} frames${ramp}${blended}${faded}${captioned}`;
+  const scored = clipMusic ? ' · music' : '';
+  summary.textContent = `${width}×${height} · ${fps} fps · ${clock(seconds)} · ${Math.ceil(seconds * fps).toLocaleString()} frames${ramp}${blended}${faded}${captioned}${scored}`;
 }
 
 // Shows the render's framing over the viewport (vertical and square renders crop the sides) and the speed counter.
@@ -3970,12 +4077,7 @@ function refreshReviewOverlays(pose) {
 let previewTimeMap = {};
 function previewClipTime(settings) {
   if (!replayEditor || !settings.caption.text || settings.caption.timing === 'clip') return null;
-  const ramp = replayEditor.speedKeys;
-  if (previewTimeMap.start !== trimIn || previewTimeMap.end !== trimOut || previewTimeMap.speed !== settings.speed ||
-      previewTimeMap.ramp !== ramp) {
-    previewTimeMap = { start: trimIn, end: trimOut, speed: settings.speed, ramp, map: replayEditor.timeMap(trimIn, trimOut, settings.speed) };
-  }
-  const { map } = previewTimeMap;
+  const map = clipTimeMap(settings.speed);
   return { seconds: map.outputTimeAt(Math.min(trimOut, Math.max(trimIn, time))), duration: map.duration };
 }
 
@@ -4058,6 +4160,7 @@ elements.video.onclick = async () => {
   const timeMap = replayEditor.timeMap(trimIn, trimOut, speed);
   const duration = timeMap.duration;
   playing = false;
+  musicPlayer.pause();
   busy = true;
   videoJob = new AbortController();
   const { signal } = videoJob;
@@ -4073,10 +4176,11 @@ elements.video.onclick = async () => {
   const stream = videoStreamFactory(takeName('video'), onOpened);
   try {
     await ensureDirectorPlayerModels(replay);
-    const audio = settings.audio ? fadeAudio(await exportAudio(timeMap, duration).catch(error => {
+    const gameSound = settings.audio ? await exportAudio(timeMap, duration).catch(error => {
       console.warn('Game sound could not be mixed', error);
       return null;
-    }), fadeIn, fadeOut) : null;
+    }) : null;
+    const audio = fadeAudio(clipSoundTrack(gameSound, duration, settings.music), fadeIn, fadeOut);
     signal.throwIfAborted();
     // Video already pauses the regular frame loop. Reuse its context so the
     // map and armory never need a second set of GPU buffers during an export.
@@ -5464,6 +5568,7 @@ function frame(now) {
     }
     if (!playing || now - lastHudUpdate >= 50) updateTimeline();
   }
+  syncClipMusic();
   const camera = reviewing ? elements.camera.value : 'pov';
   if (reviewing && reviewDetails && replayEditor.step(elapsed)) needsDraw = true;
   const renderTime = running ? simulated + accumulator : simulated;

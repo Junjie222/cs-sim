@@ -478,7 +478,11 @@ app.whenReady().then(() => {
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), sandbox: true,
       ...(smoke && { offscreen: true, backgroundThrottling: false }) },
   });
-  if (smoke) window.webContents.setFrameRate(30);
+  // Smoke windows stay silent too: their previews and music never play through the speakers.
+  if (smoke) {
+    window.webContents.setFrameRate(30);
+    window.webContents.setAudioMuted(true);
+  }
   let cursorGuard;
   if (process.platform === 'win32' && !smoke) {
     cursorGuard = createCursorGuard(window, app.isPackaged
