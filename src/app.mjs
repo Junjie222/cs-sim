@@ -3902,7 +3902,12 @@ function directorThumbnail(viewmodel) {
       needsDraw = true;
       if (reviewDetails) {
         const restored = poseAt(time);
-        if (restored) view.draw(renderer, restored, elements.camera.value, time);
+        if (restored) {
+          // The same camera the frame loop would pick, including free cam, paths and cuts.
+          const choice = replayEditor.cameraFor(time, restored);
+          restored.cameraOverride = choice.override;
+          view.draw(renderer, restored, choice.mode, time);
+        }
       }
     }
   } catch (error) {

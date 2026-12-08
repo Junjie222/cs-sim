@@ -11,6 +11,7 @@ import { createDepthOfFieldPass } from './depth-of-field.mjs';
 import { createMotionBlurPass } from './motion-blur.mjs';
 import { createBotEsp } from './bot-esp.mjs';
 import { createCameraPathPreview } from './camera-path-preview.mjs';
+import { createWeather } from './weather.mjs';
 import { createRoutePreview } from './route-preview.mjs';
 import { applySceneLook, createGradePass, DEFAULT_LOOK, gradeIsNeutral } from './editor-look.mjs';
 import { disposeMapTextureSources, disposePreparedMapBitmap, mapTextureSourcesReleased, releaseUploadedMapTextureSources } from './map-textures.mjs';
@@ -747,6 +748,8 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
   const weaponAt = (slot, recorded) => map.weapons?.get(slot) ?? (slot >= P250_SLOT ? undefined : recorded ?? localWeapons.get(slot));
   const counterStrike = isCounterStrikeMap(map);
   const worldFov = counterStrike ? counterStrikePovFov : povFov;
+  // Weather records the map's meshes as shelter, so it is made before anything else joins the scene.
+  const weather = createWeather(scene);
   const camera = new THREE.PerspectiveCamera(62, 1, 0.027, 450);
   scene.add(camera);
   const updateShotEffects = createShotEffects(scene);
@@ -1021,6 +1024,9 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       model.position.set(grenade.x, grenade.y + .055, grenade.z);
       model.rotation.set(grenade.age * 9, grenade.age * 5, 0.3);
     }
+    let weatherActive = false;
+    if (thumbnailSize) weather.hide();
+    else weatherActive = weather.update(renderer, camera, look, time);
     const blurStrength = Number.isFinite(pose.motionBlur)
       ? THREE.MathUtils.clamp(pose.motionBlur, 0, 1.5) : 0;
     const canBlur = blurStrength > 0 && renderer.isWebGLRenderer && !thumbnailSize &&
@@ -1043,7 +1049,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     else {
       if (stillView && renderer.copyFramebufferToTexture) {
         const stillWorld = !thumbnailSize && mode === 'pov' && !propsChanged && !teammate && !pose.bots?.length && !pose.tracers?.length &&
-          !grenades.length && !renderer.getRenderTarget();
+          !grenades.length && !weatherActive && !renderer.getRenderTarget();
         stillView.draw(renderer, scene, camera, stillWorld);
       } else renderer.render(scene, camera);
     }
@@ -1112,6 +1118,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     stillView?.dispose();
     routePreview.dispose();
     cameraPathPreview.dispose();
+    weather.dispose();
     motionBlur?.dispose();
     depthOfField?.dispose();
     gradePass?.dispose();
