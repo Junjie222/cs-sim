@@ -332,6 +332,7 @@ $('cam-path-show').checked = stored.cameraPathShow !== false;
 $('video-keys').checked = stored.videoKeys === true;
 $('video-crosshair').checked = stored.videoCrosshair === true;
 $('video-killfeed').checked = stored.videoKillFeed === true;
+$('video-quick-save').checked = stored.videoQuickSave === true;
 $('video-audio').checked = stored.videoAudio !== false;
 $('video-hide-viewmodel').checked = stored.videoHideViewmodel === true;
 let editorLook = normalizeLook(stored.editorLook ?? DEFAULT_LOOK);
@@ -612,6 +613,7 @@ function settingsSnapshot() {
     videoKeys: $('video-keys').checked,
     videoCrosshair: $('video-crosshair').checked,
     videoKillFeed: $('video-killfeed').checked,
+    videoQuickSave: $('video-quick-save').checked,
     videoAudio: $('video-audio').checked,
     videoHideViewmodel: $('video-hide-viewmodel').checked,
     editorLook,
@@ -2885,7 +2887,7 @@ $('cs-mouse-smoothing').onchange = saveSettings;
 $('raw-mouse').onchange = saveSettings;
 $('left-hand').onchange = () => { needsDraw = true; saveSettings(); refresh(); };
 for (const id of ['video-fps', 'rate', 'director-export-camera', 'video-resolution', 'video-aspect', 'video-quality',
-  'video-speed', 'video-speedo', 'video-keys', 'video-crosshair', 'video-killfeed', 'video-hide-viewmodel', 'video-audio', 'video-blend', 'video-shutter',
+  'video-speed', 'video-speedo', 'video-keys', 'video-crosshair', 'video-killfeed', 'video-quick-save', 'video-hide-viewmodel', 'video-audio', 'video-blend', 'video-shutter',
   'video-fade-in', 'video-fade-out', 'video-caption-place', 'video-caption-time']) {
   $(id).onchange = () => { needsDraw = true; saveSettings(); refreshVideoSummary(); };
 }
@@ -3843,9 +3845,16 @@ function directorThumbnail(viewmodel) {
 }
 
 async function saveFile(extension, data, suffix, basePath) {
-  const saved = await window.studio.save({ extension, data, name: takeName(suffix), basePath });
+  const quick = extension === 'png' && $('video-quick-save').checked;
+  const saved = await window.studio.save({ extension, data, name: takeName(suffix), basePath, quick });
   tell(saved ? `Saved ${saved}.` : 'Save canceled.');
+  if (saved) showRevealButton();
 }
+// Show in folder opens the last file this session saved; it appears once there is one.
+function showRevealButton() {
+  if (window.studio?.revealLastSave) $('video-reveal').hidden = false;
+}
+$('video-reveal').onclick = () => { void window.studio?.revealLastSave?.(); };
 elements.save.onclick = elements['review-save'].onclick = async () => {
   busy = true;
   refresh();
@@ -4020,7 +4029,7 @@ function videoStreamFactory(name, onOpened) {
     let token;
     return new WritableStream({
       async start() {
-        const opened = await window.studio.openVideoStream({ name, extension });
+        const opened = await window.studio.openVideoStream({ name, extension, quick: $('video-quick-save').checked });
         if (!opened) throw new DOMException('Save canceled.', 'AbortError');
         token = opened.token;
         onOpened(opened);
@@ -4114,7 +4123,10 @@ elements.video.onclick = async () => {
     });
     elements.cancel.disabled = true;
     const silent = audio && !result.audioCodec ? ' This runtime cannot encode audio, so the video has no sound.' : '';
-    if (result.streamed) tell(`Saved ${onOpened.saved ?? opened?.filename ?? 'the video'}.${silent}`);
+    if (result.streamed) {
+      tell(`Saved ${onOpened.saved ?? opened?.filename ?? 'the video'}.${silent}`);
+      if (onOpened.saved) showRevealButton();
+    }
     else {
       await saveFile(result.extension, result.bytes, 'video');
       if (silent) tell(silent.trim());

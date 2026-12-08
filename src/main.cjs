@@ -1,5 +1,5 @@
-const { app, BrowserWindow, dialog, nativeImage, net, protocol, session } = require('electron');
-const { mkdir, open, readdir, rename, rm, stat, writeFile } = require('node:fs/promises');
+const { app, BrowserWindow, dialog, nativeImage, net, protocol, session, shell } = require('electron');
+const { access, mkdir, open, readdir, rename, rm, stat, writeFile } = require('node:fs/promises');
 const { createHash, randomUUID } = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
@@ -22,6 +22,19 @@ function showSaveDialog(window, options) {
   const folder = !app.isPackaged && process.env.STRAFE_SMOKE === '1' && process.env.STRAFE_SMOKE_SAVE_DIR;
   if (folder) return Promise.resolve({ canceled: false, filePath: path.join(folder, path.basename(options.defaultPath)) });
   return dialog.showSaveDialog(window, options);
+}
+
+// Renders and frames saved without asking go to Videos\cs-sim (the smoke folder in automated checks),
+// never replacing an earlier file.
+async function quickSavePath(name, extension) {
+  const smokeFolder = !app.isPackaged && process.env.STRAFE_SMOKE === '1' && process.env.STRAFE_SMOKE_SAVE_DIR;
+  const folder = smokeFolder || path.join(app.getPath('videos'), 'cs-sim');
+  await mkdir(folder, { recursive: true });
+  for (let copy = 1; copy < 1000; copy++) {
+    const candidate = path.join(folder, `${name}${copy > 1 ? `-${copy}` : ''}.${extension}`);
+    try { await access(candidate); } catch { return candidate; }
+  }
+  throw new Error('Too many saved files share this name.');
 }
 
 const formats = new Map([
@@ -314,6 +327,13 @@ app.whenReady().then(() => {
     return cleaned;
   }
   let saving = false;
+  // The last file this session saved, for Show in folder. Only paths the app wrote itself are revealed.
+  let lastSavedPath;
+  ipcMain.handle('reveal-last-save', event => {
+    if (!fromStudio(event) || !lastSavedPath) return false;
+    shell.showItemInFolder(lastSavedPath);
+    return true;
+  });
   ipcMain.handle('save-export', async (event, exportFile) => {
     if (event.senderFrame !== event.sender.mainFrame || event.senderFrame.url !== entry || saving) {
       throw new Error('Save is unavailable.');
@@ -344,6 +364,8 @@ app.whenReady().then(() => {
         const projectsFolder = path.join(app.getPath('documents'), directorFolder, 'Projects');
         await mkdir(projectsFolder, { recursive: true });
         filePath = path.join(projectsFolder, projectStem + '.mvmcine');
+      } else if (extension === 'png' && exportFile.quick === true) {
+        filePath = await quickSavePath(name, extension);
       } else {
         const result = forDirector && openDirector === true
           ? { canceled: false, filePath: path.join(path.dirname(basePath), `${name}.${extension}`) }
@@ -388,6 +410,7 @@ app.whenReady().then(() => {
       temporary = path.join(path.dirname(filePath), `.cs-sim-${randomUUID()}.tmp`);
       await writeFile(temporary, bytes, { flag: 'wx' });
       await rename(temporary, filePath);
+      lastSavedPath = filePath;
       return path.basename(filePath);
     } finally {
       saving = false;
@@ -399,16 +422,20 @@ app.whenReady().then(() => {
   // so long or high-resolution renders never have to fit in memory.
   const videoStreams = new Map();
   const maxStreamedVideoBytes = 16 * 1024 ** 3;
-  ipcMain.handle('video-stream-open', async (event, { name, extension } = {}) => {
+  ipcMain.handle('video-stream-open', async (event, { name, extension, quick } = {}) => {
     if (!fromStudio(event) || (extension !== 'mp4' && extension !== 'webm') ||
         typeof name !== 'string' || !/^[a-z0-9-]{1,115}$/.test(name)) throw new Error('Save is unavailable.');
     const label = formats.get(extension);
-    const result = await showSaveDialog(BrowserWindow.fromWebContents(event.sender), {
-      title: `Save ${label.toLowerCase()}`, defaultPath: `${name}.${extension}`,
-      filters: [{ name: label, extensions: [extension] }], properties: ['showOverwriteConfirmation'],
-    });
-    if (result.canceled) return null;
-    const filePath = result.filePath;
+    let filePath;
+    if (quick === true) filePath = await quickSavePath(name, extension);
+    else {
+      const result = await showSaveDialog(BrowserWindow.fromWebContents(event.sender), {
+        title: `Save ${label.toLowerCase()}`, defaultPath: `${name}.${extension}`,
+        filters: [{ name: label, extensions: [extension] }], properties: ['showOverwriteConfirmation'],
+      });
+      if (result.canceled) return null;
+      filePath = result.filePath;
+    }
     if (path.extname(filePath).toLowerCase() !== `.${extension}`) throw new Error(`Use the .${extension} extension for this export.`);
     const temporary = path.join(path.dirname(filePath), `.strafe-render-${randomUUID()}.tmp`);
     const handle = await open(temporary, 'wx');
@@ -434,6 +461,7 @@ app.whenReady().then(() => {
     await stream.handle.close();
     if (commit === true && stream.size > 0) {
       await rename(stream.temporary, stream.filePath);
+      lastSavedPath = stream.filePath;
       return path.basename(stream.filePath);
     }
     await rm(stream.temporary, { force: true });

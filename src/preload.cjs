@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('studio', {
   openVideoStream: details => ipcRenderer.invoke('video-stream-open', details),
   writeVideoStream: (token, position, data) => ipcRenderer.invoke('video-stream-write', token, position, data),
   closeVideoStream: (token, commit) => ipcRenderer.invoke('video-stream-close', token, commit),
+  revealLastSave: () => ipcRenderer.invoke('reveal-last-save'),
   pathForFile: file => webUtils.getPathForFile(file),
   readDirectorPack: (includeHaven, slots) => ipcRenderer.invoke('read-director-pack', includeHaven, slots),
   listDirectorMaps: () => ipcRenderer.invoke('list-director-maps'),
