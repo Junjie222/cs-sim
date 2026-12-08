@@ -138,6 +138,10 @@ try {
       const at = shotTick / recorded.tickRate;
       await setValue('video-aspect', '16:9');
       await setValue('video-speed', '1');
+      // Frame blending and fades on this one.
+      await setValue('video-blend', '8');
+      await setValue('video-fade-in', '0.25');
+      await setValue('video-fade-out', '0.25');
       await evaluate(`(() => {
         const seek = document.getElementById('seek');
         seek.value = '${at + 0.6}'; seek.dispatchEvent(new Event('input')); document.getElementById('mark-out').click();
@@ -147,6 +151,7 @@ try {
       await evaluate(`document.getElementById('video').click(), true`);
       await waitFor(`/Saved|canceled|Error|failed|exceeds|No video/i.test(document.getElementById('status').textContent) && document.getElementById('progress-box').hidden`, 600_000, 'sound render');
       results.soundRenderStatus = await evaluate(`document.getElementById('status').textContent`);
+      results.blendSummary = await evaluate(`document.getElementById('video-summary').textContent`);
     }
     const videos = (await fs.readdir(saveDir)).filter(name => /\.(mp4|webm)$/.test(name));
     results.videos = await Promise.all(videos.map(async name => ({ name, bytes: (await fs.stat(path.join(saveDir, name))).size })));

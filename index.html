@@ -371,6 +371,18 @@
           <label class="look video-settings" for="video-speed"><span>Speed</span><select id="video-speed">
             <option value="0.1">0.1x slow motion</option><option value="0.25">0.25x slow motion</option><option value="0.5">0.5x slow motion</option><option value="1" selected>1x</option><option value="2">2x</option>
           </select></label>
+          <label class="look video-settings" for="video-blend" title="Renders several moments per frame and averages them: smooth CS edit motion blur. Render time grows with the sample count."><span>Frame blending</span><select id="video-blend">
+            <option value="1" selected>Off</option><option value="4">4 samples</option><option value="8">8 samples</option><option value="16">16 samples</option><option value="32">32 samples</option>
+          </select></label>
+          <label class="look video-settings" for="video-fade-in"><span>Fade in</span><select id="video-fade-in">
+            <option value="0" selected>Off</option><option value="0.25">0.25 s</option><option value="0.5">0.5 s</option><option value="1">1 s</option><option value="2">2 s</option>
+          </select></label>
+          <label class="look video-settings" for="video-fade-out"><span>Fade out</span><select id="video-fade-out">
+            <option value="0" selected>Off</option><option value="0.25">0.25 s</option><option value="0.5">0.5 s</option><option value="1">1 s</option><option value="2">2 s</option>
+          </select></label>
+          <label class="look video-settings" for="video-shutter" title="How much of each frame's time the blend covers. 360° is the smoothest; 180° is crisper, like a film camera."><span>Shutter</span><select id="video-shutter">
+            <option value="1" selected>360°</option><option value="0.5">180°</option>
+          </select></label>
         </div>
         <label class="check"><input id="video-audio" type="checkbox" checked> Game sound in the video</label>
         <label class="check"><input id="video-speedo" type="checkbox"> Speed counter in the video</label>

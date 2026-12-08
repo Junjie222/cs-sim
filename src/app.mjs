@@ -17,6 +17,7 @@ import { createMouseLook, equivalentSourceSensitivity, lockMouse, mouseTickWindo
 import { createCrouchView, stepCrouchView } from './crouch-view.mjs';
 import { createRenderer, createView, findWeaponClip } from './view.mjs';
 import { renderVideo, videoSize, VIDEO_SPEEDS } from './video.mjs';
+import { blendOffsets, createFrameBlender, fadeAudio, fadeLevel, FADE_CHOICES, normalizeBlend } from './export-effects.mjs';
 import { cuesBetween, exportCueTimes, mixTakeAudio, takeSoundCues } from './take-audio.mjs';
 import { drawClipHud, keyBits } from './clip-hud.mjs';
 import { createReplayEditor } from './replay-editor.mjs';
@@ -316,7 +317,9 @@ applyIndicatorFont(stored.indFont ?? USER_DEFAULT_SETTINGS.indFont);
 $('val-show-minimap').checked = stored.valShowMinimap ?? USER_DEFAULT_SETTINGS.valShowMinimap;
 for (const [id, value] of [['video-fps', stored.videoFps],
   ['camera', stored.reviewCamera], ['rate', stored.reviewRate], ['video-resolution', stored.videoResolution],
-  ['video-aspect', stored.videoAspect], ['video-quality', stored.videoQuality], ['video-speed', stored.videoSpeed]]) {
+  ['video-aspect', stored.videoAspect], ['video-quality', stored.videoQuality], ['video-speed', stored.videoSpeed],
+  ['video-blend', stored.videoBlend], ['video-shutter', stored.videoShutter], ['video-fade-in', stored.videoFadeIn],
+  ['video-fade-out', stored.videoFadeOut]]) {
   if ([...$(id).options].some(option => option.value === value)) $(id).value = value;
 }
 if ($('camera').value === 'path') $('camera').value = 'pov';
@@ -590,6 +593,10 @@ function settingsSnapshot() {
     videoAspect: $('video-aspect').value,
     videoQuality: $('video-quality').value,
     videoSpeed: $('video-speed').value,
+    videoBlend: $('video-blend').value,
+    videoShutter: $('video-shutter').value,
+    videoFadeIn: $('video-fade-in').value,
+    videoFadeOut: $('video-fade-out').value,
     videoSpeedo: $('video-speedo').checked,
     videoKeys: $('video-keys').checked,
     videoAudio: $('video-audio').checked,
@@ -2865,7 +2872,8 @@ $('cs-mouse-smoothing').onchange = saveSettings;
 $('raw-mouse').onchange = saveSettings;
 $('left-hand').onchange = () => { needsDraw = true; saveSettings(); refresh(); };
 for (const id of ['video-fps', 'rate', 'director-export-camera', 'video-resolution', 'video-aspect', 'video-quality',
-  'video-speed', 'video-speedo', 'video-keys', 'video-hide-viewmodel', 'video-audio']) {
+  'video-speed', 'video-speedo', 'video-keys', 'video-hide-viewmodel', 'video-audio', 'video-blend', 'video-shutter',
+  'video-fade-in', 'video-fade-out']) {
   $(id).onchange = () => { needsDraw = true; saveSettings(); refreshVideoSummary(); };
 }
 // Aim Assist controls
@@ -3833,8 +3841,11 @@ function exportSettings() {
   const fps = Number($('video-fps').value);
   const speed = VIDEO_SPEEDS.includes(Number($('video-speed').value)) ? Number($('video-speed').value) : 1;
   const { width, height } = videoSize(Number($('video-resolution').value), $('video-aspect').value);
+  const fade = id => FADE_CHOICES.includes(Number($(id).value)) ? Number($(id).value) : 0;
   return { fps, speed, width, height, quality: $('video-quality').value, speedo: $('video-speedo').checked,
-    keys: $('video-keys').checked, audio: $('video-audio').checked };
+    keys: $('video-keys').checked, audio: $('video-audio').checked,
+    blend: normalizeBlend(Number($('video-blend').value), Number($('video-shutter').value)),
+    fadeIn: fade('video-fade-in'), fadeOut: fade('video-fade-out') };
 }
 
 // The take's weapon sounds for [trimIn, trimOut] on the export's time map, or null when there are none.
@@ -3852,12 +3863,15 @@ function refreshVideoSummary() {
     summary.textContent = '';
     return;
   }
-  const { fps, speed, width, height } = exportSettings();
+  const { fps, speed, width, height, blend, fadeIn, fadeOut } = exportSettings();
   // The editor calls back here while it is still being built.
   if (!replayEditor) return;
   const seconds = replayEditor.timeMap(trimIn, Math.max(trimIn, trimOut), speed).duration;
   const ramp = replayEditor.snapshot().speedKeys.length ? ' · speed ramp' : '';
-  summary.textContent = `${width}×${height} · ${fps} fps · ${clock(seconds)} · ${Math.ceil(seconds * fps).toLocaleString()} frames${ramp}`;
+  $('video-shutter').disabled = blend.samples === 1;
+  const blended = blend.samples > 1 ? ` · ${blend.samples}× frame blending` : '';
+  const faded = fadeIn || fadeOut ? ' · fade' : '';
+  summary.textContent = `${width}×${height} · ${fps} fps · ${clock(seconds)} · ${Math.ceil(seconds * fps).toLocaleString()} frames${ramp}${blended}${faded}`;
 }
 
 // Shows the render's framing over the viewport (vertical and square renders crop the sides) and the speed counter.
@@ -3942,8 +3956,9 @@ function videoStreamFactory(name, onOpened) {
 
 elements.video.onclick = async () => {
   const settings = exportSettings();
-  const { fps, speed, width, height, quality } = settings;
+  const { fps, speed, width, height, quality, blend, fadeIn, fadeOut } = settings;
   const hud = settings.speedo || settings.keys;
+  const fading = fadeIn > 0 || fadeOut > 0;
   const timeMap = replayEditor.timeMap(trimIn, trimOut, speed);
   const duration = timeMap.duration;
   playing = false;
@@ -3957,14 +3972,15 @@ elements.video.onclick = async () => {
   tell(`Rendering ${width}×${height} at ${fps} fps…`);
   refresh();
   let opened;
+  let blender;
   const onOpened = details => { opened = details; };
   const stream = videoStreamFactory(takeName('video'), onOpened);
   try {
     await ensureDirectorPlayerModels(replay);
-    const audio = settings.audio ? await exportAudio(timeMap, duration).catch(error => {
+    const audio = settings.audio ? fadeAudio(await exportAudio(timeMap, duration).catch(error => {
       console.warn('Game sound could not be mixed', error);
       return null;
-    }) : null;
+    }), fadeIn, fadeOut) : null;
     signal.throwIfAborted();
     // Video already pauses the regular frame loop. Reuse its context so the
     // map and armory never need a second set of GPU buffers during an export.
@@ -3972,27 +3988,42 @@ elements.video.onclick = async () => {
     const view = viewFor(map);
     view.setLook(replayEditor.look);
     appliedLooks.set(view, replayEditor.look);
-    const playbackMotionBlur = reviewMotionBlurControl.valueAsNumber;
-    const composite = hud ? new OffscreenCanvas(width, height) : null;
+    // Frame blending replaces the camera-velocity blur rather than stacking on top of it.
+    const offsets = blendOffsets(blend.samples, fps, blend.shutter);
+    blender = offsets.length > 1 ? createFrameBlender() : null;
+    const playbackMotionBlur = blender ? 0 : reviewMotionBlurControl.valueAsNumber;
+    const composite = hud || fading ? new OffscreenCanvas(width, height) : null;
     const context = composite?.getContext('2d', { alpha: false });
     const started = performance.now();
     let frameIndex = 0;
     const result = await renderVideo({
       canvas: composite ?? renderer.domElement, duration, fps, signal, quality, stream, audio,
       async draw(seconds) {
-        const replayTime = Math.min(trimOut, timeMap.replayTimeAt(seconds));
-        const { pose, mode } = exportPose(replayTime, frameIndex++, playbackMotionBlur);
-        const knife = knifeForPlayback(pose);
-        if (knife) {
-          if (!knife.asset && knife.ready) await knife.ready;
-          if (knife.error) throw knife.error;
-          pose.weaponAsset = knife.asset;
+        blender?.begin(renderer);
+        let framePose;
+        for (const offset of offsets) {
+          const replayTime = Math.min(trimOut, timeMap.replayTimeAt(Math.min(duration, seconds + offset)));
+          const { pose, mode } = exportPose(replayTime, frameIndex++, playbackMotionBlur);
+          const knife = knifeForPlayback(pose);
+          if (knife) {
+            if (!knife.asset && knife.ready) await knife.ready;
+            if (knife.error) throw knife.error;
+            pose.weaponAsset = knife.asset;
+          }
+          renderer.info.reset();
+          view.draw(renderer, pose, mode, replayTime);
+          blender?.add(renderer, 1 / offsets.length);
+          framePose ??= pose;
         }
-        renderer.info.reset();
-        view.draw(renderer, pose, mode, replayTime);
+        blender?.finish(renderer);
         if (context) {
           context.drawImage(renderer.domElement, 0, 0, width, height);
-          drawClipHud(context, clipHudState(pose, settings), width, height);
+          if (hud) drawClipHud(context, clipHudState(framePose, settings), width, height);
+          const level = fadeLevel(seconds, duration, fadeIn, fadeOut);
+          if (level < 1) {
+            context.fillStyle = `rgba(0, 0, 0, ${(1 - level).toFixed(4)})`;
+            context.fillRect(0, 0, width, height);
+          }
         }
       },
       onProgress(fraction) {
@@ -4011,6 +4042,7 @@ elements.video.onclick = async () => {
   } catch (error) {
     tell(signal.aborted ? 'Render canceled.' : error?.name === 'AbortError' ? 'Save canceled.' : error.message);
   } finally {
+    blender?.dispose();
     resized = true;
     videoJob = null;
     $('progress-box').hidden = true;
