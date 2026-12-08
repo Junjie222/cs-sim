@@ -38,6 +38,18 @@ try {
   await tap('KeyD', 700);
   await tap('KeyK');
   results.cameraKeys = await evaluate(`document.getElementById('cam-key-count').textContent`);
+  // Drag the second key's timeline marker from 1.5 s to 1.25 s.
+  results.draggedKey = await evaluate(`(() => {
+    const host = document.getElementById('cam-key-markers');
+    const mark = host.children[1];
+    const rect = host.getBoundingClientRect();
+    const x = rect.left + rect.width * 1.25 / Number(document.getElementById('seek').max);
+    const options = { pointerId: 9, button: 0, bubbles: true, clientY: rect.top + 4 };
+    mark.dispatchEvent(new PointerEvent('pointerdown', { ...options, clientX: mark.getBoundingClientRect().left + 4 }));
+    mark.dispatchEvent(new PointerEvent('pointermove', { ...options, clientX: x }));
+    mark.dispatchEvent(new PointerEvent('pointerup', { ...options, clientX: x }));
+    return [...document.querySelectorAll('#cam-key-list li button:first-child')].map(button => button.textContent);
+  })()`);
   // Back off so the path preview (curve, key dots and aim strokes) is in view.
   await tap('KeyS', 900);
   await tap('KeyE', 400);

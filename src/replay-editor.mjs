@@ -3,7 +3,7 @@ import {
   normalizeCameraKeys, removeCameraKey, sampleCameraPath, stepFreeCamera, upsertCameraKey,
 } from './editor-camera.mjs';
 import { DEFAULT_LOOK, LOOK_FIELDS, LOOK_PRESETS, lookForPreset, normalizeLook } from './editor-look.mjs';
-import { applySpeedRamp, createTimeMap, removeSpeedKey, SPEED_RAMP_CHOICES, SPEED_RAMPS, speedAt, upsertSpeedKey } from './speed-ramp.mjs';
+import { applySpeedRamp, createTimeMap, normalizeSpeedKeys, removeSpeedKey, SPEED_RAMP_CHOICES, SPEED_RAMPS, speedAt, upsertSpeedKey } from './speed-ramp.mjs';
 import { normalizeTakeEdit } from './take-edit.mjs';
 
 export { normalizeTakeEdit };
@@ -300,6 +300,43 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   }
 
   let markerHost;
+  // Dragging a key's marker on the timeline retimes it, kept between its neighbours and snapped to 1/128 s.
+  // A click without a drag jumps to the key.
+  function draggableKey(mark, kind, key) {
+    mark.onpointerdown = event => {
+      if (!enabled() || event.button !== 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const list = kind === 'camera' ? keys : speedKeys;
+      const index = list.indexOf(key);
+      const total = duration();
+      const rect = markerHost.getBoundingClientRect();
+      if (index < 0 || !(total > 0) || !(rect.width > 0)) return;
+      const low = index > 0 ? list[index - 1].t + KEY_SNAP_SECONDS : 0;
+      const high = index < list.length - 1 ? list[index + 1].t - KEY_SNAP_SECONDS : total;
+      let t = key.t;
+      try { mark.setPointerCapture(event.pointerId); } catch { /* synthetic pointers have nothing to capture */ }
+      const stop = () => { mark.onpointermove = mark.onpointerup = mark.onpointercancel = null; };
+      mark.onpointermove = moveEvent => {
+        const raw = (moveEvent.clientX - rect.left) / rect.width * total;
+        t = Math.min(high, Math.max(low, Math.round(raw * 128) / 128));
+        mark.style.left = `${100 * Math.min(1, t / total)}%`;
+        mark.title = formatSeconds(t);
+      };
+      mark.onpointercancel = () => { stop(); refreshKeys(); };
+      mark.onpointerup = () => {
+        stop();
+        if (Math.abs(t - key.t) < 1e-4) return seek(key.t);
+        remember();
+        if (kind === 'camera') keys = normalizeCameraKeys(keys.map(row => row === key ? { ...row, t } : row));
+        else speedKeys = normalizeSpeedKeys(speedKeys.map(row => row === key ? { ...row, t } : row));
+        refreshKeys();
+        changed();
+        seek(t);
+        notify(`Moved the ${kind} key to ${formatSeconds(t)}. Ctrl+Z puts it back.`);
+      };
+    };
+  }
   function refreshKeys() {
     $('cam-key-count').textContent = `${keys.length} ${keys.length === 1 ? 'key' : 'keys'}`;
     const list = $('cam-key-list');
@@ -331,16 +368,17 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     markerHost ??= $('cam-key-markers');
     const total = duration();
     if (markerHost) {
-      const marker = (t, className, title) => {
+      const marker = (t, className, title, kind, key) => {
         const mark = document.createElement('i');
         mark.className = className;
         mark.style.left = `${100 * Math.min(1, t / total)}%`;
-        mark.title = title;
+        mark.title = `${title} (drag to move)`;
+        draggableKey(mark, kind, key);
         return mark;
       };
       markerHost.replaceChildren(...(total > 0 ? [
-        ...keys.map(key => marker(key.t, 'cam-key-marker', `Camera key ${formatSeconds(key.t)}`)),
-        ...speedKeys.map(key => marker(key.t, 'speed-key-marker', `${formatSpeed(key.speed)} from ${formatSeconds(key.t)}`)),
+        ...keys.map(key => marker(key.t, 'cam-key-marker', `Camera key ${formatSeconds(key.t)}`, 'camera', key)),
+        ...speedKeys.map(key => marker(key.t, 'speed-key-marker', `${formatSpeed(key.speed)} from ${formatSeconds(key.t)}`, 'speed', key)),
       ] : []));
     }
     refreshCameraControls();
