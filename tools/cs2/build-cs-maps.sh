@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# Exports, packs and installs CS2 maps from a local depot download.
+# usage (from the repository root, in Git Bash):
+#   tools/cs2/build-cs-maps.sh <work dir> <codename:Name> [<codename:Name> ...]
+# The work dir holds depot-downloader/, source2viewer-cli/, mirage-steam/game/csgo (the depot files)
+# and pak01-full-index.txt (index-vpk.py output). Map packs install under Documents\cs-sim\maps.
+set -uo pipefail
+WORK="$1"; shift
+REPO="$(pwd)"
+S2V="$WORK/source2viewer-cli/Source2Viewer-CLI.exe"
+DD="$WORK/depot-downloader/DepotDownloader.exe"
+GAME="$WORK/mirage-steam/game/csgo"
+INDEX="$WORK/pak01-full-index.txt"
+MAPS_ROOT="$USERPROFILE/Documents/cs-sim/maps"
+
+log() { echo "[$(date +%H:%M:%S)] $*"; }
+
+export_world() {
+  local code="$1" out="$2"
+  "$S2V" -i "$GAME/maps/$code.vpk" --game "$GAME" -f "maps/$code/world.vwrld_c" \
+    --gltf_export_format glb --gltf_export_materials --threads 4 -o "$out" > "$out.log" 2> "$out.log.err"
+}
+
+for entry in "$@"; do
+  code="${entry%%:*}"; name="${entry#*:}"
+  id="local-$(echo "${code#de_}" | tr '[:upper:]' '[:lower:]')"
+  out="$WORK/$code-export"
+  prepared="$WORK/$code-prepared"
+  entities="$WORK/$code-entities/maps/$code/entities/default_ents.vents"
+  physics="$WORK/$code-physics-kv3.txt"
+  mkdir -p "$out" "$prepared"
+  log "$code: entities and physics"
+  "$S2V" -i "$GAME/maps/$code.vpk" -f "maps/$code/entities/default_ents.vents_c" -d -o "$WORK/$code-entities" > /dev/null 2>&1
+  "$S2V" -i "$GAME/maps/$code.vpk" -f "maps/$code/world_physics.vmdl_c" -b PHYS > "$physics" 2> /dev/null
+  # Source 2 Viewer stops at the first archive it cannot open, so keep fetching what it names.
+  node "$REPO/tools/cs2/resolve-map-deps.mjs" - - "$entities" "$INDEX" "$GAME" "$WORK/$code-deps.txt"
+  if [ -s "$WORK/$code-deps.txt" ]; then
+    "$DD" -app 730 -depot 2347770 -filelist "$WORK/$code-deps.txt" -dir "$WORK/mirage-steam" > "$WORK/$code-deps-steam.log" 2>&1
+  fi
+  previous=""
+  for pass in $(seq 1 200); do
+    export_world "$code" "$out"
+    missing=$(grep -oE "pak01_[0-9]{3}\.vpk'" "$out.log.err" | head -1 | tr -d "'")
+    if [ -z "$missing" ]; then
+      node "$REPO/tools/cs2/resolve-map-deps.mjs" "$out/maps/$code/world.glb" "$out.log" - "$INDEX" "$GAME" "$WORK/$code-deps.txt"
+      [ -s "$WORK/$code-deps.txt" ] || break
+    else
+      echo "game/csgo/$missing" > "$WORK/$code-deps.txt"
+    fi
+    if [ "$(cat "$WORK/$code-deps.txt")" = "$previous" ]; then log "$code: could not fetch $previous"; break; fi
+    previous="$(cat "$WORK/$code-deps.txt")"
+    free_gb=$(df -BG --output=avail "$WORK" | tail -1 | tr -dc '0-9')
+    if [ "$free_gb" -lt 8 ]; then log "$code: stopping, only ${free_gb} GB free"; break 2; fi
+    log "$code: pass $pass needs $(paste -sd' ' "$WORK/$code-deps.txt")"
+    "$DD" -app 730 -depot 2347770 -filelist "$WORK/$code-deps.txt" -dir "$WORK/mirage-steam" > "$WORK/$code-deps-steam.log" 2>&1
+  done
+  if [ ! -s "$out/maps/$code/world.glb" ]; then log "$code: export failed"; continue; fi
+  log "$code: pack"
+  py -3 "$REPO/tools/cs2/pack-cs-map.py" "$out/maps/$code/world.glb" "$prepared/scene.glb" --entities "$entities" > "$WORK/$code-pack.log" 2>&1 \
+    || { log "$code: pack failed"; continue; }
+  log "$code: install"
+  py -3 "$REPO/tools/cs2/install-cs-map.py" "$prepared" "$entities" "$MAPS_ROOT" "$code" "$name" "$GAME/maps/$code.vpk" > "$WORK/$code-install.log" 2>&1 \
+    || { log "$code: install failed"; continue; }
+  log "$code: ladders"
+  py -3 "$REPO/tools/cs2/extract-physics-ladders.py" "$physics" > "$prepared/physics-ladders.json" 2> "$WORK/$code-ladders.err"
+  if node "$REPO/tools/cs2/derive-ladders.mjs" "$code" "$id" --physics "$prepared/physics-ladders.json" --write "$prepared/traversal.json" > "$WORK/$code-ladders.log" 2>&1; then
+    py -3 "$REPO/tools/cs2/install-cs-map.py" "$prepared" "$entities" "$MAPS_ROOT" "$code" "$name" "$GAME/maps/$code.vpk" >> "$WORK/$code-install.log" 2>&1
+  else log "$code: ladder derivation failed, installed without ladders"; fi
+  log "$code: done"
+
+
+done
+log "all done"

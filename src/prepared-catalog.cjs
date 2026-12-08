@@ -19,7 +19,16 @@ const standardMaps = [
   { id: 'local-sunset', name: 'Sunset', code: 'Juliett', region: 'Los Angeles, California', sites: '2 Sites · Mechanical Door', accent: '#e2845b' },
   { id: 'local-mirage', name: 'Mirage', code: 'de_mirage', region: 'Counter-Strike 2', sites: 'Movement practice', accent: '#c28b57', external: true },
   { id: 'local-nuke', name: 'Nuke', code: 'de_nuke', region: 'Counter-Strike 2', sites: 'Movement practice', accent: '#7fa1b5', external: true },
+  { id: 'local-dust2', name: 'Dust II', code: 'de_dust2', region: 'Counter-Strike 2', sites: 'Movement practice', accent: '#d2a86a', external: true },
+  { id: 'local-inferno', name: 'Inferno', code: 'de_inferno', region: 'Counter-Strike 2', sites: 'Movement practice', accent: '#c9774f', external: true },
+  { id: 'local-ancient', name: 'Ancient', code: 'de_ancient', region: 'Counter-Strike 2', sites: 'Movement practice', accent: '#6f9a6a', external: true },
+  { id: 'local-anubis', name: 'Anubis', code: 'de_anubis', region: 'Counter-Strike 2', sites: 'Movement practice', accent: '#d9b35c', external: true },
+  { id: 'local-overpass', name: 'Overpass', code: 'de_overpass', region: 'Counter-Strike 2', sites: 'Movement practice', accent: '#7f9c8e', external: true },
+  { id: 'local-vertigo', name: 'Vertigo', code: 'de_vertigo', region: 'Counter-Strike 2', sites: 'Movement practice', accent: '#6f9bd1', external: true },
+  { id: 'local-train', name: 'Train', code: 'de_train', region: 'Counter-Strike 2', sites: 'Movement practice', accent: '#8f9aa6', external: true },
 ];
+// Counter-Strike 2 maps share the CS movement, armory and collision rules.
+const counterStrikeMapIds = Object.freeze(standardMaps.filter(map => map.external).map(map => map.id));
 
 const maps = [
   ...standardMaps,
@@ -154,4 +163,4 @@ const mirageEquipment = Object.freeze([
   { slot: 41, name: 'Incendiary Grenade', category: 'Grenade' },
   { slot: 42, name: 'Decoy Grenade', category: 'Grenade' },
 ]);
-module.exports = { maps, standardMaps, mapPreparationOrder, addedFirearms, weaponCodeToSlot, agentCatalog, skinDisplayNames, meleeDisplayNames, butterflyCombVariant, p250Slot, awpSlot, deagleSlot, mirageEquipment };
+module.exports = { maps, standardMaps, counterStrikeMapIds, mapPreparationOrder, addedFirearms, weaponCodeToSlot, agentCatalog, skinDisplayNames, meleeDisplayNames, butterflyCombVariant, p250Slot, awpSlot, deagleSlot, mirageEquipment };

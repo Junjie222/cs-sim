@@ -21,7 +21,7 @@ const {
 const { saveDirectorPair, saveDirectorThumbnail, sidecarFor } = directorFiles
 
 const formats = new Map([
-  ['json', 'Movement replay'], ['mp4', 'MPEG-4 video'], ['webm', 'WebM video'],
+  ['json', 'Movement replay'], ['mp4', 'MPEG-4 video'], ['webm', 'WebM video'], ['png', 'PNG image'],
   ['mvmcine', 'Director project copy'], ['csv', 'FPS log'],
 ])
 const directorFolder = 'VALORANT Movie Maker'
@@ -135,7 +135,7 @@ export function createStudio(info) {
     const { extension, name, data, basePath, openDirector, createNewProject } = exportFile
     const label = formats.get(extension)
     const bytes = (extension === 'json' || extension === 'mvmcine' || extension === 'csv') && typeof data === 'string' ? Buffer.from(data)
-      : (extension === 'mp4' || extension === 'webm') && data instanceof ArrayBuffer ? Buffer.from(data) : null
+      : (extension === 'mp4' || extension === 'webm' || extension === 'png') && data instanceof ArrayBuffer ? Buffer.from(data) : null
     const forDirector = extension === 'mvmcine'
     const isNewDirector = forDirector && createNewProject === true
     const projectStem = isNewDirector ? sanitizeProjectFileStem(name) : null

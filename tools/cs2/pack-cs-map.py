@@ -1,8 +1,10 @@
-"""Pack a Source2Viewer CS2 world export into a cs-sim scene.glb under the 256 MiB pack limit.
+"""Pack a Source2Viewer CS2 world export into a cs-sim scene.glb under the 448 MiB pack limit.
 
 usage: python pack-cs-map.py <export world.glb> <output scene.glb> [--entities default_ents.vents] [--budget-mib 250]
 
 - Drops TANGENT attributes (the renderer derives normal-map frames; lightmapped surfaces ignore them).
+- Drops UV sets above TEXCOORD_0 that no material samples (the lightmap UVs, unless --keep-lightmap-uv),
+  and stores normals as normalized 8-bit vectors (KHR_mesh_quantization), which cuts large maps by ~25%.
 - Embeds every exported texture. Opaque colour maps become JPEG; normal, occlusion and other data maps
   are downscaled to 1024 and re-encoded. If the scene is still too large, colour maps step down to 2048,
   then 1024, and data maps to 512.
@@ -19,8 +21,10 @@ Image.MAX_IMAGE_PIXELS = None
 parser = argparse.ArgumentParser()
 parser.add_argument('source', type=Path)
 parser.add_argument('target', type=Path)
-parser.add_argument('--budget-mib', type=float, default=250)
+parser.add_argument('--budget-mib', type=float, default=440)
 parser.add_argument('--entities', type=Path, help='decompiled default_ents.vents; hides disabled brushes and doors')
+parser.add_argument('--keep-lightmap-uv', action='store_true', help='keep TEXCOORD_1 and up for an irradiance atlas')
+parser.add_argument('--float-normals', action='store_true', help='keep 32-bit normals instead of 8-bit quantized ones')
 args = parser.parse_args()
 
 payload = args.source.read_bytes()
@@ -122,6 +126,70 @@ for mesh in doc['meshes']:
 if extra:
     binary = memoryview(bytes(binary) + bytes(extra))
 print(f'compacted {compacted} fragment primitives (+{len(extra) / 1024 ** 2:.1f} MiB before pruning)')
+
+# 1c. UV sets no material reads.
+sampled_sets = {0}
+
+
+def collect_uv_sets(value):
+    if isinstance(value, dict):
+        if isinstance(value.get('texCoord'), int):
+            sampled_sets.add(value['texCoord'])
+        for field in value.values():
+            collect_uv_sets(field)
+    elif isinstance(value, list):
+        for item in value:
+            collect_uv_sets(item)
+
+
+collect_uv_sets(doc['materials'])
+dropped_sets = set()
+if not args.keep_lightmap_uv:
+    for mesh in doc['meshes']:
+        for primitive in mesh['primitives']:
+            for name in list(primitive['attributes']):
+                if name.startswith('TEXCOORD_') and int(name.split('_')[1]) not in sampled_sets:
+                    primitive['attributes'].pop(name)
+                    dropped_sets.add(name)
+print(f'dropped unsampled UV sets: {sorted(dropped_sets)}')
+
+# 1d. 8-bit normals, padded to 4-byte vertices as glTF requires.
+if not args.float_normals:
+    extra = bytearray()
+    extra_base = len(binary)
+    quantized = {}
+    for mesh in doc['meshes']:
+        for primitive in mesh['primitives']:
+            index = primitive['attributes'].get('NORMAL')
+            if index is None:
+                continue
+            if index not in quantized:
+                accessor = doc['accessors'][index]
+                if accessor['componentType'] != 5126 or accessor['type'] != 'VEC3':
+                    quantized[index] = index
+                    continue
+                values = read_accessor(index).astype(np.float32)
+                length = np.linalg.norm(values, axis=1, keepdims=True)
+                values = np.divide(values, length, out=np.zeros_like(values), where=length > 1e-8)
+                packed = np.zeros((values.shape[0], 4), dtype=np.int8)
+                packed[:, :3] = np.clip(np.round(values * 127), -127, 127).astype(np.int8)
+                data = packed.tobytes()
+                while len(extra) % 4:
+                    extra.append(0)
+                doc['bufferViews'].append({'buffer': 0, 'byteOffset': extra_base + len(extra), 'byteLength': len(data),
+                                           'byteStride': 4, 'target': 34962})
+                extra.extend(data)
+                doc['accessors'].append({'bufferView': len(doc['bufferViews']) - 1, 'componentType': 5120,
+                                         'normalized': True, 'count': int(values.shape[0]), 'type': 'VEC3'})
+                quantized[index] = len(doc['accessors']) - 1
+            primitive['attributes']['NORMAL'] = quantized[index]
+    if extra:
+        binary = memoryview(bytes(binary) + bytes(extra))
+        for name in ('extensionsUsed', 'extensionsRequired'):
+            doc.setdefault(name, [])
+            if 'KHR_mesh_quantization' not in doc[name]:
+                doc[name].append('KHR_mesh_quantization')
+    print(f'quantized {sum(1 for k, v in quantized.items() if k != v)} normal sets to 8 bits')
 
 # 2. Find which accessors and buffer views geometry still needs.
 used_accessors = set()
@@ -267,7 +335,7 @@ doc['buffers'] = [{'byteLength': offset}]
 meta = json.dumps(doc, separators=(',', ':')).encode('utf8')
 meta += b' ' * ((-len(meta)) % 4)
 total = 12 + 8 + len(meta) + 8 + offset
-assert total <= 256 * 1024 ** 2, total
+assert total <= 448 * 1024 ** 2, total
 args.target.parent.mkdir(parents=True, exist_ok=True)
 with args.target.open('xb') as file:
     file.write(struct.pack('<4sII', b'glTF', 2, total))

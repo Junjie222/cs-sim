@@ -170,14 +170,14 @@ function inspectRequiredArmory(root) {
 }
 
 async function findAdditionalMap(root, directory, map) {
-  const scene = await inspectFile(root, `${directory}/scene.glb`, 256 * megabyte);
+  const scene = await inspectFile(root, `${directory}/scene.glb`, 448 * megabyte);
   const { manifest } = await readMapManifest(root, scene.relativePath, map);
   return { scene, manifest };
 }
 
 async function inspectMapLocation(root, directory, map) {
   if (map === maps[0] && /^packs\/haven-\d{8}\/maps\/Triad$/.test(directory)) {
-    return { scene: await inspectFile(root, `${directory}/scene.glb`, 256 * megabyte), legacy: true };
+    return { scene: await inspectFile(root, `${directory}/scene.glb`, 448 * megabyte), legacy: true };
   }
   return findAdditionalMap(root, directory, map);
 }

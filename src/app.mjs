@@ -16,7 +16,9 @@ import { createFrameLog } from './frame-log.mjs';
 import { createMouseLook, equivalentSourceSensitivity, lockMouse, mouseTickWindow, sourceLookSensitivity } from './mouse-look.mjs';
 import { createCrouchView, stepCrouchView } from './crouch-view.mjs';
 import { createRenderer, createView, findWeaponClip } from './view.mjs';
-import { renderVideo } from './video.mjs';
+import { renderVideo, videoSize, VIDEO_SPEEDS } from './video.mjs';
+import { createReplayEditor } from './replay-editor.mjs';
+import { DEFAULT_LOOK, normalizeLook } from './editor-look.mjs';
 import { createReplayKnifeCache } from './replay-knife.mjs';
 import { buildDirectorProject, createStandaloneDirectorProject, forStockDirector, inspectDirectorProject } from './director.mjs';
 import { captureThumbnail, thumbnailTime } from './project-thumbnail.mjs';
@@ -311,9 +313,17 @@ $('ind-show-takeoff').checked = stored.indShowTakeoff ?? USER_DEFAULT_SETTINGS.i
 applyIndicatorFont(stored.indFont ?? USER_DEFAULT_SETTINGS.indFont);
 $('val-show-minimap').checked = stored.valShowMinimap ?? USER_DEFAULT_SETTINGS.valShowMinimap;
 for (const [id, value] of [['video-fps', stored.videoFps],
-  ['camera', stored.reviewCamera], ['rate', stored.reviewRate]]) {
+  ['camera', stored.reviewCamera], ['rate', stored.reviewRate], ['video-resolution', stored.videoResolution],
+  ['video-aspect', stored.videoAspect], ['video-quality', stored.videoQuality], ['video-speed', stored.videoSpeed]]) {
   if ([...$(id).options].some(option => option.value === value)) $(id).value = value;
 }
+if ($('camera').value === 'path') $('camera').value = 'pov';
+$('video-speedo').checked = stored.videoSpeedo === true;
+$('video-hide-viewmodel').checked = stored.videoHideViewmodel === true;
+let editorLook = normalizeLook(stored.editorLook ?? DEFAULT_LOOK);
+let replayEditor;
+let loopPlayback = stored.reviewLoop === true;
+const appliedLooks = new WeakMap();
 $('director-export-camera').checked = stored.directorExportCamera ?? true;
 $('hud-style').value = hudStyle;
 $('lobby-hud-style').value = hudStyle;
@@ -562,6 +572,14 @@ function settingsSnapshot() {
     checkpointByMap: preferredCheckpoints,
     matchWeapon, matchPrimary, matchSidearm,
     videoFps: $('video-fps').value,
+    videoResolution: $('video-resolution').value,
+    videoAspect: $('video-aspect').value,
+    videoQuality: $('video-quality').value,
+    videoSpeed: $('video-speed').value,
+    videoSpeedo: $('video-speedo').checked,
+    videoHideViewmodel: $('video-hide-viewmodel').checked,
+    editorLook,
+    reviewLoop: loopPlayback,
     reviewCamera: elements.camera.value,
     reviewRate: elements.rate.value,
     directorExportCamera: $('director-export-camera').checked,
@@ -1442,6 +1460,7 @@ function updateTimeline() {
   inHandle.title = hasTake ? `Mark In: ${clock(trimIn)} (drag to adjust)` : 'Mark In';
   outHandle.title = hasTake ? `Mark Out: ${clock(trimOut)} (drag to adjust)` : 'Mark Out';
   $('trim-reset').disabled = !trimmed || busy;
+  refreshVideoSummary();
   $('trim-label').textContent = hasTake
     ? `In ${clock(trimIn)} → Out ${clock(trimOut)} (${clock(Math.max(0, trimOut - trimIn))} selected)`
     : 'Record or open a take to scrub and export it.';
@@ -1771,8 +1790,10 @@ function refresh() {
   elements.record.textContent = recorder ? 'Stop (F9)' : 'Record (F9)';
   $('discard-rec').hidden = !recorder || reviewing || atMenu;
   $('discard-rec').disabled = busy;
-  for (const id of ['seek', 'play', 'camera', 'rate', 'mark-in', 'mark-out', 'live', 'save', 'director',
+  for (const id of ['seek', 'play', 'camera', 'rate', 'mark-in', 'mark-out', 'live', 'save', 'director', 'loop', 'video-still',
     'video', 'review-save', 'review-director', 'review-take', 'resume-take', 'review-motion-blur', 'review-bot-esp']) $(id).disabled = !available;
+  replayEditor?.refreshEnabled();
+  refreshVideoSummary();
   $('review-menu').disabled = $('return-menu').disabled = busy;
   const missing = missingStartupAssets();
   $('play-haven').disabled = busy || restoringLibrary || missing.length > 0;
@@ -1880,6 +1901,9 @@ function openReplay(take) {
   trimIn = time = 0;
   trimOut = replayDuration(take);
   if (trimOut <= 0) throw new Error('The take needs at least two frames.');
+  const edit = replayEditor.loadTake(take.edit, editorLook);
+  if (edit?.trimOut !== undefined && edit.trimOut <= trimOut) trimOut = edit.trimOut;
+  if (edit?.trimIn !== undefined && edit.trimIn < trimOut) time = trimIn = edit.trimIn;
   const targetMap = maps.get(take.mapId);
   if (!targetMap) throw new Error(`Load map "${take.mapId}" before opening this take.`);
   map = take.team ? selectCourseTeam(targetMap, take.team) : targetMap;
@@ -1915,6 +1939,7 @@ function openReplay(take) {
     mark.title = eventNames[event.type];
     return mark;
   }));
+  replayEditor.refreshKeys();
   refresh();
   elements.director.focus();
 }
@@ -2818,8 +2843,9 @@ $('mouse-smoothing').onchange = saveSettings;
 $('cs-mouse-smoothing').onchange = saveSettings;
 $('raw-mouse').onchange = saveSettings;
 $('left-hand').onchange = () => { needsDraw = true; saveSettings(); refresh(); };
-for (const id of ['video-fps', 'rate', 'director-export-camera']) {
-  $(id).onchange = () => { needsDraw = true; saveSettings(); };
+for (const id of ['video-fps', 'rate', 'director-export-camera', 'video-resolution', 'video-aspect', 'video-quality',
+  'video-speed', 'video-speedo', 'video-hide-viewmodel']) {
+  $(id).onchange = () => { needsDraw = true; saveSettings(); refreshVideoSummary(); };
 }
 // Aim Assist controls
 for (const btn of document.querySelectorAll('[data-aim-preset]')) {
@@ -3599,7 +3625,59 @@ elements.camera.onchange = () => {
   if (elements.camera.value !== 'pov') void ensureDirectorPlayerModels();
   motionBlurCut = true;
   needsDraw = true;
+  replayEditor.refreshCameraControls();
 };
+
+function seekReview(seconds) {
+  if (!replay) return;
+  playing = false;
+  time = Math.min(replayDuration(replay), Math.max(0, seconds));
+  motionBlurCut = true;
+  needsDraw = true;
+  updateTimeline();
+}
+
+replayEditor = createReplayEditor({
+  $, stage, cameraSelect: elements.camera,
+  enabled: () => reviewing && reviewDetails && Boolean(replay) && !busy && !videoJob,
+  currentTime: () => time,
+  seek: seekReview,
+  duration: () => replay ? replayDuration(replay) : 0,
+  view: () => map && viewFor(map),
+  changed: () => { needsDraw = true; motionBlurCut = true; },
+  notify: tell,
+  saveLook: look => { editorLook = look; saveSettings(); },
+});
+
+function refreshLoopButton() {
+  $('loop').setAttribute('aria-pressed', String(loopPlayback));
+  $('loop').classList.toggle('active', loopPlayback);
+}
+refreshLoopButton();
+$('loop').onclick = () => { loopPlayback = !loopPlayback; refreshLoopButton(); saveSettings(); };
+
+// Transport shortcuts for the replay editor. The editor's own camera keys are handled in replay-editor.mjs.
+document.addEventListener('keydown', event => {
+  if (!reviewing || !reviewDetails || !replay || busy || videoJob || event.defaultPrevented || event.ctrlKey || event.metaKey ||
+      document.querySelector('dialog[open]') || (event.target && /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName) &&
+      event.target.type !== 'range' && event.target.type !== 'checkbox')) return;
+  const tick = 1 / replay.tickRate;
+  const handled = {
+    Space: () => elements.play.click(),
+    ArrowLeft: () => seekReview(time - (event.shiftKey ? 1 : tick)),
+    ArrowRight: () => seekReview(time + (event.shiftKey ? 1 : tick)),
+    Home: () => seekReview(trimIn),
+    End: () => seekReview(trimOut),
+    KeyI: () => $('mark-in').click(),
+    KeyO: () => $('mark-out').click(),
+    KeyL: () => $('loop').click(),
+  }[event.code];
+  if (!handled) return;
+  event.preventDefault();
+  if (event.target?.tagName === 'BUTTON') event.target.blur();
+  if (event.repeat && !event.code.startsWith('Arrow')) return;
+  handled();
+});
 elements.seek.oninput = () => { playing = false; time = Number(elements.seek.value); motionBlurCut = true; updateTimeline(); };
 $('mark-in').onclick = () => {
   if (!replay) return;
@@ -3663,6 +3741,18 @@ bindTrimHandle($('trim-out-handle'), 'out');
 
 function takeName(suffix) { return `${map.id}-${suffix}-${Date.now()}`; }
 
+// The saved take carries the camera path, look and trim so it reopens exactly as it was left.
+function takeWithEdit() {
+  if (!replay) return replay;
+  const duration = replayDuration(replay);
+  const trim = { ...(trimIn > 1e-4 && { trimIn }), ...(trimOut < duration - 1e-4 && { trimOut }) };
+  if (!replayEditor.hasEdit() && !Object.keys(trim).length) {
+    const { edit: _edit, ...plain } = replay;
+    return plain;
+  }
+  return { ...replay, edit: replayEditor.snapshot(trim) };
+}
+
 function directorThumbnail(viewmodel) {
   if (!reviewing || replay.mapId !== map.id) return;
   const view = viewFor(map);
@@ -3701,41 +3791,132 @@ async function saveFile(extension, data, suffix, basePath) {
 elements.save.onclick = elements['review-save'].onclick = async () => {
   busy = true;
   refresh();
-  try { await saveFile('json', JSON.stringify(replay), 'take'); }
+  try { await saveFile('json', JSON.stringify(takeWithEdit()), 'take'); }
   catch (error) { tell(error.message); }
   finally { busy = false; refresh(); }
 };
-elements.video.onclick = async () => {
+function exportSettings() {
   const fps = Number($('video-fps').value);
+  const speed = VIDEO_SPEEDS.includes(Number($('video-speed').value)) ? Number($('video-speed').value) : 1;
+  const { width, height } = videoSize(Number($('video-resolution').value), $('video-aspect').value);
+  return { fps, speed, width, height, quality: $('video-quality').value, speedo: $('video-speedo').checked };
+}
+
+function refreshVideoSummary() {
+  const summary = $('video-summary');
+  if (!summary) return;
+  if (!replay || !reviewing) {
+    summary.textContent = '';
+    return;
+  }
+  const { fps, speed, width, height } = exportSettings();
+  const seconds = Math.max(0, trimOut - trimIn) / speed;
+  summary.textContent = `${width}×${height} · ${fps} fps · ${clock(seconds)} · ${Math.ceil(seconds * fps).toLocaleString()} frames`;
+}
+
+// Shows the render's framing over the viewport (vertical and square renders crop the sides) and the speed counter.
+function refreshReviewOverlays(pose) {
+  const guide = $('frame-guide');
+  const { width, height, speedo } = exportSettings();
+  const stageAspect = stage.clientWidth / Math.max(1, stage.clientHeight);
+  const aspect = width / height;
+  guide.hidden = aspect >= stageAspect - 0.01;
+  if (!guide.hidden) guide.style.width = `${(100 * aspect / stageAspect).toFixed(2)}%`;
+  const speedEl = $('review-speedo');
+  speedEl.hidden = !speedo;
+  if (speedo) {
+    const units = speedUnits(pose);
+    speedEl.textContent = String(units);
+    speedEl.classList.toggle('mid', units >= 220 && units < 280);
+    speedEl.classList.toggle('high', units >= 280);
+  }
+}
+
+function speedUnits(pose) { return Math.round(Math.hypot(pose.vx ?? 0, pose.vz ?? 0) * SOURCE_UNITS_PER_METER); }
+
+// Burns the speed counter into a rendered frame, styled like the live indicator.
+function drawSpeedo(context, pose, width, height) {
+  const units = speedUnits(pose);
+  const size = Math.round(height * 0.042);
+  context.save();
+  context.font = `700 ${size}px ${getComputedStyle($('ind-speed')).fontFamily || 'Verdana'}, sans-serif`;
+  context.textAlign = 'center';
+  context.textBaseline = 'middle';
+  context.lineWidth = Math.max(2, size * 0.12);
+  context.strokeStyle = 'rgba(0, 0, 0, 0.75)';
+  context.fillStyle = units >= 280 ? '#7dff8a' : units >= 220 ? '#ffe27a' : '#ffffff';
+  const y = height * 0.62;
+  context.strokeText(String(units), width / 2, y);
+  context.fillText(String(units), width / 2, y);
+  context.restore();
+}
+
+function exportPose(replayTime, frameIndex, playbackMotionBlur) {
+  const pose = {
+    agentCode: replay.agentCode ?? selectedAgentCode, mapProps: [], ...sampleReplay(replay, replayTime),
+    viewmodelFov: Number($('viewmodel-fov').value), viewmodelOffset, viewmodelMotion, leftHand: $('left-hand').checked,
+    botEsp: $('review-bot-esp').checked, motionBlur: playbackMotionBlur, motionBlurReset: frameIndex === 0,
+    hideViewmodel: $('video-hide-viewmodel').checked,
+  };
+  const choice = replayEditor.cameraFor(replayTime, pose);
+  pose.cameraOverride = choice.override;
+  return { pose, mode: choice.mode };
+}
+
+// Opens the destination first, then streams encoded data into it, so long and 4K renders never sit in memory.
+function videoStreamFactory(name, onOpened) {
+  if (!window.studio?.openVideoStream) return undefined;
+  return extension => {
+    let token;
+    return new WritableStream({
+      async start() {
+        const opened = await window.studio.openVideoStream({ name, extension });
+        if (!opened) throw new DOMException('Save canceled.', 'AbortError');
+        token = opened.token;
+        onOpened(opened);
+      },
+      async write(chunk) { await window.studio.writeVideoStream(token, chunk.position, chunk.data); },
+      async close() { onOpened.saved = await window.studio.closeVideoStream(token, true); },
+      async abort() { if (token) await window.studio.closeVideoStream(token, false).catch(() => {}); },
+    });
+  };
+}
+
+elements.video.onclick = async () => {
+  const settings = exportSettings();
+  const { fps, speed, width, height, quality, speedo } = settings;
   playing = false;
   busy = true;
   videoJob = new AbortController();
   const { signal } = videoJob;
   $('progress-box').hidden = false;
   elements.progress.value = 0;
+  $('progress-eta').textContent = '';
   elements.cancel.disabled = false;
-  tell(`Rendering 1080p at ${fps} fps…`);
+  tell(`Rendering ${width}×${height} at ${fps} fps…`);
   refresh();
+  let opened;
+  const onOpened = details => { opened = details; };
+  const stream = videoStreamFactory(takeName('video'), onOpened);
   try {
     await ensureDirectorPlayerModels(replay);
     signal.throwIfAborted();
     // Video already pauses the regular frame loop. Reuse its context so the
     // map and armory never need a second set of GPU buffers during an export.
-    renderer.setSize(1920, 1080, false);
+    renderer.setSize(width, height, false);
     const view = viewFor(map);
-    const leftHand = $('left-hand').checked;
-    const botEsp = $('review-bot-esp').checked;
-    const viewmodelFov = Number($('viewmodel-fov').value);
+    view.setLook(replayEditor.look);
+    appliedLooks.set(view, replayEditor.look);
     const playbackMotionBlur = reviewMotionBlurControl.valueAsNumber;
+    const composite = speedo ? new OffscreenCanvas(width, height) : null;
+    const context = composite?.getContext('2d', { alpha: false });
+    const started = performance.now();
+    let frameIndex = 0;
     const result = await renderVideo({
-      canvas: renderer.domElement, duration: trimOut - trimIn, fps, signal,
+      canvas: composite ?? renderer.domElement, duration: (trimOut - trimIn) / speed, fps, signal, quality, stream,
       async draw(seconds) {
-        const replayTime = trimIn + seconds;
-        const pose = {
-          agentCode: replay.agentCode ?? selectedAgentCode, mapProps: [], ...sampleReplay(replay, replayTime),
-          viewmodelFov, viewmodelOffset, viewmodelMotion, leftHand, botEsp,
-          motionBlur: playbackMotionBlur, motionBlurReset: seconds === 0,
-        };
+        const replayTime = Math.min(trimOut, trimIn + seconds * speed);
+        const { pose, mode } = exportPose(replayTime, frameIndex++, playbackMotionBlur);
         const knife = knifeForPlayback(pose);
         if (knife) {
           if (!knife.asset && knife.ready) await knife.ready;
@@ -3743,17 +3924,54 @@ elements.video.onclick = async () => {
           pose.weaponAsset = knife.asset;
         }
         renderer.info.reset();
-        view.draw(renderer, pose, elements.camera.value, replayTime);
+        view.draw(renderer, pose, mode, replayTime);
+        if (context) {
+          context.drawImage(renderer.domElement, 0, 0, width, height);
+          drawSpeedo(context, pose, width, height);
+        }
       },
-      onProgress(fraction) { elements.progress.value = fraction; },
+      onProgress(fraction) {
+        elements.progress.value = fraction;
+        const elapsed = (performance.now() - started) / 1000;
+        if (fraction > 0.02 && fraction < 1) $('progress-eta').textContent = `${Math.round(fraction * 100)}% · ${clock(elapsed / fraction - elapsed)} left`;
+      },
     });
     elements.cancel.disabled = true;
-    await saveFile(result.extension, result.bytes, 'video');
-  } catch (error) { tell(signal.aborted ? 'Render canceled.' : error.message); }
-  finally {
+    if (result.streamed) tell(`Saved ${onOpened.saved ?? opened?.filename ?? 'the video'}.`);
+    else await saveFile(result.extension, result.bytes, 'video');
+  } catch (error) {
+    tell(signal.aborted ? 'Render canceled.' : error?.name === 'AbortError' ? 'Save canceled.' : error.message);
+  } finally {
     resized = true;
     videoJob = null;
     $('progress-box').hidden = true;
+    busy = false;
+    refresh();
+  }
+};
+
+$('video-still').onclick = async () => {
+  if (!replay || busy) return;
+  const { width, height, speedo } = exportSettings();
+  busy = true;
+  refresh();
+  try {
+    renderer.setSize(width, height, false);
+    const view = viewFor(map);
+    const { pose, mode } = exportPose(time, 0, 0);
+    const knife = knifeForPlayback(pose);
+    if (knife?.asset) pose.weaponAsset = knife.asset;
+    view.draw(renderer, pose, mode, time);
+    const canvas = new OffscreenCanvas(width, height);
+    const context = canvas.getContext('2d', { alpha: false });
+    context.drawImage(renderer.domElement, 0, 0, width, height);
+    if (speedo) drawSpeedo(context, pose, width, height);
+    const blob = await canvas.convertToBlob({ type: 'image/png' });
+    await saveFile('png', await blob.arrayBuffer(), 'frame');
+  } catch (error) { tell(error.message); }
+  finally {
+    resized = true;
+    needsDraw = true;
     busy = false;
     refresh();
   }
@@ -5032,10 +5250,16 @@ function frame(now) {
     const candidateKnife = knifeForPlayback(playbackPose);
     if (candidateKnife?.ready && !candidateKnife.asset && !candidateKnife.error) return;
     time = candidate;
-    if (time >= trimOut) playing = false;
+    if (time >= trimOut) {
+      if (loopPlayback) {
+        time = trimIn;
+        motionBlurCut = true;
+      } else playing = false;
+    }
     if (!playing || now - lastHudUpdate >= 50) updateTimeline();
   }
   const camera = reviewing ? elements.camera.value : 'pov';
+  if (reviewing && reviewDetails && replayEditor.step(elapsed)) needsDraw = true;
   const renderTime = running ? simulated + accumulator : simulated;
   const viewTime = reviewing ? time : renderTime;
   const redraw = needsDraw || running || viewTime !== lastViewTime || camera !== lastCamera;
@@ -5045,10 +5269,13 @@ function frame(now) {
   const alpha = running && previousPose ? Math.max(0, Math.min(1, accumulator / TICK)) : 1;
   const lerp = (from, to) => from + (to - from) * alpha;
   const fireAge = renderTime - shotAt;
-  const livePose = gameplayPose();
-  livePose.x += crouchView.wallCorrectionX ?? 0;
-  livePose.z += crouchView.wallCorrectionZ ?? 0;
-  if (alpha < 1 && previousPose) {
+  // A take opened from the menu has no live player, so only build the live pose outside review.
+  const livePose = reviewing ? null : gameplayPose();
+  if (livePose) {
+    livePose.x += crouchView.wallCorrectionX ?? 0;
+    livePose.z += crouchView.wallCorrectionZ ?? 0;
+  }
+  if (livePose && alpha < 1 && previousPose) {
     livePose.x = lerp(previousPose.x, livePose.x);
     livePose.y = lerp(previousPose.y, livePose.y);
     livePose.z = lerp(previousPose.z, livePose.z);
@@ -5105,13 +5332,27 @@ function frame(now) {
 
   // Hold-only movement indicators update instantaneously every frame
   renderIndicators(pose, running);
+  if (reviewing && reviewDetails) refreshReviewOverlays(pose);
+  else if (!$('frame-guide').hidden || !$('review-speedo').hidden) $('frame-guide').hidden = $('review-speedo').hidden = true;
 
   if (!redraw && !updateHud) return;
   if (redraw) {
     const renderStart = performance.now();
     renderer.info.reset();
     const view = viewFor(map);
-    view.draw(renderer, pose, camera, viewTime);
+    const look = reviewing && reviewDetails ? replayEditor.look : DEFAULT_LOOK;
+    if (appliedLooks.get(view) !== look) {
+      view.setLook(look);
+      appliedLooks.set(view, look);
+    }
+    let drawMode = camera;
+    if (reviewing) {
+      const choice = replayEditor.cameraFor(viewTime, pose);
+      drawMode = choice.mode;
+      pose.cameraOverride = choice.override;
+      pose.hideViewmodel = $('video-hide-viewmodel').checked;
+    }
+    view.draw(renderer, pose, drawMode, viewTime);
     motionBlurCut = false;
     lastReviewDrawTime = reviewing ? viewTime : null;
     if (consecutiveFrame) {

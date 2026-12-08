@@ -1,0 +1,339 @@
+import {
+  adjustCameraFov, createFreeCamera, handheldOffset, lookAtAngles, nearestCameraKey,
+  removeCameraKey, sampleCameraPath, stepFreeCamera, upsertCameraKey,
+} from './editor-camera.mjs';
+import { DEFAULT_LOOK, LOOK_FIELDS, LOOK_PRESETS, lookForPreset, normalizeLook } from './editor-look.mjs';
+import { normalizeTakeEdit } from './take-edit.mjs';
+
+export { normalizeTakeEdit };
+
+const MOVE_KEYS = {
+  KeyW: ['forward', 1], KeyS: ['forward', -1], KeyD: ['right', 1], KeyA: ['right', -1],
+  KeyE: ['up', 1], KeyQ: ['up', -1], Space: ['up', 1], KeyC: ['roll', 1], KeyZ: ['roll', -1],
+};
+const CAMERA_HOTKEYS = { Digit1: 'pov', Digit2: 'follow', Digit3: 'wide', Digit4: 'free', Digit5: 'path' };
+const LOOK_SENSITIVITY = 0.0032;
+const KEY_SNAP_SECONDS = 1 / 64;
+
+const editable = target => target && (/^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName) || target.isContentEditable);
+const formatSeconds = seconds => {
+  const minutes = Math.floor(seconds / 60);
+  return `${String(minutes).padStart(2, '0')}:${(seconds - minutes * 60).toFixed(2).padStart(5, '0')}`;
+};
+
+/**
+ * Owns the replay editor's camera (free cam, keyed path, tracking and handheld) and the look panel.
+ * The app supplies the clock and the view; the editor answers which camera to draw each frame.
+ */
+export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTime, seek, duration, playerPose, view, changed, notify, saveLook }) {
+  const keysDown = new Set();
+  let free = createFreeCamera({ fov: 90 });
+  let freeReady = false;
+  let keys = [];
+  let interpolation = 'smooth';
+  let look = normalizeLook(DEFAULT_LOOK);
+  let track = false;
+  let handheld = 0;
+  let dragging = false;
+  let lookDelta = [0, 0];
+
+  const mode = () => cameraSelect.value;
+  const usesEditorCamera = () => mode() === 'free' || mode() === 'path';
+
+  function ensureFree() {
+    if (freeReady) return;
+    const state = view()?.cameraState?.();
+    if (state) free = createFreeCamera({ ...state, roll: 0, fov: Math.round(state.fov) });
+    freeReady = true;
+    refreshCameraControls();
+  }
+
+  function setMode(next, { fromPath = false } = {}) {
+    if (cameraSelect.value === next) return;
+    if (next === 'free') {
+      if (fromPath && keys.length) {
+        const pose = sampleCameraPath(keys, currentTime(), interpolation);
+        free = { ...free, ...pose };
+        freeReady = true;
+      } else ensureFree();
+    }
+    cameraSelect.value = next;
+    cameraSelect.dispatchEvent(new Event('change'));
+  }
+
+  // ── Camera for a frame ──
+  function cameraFor(time, pose) {
+    const selected = mode();
+    if (selected !== 'free' && selected !== 'path') return { mode: selected };
+    ensureFree();
+    let camera = selected === 'path' && keys.length ? sampleCameraPath(keys, time, interpolation) : { ...free };
+    if (track && pose) {
+      const aim = lookAtAngles(camera, { x: pose.x, y: (pose.eyeY ?? pose.y + 1.6) - 0.45, z: pose.z });
+      camera = { ...camera, ...aim };
+    }
+    if (handheld > 0) {
+      const shake = handheldOffset(time, handheld);
+      camera = { ...camera, yaw: camera.yaw + shake.yaw, pitch: camera.pitch + shake.pitch, roll: camera.roll + shake.roll };
+    }
+    return { mode: 'free', override: camera };
+  }
+
+  // ── Input ──
+  function step(dt) {
+    if (!enabled() || !usesEditorCamera()) {
+      lookDelta = [0, 0];
+      return false;
+    }
+    const input = { forward: 0, right: 0, up: 0, roll: 0, fast: keysDown.has('ShiftLeft') || keysDown.has('ShiftRight'),
+      slow: keysDown.has('AltLeft') || keysDown.has('AltRight'), lookX: lookDelta[0], lookY: lookDelta[1] };
+    for (const code of keysDown) {
+      const binding = MOVE_KEYS[code];
+      if (binding) input[binding[0]] += binding[1];
+    }
+    lookDelta = [0, 0];
+    const moving = input.forward || input.right || input.up || input.roll || input.lookX || input.lookY;
+    if (!moving) return false;
+    if (mode() === 'path') setMode('free', { fromPath: true });
+    ensureFree();
+    if (track) input.lookX = input.lookY = 0;
+    const moved = stepFreeCamera(free, input, dt);
+    if (moved) refreshCameraControls();
+    return moved;
+  }
+
+  stage.addEventListener('pointerdown', event => {
+    if (!enabled() || event.button !== 2) return;
+    if (!usesEditorCamera()) setMode('free');
+    dragging = true;
+    try { stage.setPointerCapture(event.pointerId); } catch { /* synthetic or already released pointers */ }
+    stage.classList.add('free-look');
+    event.preventDefault();
+  });
+  const endDrag = event => {
+    if (!dragging) return;
+    dragging = false;
+    try { stage.releasePointerCapture(event.pointerId); } catch { /* already released */ }
+    stage.classList.remove('free-look');
+  };
+  stage.addEventListener('pointerup', endDrag);
+  stage.addEventListener('pointercancel', endDrag);
+  stage.addEventListener('pointermove', event => {
+    if (!dragging) return;
+    lookDelta[0] += event.movementX * LOOK_SENSITIVITY * (free.fov / 90);
+    lookDelta[1] += event.movementY * LOOK_SENSITIVITY * (free.fov / 90);
+  });
+  stage.addEventListener('contextmenu', event => { if (enabled()) event.preventDefault(); });
+  stage.addEventListener('wheel', event => {
+    if (!enabled() || !usesEditorCamera()) return;
+    event.preventDefault();
+    if (mode() === 'path') setMode('free', { fromPath: true });
+    ensureFree();
+    const steps = Math.sign(event.deltaY);
+    if (dragging) free.speed = Math.min(40, Math.max(0.25, free.speed * 1.25 ** -steps));
+    else adjustCameraFov(free, steps);
+    refreshCameraControls();
+    changed();
+  }, { passive: false });
+
+  window.addEventListener('blur', () => keysDown.clear());
+  document.addEventListener('keyup', event => keysDown.delete(event.code));
+  document.addEventListener('keydown', event => {
+    if (!enabled() || editable(event.target) || document.querySelector('dialog[open]') || event.ctrlKey || event.metaKey) return;
+    if (MOVE_KEYS[event.code] && usesEditorCamera()) {
+      // Space plays and pauses unless the camera is flying.
+      if (event.code !== 'Space' || keysDown.size || dragging) {
+        keysDown.add(event.code);
+        event.preventDefault();
+        return;
+      }
+    }
+    if (event.repeat) return;
+    if (CAMERA_HOTKEYS[event.code]) {
+      event.preventDefault();
+      setMode(CAMERA_HOTKEYS[event.code]);
+    } else if (event.code === 'KeyK') {
+      event.preventDefault();
+      addKey();
+    } else if (event.code === 'Delete') {
+      event.preventDefault();
+      deleteKey();
+    } else if (event.code === 'Comma' || event.code === 'Period') {
+      event.preventDefault();
+      jumpKey(event.code === 'Comma' ? -1 : 1);
+    } else if (event.code === 'KeyR' && usesEditorCamera()) {
+      event.preventDefault();
+      free.roll = 0;
+      refreshCameraControls();
+      changed();
+    }
+  });
+
+  // ── Keys ──
+  function addKey() {
+    const t = currentTime();
+    const pose = mode() === 'path' && keys.length ? sampleCameraPath(keys, t, interpolation) : (ensureFree(), free);
+    const existing = keys.some(key => Math.abs(key.t - t) <= KEY_SNAP_SECONDS);
+    keys = upsertCameraKey(keys, { ...pose, t }, KEY_SNAP_SECONDS);
+    notify(existing ? `Updated the camera key at ${formatSeconds(t)}.` : `Added a camera key at ${formatSeconds(t)}.`);
+    refreshKeys();
+    changed();
+  }
+  function deleteKey(t = currentTime()) {
+    const key = nearestCameraKey(keys, t);
+    if (!key || Math.abs(key.t - t) > 0.1) return notify('Move the playhead onto a key to delete it.');
+    keys = removeCameraKey(keys, key.t, 1e-4);
+    refreshKeys();
+    changed();
+  }
+  function jumpKey(direction) {
+    const t = currentTime();
+    const target = direction < 0 ? [...keys].reverse().find(key => key.t < t - 1e-3) : keys.find(key => key.t > t + 1e-3);
+    if (target) seek(target.t);
+  }
+
+  $('cam-key-add').onclick = addKey;
+  $('cam-key-delete').onclick = () => deleteKey();
+  $('cam-key-clear').onclick = () => {
+    if (!keys.length) return;
+    keys = [];
+    refreshKeys();
+    changed();
+  };
+  $('cam-key-prev').onclick = () => jumpKey(-1);
+  $('cam-key-next').onclick = () => jumpKey(1);
+  $('cam-interp').onchange = () => { interpolation = $('cam-interp').value; changed(); };
+  $('cam-track').onchange = () => { track = $('cam-track').checked; changed(); };
+  $('cam-handheld').oninput = () => { handheld = $('cam-handheld').valueAsNumber; refreshCameraControls(); changed(); };
+  $('cam-fov').oninput = () => {
+    if (mode() === 'path') setMode('free', { fromPath: true });
+    ensureFree();
+    free.fov = $('cam-fov').valueAsNumber;
+    refreshCameraControls();
+    changed();
+  };
+  $('cam-speed').oninput = () => { free.speed = $('cam-speed').valueAsNumber; refreshCameraControls(); };
+
+  function refreshCameraControls() {
+    $('cam-fov').value = String(Math.round(free.fov));
+    $('cam-fov-val').textContent = `${Math.round(free.fov)}°`;
+    $('cam-speed').value = String(free.speed);
+    $('cam-speed-val').textContent = `${free.speed.toFixed(free.speed < 2 ? 2 : 1)} m/s`;
+    $('cam-handheld').value = String(handheld);
+    $('cam-handheld-val').textContent = handheld > 0 ? `${Math.round(handheld * 100)}%` : 'Off';
+    $('cam-track').checked = track;
+    $('cam-interp').value = interpolation;
+    const labels = { pov: 'First person', follow: 'Follow', wide: 'Wide', free: 'Free cam', path: keys.length > 1 ? 'Camera path' : 'Camera path (add keys)' };
+    $('cam-mode-label').textContent = labels[mode()] ?? '';
+  }
+
+  let markerHost;
+  function refreshKeys() {
+    $('cam-key-count').textContent = `${keys.length} ${keys.length === 1 ? 'key' : 'keys'}`;
+    const list = $('cam-key-list');
+    list.replaceChildren(...keys.map(key => {
+      const item = document.createElement('li');
+      const jump = Object.assign(document.createElement('button'), { type: 'button', textContent: formatSeconds(key.t),
+        title: `Go to ${formatSeconds(key.t)}` });
+      jump.onclick = () => seek(key.t);
+      const detail = Object.assign(document.createElement('span'), { className: 'fine-print', textContent: `FOV ${Math.round(key.fov)}°` });
+      const remove = Object.assign(document.createElement('button'), { type: 'button', className: 'icon', textContent: '×',
+        title: 'Delete this key' });
+      remove.onclick = () => { keys = removeCameraKey(keys, key.t, 1e-4); refreshKeys(); changed(); };
+      item.append(jump, detail, remove);
+      return item;
+    }));
+    markerHost ??= $('cam-key-markers');
+    const total = duration();
+    if (markerHost) {
+      markerHost.replaceChildren(...(total > 0 ? keys : []).map(key => {
+        const mark = document.createElement('i');
+        mark.className = 'cam-key-marker';
+        mark.style.left = `${100 * Math.min(1, key.t / total)}%`;
+        mark.title = `Camera key ${formatSeconds(key.t)}`;
+        return mark;
+      }));
+    }
+    refreshCameraControls();
+    refreshEnabled();
+  }
+
+  function refreshEnabled() {
+    const on = enabled();
+    for (const id of ['cam-fov', 'cam-speed', 'cam-handheld', 'cam-track', 'cam-key-add', 'cam-interp',
+      'look-preset', 'look-reset', 'look-fogColor', 'look-sunColor', 'look-letterbox']) $(id).disabled = !on;
+    for (const id of ['cam-key-delete', 'cam-key-clear', 'cam-key-prev', 'cam-key-next']) $(id).disabled = !on || !keys.length;
+    for (const input of $('look-controls').querySelectorAll('input')) input.disabled = !on;
+  }
+
+  // ── Look ──
+  const presetSelect = $('look-preset');
+  presetSelect.replaceChildren(...Object.entries(LOOK_PRESETS).map(([id, preset]) =>
+    Object.assign(document.createElement('option'), { value: id, textContent: preset.name })),
+  Object.assign(document.createElement('option'), { value: 'custom', textContent: 'Custom', hidden: true }));
+  const sliders = new Map();
+  $('look-controls').replaceChildren(...Object.entries(LOOK_FIELDS).map(([name, field]) => {
+    const label = Object.assign(document.createElement('label'), { className: 'look', htmlFor: `look-${name}` });
+    const input = Object.assign(document.createElement('input'), { type: 'range', id: `look-${name}`,
+      min: field.min, max: field.max, step: field.step, value: field.value, disabled: true });
+    const output = document.createElement('output');
+    label.append(Object.assign(document.createElement('span'), { textContent: field.label }), input, output);
+    input.oninput = () => updateLook({ [name]: input.valueAsNumber, preset: 'custom' });
+    input.ondblclick = () => updateLook({ [name]: field.value, preset: 'custom' });
+    sliders.set(name, { input, output, field });
+    return label;
+  }));
+  presetSelect.onchange = () => setLook(lookForPreset(presetSelect.value));
+  $('look-reset').onclick = () => setLook(lookForPreset('default'));
+  $('look-fogColor').oninput = () => updateLook({ fogColor: $('look-fogColor').value, preset: 'custom' });
+  $('look-sunColor').oninput = () => updateLook({ sunColor: $('look-sunColor').value, preset: 'custom' });
+  $('look-letterbox').onchange = () => updateLook({ letterbox: Number($('look-letterbox').value), preset: 'custom' });
+
+  function updateLook(values) { setLook({ ...look, ...values }); }
+  function setLook(next, { persist = true } = {}) {
+    look = normalizeLook(next);
+    view()?.setLook?.(look);
+    refreshLook();
+    if (persist) saveLook?.(look);
+    changed();
+  }
+  function refreshLook() {
+    for (const [name, { input, output, field }] of sliders) {
+      input.value = String(look[name]);
+      const neutral = look[name] === field.value;
+      output.textContent = neutral ? '—' : field.min < 0 ? `${look[name] > 0 ? '+' : ''}${Math.round(look[name] * 100)}` : `${Math.round(look[name] * 100)}%`;
+    }
+    presetSelect.value = look.preset;
+    $('look-preset-label').textContent = LOOK_PRESETS[look.preset]?.name ?? 'Custom';
+    $('look-fogColor').value = look.fogColor;
+    $('look-sunColor').value = look.sunColor;
+    $('look-letterbox').value = String(look.letterbox);
+  }
+
+  // ── Take edit ──
+  function loadTake(edit, fallbackLook) {
+    const parsed = normalizeTakeEdit(edit);
+    keys = parsed?.cameraKeys ?? [];
+    interpolation = parsed?.interpolation ?? 'smooth';
+    track = parsed?.track ?? false;
+    handheld = parsed?.handheld ?? 0;
+    freeReady = false;
+    setLook(parsed?.look ?? fallbackLook ?? DEFAULT_LOOK, { persist: false });
+    if (cameraSelect.value === 'path' && !keys.length) cameraSelect.value = 'pov';
+    refreshKeys();
+    return parsed;
+  }
+
+  function snapshot(trim) {
+    return normalizeTakeEdit({ cameraKeys: keys, interpolation, look, track, handheld, ...trim });
+  }
+
+  function hasEdit() { return keys.length > 0 || look.preset !== 'default' || track || handheld > 0; }
+
+  return {
+    cameraFor, step, loadTake, snapshot, hasEdit, refreshEnabled, refreshKeys, refreshCameraControls,
+    get look() { return look; },
+    applyLookTo(target) { target?.setLook?.(look); },
+    setMode,
+    resetFreeCamera() { freeReady = false; },
+  };
+}

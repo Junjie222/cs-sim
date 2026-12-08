@@ -347,7 +347,7 @@ test('discovers portable map packs without Director and verifies their scene has
     codename: 'Skirmish_A', scene: { file: 'scene.glb', sha256: oldHash } }));
   assert.equal(await directorSourceSceneManifest(documents, 'local-skirmish-a', oldHash), path.join(root, previous, 'map-manifest.json'));
   const codes = new Set(prepared.maps.map(map => map.code));
-  assert.equal(codes.size, 29);
+  assert.equal(codes.size, 36);
   const standardCodes = new Set(['Triad', 'Duality', 'Rook', 'Jam', 'Plummet', 'Infinity',
     'Ascent', 'Foxtrot', 'Canyon', 'Port', 'Pitt', 'Bonsai', 'Juliett']);
   assert.deepEqual(new Set(prepared.standardMaps.filter(map => !map.external).map(map => map.code)), standardCodes);

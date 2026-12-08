@@ -1,5 +1,6 @@
 import { Box3, Matrix4, Vector3 } from 'three';
 import { MOVEMENT, PLAYER_RADIUS, SOURCE_UNITS_PER_METER, STAND_HEIGHT } from './movement.mjs';
+import prepared from './prepared-catalog.cjs';
 
 const CELL = 0.30;
 const HEIGHT = 0.05;
@@ -998,7 +999,7 @@ export function restoreMeshCollision(cached) {
 export function deriveMeshCollision(scene, sites = [], areaEntrances = [], mapId) {
   const { meshes, markers } = inspectMeshes(scene, mapId);
   if (!markers.length) throw new Error('No walkable floor was found in the scene. Choose a collision manifest.');
-  const { materializeSolids, nearbySolids, gridData } = collisionGrid(meshes, mapId === 'local-mirage' || mapId === 'local-nuke');
+  const { materializeSolids, nearbySolids, gridData } = collisionGrid(meshes, prepared.counterStrikeMapIds.includes(mapId));
   const authored = [];
   const anchors = [...areaEntrances, ...sites.map(site => ({ ...site, id: `site-${site.id}` }))];
   for (const anchor of anchors) {

@@ -5,6 +5,7 @@ import {
   NullTarget,
   Output,
   Quality,
+  StreamTarget,
   WebMOutputFormat,
   canEncodeVideo,
 } from 'mediabunny';
@@ -14,15 +15,35 @@ const codecs = [
   { codec: 'vp9', extension: 'webm' },
   { codec: 'vp8', extension: 'webm' },
 ];
-export const VIDEO_FPS_OPTIONS = Object.freeze([30, 60, 120, 240]);
-const BITRATE_BY_FPS = Object.freeze({
-  30: 10_000_000,
-  60: 16_000_000,
-  120: 28_000_000,
-  240: 42_000_000,
-});
-const maxDuration = 180;
+export const VIDEO_FPS_OPTIONS = Object.freeze([24, 30, 60, 120, 240]);
+export const VIDEO_RESOLUTIONS = Object.freeze({ 720: 720, 1080: 1080, 1440: 1440, 2160: 2160 });
+// Width : height. Vertical and square outputs are for short-form clips.
+export const VIDEO_ASPECTS = Object.freeze({ '16:9': [16, 9], '21:9': [64, 27], '4:3': [4, 3], '1:1': [1, 1], '4:5': [4, 5], '9:16': [9, 16] });
+export const VIDEO_QUALITIES = Object.freeze({ standard: 0.09, high: 0.16, max: 0.28 });
+export const VIDEO_SPEEDS = Object.freeze([0.1, 0.25, 0.5, 1, 2]);
+const MAX_BITRATE = 180_000_000;
+const MIN_BITRATE = 4_000_000;
+// Buffered renders stay in memory; streamed renders go straight to disk.
+const maxBufferedDuration = 180;
+const maxStreamedDuration = 900;
 const maxBytes = 512 * 1024 ** 2;
+const maxStreamedBytes = 16 * 1024 ** 3;
+
+/** Output size for a resolution (the short side) and aspect ratio. Both sides are even. */
+export function videoSize(resolution = 1080, aspect = '16:9') {
+  const [w, h] = VIDEO_ASPECTS[aspect] ?? VIDEO_ASPECTS['16:9'];
+  const short = VIDEO_RESOLUTIONS[resolution] ?? 1080;
+  const even = value => Math.max(2, Math.round(value / 2) * 2);
+  return w >= h ? { width: even(short * w / h), height: even(short) } : { width: even(short), height: even(short * h / w) };
+}
+
+/** Bits per second for a frame size, rate and quality, in a range hardware encoders accept. */
+export function videoBitrate(width, height, fps, quality = 'high') {
+  const bitsPerPixel = VIDEO_QUALITIES[quality] ?? VIDEO_QUALITIES.high;
+  // Encoders gain efficiency at high frame rates; scale the rate sub-linearly beyond 60 fps.
+  const effectiveFps = fps <= 60 ? fps : 60 * (fps / 60) ** 0.7;
+  return Math.round(Math.min(MAX_BITRATE, Math.max(MIN_BITRATE, width * height * effectiveFps * bitsPerPixel)));
+}
 
 function outputFormat(extension) {
   return extension === 'mp4' ? new Mp4OutputFormat({ fastStart: 'reserve' }) : new WebMOutputFormat();
@@ -68,22 +89,28 @@ async function selectEncoder(canvas, fps, quality, signal) {
   throw new Error('No video encoder is available for this resolution and frame rate.', { cause: encoderError });
 }
 
-/** Draw must synchronously render the sampled pose into a fixed-size canvas. */
-export async function renderVideo({ canvas, duration, fps, draw, onProgress, signal }) {
+/**
+ * Draw must synchronously render the sampled pose into a fixed-size canvas. With `stream` (a
+ * WritableStream of { type: 'write', data, position } chunks) the file is written as it encodes;
+ * otherwise the finished bytes are returned.
+ */
+export async function renderVideo({ canvas, duration, fps, draw, onProgress, signal, quality: qualityName = 'high', stream }) {
+  const maxDuration = stream ? maxStreamedDuration : maxBufferedDuration;
   if (!Number.isFinite(duration) || duration <= 0 || duration > maxDuration) {
     throw new RangeError(`Select a positive video duration of at most ${maxDuration} seconds.`);
   }
-  if (!VIDEO_FPS_OPTIONS.includes(fps)) throw new RangeError('Choose 30, 60, 120, or 240 frames per second.');
+  if (!VIDEO_FPS_OPTIONS.includes(fps)) throw new RangeError(`Choose ${VIDEO_FPS_OPTIONS.join(', ')} frames per second.`);
   if (!globalThis.VideoEncoder || !globalThis.OffscreenCanvas) {
     throw new Error('Video export requires a desktop runtime with WebCodecs support.');
   }
   signal?.throwIfAborted();
   onProgress?.(0);
 
-  const quality = new Quality({ bitrate: BITRATE_BY_FPS[fps] ?? 16_000_000 });
+  const quality = new Quality({ bitrate: videoBitrate(canvas.width, canvas.height, fps, qualityName) });
   const { codec, extension } = await selectEncoder(canvas, fps, quality, signal);
   const frameCount = Math.max(1, Math.ceil(duration * fps));
-  const target = new BufferTarget();
+  const target = stream ? new StreamTarget(stream(extension), { chunked: true, chunkSize: 8 * 1024 ** 2 }) : new BufferTarget();
+  const sizeLimit = stream ? maxStreamedBytes : maxBytes;
   const output = new Output({ format: outputFormat(extension), target });
   let packetBytes = 0;
   const source = new CanvasSource(canvas, {
@@ -101,7 +128,7 @@ export async function renderVideo({ canvas, duration, fps, draw, onProgress, sig
       const timestamp = frame / fps;
       await draw(timestamp);
       await source.add(timestamp, 1 / fps);
-      if (packetBytes > maxBytes) throw new Error('Video exceeds the export size limit. Trim the replay and try again.');
+      if (packetBytes > sizeLimit) throw new Error('Video exceeds the export size limit. Trim the replay and try again.');
       if (frame % 8 === 0) {
         onProgress?.(0.98 * (frame + 1) / frameCount);
         // Let the app repaint its progress and process cancellation between batches.
@@ -113,6 +140,10 @@ export async function renderVideo({ canvas, duration, fps, draw, onProgress, sig
     signal?.throwIfAborted();
     await output.finalize();
     signal?.throwIfAborted();
+    if (stream) {
+      onProgress?.(1);
+      return { extension, streamed: true, bytes: null, size: packetBytes };
+    }
     const bytes = target.buffer;
     if (!bytes?.byteLength) throw new Error('The encoder produced an empty video.');
     if (bytes.byteLength > maxBytes) throw new Error('Video exceeds the export size limit. Trim the replay and try again.');

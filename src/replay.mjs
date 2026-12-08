@@ -1,4 +1,5 @@
 import { defaultEyeY } from './crouch-view.mjs';
+import { normalizeTakeEdit } from './take-edit.mjs';
 import { BOT_FALL_SECONDS, WEAPONS } from './match.mjs';
 import { checkedMapProps, createMapPropRecorder, sampledMapProps } from './map-prop-replay.mjs';
 import { TICK_RATE } from './movement.mjs';
@@ -339,12 +340,14 @@ export function parseReplay(text, mapIds) {
   });
 
   const props = checkedMapProps(data.mapProps, frames.length);
+  const edit = normalizeTakeEdit(data.edit);
   if (props?.length && !data.sceneSha256) throw new Error('Recorded map props need their scene digest.');
   return { format: FORMAT, version: VERSION, mapId, checkpointId, tickRate, frames, events, ...recordedLoadout(data.agentCode, data.weaponSkins),
     ...(team && { team }),
     ...(props?.length && { mapProps: props }),
     ...(data.sceneSha256 && { sceneSha256: data.sceneSha256 }),
-    ...(quickEquip && { quickEquip: true }) };
+    ...(quickEquip && { quickEquip: true }),
+    ...(edit && { edit }) };
 }
 
 export function replayDuration(replay) {

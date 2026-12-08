@@ -4,7 +4,7 @@ import { collectOverlayBounds, multiMapMaterial, orderedMapGroups } from './stat
 const CELL_SIZE = 16
 // A guard against a malformed pack, not a budget: the supplied maps batch 45-170 MiB in total,
 // and the page gives that memory back once the renderer has uploaded it (see below).
-const MAX_BATCH_GEOMETRY_BYTES = 256 * 1024 ** 2
+const MAX_BATCH_GEOMETRY_BYTES = 384 * 1024 ** 2
 const NORMAL_TOLERANCE = 1e-6
 const SPARSE_VERTEX_USE = 0.9
 

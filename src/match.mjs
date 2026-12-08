@@ -187,7 +187,7 @@ const CS_WEAPON_SPECS = Object.freeze({
     interval: 0.225, reload: 2.2, ready: 1,
   }),
 });
-const MAP_WEAPON_SPECS = Object.freeze({ 'local-mirage': CS_WEAPON_SPECS, 'local-nuke': CS_WEAPON_SPECS });
+const MAP_WEAPON_SPECS = Object.freeze(Object.fromEntries(prepared.counterStrikeMapIds.map(id => [id, CS_WEAPON_SPECS])));
 
 export function weaponFor(mapOrLoadout, slot) {
   const mapId = mapOrLoadout?.map?.id ?? mapOrLoadout?.id;

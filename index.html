@@ -140,6 +140,8 @@
       <div class="stage-bar"><span id="stage-map"></span><span id="stage-mode">Practice</span></div>
       <div id="stage" class="stage">
         <canvas id="arena" aria-label="First-person sandbox"></canvas>
+        <div id="frame-guide" class="frame-guide" aria-hidden="true" hidden></div>
+        <output id="review-speedo" class="review-speedo" aria-hidden="true" hidden></output>
         <output id="fps-readout" class="fps-readout" aria-label="Frames per second" hidden></output>
 
         <!-- Crosshair -->
@@ -284,33 +286,83 @@
             <button id="trim-out-handle" class="trim-handle trim-handle-out" type="button" title="Mark out" aria-label="Drag mark out" disabled><span>Out</span></button>
           </div>
           <div id="markers" class="markers"></div>
+          <div id="cam-key-markers" class="markers cam-key-markers" aria-hidden="true"></div>
           <input id="seek" type="range" min="0" max="1" step="any" value="0" aria-label="Replay position" disabled>
         </div>
         <div class="transport">
           <button id="play" type="button" disabled>Play</button>
-          <select id="camera" aria-label="Replay camera" disabled><option value="pov">First person</option><option value="follow">Follow</option><option value="wide">Wide</option></select>
-          <select id="rate" aria-label="Playback speed" disabled><option value="0.25">0.25x</option><option value="0.5">0.5x</option><option value="1" selected>1x</option></select>
+          <select id="camera" aria-label="Replay camera" disabled><option value="pov">First person</option><option value="follow">Follow</option><option value="wide">Wide</option><option value="free">Free cam</option><option value="path">Camera path</option></select>
+          <select id="rate" aria-label="Playback speed" disabled><option value="0.1">0.1x</option><option value="0.25">0.25x</option><option value="0.5">0.5x</option><option value="1" selected>1x</option><option value="2">2x</option></select>
+          <button id="loop" type="button" aria-pressed="false" title="Loop the marked range (L)" disabled>Loop</button>
           <label class="look transport-blur" for="review-motion-blur"><span>Motion blur</span><input id="review-motion-blur" type="range" min="0" max="1.5" step="0.05" value="0" disabled><output id="review-motion-blur-val">Off</output></label>
-          <div class="trim"><button id="mark-in" type="button" disabled>Mark in</button><button id="mark-out" type="button" disabled>Mark out</button><button id="trim-reset" type="button" disabled>Reset</button></div>
+          <div class="trim"><button id="mark-in" type="button" title="Mark in (I)" disabled>Mark in</button><button id="mark-out" type="button" title="Mark out (O)" disabled>Mark out</button><button id="trim-reset" type="button" disabled>Reset</button></div>
           <button id="live" type="button" disabled>Back to sandbox</button>
         </div>
         <p id="trim-label" class="fine-print">Record a take, or load one, to scrub and export it.</p>
+        <p class="fine-print editor-keys">Space play · ←/→ step a tick (Shift: 1 s) · Home/End jump to in/out · I/O mark · L loop · 1–5 cameras · K camera key</p>
       </div>
     </section>
 
-    <aside class="inspector" aria-label="Director export">
+    <aside class="inspector" aria-label="Replay editor">
+      <details class="exports editor-section" id="editor-camera" open>
+        <summary><h2>Camera</h2><span id="cam-mode-label" class="fine-print"></span></summary>
+        <p class="fine-print" id="cam-help">Choose <b>Free cam</b>, then hold the right mouse button over the view to look. WASD moves, E/Q rise and fall, Shift is fast, Alt is slow, the wheel zooms, and Z/C roll.</p>
+        <label class="look" for="cam-fov"><span>FOV</span><input id="cam-fov" type="range" min="8" max="150" step="1" value="90" disabled><output id="cam-fov-val">90°</output></label>
+        <label class="look" for="cam-speed"><span>Fly speed</span><input id="cam-speed" type="range" min="0.25" max="40" step="0.25" value="6" disabled><output id="cam-speed-val">6 m/s</output></label>
+        <label class="look" for="cam-handheld"><span>Handheld</span><input id="cam-handheld" type="range" min="0" max="1" step="0.01" value="0" disabled><output id="cam-handheld-val">Off</output></label>
+        <label class="check"><input id="cam-track" type="checkbox" disabled> Aim at the player</label>
+        <div class="row between cam-keys-head"><h3>Camera path</h3><output id="cam-key-count">0 keys</output></div>
+        <div class="row">
+          <button id="cam-key-add" type="button" title="Add or update a key at the playhead (K)" disabled>Add key</button>
+          <button id="cam-key-delete" type="button" title="Delete the key at the playhead (Delete)" disabled>Delete</button>
+          <button id="cam-key-clear" type="button" disabled>Clear</button>
+        </div>
+        <div class="row">
+          <button id="cam-key-prev" type="button" title="Previous key (,)" disabled>‹ Key</button>
+          <button id="cam-key-next" type="button" title="Next key (.)" disabled>Key ›</button>
+          <select id="cam-interp" aria-label="Path interpolation" disabled><option value="smooth">Smooth</option><option value="ease">Ease each key</option><option value="linear">Linear</option></select>
+        </div>
+        <ol id="cam-key-list" class="cam-key-list"></ol>
+      </details>
+      <details class="exports editor-section" id="editor-look" open>
+        <summary><h2>Look</h2><span id="look-preset-label" class="fine-print">Map default</span></summary>
+        <div class="row"><select id="look-preset" aria-label="Look preset" disabled></select><button id="look-reset" type="button" disabled>Reset</button></div>
+        <div id="look-controls" class="look-controls"></div>
+        <label class="look" for="look-fogColor"><span>Fog color</span><input id="look-fogColor" type="color" value="#9ba8b5" disabled></label>
+        <label class="look" for="look-sunColor"><span>Sun color</span><input id="look-sunColor" type="color" value="#ffffff" disabled></label>
+        <label class="look" for="look-letterbox"><span>Letterbox</span><select id="look-letterbox" disabled><option value="0">Off</option><option value="1.85">1.85:1</option><option value="2">2:1</option><option value="2.39">2.39:1</option></select></label>
+      </details>
       <section class="exports">
         <h2>Export</h2>
-        <button id="review-director" class="primary full-width" type="button" disabled>Open in Director</button>
-        <div class="row"><button id="review-save" type="button" disabled>Save take</button><button id="video" type="button" disabled>Render video</button></div>
-        <label class="look video-settings" for="video-fps"><span>1080p frame rate</span><select id="video-fps">
-          <option value="240">240 fps</option>
-          <option value="120">120 fps</option>
-          <option value="60" selected>60 fps</option>
-          <option value="30">30 fps</option>
-        </select></label>
+        <button id="review-director" class="full-width" type="button" disabled>Open in Director</button>
+        <div class="row"><button id="review-save" type="button" disabled>Save take</button><button id="video" class="primary" type="button" disabled>Render video</button></div>
+        <div class="row"><button id="video-still" type="button" disabled>Save frame (PNG)</button></div>
+        <div class="export-grid">
+          <label class="look video-settings" for="video-resolution"><span>Resolution</span><select id="video-resolution">
+            <option value="720">720p</option><option value="1080" selected>1080p</option><option value="1440">1440p</option><option value="2160">4K</option>
+          </select></label>
+          <label class="look video-settings" for="video-aspect"><span>Aspect</span><select id="video-aspect">
+            <option value="16:9" selected>16:9</option><option value="21:9">21:9</option><option value="4:3">4:3</option><option value="1:1">1:1</option><option value="4:5">4:5</option><option value="9:16">9:16 vertical</option>
+          </select></label>
+          <label class="look video-settings" for="video-fps"><span>Frame rate</span><select id="video-fps">
+            <option value="240">240 fps</option>
+            <option value="120">120 fps</option>
+            <option value="60" selected>60 fps</option>
+            <option value="30">30 fps</option>
+            <option value="24">24 fps</option>
+          </select></label>
+          <label class="look video-settings" for="video-quality"><span>Quality</span><select id="video-quality">
+            <option value="standard">Standard</option><option value="high" selected>High</option><option value="max">Max</option>
+          </select></label>
+          <label class="look video-settings" for="video-speed"><span>Speed</span><select id="video-speed">
+            <option value="0.1">0.1x slow motion</option><option value="0.25">0.25x slow motion</option><option value="0.5">0.5x slow motion</option><option value="1" selected>1x</option><option value="2">2x</option>
+          </select></label>
+        </div>
+        <label class="check"><input id="video-speedo" type="checkbox"> Speed counter in the video</label>
+        <label class="check"><input id="video-hide-viewmodel" type="checkbox"> Hide the weapon in first person</label>
         <label class="check"><input id="review-bot-esp" type="checkbox"> Bot ESP in replay</label>
-        <div id="progress-box" class="row" hidden><progress id="progress" value="0" max="1"></progress><button id="cancel" type="button">Cancel</button></div>
+        <p id="video-summary" class="fine-print"></p>
+        <div id="progress-box" class="row" hidden><progress id="progress" value="0" max="1"></progress><output id="progress-eta" class="fine-print"></output><button id="cancel" type="button">Cancel</button></div>
         <p id="status" role="status" class="fine-print"></p>
       </section>
       <section class="exports library">

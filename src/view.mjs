@@ -10,6 +10,7 @@ import { TRACER_SECONDS } from './replay.mjs';
 import { createMotionBlurPass } from './motion-blur.mjs';
 import { createBotEsp } from './bot-esp.mjs';
 import { createRoutePreview } from './route-preview.mjs';
+import { applySceneLook, createGradePass, DEFAULT_LOOK, gradeIsNeutral } from './editor-look.mjs';
 import { disposeMapTextureSources, disposePreparedMapBitmap, mapTextureSourcesReleased, releaseUploadedMapTextureSources } from './map-textures.mjs';
 import { clampCs2ViewmodelOffset, CS2_VIEWMODEL_FOV, isCounterStrikeMap, sourceVerticalFov, viewmodelMotion, VIEWMODEL_PRESETS, weaponFireKick } from './viewmodel-motion.mjs';
 
@@ -752,6 +753,10 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
   const routePreview = createRoutePreview(scene);
   let motionBlur;
   let botEsp;
+  let gradePass;
+  let look = DEFAULT_LOOK;
+  const lastCamera = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, fov: 90 };
+  const cameraEuler = new THREE.Euler(0, 0, 0, 'YXZ');
   const scopeView = createScopeView();
   const viewmodelScene = new THREE.Scene();
   viewmodelScene.name = 'FirstPersonViewmodels';
@@ -788,7 +793,24 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
   const blockers = map.nearbySolids ? null : map.solids.map(solid => setBox(new THREE.Box3(), solid));
   const scratchBox = new THREE.Box3();
 
+  // `mode` is 'pov', 'follow', 'wide', or 'free'. Free mode places the camera at pose.cameraOverride:
+  // { x, y, z, yaw, pitch, roll, fov } with fov as a Source (4:3 horizontal) field of view.
   function draw(renderer, pose, mode, time, thumbnailSize) {
+    const baseExposure = renderer.toneMappingExposure;
+    renderer.toneMappingExposure = baseExposure * (thumbnailSize ? 1 : look.exposure);
+    try {
+      drawScene(renderer, pose, mode, time, thumbnailSize);
+    } finally {
+      renderer.toneMappingExposure = baseExposure;
+    }
+    cameraEuler.setFromQuaternion(camera.quaternion, 'YXZ');
+    Object.assign(lastCamera, { x: camera.position.x, y: camera.position.y, z: camera.position.z,
+      yaw: cameraEuler.y, pitch: cameraEuler.x, roll: cameraEuler.z,
+      fov: THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2) * 4 / 3)) });
+    if (!thumbnailSize && !gradeIsNeutral(look)) (gradePass ??= createGradePass()).render(renderer, look, time);
+  }
+
+  function drawScene(renderer, pose, mode, time, thumbnailSize) {
     const propsChanged = map.mapProps?.show(pose.mapProps);
     const showBotEsp = pose.botEsp && pose.bots?.length && !thumbnailSize;
     if (routePreview.show(thumbnailSize ? undefined : pose.routePreview)) stillView?.invalidate();
@@ -807,12 +829,16 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     camera.aspect = width / height;
     const magnification = WEAPONS[pose.weapon]?.zoom?.[scopeLevel - 1];
     const absoluteZoomFov = WEAPONS[pose.weapon]?.zoomFov?.[scopeLevel - 1];
-    camera.fov = mode === 'wide' ? 53 : absoluteZoomFov ? sourceVerticalFov(absoluteZoomFov)
+    const override = mode === 'free' ? pose.cameraOverride : undefined;
+    camera.fov = override ? sourceVerticalFov(override.fov) : mode === 'wide' ? 53 : absoluteZoomFov ? sourceVerticalFov(absoluteZoomFov)
       : magnification ? zoomedFov(worldFov, magnification) : worldFov;
-    camera.far = pose.reducedDistance ? 95 : 450;
+    camera.far = pose.reducedDistance ? 95 : override ? 900 : 450;
     camera.updateProjectionMatrix();
     origin.set(x, pose.eyeY ?? y + (crouched ? CROUCH_HEIGHT : STAND_HEIGHT) - 8 / SOURCE_UNITS_PER_METER, z);
-    if (mode === 'pov') {
+    if (override) {
+      camera.position.set(override.x, override.y, override.z);
+      camera.rotation.copy(poseRotation.set(override.pitch, override.yaw, override.roll ?? 0, 'YXZ'));
+    } else if (mode === 'pov') {
       camera.position.copy(origin);
       camera.position.y = THREE.MathUtils.lerp(origin.y, y + 0.28, fall);
       camera.rotation.copy(poseRotation.set(pitch - fall * 0.24, yaw, fall * 0.9, 'YXZ'));
@@ -932,7 +958,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       teammateModel.visible = true;
       poseActor(teammateModel, teammate, time, teammate.speed);
     } else if (teammateModel) teammateModel.visible = false;
-    const nextHeld = mode === 'pov' && pose.health > 0 && !scopeLevel ? viewWeapons[pose.weapon] : undefined;
+    const nextHeld = mode === 'pov' && pose.health > 0 && !scopeLevel && !pose.hideViewmodel ? viewWeapons[pose.weapon] : undefined;
     if (nextHeld !== held) {
       if (held) weaponRack.add(held);
       if (nextHeld) viewmodelScene.add(nextHeld);
@@ -993,7 +1019,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     const blurStrength = Number.isFinite(pose.motionBlur)
       ? THREE.MathUtils.clamp(pose.motionBlur, 0, 1.5) : 0;
     const canBlur = blurStrength > 0 && renderer.isWebGLRenderer && !thumbnailSize &&
-      mode === 'pov' && !renderer.getRenderTarget();
+      mode !== 'wide' && !renderer.getRenderTarget();
     let blurred = false;
     if (canBlur) {
       motionBlur ??= createMotionBlurPass();
@@ -1072,6 +1098,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     stillView?.dispose();
     routePreview.dispose();
     motionBlur?.dispose();
+    gradePass?.dispose();
     botEsp?.dispose();
     scopeView.dispose();
     const geometries = new Set();
@@ -1213,5 +1240,18 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     setMirageColorGrade(contrast, saturation) {
       if (setMirageColorGrade(scene, contrast, saturation)) stillView?.invalidate();
     },
+    /** Applies an editor look (see editor-look.mjs) to this map's lighting, fog and final grade. */
+    setLook(next) {
+      look = next ?? DEFAULT_LOOK;
+      if (applySceneLook(scene, look)) {
+        for (const shadow of staticShadows) shadow.needsUpdate = true;
+        viewmodelFill.intensity = 1.4 * look.ambient;
+        if (viewmodelHemisphere && sceneFill) viewmodelHemisphere.intensity = sceneFill.intensity * 0.75;
+      }
+      stillView?.invalidate();
+    },
+    /** The camera of the last drawn frame, as a free-camera pose. */
+    cameraState: () => ({ ...lastCamera }),
+    scene,
   };
 }

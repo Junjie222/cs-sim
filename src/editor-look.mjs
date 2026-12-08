@@ -1,0 +1,273 @@
+import * as THREE from 'three';
+
+// Scene and grade settings for the replay editor. Every field is a plain number or hex color so a
+// look can be saved with a take, in settings, and copied between maps.
+export const LOOK_FIELDS = Object.freeze({
+  sun: { min: 0, max: 2, step: 0.01, value: 1, label: 'Sun' },
+  ambient: { min: 0, max: 2, step: 0.01, value: 1, label: 'Ambient' },
+  sky: { min: 0, max: 2, step: 0.01, value: 1, label: 'Sky' },
+  exposure: { min: 0.2, max: 2.5, step: 0.01, value: 1, label: 'Exposure' },
+  fog: { min: 0, max: 1, step: 0.01, value: 0, label: 'Fog' },
+  saturation: { min: 0, max: 2, step: 0.01, value: 1, label: 'Saturation' },
+  contrast: { min: 0.5, max: 1.6, step: 0.01, value: 1, label: 'Contrast' },
+  temperature: { min: -1, max: 1, step: 0.01, value: 0, label: 'Temperature' },
+  tint: { min: -1, max: 1, step: 0.01, value: 0, label: 'Tint' },
+  vignette: { min: 0, max: 1, step: 0.01, value: 0, label: 'Vignette' },
+  grain: { min: 0, max: 1, step: 0.01, value: 0, label: 'Film grain' },
+  sharpen: { min: 0, max: 1, step: 0.01, value: 0, label: 'Sharpen' },
+  bloom: { min: 0, max: 1, step: 0.01, value: 0, label: 'Glow' },
+  chromatic: { min: 0, max: 1, step: 0.01, value: 0, label: 'Lens fringe' },
+});
+export const LOOK_COLORS = Object.freeze({ fogColor: '#9ba8b5', sunColor: '#ffffff' });
+export const LETTERBOX_RATIOS = Object.freeze([0, 1.85, 2, 2.39]);
+
+export const DEFAULT_LOOK = Object.freeze({
+  preset: 'default',
+  ...Object.fromEntries(Object.entries(LOOK_FIELDS).map(([name, field]) => [name, field.value])),
+  ...LOOK_COLORS,
+  letterbox: 0,
+});
+
+export const LOOK_PRESETS = Object.freeze({
+  default: { name: 'Map default' },
+  night: { name: 'Night', sun: 0.06, ambient: 0.28, sky: 0.08, exposure: 1.05, fog: 0.22, fogColor: '#0b1320',
+    sunColor: '#9db7ff', saturation: 0.72, contrast: 1.12, temperature: -0.42, vignette: 0.4, bloom: 0.35 },
+  dusk: { name: 'Dusk', sun: 0.62, ambient: 0.72, sky: 0.68, fog: 0.24, fogColor: '#c8875c', sunColor: '#ffad6b',
+    saturation: 1.08, contrast: 1.06, temperature: 0.38, tint: 0.06, vignette: 0.28, bloom: 0.25 },
+  overcast: { name: 'Overcast', sun: 0.22, ambient: 1.12, sky: 0.82, fog: 0.3, fogColor: '#a9b2ba',
+    saturation: 0.82, contrast: 0.96, temperature: -0.1 },
+  fog: { name: 'Heavy fog', sun: 0.55, ambient: 1.05, sky: 0.9, fog: 0.82, fogColor: '#b7c0c8', saturation: 0.86, contrast: 0.94 },
+  cinematic: { name: 'Cinematic', contrast: 1.12, saturation: 0.94, temperature: 0.06, vignette: 0.32, grain: 0.14,
+    bloom: 0.2, letterbox: 2.39 },
+  vivid: { name: 'Vivid', saturation: 1.34, contrast: 1.1, sharpen: 0.35, bloom: 0.12 },
+  csgo: { name: 'CS:GO classic', saturation: 1.12, contrast: 1.08, temperature: 0.08, sharpen: 0.2 },
+  noir: { name: 'Noir', saturation: 0, contrast: 1.32, vignette: 0.55, grain: 0.3, exposure: 0.95 },
+});
+
+const HEX = /^#[0-9a-f]{6}$/i;
+const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+
+export function normalizeLook(look) {
+  const result = { ...DEFAULT_LOOK };
+  if (!look || typeof look !== 'object') return result;
+  for (const [name, field] of Object.entries(LOOK_FIELDS)) {
+    if (Number.isFinite(look[name])) result[name] = clamp(look[name], field.min, field.max);
+  }
+  for (const name of Object.keys(LOOK_COLORS)) if (HEX.test(look[name] ?? '')) result[name] = look[name].toLowerCase();
+  if (LETTERBOX_RATIOS.includes(look.letterbox)) result.letterbox = look.letterbox;
+  if (typeof look.preset === 'string' && (LOOK_PRESETS[look.preset] || look.preset === 'custom')) result.preset = look.preset;
+  return result;
+}
+
+export function lookForPreset(id) {
+  const preset = LOOK_PRESETS[id];
+  if (!preset) return normalizeLook(DEFAULT_LOOK);
+  const { name: _name, ...values } = preset;
+  return normalizeLook({ ...DEFAULT_LOOK, ...values, preset: id });
+}
+
+/** True when the scene needs no lighting change for this look. */
+export function sceneLookIsNeutral(look) {
+  return look.sun === 1 && look.ambient === 1 && look.sky === 1 && look.fog === 0 && look.sunColor === '#ffffff';
+}
+
+/** True when the frame needs no screen-space grade pass. */
+export function gradeIsNeutral(look) {
+  return look.saturation === 1 && look.contrast === 1 && look.temperature === 0 && look.tint === 0 &&
+    look.vignette === 0 && look.grain === 0 && look.sharpen === 0 && look.bloom === 0 && look.chromatic === 0 && !look.letterbox;
+}
+
+/** Linear fog distances for a 0-1 fog amount, in scene meters. */
+export function fogRange(amount) {
+  const thin = 1 - clamp(amount, 0, 1);
+  const near = 0.5 + thin * 30;
+  return { near, far: near + 6 + thin * thin * 380 };
+}
+
+const lookBase = new WeakMap();
+
+function baseFor(scene) {
+  let base = lookBase.get(scene);
+  if (base) return base;
+  base = { lights: [], lightmaps: [], skyUniforms: [], skyColors: [], background: null, fog: scene.fog };
+  if (scene.fog?.isFog) base.fogValues = { color: scene.fog.color.clone(), near: scene.fog.near, far: scene.fog.far };
+  if (scene.background?.isColor) base.background = scene.background.clone();
+  scene.traverse(node => {
+    if (node.isDirectionalLight || node.isSpotLight || node.isPointLight) {
+      base.lights.push({ light: node, kind: 'sun', intensity: node.intensity, color: node.color.clone() });
+    } else if (node.isHemisphereLight || node.isAmbientLight) {
+      base.lights.push({ light: node, kind: 'ambient', intensity: node.intensity });
+    }
+    if (!node.material) return;
+    const sky = node.renderOrder <= -1000 || /sky/i.test(node.name) || /sky/i.test(node.parent?.name ?? '');
+    for (const material of [node.material].flat()) {
+      if (material.lightMap && Number.isFinite(material.lightMapIntensity)) {
+        base.lightmaps.push({ material, intensity: material.lightMapIntensity });
+      }
+      const uniforms = material.uniforms;
+      if (uniforms?.horizonColor?.value?.isColor && uniforms?.zenithColor?.value?.isColor) {
+        base.skyUniforms.push({ uniforms, horizon: uniforms.horizonColor.value.clone(), zenith: uniforms.zenithColor.value.clone(),
+          sun: uniforms.sunColor?.value?.clone() });
+      } else if (sky && material.color?.isColor) {
+        base.skyColors.push({ material, color: material.color.clone() });
+      }
+    }
+  });
+  lookBase.set(scene, base);
+  return base;
+}
+
+/**
+ * Applies the lighting part of a look to a map scene. The first call records the map's own values so
+ * the default look restores the scene exactly. Returns true when anything changed.
+ */
+export function applySceneLook(scene, look) {
+  if (!scene) return false;
+  const neutral = sceneLookIsNeutral(look);
+  const known = lookBase.get(scene);
+  if (!known && neutral) return false;
+  const base = baseFor(scene);
+  const sunColor = new THREE.Color(look.sunColor);
+  const fogColor = new THREE.Color(look.fogColor);
+  for (const row of base.lights) {
+    if (row.kind === 'sun') {
+      row.light.intensity = row.intensity * look.sun;
+      row.light.color.copy(row.color).multiply(sunColor);
+    } else row.light.intensity = row.intensity * look.ambient;
+  }
+  // Baked lightmaps hold both sun and bounce light.
+  const baked = look.sun * 0.55 + look.ambient * 0.45;
+  for (const row of base.lightmaps) row.material.lightMapIntensity = row.intensity * baked;
+  const skyFog = look.fog * 0.85;
+  for (const row of base.skyUniforms) {
+    row.uniforms.horizonColor.value.copy(row.horizon).multiplyScalar(look.sky).lerp(fogColor, skyFog);
+    row.uniforms.zenithColor.value.copy(row.zenith).multiplyScalar(look.sky).lerp(fogColor, skyFog * 0.8);
+    row.uniforms.sunColor?.value.copy(row.sun).multiply(sunColor).multiplyScalar(Math.min(1, look.sun + 0.1));
+  }
+  for (const row of base.skyColors) row.material.color.copy(row.color).multiplyScalar(look.sky).lerp(fogColor, skyFog);
+  if (base.background) {
+    if (!scene.background?.isColor) scene.background = base.background.clone();
+    scene.background.copy(base.background).multiplyScalar(look.sky).lerp(fogColor, skyFog);
+  }
+  if (look.fog > 0) {
+    const { near, far } = fogRange(look.fog);
+    // Keep the map's Fog object where there is one: replacing it would recompile every map material.
+    if (base.fog?.isFog) {
+      scene.fog = base.fog;
+      scene.fog.color.copy(fogColor);
+      // Never thin out a map's own haze.
+      scene.fog.near = Math.min(near, base.fogValues.near);
+      scene.fog.far = Math.min(far, base.fogValues.far);
+    } else {
+      if (!scene.fog?.isFog || scene.fog === base.fog) scene.fog = new THREE.Fog(fogColor, near, far);
+      scene.fog.color.copy(fogColor);
+      scene.fog.near = near;
+      scene.fog.far = far;
+    }
+  } else if (base.fog?.isFog) {
+    scene.fog = base.fog;
+    scene.fog.color.copy(base.fogValues.color).multiplyScalar(Math.max(look.sky, 0.05));
+    scene.fog.near = base.fogValues.near;
+    scene.fog.far = base.fogValues.far;
+  } else scene.fog = base.fog ?? null;
+  return true;
+}
+
+const vertexShader = 'varying vec2 screenUv; void main() { screenUv = uv; gl_Position = vec4(position.xy, 0., 1.); }';
+const fragmentShader = `
+  uniform sampler2D image;
+  uniform vec2 resolution;
+  uniform float saturation, contrast, temperature, tint, vignette, grain, sharpen, bloom, chromatic, letterbox, time;
+  varying vec2 screenUv;
+
+  float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+  vec3 sampleImage(vec2 uv) { return texture2D(image, clamp(uv, vec2(0.0), vec2(1.0))).rgb; }
+
+  void main() {
+    vec2 uv = screenUv;
+    vec2 texel = 1.0 / resolution;
+    vec3 color;
+    if (chromatic > 0.0) {
+      vec2 offset = (uv - 0.5) * chromatic * 0.012;
+      color = vec3(sampleImage(uv + offset).r, sampleImage(uv).g, sampleImage(uv - offset).b);
+    } else color = sampleImage(uv);
+    if (sharpen > 0.0 || bloom > 0.0) {
+      vec3 near = (sampleImage(uv + vec2(texel.x, 0.0)) + sampleImage(uv - vec2(texel.x, 0.0)) +
+        sampleImage(uv + vec2(0.0, texel.y)) + sampleImage(uv - vec2(0.0, texel.y))) * 0.25;
+      color += (color - near) * sharpen * 1.6;
+      if (bloom > 0.0) {
+        vec3 glow = vec3(0.0);
+        for (int i = 0; i < 8; i++) {
+          float angle = float(i) * 0.7853982;
+          vec2 direction = vec2(cos(angle), sin(angle)) * texel;
+          glow += max(sampleImage(uv + direction * 6.0) - 0.62, 0.0);
+          glow += max(sampleImage(uv + direction * 14.0) - 0.62, 0.0) * 0.6;
+        }
+        color += glow * bloom * 0.22;
+      }
+    }
+    color *= vec3(1.0 + temperature * 0.11 + tint * 0.04, 1.0 - tint * 0.07, 1.0 - temperature * 0.13 + tint * 0.04);
+    float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
+    color = mix(vec3(luma), color, saturation);
+    color = (color - 0.45) * contrast + 0.45;
+    if (vignette > 0.0) {
+      vec2 centered = (uv - 0.5) * vec2(resolution.x / resolution.y, 1.0);
+      float edge = length(centered) / length(vec2(resolution.x / resolution.y, 1.0) * 0.5);
+      color *= 1.0 - vignette * 0.75 * smoothstep(0.32, 1.05, edge);
+    }
+    if (grain > 0.0) color += (hash(uv * resolution + fract(time * 13.37) * 97.0) - 0.5) * grain * 0.11;
+    if (letterbox > 0.0) {
+      float aspect = resolution.x / resolution.y;
+      float visible = min(1.0, aspect / letterbox);
+      float bar = (1.0 - visible) * 0.5;
+      if (uv.y < bar || uv.y > 1.0 - bar) color = vec3(0.0);
+    }
+    gl_FragColor = vec4(clamp(color, 0.0, 1.0), 1.0);
+  }`;
+
+/** A full-frame grade applied after the world, viewmodel and scope have drawn. */
+export function createGradePass() {
+  const scene = new THREE.Scene();
+  const camera = new THREE.Camera();
+  const material = new THREE.ShaderMaterial({
+    uniforms: {
+      image: { value: null }, resolution: { value: new THREE.Vector2(1, 1) }, time: { value: 0 },
+      saturation: { value: 1 }, contrast: { value: 1 }, temperature: { value: 0 }, tint: { value: 0 },
+      vignette: { value: 0 }, grain: { value: 0 }, sharpen: { value: 0 }, bloom: { value: 0 }, chromatic: { value: 0 },
+      letterbox: { value: 0 },
+    },
+    vertexShader, fragmentShader, depthTest: false, depthWrite: false, toneMapped: false,
+  });
+  const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
+  quad.frustumCulled = false;
+  scene.add(quad);
+  let texture;
+
+  function render(renderer, look, time = 0) {
+    if (!renderer.copyFramebufferToTexture || renderer.getRenderTarget()) return false;
+    const size = renderer.getDrawingBufferSize(new THREE.Vector2());
+    if (!texture || texture.image.width !== size.x || texture.image.height !== size.y) {
+      texture?.dispose();
+      texture = new THREE.FramebufferTexture(size.x, size.y);
+      texture.minFilter = texture.magFilter = THREE.LinearFilter;
+      material.uniforms.image.value = texture;
+    }
+    renderer.copyFramebufferToTexture(texture);
+    const uniforms = material.uniforms;
+    uniforms.resolution.value.copy(size);
+    uniforms.time.value = time;
+    for (const name of ['saturation', 'contrast', 'temperature', 'tint', 'vignette', 'grain', 'sharpen', 'bloom', 'chromatic', 'letterbox']) {
+      uniforms[name].value = look[name];
+    }
+    const { autoClear } = renderer;
+    renderer.autoClear = false;
+    try { renderer.render(scene, camera); } finally { renderer.autoClear = autoClear; }
+    return true;
+  }
+
+  return { render, dispose() {
+    texture?.dispose();
+    quad.geometry.dispose();
+    material.dispose();
+  } };
+}

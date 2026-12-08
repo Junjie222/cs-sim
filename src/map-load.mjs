@@ -13,7 +13,7 @@ export async function prepareLocalMap(definition, manifest, model, {
   sceneSha256, terrainBase: terrainImage, colourFiles, skyModel, skyTexture, skyParts,
   fogFile, emissiveManifest, emissiveMasks, sunFile, sitesFile, traversalFile, propFiles, lightmapFile,
 }, multiDraw, { collisionCache, performance = false } = {}) {
-  if (model.size > MAX_LOCAL_SCENE_GLB_BYTES) throw new Error('The map GLB must fit within 256 MiB.');
+  if (model.size > MAX_LOCAL_SCENE_GLB_BYTES) throw new Error('The map GLB must fit within 448 MiB.');
   const authored = manifest ? parseLocalScene(manifest) : null;
   if (authored && authored.id !== definition.id) throw new Error('The scene metadata belongs to a different map.');
 

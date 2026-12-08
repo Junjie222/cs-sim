@@ -17,10 +17,18 @@ const { createCursorGuard } = require('./cursor-guard.cjs');
 const origin = 'sandbox://studio';
 const entry = `${origin}/index.html`;
 const files = new Set(['/index.html', '/src/styles.css', '/build/renderer.js', '/assets/icon.svg']);
+// Automated smoke runs save into a folder instead of opening a dialog on the user's screen.
+function showSaveDialog(window, options) {
+  const folder = !app.isPackaged && process.env.STRAFE_SMOKE === '1' && process.env.STRAFE_SMOKE_SAVE_DIR;
+  if (folder) return Promise.resolve({ canceled: false, filePath: path.join(folder, path.basename(options.defaultPath)) });
+  return dialog.showSaveDialog(window, options);
+}
+
 const formats = new Map([
   ['json', 'Movement replay'], ['mp4', 'MPEG-4 video'], ['webm', 'WebM video'],
   ['mvmcine', 'Director project copy'],
   ['csv', 'FPS log'],
+  ['png', 'PNG image'],
 ]);
 const directorFolder = 'VALORANT Movie Maker';
 const localProject = value => typeof value === 'string' && value.length <= 1024 && path.isAbsolute(value) &&
@@ -313,7 +321,7 @@ app.whenReady().then(() => {
     const { extension, name, data, basePath, openDirector, createNewProject } = exportFile;
     const label = formats.get(extension);
     const bytes = (extension === 'json' || extension === 'mvmcine' || extension === 'csv') && typeof data === 'string' ? Buffer.from(data)
-      : (extension === 'mp4' || extension === 'webm') && data instanceof ArrayBuffer ? Buffer.from(data) : null;
+      : (extension === 'mp4' || extension === 'webm' || extension === 'png') && data instanceof ArrayBuffer ? Buffer.from(data) : null;
     const forDirector = extension === 'mvmcine';
     const isNewDirector = forDirector && createNewProject === true;
     const projectStem = isNewDirector ? sanitizeProjectFileStem(name) : null;
@@ -339,7 +347,7 @@ app.whenReady().then(() => {
       } else {
         const result = forDirector && openDirector === true
           ? { canceled: false, filePath: path.join(path.dirname(basePath), `${name}.${extension}`) }
-          : await dialog.showSaveDialog(BrowserWindow.fromWebContents(event.sender), {
+          : await showSaveDialog(BrowserWindow.fromWebContents(event.sender), {
             title: `Save ${label.toLowerCase()}`,
             defaultPath: forDirector ? path.join(path.dirname(basePath), `${name}.${extension}`) : `${name}.${extension}`,
             filters: [{ name: label, extensions: [extension] }],
@@ -387,13 +395,64 @@ app.whenReady().then(() => {
     }
   });
 
+  // Rendered videos stream to a temporary file beside the destination and are renamed when complete,
+  // so long or high-resolution renders never have to fit in memory.
+  const videoStreams = new Map();
+  const maxStreamedVideoBytes = 16 * 1024 ** 3;
+  ipcMain.handle('video-stream-open', async (event, { name, extension } = {}) => {
+    if (!fromStudio(event) || (extension !== 'mp4' && extension !== 'webm') ||
+        typeof name !== 'string' || !/^[a-z0-9-]{1,115}$/.test(name)) throw new Error('Save is unavailable.');
+    const label = formats.get(extension);
+    const result = await showSaveDialog(BrowserWindow.fromWebContents(event.sender), {
+      title: `Save ${label.toLowerCase()}`, defaultPath: `${name}.${extension}`,
+      filters: [{ name: label, extensions: [extension] }], properties: ['showOverwriteConfirmation'],
+    });
+    if (result.canceled) return null;
+    const filePath = result.filePath;
+    if (path.extname(filePath).toLowerCase() !== `.${extension}`) throw new Error(`Use the .${extension} extension for this export.`);
+    const temporary = path.join(path.dirname(filePath), `.strafe-render-${randomUUID()}.tmp`);
+    const handle = await open(temporary, 'wx');
+    const token = randomUUID();
+    videoStreams.set(token, { handle, temporary, filePath, sender: event.sender.id, size: 0 });
+    return { token, filename: path.basename(filePath) };
+  });
+  const streamFor = (event, token) => {
+    const stream = videoStreams.get(token);
+    if (!fromStudio(event) || !stream || stream.sender !== event.sender.id) throw new Error('The render file is no longer open.');
+    return stream;
+  };
+  ipcMain.handle('video-stream-write', async (event, token, position, data) => {
+    const stream = streamFor(event, token);
+    if (!Number.isSafeInteger(position) || position < 0 || !(data instanceof Uint8Array) ||
+        position + data.byteLength > maxStreamedVideoBytes) throw new Error('Invalid render data.');
+    await stream.handle.write(data, 0, data.byteLength, position);
+    stream.size = Math.max(stream.size, position + data.byteLength);
+  });
+  ipcMain.handle('video-stream-close', async (event, token, commit) => {
+    const stream = streamFor(event, token);
+    videoStreams.delete(token);
+    await stream.handle.close();
+    if (commit === true && stream.size > 0) {
+      await rename(stream.temporary, stream.filePath);
+      return path.basename(stream.filePath);
+    }
+    await rm(stream.temporary, { force: true });
+    return null;
+  });
+
+  // STRAFE_SMOKE=1 renders off screen in a window that can never take focus, for automated checks that
+  // must not disturb whoever is using the computer. It never starts the cursor guard.
+  const smoke = !app.isPackaged && process.env.STRAFE_SMOKE === '1';
   const window = new BrowserWindow({
     title: `cs-sim ${app.getVersion()}`, width: 1440, height: 960, minWidth: 840, minHeight: 690,
     backgroundColor: '#15171a',
-    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), sandbox: true },
+    ...(smoke && { show: false, focusable: false, skipTaskbar: true }),
+    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), sandbox: true,
+      ...(smoke && { offscreen: true, backgroundThrottling: false }) },
   });
+  if (smoke) window.webContents.setFrameRate(30);
   let cursorGuard;
-  if (process.platform === 'win32') {
+  if (process.platform === 'win32' && !smoke) {
     cursorGuard = createCursorGuard(window, app.isPackaged
       ? path.join(process.resourcesPath, 'StrafeCursorGuard.exe')
       : path.join(__dirname, '..', 'build', 'cursor-guard', 'StrafeCursorGuard.exe'));
@@ -410,7 +469,7 @@ app.whenReady().then(() => {
   }
   window.removeMenu();
   app.on('second-instance', () => {
-    if (window.isDestroyed()) return;
+    if (window.isDestroyed() || smoke) return;
     if (window.isMinimized()) window.restore();
     window.focus();
   });

@@ -8,7 +8,7 @@ import { boundedImageLoader, decodePreparedMapBitmap } from './map-textures.mjs'
 import prepared from './prepared-catalog.cjs'
 
 export const MAX_LOCAL_SCENE_TEXT_BYTES = 1024 ** 2
-export const MAX_LOCAL_SCENE_GLB_BYTES = 256 * 1024 ** 2
+export const MAX_LOCAL_SCENE_GLB_BYTES = 448 * 1024 ** 2
 
 const MAX_SOLIDS = 4096
 const MAX_LOCAL_COORDINATE = 100000
@@ -163,7 +163,7 @@ export function parseLocalScene(text) {
 
 function parseGlbChunks(bytes) {
   if (!(bytes instanceof ArrayBuffer) || bytes.byteLength < 20 || bytes.byteLength > MAX_LOCAL_SCENE_GLB_BYTES) {
-    throw new Error('Select a GLB file that fits within 256 MiB.')
+    throw new Error('Select a GLB file that fits within 448 MiB.')
   }
   const layout = new DataView(bytes)
   if (layout.getUint32(0, true) !== GLB_MAGIC || layout.getUint32(4, true) !== 2 ||
@@ -654,6 +654,20 @@ const MAP_LIGHTING = Object.freeze({
     zenith: '#579af0', horizon: '#d3e9fb', hazeStart: 25, hazeEnd: 126 },
   'local-nuke': { hemiSky: '#e5efff', hemiGround: '#91a0a9', hemiIntensity: 1.15, sunIntensity: 1.62,
     zenith: '#4f79a3', horizon: '#bccddd', hazeStart: 35, hazeEnd: 182 },
+  'local-dust2': { hemiSky: '#fff3e0', hemiGround: '#cdb089', hemiIntensity: 1.3, sunIntensity: 2.6,
+    zenith: '#4f8fd4', horizon: '#d8e6f1', hazeStart: 45, hazeEnd: 240 },
+  'local-inferno': { hemiSky: '#fff1dc', hemiGround: '#b4977a', hemiIntensity: 1.25, sunIntensity: 2.4,
+    zenith: '#5f97d2', horizon: '#dde6ee', hazeStart: 40, hazeEnd: 220 },
+  'local-ancient': { hemiSky: '#eef6e8', hemiGround: '#6f7a5a', hemiIntensity: 1.2, sunIntensity: 2.1,
+    zenith: '#6a95b6', horizon: '#cfdcd6', hazeStart: 30, hazeEnd: 180 },
+  'local-anubis': { hemiSky: '#fff4e2', hemiGround: '#c6ac86', hemiIntensity: 1.3, sunIntensity: 2.6,
+    zenith: '#4b8ed6', horizon: '#d6e7f4', hazeStart: 45, hazeEnd: 240 },
+  'local-overpass': { hemiSky: '#eef4fa', hemiGround: '#7d8a86', hemiIntensity: 1.2, sunIntensity: 2.1,
+    zenith: '#77a3cd', horizon: '#d6e2ea', hazeStart: 50, hazeEnd: 280 },
+  'local-vertigo': { hemiSky: '#eef4ff', hemiGround: '#8a96a8', hemiIntensity: 1.25, sunIntensity: 2.3,
+    zenith: '#5a8ed0', horizon: '#cfe0f2', hazeStart: 90, hazeEnd: 420 },
+  'local-train': { hemiSky: '#e9eff6', hemiGround: '#7f8790', hemiIntensity: 1.15, sunIntensity: 1.9,
+    zenith: '#86a4c0', horizon: '#d3dbe2', hazeStart: 45, hazeEnd: 240 },
 })
 
 const BIND_FLOOR_FIXES = Object.freeze({
