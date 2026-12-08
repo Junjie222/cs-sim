@@ -1,4 +1,5 @@
 import {
+  AudioBufferSource,
   BufferTarget,
   CanvasSource,
   Mp4OutputFormat,
@@ -8,6 +9,7 @@ import {
   StreamTarget,
   WebMOutputFormat,
   canEncodeVideo,
+  getFirstEncodableAudioCodec,
 } from 'mediabunny';
 
 const codecs = [
@@ -28,6 +30,9 @@ const maxBufferedDuration = 180;
 const maxStreamedDuration = 900;
 const maxBytes = 512 * 1024 ** 2;
 const maxStreamedBytes = 16 * 1024 ** 3;
+const AUDIO_BITRATE = 192_000;
+// Audio goes in half-second slices just ahead of the video so the muxer can interleave both tracks.
+const AUDIO_SLICE_SECONDS = 0.5;
 
 /** Output size for a resolution (the short side) and aspect ratio. Both sides are even. */
 export function videoSize(resolution = 1080, aspect = '16:9') {
@@ -89,12 +94,29 @@ async function selectEncoder(canvas, fps, quality, signal) {
   throw new Error('No video encoder is available for this resolution and frame rate.', { cause: encoderError });
 }
 
+async function audioCodecFor(extension, audio) {
+  if (!audio || !globalThis.AudioEncoder) return null;
+  const candidates = extension === 'mp4' ? ['aac', 'opus'] : ['opus'];
+  return getFirstEncodableAudioCodec(candidates, {
+    numberOfChannels: audio.numberOfChannels, sampleRate: audio.sampleRate, quality: new Quality({ bitrate: AUDIO_BITRATE }),
+  }).catch(() => null);
+}
+
+function audioSlice(audio, start, length) {
+  const slice = new AudioBuffer({ length, numberOfChannels: audio.numberOfChannels, sampleRate: audio.sampleRate });
+  for (let channel = 0; channel < audio.numberOfChannels; channel++) {
+    slice.copyToChannel(audio.getChannelData(channel).subarray(start, start + length), channel);
+  }
+  return slice;
+}
+
 /**
  * Draw must synchronously render the sampled pose into a fixed-size canvas. With `stream` (a
  * WritableStream of { type: 'write', data, position } chunks) the file is written as it encodes;
- * otherwise the finished bytes are returned.
+ * otherwise the finished bytes are returned. `audio` (an AudioBuffer starting at the first frame)
+ * becomes the sound track when the runtime can encode it; the result's `audioCodec` says which.
  */
-export async function renderVideo({ canvas, duration, fps, draw, onProgress, signal, quality: qualityName = 'high', stream }) {
+export async function renderVideo({ canvas, duration, fps, draw, onProgress, signal, quality: qualityName = 'high', stream, audio }) {
   const maxDuration = stream ? maxStreamedDuration : maxBufferedDuration;
   if (!Number.isFinite(duration) || duration <= 0 || duration > maxDuration) {
     throw new RangeError(`Select a positive video duration of at most ${maxDuration} seconds.`);
@@ -120,6 +142,24 @@ export async function renderVideo({ canvas, duration, fps, draw, onProgress, sig
     onEncodedPacket: packet => { packetBytes += packet.data.byteLength; },
   });
   output.addVideoTrack(source, { frameRate: fps, maximumPacketCount: frameCount });
+  const audioCodec = await audioCodecFor(extension, audio);
+  let audioSource;
+  const audioLength = audioCodec ? Math.min(audio.length, Math.round(frameCount / fps * audio.sampleRate)) : 0;
+  if (audioCodec) {
+    audioSource = new AudioBufferSource({ codec: audioCodec, quality: new Quality({ bitrate: AUDIO_BITRATE }),
+      onEncodedPacket: packet => { packetBytes += packet.data.byteLength; } });
+    // Opus packets (20 ms) are the shortest of the candidates; leave headroom for encoder priming.
+    output.addAudioTrack(audioSource, { maximumPacketCount: Math.ceil(audioLength / (audio.sampleRate * 0.02)) + 64 });
+  }
+  let audioWritten = 0;
+  const writeAudio = async until => {
+    const sliceLength = Math.round(audio.sampleRate * AUDIO_SLICE_SECONDS);
+    while (audioSource && audioWritten < Math.min(until, audioLength)) {
+      const length = Math.min(sliceLength, audioLength - audioWritten);
+      await audioSource.add(audioSlice(audio, audioWritten, length));
+      audioWritten += length;
+    }
+  };
 
   try {
     await output.start();
@@ -128,6 +168,7 @@ export async function renderVideo({ canvas, duration, fps, draw, onProgress, sig
       const timestamp = frame / fps;
       await draw(timestamp);
       await source.add(timestamp, 1 / fps);
+      if (audioSource) await writeAudio(Math.ceil((timestamp + AUDIO_SLICE_SECONDS) * audio.sampleRate));
       if (packetBytes > sizeLimit) throw new Error('Video exceeds the export size limit. Trim the replay and try again.');
       if (frame % 8 === 0) {
         onProgress?.(0.98 * (frame + 1) / frameCount);
@@ -136,19 +177,20 @@ export async function renderVideo({ canvas, duration, fps, draw, onProgress, sig
       }
     }
 
+    if (audioSource) await writeAudio(audioLength);
     onProgress?.(0.98);
     signal?.throwIfAborted();
     await output.finalize();
     signal?.throwIfAborted();
     if (stream) {
       onProgress?.(1);
-      return { extension, streamed: true, bytes: null, size: packetBytes };
+      return { extension, streamed: true, bytes: null, size: packetBytes, audioCodec };
     }
     const bytes = target.buffer;
     if (!bytes?.byteLength) throw new Error('The encoder produced an empty video.');
     if (bytes.byteLength > maxBytes) throw new Error('Video exceeds the export size limit. Trim the replay and try again.');
     onProgress?.(1);
-    return { bytes, extension };
+    return { bytes, extension, audioCodec };
   } finally {
     await closeOutput(output);
   }

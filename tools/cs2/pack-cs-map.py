@@ -5,9 +5,10 @@ usage: python pack-cs-map.py <export world.glb> <output scene.glb> [--entities d
 - Drops TANGENT attributes (the renderer derives normal-map frames; lightmapped surfaces ignore them).
 - Drops UV sets above TEXCOORD_0 that no material samples (the lightmap UVs, unless --keep-lightmap-uv),
   and stores normals as normalized 8-bit vectors (KHR_mesh_quantization), which cuts large maps by ~25%.
+- Stores indices as 16-bit values wherever a primitive has fewer than 65536 vertices.
 - Embeds every exported texture. Opaque colour maps become JPEG; normal, occlusion and other data maps
   are downscaled to 1024 and re-encoded. If the scene is still too large, colour maps step down to 2048,
-  then 1024, and data maps to 512.
+  then 1024 and finally 512, and data maps to 512, 256 and 128.
 """
 import argparse
 import io
@@ -191,6 +192,34 @@ if not args.float_normals:
                 doc[name].append('KHR_mesh_quantization')
     print(f'quantized {sum(1 for k, v in quantized.items() if k != v)} normal sets to 8 bits')
 
+# 1e. 16-bit indices wherever the primitive's vertices allow it.
+extra = bytearray()
+extra_base = len(binary)
+narrowed = {}
+for mesh in doc['meshes']:
+    for primitive in mesh['primitives']:
+        index = primitive.get('indices')
+        if index is None or doc['accessors'][index]['componentType'] != 5125:
+            continue
+        if index not in narrowed:
+            values = read_accessor(index).reshape(-1)
+            if values.size and int(values.max()) >= 65535:
+                narrowed[index] = index
+                continue
+            data = values.astype(np.uint16).tobytes()
+            while len(extra) % 4:
+                extra.append(0)
+            doc['bufferViews'].append({'buffer': 0, 'byteOffset': extra_base + len(extra), 'byteLength': len(data), 'target': 34963})
+            extra.extend(data)
+            accessor = {k: v for k, v in doc['accessors'][index].items() if k not in ('bufferView', 'byteOffset', 'min', 'max', 'sparse')}
+            accessor.update(bufferView=len(doc['bufferViews']) - 1, componentType=5123)
+            doc['accessors'].append(accessor)
+            narrowed[index] = len(doc['accessors']) - 1
+        primitive['indices'] = narrowed[index]
+if extra:
+    binary = memoryview(bytes(binary) + bytes(extra))
+print(f'narrowed {sum(1 for k, v in narrowed.items() if k != v)} index sets to 16 bits')
+
 # 2. Find which accessors and buffer views geometry still needs.
 used_accessors = set()
 for mesh in doc['meshes']:
@@ -265,7 +294,7 @@ def encode(index, colour_limit, data_limit):
 
 geometry_bytes = sum(doc['bufferViews'][v]['byteLength'] for v in geometry_views)
 budget = args.budget_mib * 1024 ** 2
-attempts = [(8192, 1024), (2048, 1024), (2048, 512), (1024, 512), (1024, 256)]
+attempts = [(8192, 1024), (2048, 1024), (2048, 512), (1024, 512), (1024, 256), (512, 256), (512, 128)]
 for colour_limit, data_limit in attempts:
     images = {index: encode(index, colour_limit, data_limit) for index in sources}
     total = geometry_bytes + sum(len(data) for data, _ in images.values()) + 4 * 1024 ** 2

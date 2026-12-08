@@ -1,6 +1,6 @@
 # cs-sim
 
-An offline Windows sandbox for recording Source-style movement takes. Play in practice or bot elimination, scrub the result, and save an editable take or render a clean 1080p video.
+An offline Windows sandbox for recording Source-style movement takes and turning them into clips. Play in practice or bot elimination, then film the take in the built-in editor with a free camera, keyframed camera paths and scene looks (night, dusk, fog, colour grades), and render it straight to an MP4.
 
 cs-sim is an unofficial fan project. The repo and Windows package include only the sandbox's own code and assets. The app reads your local map and weapon packs and operates offline.
 
@@ -11,6 +11,8 @@ Double-click `launch.bat` in the project folder and choose an installed map. It 
 With the local Mirage pack installed, choose **Mirage** and select **Terrorists** or **Counter-Terrorists**. Practice starts at that team's spawn. **1v5 Bots** uses the opposing team's models and spawns. Keys **1**, **2**, and **3** equip the pack's rifle, sidearm, and knife. A P250 appears in the Mirage armory when the installed pack includes its models, first-person animations, and audio. Mirage uses competitive movement with weapon-based run speeds and **Left Shift** to walk. **Auto bhop** is available in Movement. Shoot or knife either vent cover to open the passage. Walk into a ladder to climb, use backward movement to descend while attached, or jump to let go. CS maps show no HUD beyond your crosshair and the movement indicators beneath it: speed, takeoff speed after a jump, and the eb, jb, ej and px binds while you hold them. A CS map opens with your starting weapons, and the rest of the armory loads in the background.
 
 **Nuke** sits beside Mirage in the **CS2** tab once its pack is installed. It uses the same CS2 armory, weapon sounds and team models as Mirage. Nuke's rotating doors are open, and the pack excludes disabled Wingman and Retakes brushes. You can shoot through the breakable window panes and skylights. Nuke uses sun and sky lighting with additional ambient light indoors. The ladder tool uses the map's physics ladder markers when available and tests climb approaches against the installed scene. The shared armory includes the **AWP** with its native model, two-stage CS2 scope, draw/fire/reload/inspect animations and native sounds.
+
+**Dust II**, **Inferno**, **Ancient**, **Anubis**, **Overpass**, **Vertigo** and **Train** join the CS2 tab once their packs are built with `tools/cs2/build-cs-maps.sh` (see Prepared assets). Each one appears only after its pack is installed, and shares the Mirage armory, sounds and team models.
 
 Rounds have no time limit. The app remembers your sensitivity, bindings, map, skins, loadouts, and export options across restarts. Portable builds share these preferences in `%APPDATA%\cs-sim\settings.sqlite` and import existing preferences on first use.
 
@@ -71,12 +73,38 @@ node tools/cs2/derive-ladders.mjs <map> local-<name> --physics <prepared>/physic
 py -3 tools/cs2/install-cs-map.py <prepared> <entities.vents> "$env:USERPROFILE\Documents\cs-sim\maps" <map> <Name> <map>.vpk
 ```
 
-The packer hides entities a competitive round never shows (disabled brushes such as Wingman and Retakes walls, and rotating doors), gives each merged fragment its own vertices and fits the scene under 256 MiB. Ladders come from the physics mesh's ladder volumes and from pairs of ladder-model rails; each one is kept only if a simulated player can climb it to the floor above. `node tools/cs2/ladder-check.mjs <map> local-<name>` re-runs that climb on an installed pack. The installer links the CS2 armory, sounds and team models from the Mirage pack. The second install pins the derived ladders to the scene. Register the map in `src/prepared-catalog.cjs` with `external: true`.
+To build several maps in one go, run `tools/cs2/build-cs-maps.sh <work dir> de_dust2:"Dust II" de_inferno:Inferno ...` from Git Bash. The work directory needs Source2Viewer-CLI in `source2viewer-cli/` and an anonymous DepotDownloader copy of the CS2 game files in `mirage-steam/` (app 730, depot 2347770). The script exports each map, downloads every `pak01` archive the export asks for (it stops when less than 8 GB of disk space is left), then packs, installs and derives ladders. Logs go to `<work dir>/<map>-*.log`.
+
+The packer hides entities a competitive round never shows (disabled brushes such as Wingman and Retakes walls, and rotating doors), gives each merged fragment its own vertices, drops UV sets no material samples, stores normals as 8-bit values and fits the scene under 448 MiB. Ladders come from the physics mesh's ladder volumes and from pairs of ladder-model rails; each one is kept only if a simulated player can climb it to the floor above. `node tools/cs2/ladder-check.mjs <map> local-<name>` re-runs that climb on an installed pack. The installer links the CS2 armory, sounds and team models from the Mirage pack. The second install pins the derived ladders to the scene. Register the map in `src/prepared-catalog.cjs` with `external: true`.
+
+## Edit clips
+
+Press **F9** to stop recording, or use **Load take**, then choose **Review clip** to open the editor. Everything below is saved inside the take, so **Save take** keeps your camera path and look for next time.
+
+**Camera.** Keys **1** to **5** choose **POV**, **Follow**, **Wide**, **Free cam** and **Camera path**.
+
+| Control | Free cam |
+| --- | --- |
+| Hold right mouse and drag | Look around |
+| WASD | Fly |
+| E or Space / Q | Up / down |
+| Shift / Alt | Fly faster / slower |
+| Mouse wheel | Zoom (field of view) |
+| Mouse wheel while dragging | Change fly speed |
+| Z / C, R | Roll the camera, reset the roll |
+
+To build a camera path, scrub to a moment, frame the shot in free cam and press **K** (or **Add key**). Repeat at other moments, then press **5** to play the path. **Delete** removes the key at the playhead, and **,** / **.** jump between keys. The **Camera** panel sets the path curve (smooth, linear or ease), **Aim at the player** (the camera keeps the runner in frame), handheld shake, field of view and fly speed. Flying while a path plays switches back to free cam at that spot.
+
+**Look.** Pick a preset (**Night**, **Dusk**, **Overcast**, **Heavy fog**, **Cinematic**, **Vivid**, **CS:GO classic**, **Noir**) or set sun, ambient, sky, exposure, fog and its colour, and a grade: saturation, contrast, temperature, tint, vignette, grain, sharpen, bloom, chromatic aberration and letterbox bars. Double-click a slider to reset it. The look shows in the editor, in still frames and in rendered video; gameplay keeps the map's normal lighting.
+
+**Playback.** Space plays and pauses, ←/→ step one tick (Shift: one second), Home/End jump to the marks, **I** / **O** set the in and out marks and **L** loops the marked range. Rates go from 0.1x to 2x.
+
+**Export.** **Render video** writes the marked range straight to disk, so long clips do not have to fit in memory (up to 15 minutes). Choose 720p to 4K, aspect ratio (16:9, 21:9, 4:3, 1:1, 4:5 or 9:16 for shorts; a guide shows the crop), 24 to 240 FPS, quality (standard, high or max bitrate) and slow motion down to 0.1x. You can add a speed counter, hide the weapon in first person and turn on **Show bots through walls in replay**. **Save frame (PNG)** saves the current frame with the look applied. The progress bar shows the time left.
 
 ## Save takes
 
 - **Save take** writes the full versioned `.json` take, including movement, weapon events, zoom, and bot state. **Review clip** opens playback, trimming, and video export. Playback has its own **Motion blur** slider; the same value is applied when rendering the video.
-- **Render video** renders the marked range in the selected camera at 1080p and 30, 60, 120, or 240 FPS. It saves MP4 when H.264 encoding is available and WebM otherwise.
+- **Render video** (see Edit clips) saves MP4 when H.264 encoding is available and WebM otherwise.
 
 ## Develop
 

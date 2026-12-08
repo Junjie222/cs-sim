@@ -97,6 +97,39 @@ export function createSoundEngine() {
     return Promise.all(paths.map(ensureClipLoaded)).then(buffers => buffers.some(Boolean));
   }
 
+  // Sound banks for an action, best first: the map's native audio for the slot, then the catalog.
+  function banksFor(action, weapon, slot) {
+    const banks = [];
+    const isMelee = Boolean(weapon?.melee || weapon?.category === 'Melee');
+    const mapBank = Number.isInteger(slot) ? mapAudioSlots.get(slot) : undefined;
+    if (mapBank) {
+      const name = action === 'secondary' && !mapBank.secondary?.length ? 'fire' : action;
+      const gainScale = { fire: isMelee ? 0.85 : 0.78, secondary: isMelee ? 0.85 : 0.78, zoomIn: 0.55, zoomOut: 0.55 }[name] ?? 0.72;
+      if (mapBank[name]?.length) banks.push({ bankKey: `map:${slot}:${name}`, keys: mapBank[name], gainScale, rate: 1 });
+    }
+    if (action === 'zoomIn' || action === 'zoomOut' || !weapon) return banks;
+    const catKey = resolveCatalogKey(weapon);
+    const entry = catKey ? catalogWeapons[catKey] : null;
+    if (!entry) return banks;
+    const entryGain = entry.gain ?? 1;
+    if (action === 'fire' || action === 'secondary') {
+      const secondary = action === 'secondary';
+      const keys = secondary && entry.secondary?.length ? entry.secondary : entry.first;
+      const rate = isMelee && secondary && !entry.secondary?.length ? 0.84 : 1;
+      if (keys?.length) banks.push({ bankKey: `val:${catKey}:${secondary ? 'sec' : 'pri'}`, keys, gainScale: entryGain * (isMelee ? 0.85 : 0.78), rate });
+    } else if (entry[action]?.length) {
+      banks.push({ bankKey: `val:${catKey}:${action}`, keys: entry[action], gainScale: entryGain * 0.72, rate: 1 });
+    }
+    return banks;
+  }
+
+  function playBank(banks) {
+    for (const { bankKey, keys, gainScale, rate } of banks) {
+      if (playBufferList(bankKey, keys, { gainScale, rate })) return true;
+    }
+    return false;
+  }
+
   function playBufferList(bankKey, keys, { gainScale = 0.9, rate = 1 } = {}) {
     if (!keys?.length) return false;
     const ready = [];
@@ -170,49 +203,41 @@ export function createSoundEngine() {
     },
     shot(weapon, secondary = false, slot = null) {
       if (!weapon) return;
-      const isMelee = Boolean(weapon.melee || weapon.category === 'Melee');
-      // 1. Prefer map-exclusive native weapon audio (e.g., CS2 Mirage AK-47, Glock-18, Karambit).
-      if (Number.isInteger(slot) && mapAudioSlots.has(slot)) {
-        const mapBank = mapAudioSlots.get(slot);
-        const action = secondary && mapBank.secondary?.length ? 'secondary' : 'fire';
-        const keys = mapBank[action];
-        if (playBufferList(`map:${slot}:${action}`, keys, { gainScale: isMelee ? 0.85 : 0.78 })) return;
-      }
-      // 2. Otherwise use Valorant native weapon audio from catalog.
-      const catKey = resolveCatalogKey(weapon);
-      const entry = catKey ? catalogWeapons[catKey] : null;
-      if (entry) {
-        const keys = secondary && entry.secondary?.length ? entry.secondary : entry.first;
-        const rate = isMelee && secondary && !entry.secondary?.length ? 0.84 : 1;
-        const gainScale = (entry.gain ?? 1) * (isMelee ? 0.85 : 0.78);
-        if (playBufferList(`val:${catKey}:${secondary ? 'sec' : 'pri'}`, keys, { gainScale, rate })) return;
-      }
+      playBank(banksFor(secondary ? 'secondary' : 'fire', weapon, slot));
     },
     equip(weapon, slot = null) {
-      if (Number.isInteger(slot) && mapAudioSlots.has(slot)) {
-        const keys = mapAudioSlots.get(slot)?.equip;
-        if (playBufferList(`map:${slot}:equip`, keys, { gainScale: 0.72 })) return;
-      }
-      const name = resolveCatalogKey(weapon);
-      if (name) {
-        const entry = catalogWeapons[name];
-        playBufferList(`val:${name}:equip`, entry?.equip, { gainScale: (entry?.gain ?? 1) * 0.72 });
-        void preloadWeapon(weapon);
-      }
+      playBank(banksFor('equip', weapon, slot));
+      if (resolveCatalogKey(weapon)) void preloadWeapon(weapon);
     },
     reload(weapon = null, slot = null) {
-      if (Number.isInteger(slot) && mapAudioSlots.has(slot)) {
-        const keys = mapAudioSlots.get(slot)?.reload;
-        if (playBufferList(`map:${slot}:reload`, keys, { gainScale: 0.72 })) return;
-      }
-      const name = resolveCatalogKey(weapon);
-      const entry = name && catalogWeapons[name];
-      if (entry) playBufferList(`val:${name}:reload`, entry.reload, { gainScale: (entry.gain ?? 1) * 0.72 });
+      playBank(banksFor('reload', weapon, slot));
     },
     zoom(slot, zoomIn = true) {
       if (!Number.isInteger(slot) || !mapAudioSlots.has(slot)) return false;
-      const action = zoomIn ? 'zoomIn' : 'zoomOut';
-      return playBufferList(`map:${slot}:${action}`, mapAudioSlots.get(slot)?.[action], { gainScale: 0.55 });
+      return playBank(banksFor(zoomIn ? 'zoomIn' : 'zoomOut', null, slot));
+    },
+    /** Plays a take sound cue ({ action, slot }) during review playback. */
+    playCue(cue, weapon) {
+      playBank(banksFor(cue.action, weapon, cue.slot));
+    },
+    /** Loads every clip the cues can use, so clipForCue can answer synchronously. */
+    async loadCueClips(cues, weaponForSlot) {
+      await mapAudioLoad;
+      const keys = new Set();
+      for (const cue of cues) {
+        for (const bank of banksFor(cue.action, weaponForSlot(cue.slot), cue.slot)) {
+          for (const key of bank.keys) keys.add(key);
+        }
+      }
+      await Promise.all([...keys].map(ensureClipLoaded));
+    },
+    /** The clip a cue plays in an export ({ buffer, gain, rate }), alternating variations by cue index. */
+    clipForCue(cue, weapon) {
+      for (const bank of banksFor(cue.action, weapon, cue.slot)) {
+        const ready = bank.keys.map(key => decodedClips.get(key)).filter(Boolean);
+        if (ready.length) return { buffer: ready[(cue.index ?? 0) % ready.length], gain: bank.gainScale, rate: bank.rate };
+      }
+      return null;
     },
     meleeHit(slot = null) {
       const keys = mapAudioSlots.get(slot)?.hit;

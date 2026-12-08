@@ -17,6 +17,7 @@ import { createMouseLook, equivalentSourceSensitivity, lockMouse, mouseTickWindo
 import { createCrouchView, stepCrouchView } from './crouch-view.mjs';
 import { createRenderer, createView, findWeaponClip } from './view.mjs';
 import { renderVideo, videoSize, VIDEO_SPEEDS } from './video.mjs';
+import { cuesBetween, exportCueTimes, mixTakeAudio, takeSoundCues } from './take-audio.mjs';
 import { createReplayEditor } from './replay-editor.mjs';
 import { DEFAULT_LOOK, normalizeLook } from './editor-look.mjs';
 import { createReplayKnifeCache } from './replay-knife.mjs';
@@ -319,11 +320,20 @@ for (const [id, value] of [['video-fps', stored.videoFps],
 }
 if ($('camera').value === 'path') $('camera').value = 'pov';
 $('video-speedo').checked = stored.videoSpeedo === true;
+$('video-audio').checked = stored.videoAudio !== false;
 $('video-hide-viewmodel').checked = stored.videoHideViewmodel === true;
 let editorLook = normalizeLook(stored.editorLook ?? DEFAULT_LOOK);
 let replayEditor;
 let loopPlayback = stored.reviewLoop === true;
 const appliedLooks = new WeakMap();
+const takeCues = new WeakMap();
+// Weapon sound cues a take implies, computed once per take.
+function soundCuesFor(take) {
+  let cues = takeCues.get(take);
+  if (!cues) takeCues.set(take, cues = takeSoundCues(take));
+  return cues;
+}
+const cueWeapon = slot => weaponFor(map, slot);
 $('director-export-camera').checked = stored.directorExportCamera ?? true;
 $('hud-style').value = hudStyle;
 $('lobby-hud-style').value = hudStyle;
@@ -577,6 +587,7 @@ function settingsSnapshot() {
     videoQuality: $('video-quality').value,
     videoSpeed: $('video-speed').value,
     videoSpeedo: $('video-speedo').checked,
+    videoAudio: $('video-audio').checked,
     videoHideViewmodel: $('video-hide-viewmodel').checked,
     editorLook,
     reviewLoop: loopPlayback,
@@ -1919,6 +1930,8 @@ function openReplay(take) {
     }
   } else void ensureFullArmory(true);
   void ensureDirectorPlayerModels(take);
+  void sfx.setMapWeaponAudio(targetMap.weaponAudio ?? []);
+  void sfx.loadCueClips(soundCuesFor(take), cueWeapon);
   releaseUnusedMaps();
   checkpoint = map.checkpoints.find(point => point.id === take.checkpointId) ?? map.checkpoints[0];
   const bhopCount = replay.events.filter(e => e.type === 'bhop').length;
@@ -2844,7 +2857,7 @@ $('cs-mouse-smoothing').onchange = saveSettings;
 $('raw-mouse').onchange = saveSettings;
 $('left-hand').onchange = () => { needsDraw = true; saveSettings(); refresh(); };
 for (const id of ['video-fps', 'rate', 'director-export-camera', 'video-resolution', 'video-aspect', 'video-quality',
-  'video-speed', 'video-speedo', 'video-hide-viewmodel']) {
+  'video-speed', 'video-speedo', 'video-hide-viewmodel', 'video-audio']) {
   $(id).onchange = () => { needsDraw = true; saveSettings(); refreshVideoSummary(); };
 }
 // Aim Assist controls
@@ -3799,7 +3812,15 @@ function exportSettings() {
   const fps = Number($('video-fps').value);
   const speed = VIDEO_SPEEDS.includes(Number($('video-speed').value)) ? Number($('video-speed').value) : 1;
   const { width, height } = videoSize(Number($('video-resolution').value), $('video-aspect').value);
-  return { fps, speed, width, height, quality: $('video-quality').value, speedo: $('video-speedo').checked };
+  return { fps, speed, width, height, quality: $('video-quality').value, speedo: $('video-speedo').checked, audio: $('video-audio').checked };
+}
+
+// The take's weapon sounds for [trimIn, trimOut] at the export speed, or null when there are none.
+async function exportAudio(speed, duration) {
+  const cues = soundCuesFor(replay);
+  await sfx.loadCueClips(cues, cueWeapon);
+  const placed = exportCueTimes(cues, trimIn, trimOut, speed);
+  return placed.length ? mixTakeAudio(placed, duration, cue => sfx.clipForCue(cue, cueWeapon(cue.slot))) : null;
 }
 
 function refreshVideoSummary() {
@@ -3885,6 +3906,7 @@ function videoStreamFactory(name, onOpened) {
 elements.video.onclick = async () => {
   const settings = exportSettings();
   const { fps, speed, width, height, quality, speedo } = settings;
+  const duration = (trimOut - trimIn) / speed;
   playing = false;
   busy = true;
   videoJob = new AbortController();
@@ -3900,6 +3922,10 @@ elements.video.onclick = async () => {
   const stream = videoStreamFactory(takeName('video'), onOpened);
   try {
     await ensureDirectorPlayerModels(replay);
+    const audio = settings.audio ? await exportAudio(speed, duration).catch(error => {
+      console.warn('Game sound could not be mixed', error);
+      return null;
+    }) : null;
     signal.throwIfAborted();
     // Video already pauses the regular frame loop. Reuse its context so the
     // map and armory never need a second set of GPU buffers during an export.
@@ -3913,7 +3939,7 @@ elements.video.onclick = async () => {
     const started = performance.now();
     let frameIndex = 0;
     const result = await renderVideo({
-      canvas: composite ?? renderer.domElement, duration: (trimOut - trimIn) / speed, fps, signal, quality, stream,
+      canvas: composite ?? renderer.domElement, duration, fps, signal, quality, stream, audio,
       async draw(seconds) {
         const replayTime = Math.min(trimOut, trimIn + seconds * speed);
         const { pose, mode } = exportPose(replayTime, frameIndex++, playbackMotionBlur);
@@ -3937,8 +3963,12 @@ elements.video.onclick = async () => {
       },
     });
     elements.cancel.disabled = true;
-    if (result.streamed) tell(`Saved ${onOpened.saved ?? opened?.filename ?? 'the video'}.`);
-    else await saveFile(result.extension, result.bytes, 'video');
+    const silent = audio && !result.audioCodec ? ' This runtime cannot encode audio, so the video has no sound.' : '';
+    if (result.streamed) tell(`Saved ${onOpened.saved ?? opened?.filename ?? 'the video'}.${silent}`);
+    else {
+      await saveFile(result.extension, result.bytes, 'video');
+      if (silent) tell(silent.trim());
+    }
   } catch (error) {
     tell(signal.aborted ? 'Render canceled.' : error?.name === 'AbortError' ? 'Save canceled.' : error.message);
   } finally {
@@ -5249,6 +5279,7 @@ function frame(now) {
     playbackPose = sampleReplay(replay, candidate);
     const candidateKnife = knifeForPlayback(playbackPose);
     if (candidateKnife?.ready && !candidateKnife.asset && !candidateKnife.error) return;
+    for (const cue of cuesBetween(soundCuesFor(replay), time, candidate)) sfx.playCue(cue, cueWeapon(cue.slot));
     time = candidate;
     if (time >= trimOut) {
       if (loopPlayback) {
