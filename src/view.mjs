@@ -1138,12 +1138,14 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
 
   // Map textures upload lazily on first sight. Upload the rest a couple of milliseconds
   // per frame, then close the decoded bitmaps: the GPU copy is the only one drawing reads.
+  // `budgetMs` may be a function, so the lobby can spend more per frame than live play does.
   async function releaseTextureSources(renderer, { budgetMs = 2, cancelled = () => false } = {}) {
     const uploaded = texture => renderer.properties.get(texture).__version === texture.version
+    const budget = typeof budgetMs === 'function' ? budgetMs : () => budgetMs
     let sliceStart = performance.now()
     for (const texture of sceneTextures()) {
       if (texture.isRenderTargetTexture || texture.isVideoTexture || uploaded(texture)) continue
-      if (performance.now() - sliceStart >= budgetMs) {
+      if (performance.now() - sliceStart >= budget()) {
         await new Promise(resolve => requestAnimationFrame(resolve))
         if (cancelled()) return 0
         sliceStart = performance.now()
@@ -1206,7 +1208,8 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
   }
 
   return { draw, dispose, prewarm, warmHotbar, releaseWeaponAsset, releaseTextureSources,
-    textureSourcesReleased: () => mapTextureSourcesReleased(scene),
+    // Also true once vertex arrays are released: a restored context can re-upload neither.
+    textureSourcesReleased: () => mapTextureSourcesReleased(scene) || Boolean(scene.userData.geometrySources?.released),
     setMirageColorGrade(contrast, saturation) {
       if (setMirageColorGrade(scene, contrast, saturation)) stillView?.invalidate();
     },

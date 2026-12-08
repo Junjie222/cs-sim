@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { Bone, BoxGeometry, BufferAttribute, Group, Matrix4, Mesh, MeshStandardMaterial, ShaderLib, Skeleton, SkinnedMesh, Texture, Vector3, Vector4 } from 'three'
-import { bakeStaticSkins, batchStaticMap } from '../src/static-map.mjs'
+import { Bone, BoxGeometry, BufferAttribute, BufferGeometry, Group, Matrix4, Mesh, MeshStandardMaterial, ShaderLib, Skeleton, SkinnedMesh, Texture, Vector3, Vector4 } from 'three'
+import { bakeStaticSkins, batchStaticMap, compactSharedGeometry, releaseGeometryAfterUpload } from '../src/static-map.mjs'
 import { sortOpaqueDraws } from '../src/static-map-materials.mjs'
 
 function place(parent, geometry, material, x, y = 0, z = 0) {
@@ -233,4 +233,128 @@ test('rigs with several bones or unweighted vertices keep their skinning', () =>
   let skinned = 0
   root.traverse(node => { if (node.isSkinnedMesh) skinned++ })
   assert.equal(skinned, 2)
+})
+
+function sharedBufferScene() {
+  // Two quads 400 m apart in one vertex buffer, plus padding no draw indexes.
+  const corners = (x, z) => [x, 0, z, x + 1, 0, z, x + 1, 0, z + 1, x, 0, z + 1]
+  const positions = new Float32Array([...corners(0, 0), ...corners(400, 400), ...new Array(12 * 3).fill(999)])
+  const position = new BufferAttribute(positions, 3)
+  const uv = new BufferAttribute(Float32Array.from({ length: positions.length / 3 * 2 }, (_, i) => i), 2)
+  const piece = indices => {
+    const geometry = new BufferGeometry()
+    geometry.setAttribute('position', position)
+    geometry.setAttribute('uv', uv)
+    geometry.setIndex(new BufferAttribute(new Uint16Array(indices), 1))
+    return geometry
+  }
+  return { position, uv, near: piece([0, 1, 2, 0, 2, 3]), far: piece([4, 5, 6, 4, 6, 7]) }
+}
+
+function triangleSoup(geometry) {
+  const position = geometry.getAttribute('position')
+  const uv = geometry.getAttribute('uv')
+  return Array.from(geometry.index.array, vertex =>
+    [position.getX(vertex), position.getY(vertex), position.getZ(vertex), uv.getX(vertex), uv.getY(vertex)])
+}
+
+test('draws sharing one vertex buffer keep only the vertices they index, with their own bounds', () => {
+  const { position, near, far } = sharedBufferScene()
+  const expected = [triangleSoup(near), triangleSoup(far)]
+  const root = new Group()
+  const material = new MeshStandardMaterial()
+  place(root, near, material, 0)
+  place(root, far, material, 0)
+
+  assert.deepEqual(compactSharedGeometry(root), { compacted: 2, verticesBefore: 40, verticesAfter: 8 })
+
+  assert.deepEqual([triangleSoup(near), triangleSoup(far)], expected)
+  assert.equal(near.getAttribute('position').count, 4)
+  assert.ok(far.index.array instanceof Uint16Array)
+  assert.deepEqual(far.boundingBox.min.toArray(), [400, 0, 400])
+  assert.deepEqual(far.boundingBox.max.toArray(), [401, 0, 401])
+  assert.ok(far.boundingSphere.radius < 1)
+  assert.equal(position.count, 20, 'the shared source buffer is left intact for any other user')
+})
+
+test('dense and animated geometry is left as authored', () => {
+  const root = new Group()
+  const material = new MeshStandardMaterial()
+  const dense = new BoxGeometry()
+  const densePosition = dense.getAttribute('position')
+  place(root, dense, material, 0)
+  const { near } = sharedBufferScene()
+  near.setAttribute('skinIndex', new BufferAttribute(new Uint16Array(20 * 4), 4))
+  near.setAttribute('skinWeight', new BufferAttribute(new Float32Array(20 * 4), 4))
+  const bone = new Bone()
+  const rig = new SkinnedMesh(near, material)
+  rig.add(bone)
+  rig.bind(new Skeleton([bone]))
+  root.add(rig)
+  const sharedPosition = near.getAttribute('position')
+
+  assert.equal(compactSharedGeometry(root).compacted, 0)
+
+  assert.equal(dense.getAttribute('position'), densePosition)
+  assert.equal(near.getAttribute('position'), sharedPosition)
+})
+
+test('a batch of draws from one shared buffer copies each draw once instead of the whole buffer', () => {
+  const root = new Group()
+  const material = new MeshStandardMaterial()
+  const vertices = 6000
+  const position = new BufferAttribute(Float32Array.from({ length: vertices * 3 }, (_, i) => i % 97), 3)
+  const normal = new BufferAttribute(new Float32Array(vertices * 3).fill(1), 3)
+  for (let piece = 0; piece < 6; piece++) {
+    const geometry = new BufferGeometry()
+    geometry.setAttribute('position', position)
+    geometry.setAttribute('normal', normal)
+    geometry.setIndex(new BufferAttribute(new Uint16Array([0, 1, 2].map(corner => piece * 3 + corner)), 1))
+    place(root, geometry, material, piece)
+  }
+  root.updateMatrixWorld(true)
+
+  compactSharedGeometry(root)
+  batchStaticMap(root, { multiDraw: true })
+
+  const batches = root.children.filter(node => node.isBatchedMesh)
+  assert.equal(batches.length, 1)
+  assert.equal(root.children.length, 1)
+  assert.equal(batches[0].instanceCount, 6)
+  assert.equal(batches[0].geometry.getAttribute('position').count, 18)
+})
+
+test('static vertex arrays are dropped as the renderer uploads them, keeping what drawing still reads', () => {
+  const root = new Group()
+  const material = new MeshStandardMaterial()
+  const box = new BoxGeometry()
+  place(root, box, material, 0)
+  const animated = new BoxGeometry()
+  animated.setAttribute('skinIndex', new BufferAttribute(new Uint16Array(24 * 4), 4))
+  animated.setAttribute('skinWeight', new BufferAttribute(new Float32Array(24 * 4), 4))
+  const bone = new Bone()
+  const rig = new SkinnedMesh(animated, material)
+  rig.add(bone)
+  rig.bind(new Skeleton([bone]))
+  root.add(rig)
+  const vertexCount = box.getAttribute('position').count
+  const indexCount = box.index.count
+
+  const state = releaseGeometryAfterUpload(root)
+  assert.equal(state.released, false)
+  assert.ok(box.boundingSphere && box.boundingBox, 'culling bounds are settled before the arrays go')
+  assert.equal(box.getAttribute('position').array.length, vertexCount * 3, 'nothing is dropped before upload')
+
+  // The renderer calls this once per buffer, immediately after creating its GPU copy.
+  for (const geometry of [box, animated]) {
+    for (const attribute of [...Object.values(geometry.attributes), geometry.index]) attribute.onUploadCallback()
+  }
+
+  assert.equal(state.released, true)
+  assert.equal(box.getAttribute('position').array.length, 0)
+  assert.ok(box.getAttribute('position').array instanceof Float32Array)
+  assert.equal(box.getAttribute('position').count, vertexCount)
+  assert.equal(box.index.count, indexCount)
+  assert.equal(box.index.array.BYTES_PER_ELEMENT, 2)
+  assert.equal(animated.getAttribute('position').array.length, 24 * 3, 'animated rigs keep their vertex data')
 })

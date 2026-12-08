@@ -9,7 +9,7 @@
   <script src="build/renderer.js" defer></script>
 </head>
 <body class="screen-menu">
-  <!-- Minimal Custom Game Lobby -->
+  <!-- Lobby -->
   <main id="main-menu" class="lobby">
     <header class="lobby-nav">
       <div class="brand-lockup">
@@ -21,13 +21,13 @@
         </span>
         <h1>cs-sim</h1>
       </div>
-      <nav class="lobby-tabs" aria-label="Primary navigation">
+      <nav class="lobby-tabs" aria-label="Game">
         <button id="lobby-game-valorant" type="button" class="nav-tab active" data-lobby-game="valorant" aria-current="page">Other</button>
         <button id="lobby-game-cs2" type="button" class="nav-tab" data-lobby-game="cs2">CS2</button>
-        <button id="lobby-open-take" type="button" class="nav-tab">Load take</button>
       </nav>
       <div class="lobby-status-right">
         <span id="director-pill"><span id="director-pill-text">Checking Director…</span></span>
+        <button id="lobby-open-take" type="button">Load take</button>
       </div>
     </header>
 
@@ -44,22 +44,22 @@
         </section>
 
         <section class="lobby-rows" aria-label="Match settings">
-          <h2>Match settings</h2>
+          <h2 id="lobby-map-title" class="lobby-map-title">Haven</h2>
           <div class="lobby-row">
             <label for="lobby-mode">Mode</label>
             <select id="lobby-mode">
               <option value="practice">Practice</option>
-              <option value="match">1v5 Bots</option>
+              <option value="match">1v5 bots</option>
             </select>
           </div>
           <div class="lobby-row" id="lobby-site-row">
             <label for="lobby-bot-site">Enemy site</label>
             <select id="lobby-bot-site">
-              <option value="auto">Auto (Rotate Sites)</option>
+              <option value="auto">Auto (rotate sites)</option>
               <option value="a">A Site</option>
               <option value="b">B Site</option>
               <option value="c">C Site</option>
-              <option value="roam">Roam (Full Map)</option>
+              <option value="roam">Roam (full map)</option>
             </select>
           </div>
           <div class="lobby-row" id="lobby-team-row" hidden>
@@ -84,7 +84,7 @@
             <label for="lobby-hud-style">HUD</label>
             <select id="lobby-hud-style">
               <option value="csgo">CS:GO (2016–2018)</option>
-              <option value="indicators">Indicators (Minimal)</option>
+              <option value="indicators">Indicators (minimal)</option>
               <option value="valorant">Match</option>
               <option value="clean">Clean</option>
             </select>
@@ -95,45 +95,42 @@
               <option value="Wushu">Jett (Duelist)</option>
             </select>
           </div>
+          <div class="lobby-play-wrap">
+            <button id="play-haven" type="button" class="btn-play" disabled>
+              <span id="play-sub">Loading…</span>
+            </button>
+            <p id="haven-status" class="status-note" role="status" hidden></p>
+          </div>
         </section>
-
-        <p id="haven-status" class="status-note" role="status" hidden></p>
-
-        <div class="lobby-play-wrap">
-          <button id="play-haven" type="button" class="btn-play" disabled>
-            <span id="play-sub">LOADING…</span>
-          </button>
-        </div>
-
-        <p class="legal-note">Unofficial offline movement sandbox.</p>
       </div>
     </div>
+    <p class="legal-note">Unofficial offline movement sandbox.</p>
   </main>
 
-  <!-- Capture Ready / Director Export -->
+  <!-- Recorded take -->
   <main id="take-ready" class="take-ready" hidden aria-labelledby="take-ready-heading">
     <div class="take-ready-panel">
       <h1 id="take-ready-heading">Recorded take</h1>
       <p id="take-summary" class="take-meta"></p>
-      <p class="fine-print">Export 128 Hz player motion and optional POV camera directly to a Director project.</p>
+      <p class="fine-print">Send the 128 Hz player motion, and the POV camera if you want it, to a Director project.</p>
       <button id="director" class="btn-play compact" type="button" disabled>Open in Director</button>
       <div class="take-ready-actions">
-        <button id="review-take" type="button" disabled>Timeline &amp; Render</button>
-        <button id="save" type="button" disabled>Save Take</button>
-        <button id="resume-take" type="button" disabled>Scrap &amp; Return</button>
+        <button id="review-take" type="button" disabled>Edit and render</button>
+        <button id="save" type="button" disabled>Save take</button>
+        <button id="resume-take" type="button" disabled>Back to sandbox</button>
       </div>
       <p id="take-status" role="status" class="status-note"></p>
     </div>
   </main>
 
-  <!-- Replay Studio Topbar -->
+  <!-- Replay editor -->
   <header class="topbar">
     <div class="brand-lockup compact">
       <h1>Replay editor</h1>
     </div>
     <div class="head-actions">
-      <button id="review-open-take" type="button">Load Take</button>
-      <button id="review-menu" type="button">Main Menu</button>
+      <button id="review-open-take" type="button">Load take</button>
+      <button id="review-menu" type="button">Main menu</button>
     </div>
   </header>
 
@@ -283,8 +280,8 @@
             <div id="trim-cut-in" class="trim-cut trim-cut-in"></div>
             <div id="trim-range" class="trim-range"></div>
             <div id="trim-cut-out" class="trim-cut trim-cut-out"></div>
-            <button id="trim-in-handle" class="trim-handle trim-handle-in" type="button" title="Mark in" aria-label="Drag mark in" disabled><span>IN</span></button>
-            <button id="trim-out-handle" class="trim-handle trim-handle-out" type="button" title="Mark out" aria-label="Drag mark out" disabled><span>OUT</span></button>
+            <button id="trim-in-handle" class="trim-handle trim-handle-in" type="button" title="Mark in" aria-label="Drag mark in" disabled><span>In</span></button>
+            <button id="trim-out-handle" class="trim-handle trim-handle-out" type="button" title="Mark out" aria-label="Drag mark out" disabled><span>Out</span></button>
           </div>
           <div id="markers" class="markers"></div>
           <input id="seek" type="range" min="0" max="1" step="any" value="0" aria-label="Replay position" disabled>
@@ -297,7 +294,7 @@
           <div class="trim"><button id="mark-in" type="button" disabled>Mark in</button><button id="mark-out" type="button" disabled>Mark out</button><button id="trim-reset" type="button" disabled>Reset</button></div>
           <button id="live" type="button" disabled>Back to sandbox</button>
         </div>
-        <p id="trim-label" class="fine-print">Record or open a take to scrub and export it.</p>
+        <p id="trim-label" class="fine-print">Record a take, or load one, to scrub and export it.</p>
       </div>
     </section>
 
@@ -323,7 +320,7 @@
     </aside>
   </main>
 
-  <!-- Side-Docked Compact Settings Drawer (keeps 3D viewport & viewmodel unobstructed) -->
+  <!-- Settings drawer, docked to one side so the viewport and viewmodel stay in view -->
   <div id="pause" class="overlay side-overlay" hidden>
     <section class="drawer-panel settings-drawer" aria-label="Settings">
       <div class="drawer-head">
@@ -331,7 +328,7 @@
         <div class="row">
           <button id="settings-buy" type="button">Armory (B)</button>
           <button id="record" type="button">Record (F9)</button>
-          <button id="discard-rec" type="button" hidden>Scrap Rec</button>
+          <button id="discard-rec" type="button" hidden>Discard</button>
           <button id="engage" type="button" class="primary">Resume</button>
         </div>
       </div>
@@ -340,7 +337,7 @@
         <button type="button" data-settings-page="session" aria-controls="settings-session" aria-pressed="true">General</button>
         <button type="button" data-settings-page="movement" aria-controls="settings-movement" aria-pressed="false">Movement</button>
         <button type="button" data-settings-page="hud" aria-controls="settings-hud" aria-pressed="false">HUD</button>
-        <button type="button" data-settings-page="controls" aria-controls="settings-controls" aria-pressed="false">View &amp; Keys</button>
+        <button type="button" data-settings-page="controls" aria-controls="settings-controls" aria-pressed="false">View and keys</button>
       </nav>
 
       <div class="drawer-scroll">
@@ -350,7 +347,7 @@
             <h3>Session</h3>
             <div class="segment-2">
               <button id="practice" aria-pressed="true" type="button">Practice</button>
-              <button id="match" aria-pressed="false" type="button">1v5 Bots</button>
+              <button id="match" aria-pressed="false" type="button">1v5 bots</button>
             </div>
             <label class="look setting-select" for="live-map-switch"><span>Map</span><select id="live-map-switch"></select></label>
             <label class="look setting-select" id="bot-site-row" for="bot-site" hidden><span>Enemy site</span><select id="bot-site"></select></label>
@@ -378,25 +375,25 @@
           </div>
 
           <div class="drawer-group">
-            <h3>Aim Assist (V)</h3>
+            <h3>Aim assist (V)</h3>
             <div class="preset-strip" id="aim-assist-presets">
               <button type="button" data-aim-preset="off" aria-pressed="false">Off</button>
               <button type="button" data-aim-preset="subtle" aria-pressed="false">Subtle</button>
               <button type="button" data-aim-preset="cinematic" aria-pressed="true">Cinematic</button>
-              <button type="button" data-aim-preset="lock" aria-pressed="false">Lock-On</button>
+              <button type="button" data-aim-preset="lock" aria-pressed="false">Lock-on</button>
             </div>
             <label class="check"><input id="aim-assist" type="checkbox" checked> Enable aim assist (V)</label>
             <label class="look" for="aim-assist-strength"><span>Snap strength</span><input id="aim-assist-strength" type="range" min="0" max="1" step="0.05" value="0.65"><output id="aim-assist-strength-val">65%</output></label>
             <label class="look" for="aim-assist-fov"><span>Assist FOV</span><input id="aim-assist-fov" type="range" min="2" max="25" step="1" value="12"><output id="aim-assist-fov-val">12°</output></label>
             <label class="look setting-select" for="aim-assist-target"><span>Target bone</span><select id="aim-assist-target">
-              <option value="head" selected>Head (1-Tap)</option>
-              <option value="chest">Body / Chest</option>
+              <option value="head" selected>Head</option>
+              <option value="chest">Chest</option>
             </select></label>
-            <label class="check"><input id="aim-assist-magnet" type="checkbox" checked> Bullet magnetism &amp; air accuracy</label>
+            <label class="check"><input id="aim-assist-magnet" type="checkbox" checked> Bullet magnetism and air accuracy</label>
           </div>
 
           <div class="drawer-group">
-            <h3>Video &amp; Audio</h3>
+            <h3>Video and audio</h3>
             <label class="look" for="motion-blur"><span>Motion blur</span><input id="motion-blur" type="range" min="0" max="1.5" step="0.05" value="0"><output id="motion-blur-val">Off</output></label>
             <label class="look setting-select" for="render-scale"><span>Render scale</span><select id="render-scale">
               <option value="0.5">50%</option><option value="0.65">65%</option><option value="0.85">85%</option><option value="1" selected>100%</option>
@@ -420,7 +417,7 @@
         <!-- TAB 2: MOVEMENT & ROUTES -->
         <section id="settings-movement" data-settings-panel="movement" aria-label="Movement" hidden>
           <div class="drawer-group">
-            <h3>Physics Preset</h3>
+            <h3>Physics preset</h3>
             <p id="mirage-physics-note" class="fine-print" hidden>CS:GO Competitive · Weapon-based speed</p>
             <label class="check"><input id="auto-hop" type="checkbox" checked> Auto bhop (hold Space)</label>
             <div id="movement-tuning">
@@ -440,7 +437,7 @@
             <label class="check"><input id="surf-head-tap" type="checkbox"> Crouch jump head tap on pixel surfs</label>
             <label class="check"><input id="ej-crouch" type="checkbox" checked> Crouch on edgejump (LJ)</label>
             <label class="look setting-select" for="pixel-surf-mode"><span>Pixel surf</span><select id="pixel-surf-mode">
-              <option value="realistic">Realistic</option><option value="creative" selected>Creative (Wall Lock)</option>
+              <option value="realistic">Realistic</option><option value="creative" selected>Creative (wall lock)</option>
             </select></label>
             </div>
           </div>
@@ -465,20 +462,20 @@
           </div>
 
           <div class="drawer-group">
-            <h3>Movement Route Recorder</h3>
+            <h3>Route recorder</h3>
             <div class="row">
-              <button id="move-rec-toggle" type="button">Record Route (F6)</button>
-              <button id="route-play-toggle" type="button" disabled>Play Route (F7)</button>
+              <button id="move-rec-toggle" type="button">Record route (F6)</button>
+              <button id="route-play-toggle" type="button" disabled>Play route (F7)</button>
             </div>
             <div class="cp-list-row">
               <select id="route-list" aria-label="Saved movement routes"></select>
               <button id="route-delete" type="button" disabled>Delete</button>
             </div>
             <div class="row compact-top">
-              <button id="route-record-replay" type="button" class="primary" disabled>Record Route to Replay</button>
+              <button id="route-record-replay" type="button" class="primary" disabled>Record route to replay</button>
             </div>
             <div class="row compact-top">
-              <button id="route-open-replay" type="button" disabled>Open in Replay / Director</button>
+              <button id="route-open-replay" type="button" disabled>Open in replay editor</button>
               <button id="route-export" type="button" disabled>Export</button>
               <button id="route-import" type="button">Import</button>
             </div>
@@ -486,7 +483,7 @@
           </div>
 
           <div id="calculated-routes" class="drawer-group">
-            <h3>Route Calculator</h3>
+            <h3>Route calculator</h3>
             <div class="row">
               <button id="calc-route-start" type="button">Set start here</button>
               <button id="calc-route-waypoint" type="button">Mark waypoint</button>
@@ -503,7 +500,7 @@
           </div>
 
           <div id="runboost-controls" class="drawer-group">
-            <h3>Teammate Runboost</h3>
+            <h3>Teammate runboost</h3>
             <div class="row">
               <button id="runboost-place" type="button">Place at crosshair</button>
               <button id="runboost-cue" type="button" disabled>Run again (Y)</button>
@@ -517,10 +514,10 @@
         <!-- TAB 3: HUD & CROSSHAIR -->
         <section id="settings-hud" data-settings-panel="hud" aria-label="HUD and Crosshair" hidden>
           <div class="drawer-group">
-            <h3>HUD Layout (H)</h3>
+            <h3>HUD layout (H)</h3>
             <label class="look setting-select" for="hud-style"><span>HUD mode</span><select id="hud-style">
               <option value="csgo">CS:GO (2016–2018)</option>
-              <option value="indicators">Indicators (Minimal)</option>
+              <option value="indicators">Indicators (minimal)</option>
               <option value="valorant">Match</option>
               <option value="clean">Clean</option>
             </select></label>
@@ -538,7 +535,7 @@
           </div>
 
           <div id="match-hud-fields" class="drawer-group">
-            <h3>Match HUD Values</h3>
+            <h3>Match HUD values</h3>
             <div class="row">
               <label class="look compact-field" for="fake-score-ally"><span>Allies</span><input id="fake-score-ally" type="number" min="0" max="25" value="8"></label>
               <label class="look compact-field" for="fake-score-enemy"><span>Enemies</span><input id="fake-score-enemy" type="number" min="0" max="25" value="6"></label>
@@ -590,7 +587,7 @@
         <!-- TAB 4: VIEWMODEL & KEYBINDS -->
         <section id="settings-controls" data-settings-panel="controls" aria-label="Viewmodel and Keys" hidden>
           <div class="drawer-group">
-            <h3>Viewmodel &amp; Mouse</h3>
+            <h3>Viewmodel and mouse</h3>
             <label id="sensitivity-row" class="look" for="sensitivity"><span>Sensitivity</span><input id="sensitivity" type="range" min="0.25" max="3" step="0.05" value="0.25"><output id="sensitivity-value">0.25</output></label>
             <label id="cs-sensitivity-row" class="look" for="cs-sensitivity" hidden><span>CS sensitivity</span><input id="cs-sensitivity" type="number" min="0.0001" max="100" step="0.0001" value="1.3022"></label>
             <div class="row">
@@ -641,7 +638,7 @@
               <div class="bind-row"><span id="right-bind-label">Strafe right</span><button id="right-bind" aria-labelledby="right-bind-label right-bind" type="button"></button></div>
               <div class="bind-row"><span id="jump-bind-label">Jump</span><button id="jump-bind" aria-labelledby="jump-bind-label jump-bind" type="button"></button></div>
               <div class="bind-row"><span id="crouch-bind-label">Crouch</span><button id="crouch-bind" aria-labelledby="crouch-bind-label crouch-bind" type="button"></button></div>
-              <div class="bind-row"><span id="walk-bind-label">Walk (Slow)</span><button id="walk-bind" aria-labelledby="walk-bind-label walk-bind" type="button"></button></div>
+              <div class="bind-row"><span id="walk-bind-label">Walk</span><button id="walk-bind" aria-labelledby="walk-bind-label walk-bind" type="button"></button></div>
               <div class="bind-row"><span id="jumpbug-bind-label">Jumpbug</span><button id="jumpbug-bind" aria-labelledby="jumpbug-bind-label jumpbug-bind" type="button"></button></div>
               <div class="bind-row"><span id="edgebug-bind-label">Edgebug</span><button id="edgebug-bind" aria-labelledby="edgebug-bind-label edgebug-bind" type="button"></button></div>
               <div class="bind-row"><span id="edgejump-bind-label">Edgejump</span><button id="edgejump-bind" aria-labelledby="edgejump-bind-label edgejump-bind" type="button"></button></div>
@@ -659,7 +656,7 @@
     </section>
   </div>
 
-  <!-- Side-Docked Armory & Skins Drawer (keeps live viewmodel visible while picking weapons & skins) -->
+  <!-- Armory drawer, docked the same way so the live viewmodel shows each weapon and skin -->
   <div id="buy" class="overlay side-overlay" hidden>
     <section class="drawer-panel armory-drawer" aria-label="Armory and Skins">
       <div class="drawer-head">
@@ -687,7 +684,7 @@
       <div class="drawer-scroll armory-scroll">
         <div id="weapons" class="weapons"></div>
         <div id="skin-drawer" class="skin-drawer" aria-label="Skins">
-          <h3 id="skin-weapon-title">VANDAL</h3>
+          <h3 id="skin-weapon-title">Vandal</h3>
           <input id="knife-search" type="search" placeholder="Search knives" aria-label="Search knives" autocomplete="off" hidden>
           <div id="skin-list" class="skin-list"></div>
           <p id="skin-status" class="fine-print" role="status"></p>
@@ -705,10 +702,10 @@
   <dialog id="director-dialog">
     <form id="director-form">
       <h2>Open in Director</h2>
-      <p id="director-map-help" class="fine-print director-note">Create a brand-new Director project for this map.</p>
+      <p id="director-map-help" class="fine-print director-note">Create a new Director project for this map.</p>
       <div class="segment-2 compact-top">
-        <button id="director-mode-new" type="button" aria-pressed="true">New Project</button>
-        <button id="director-mode-existing" type="button" aria-pressed="false">Existing Project</button>
+        <button id="director-mode-new" type="button" aria-pressed="true">New project</button>
+        <button id="director-mode-existing" type="button" aria-pressed="false">Existing project</button>
       </div>
 
       <div id="director-new-section">
@@ -718,7 +715,7 @@
         <label for="director-demo-label">Recording source</label>
         <div class="director-project-row">
           <input type="text" id="director-demo-label" readonly placeholder="Looking for map demo…">
-          <button id="director-use-take" type="button" hidden>Use Source take</button>
+          <button id="director-use-take" type="button" hidden>Use source take</button>
           <button id="director-vrf-browse" type="button">Browse .vrf…</button>
         </div>
       </div>
@@ -737,7 +734,7 @@
         <input type="number" id="director-start" min="0" step="0.001" value="5" required>
         <label class="check"><input id="director-export-camera" type="checkbox" checked> Export POV camera campath</label>
       </div>
-      <div class="row"><button id="director-cancel" type="button">Cancel</button><button id="director-submit" class="primary" type="submit" disabled>Create &amp; Open</button></div>
+      <div class="row"><button id="director-cancel" type="button">Cancel</button><button id="director-submit" class="primary" type="submit" disabled>Create and open</button></div>
     </form>
   </dialog>
 </body>

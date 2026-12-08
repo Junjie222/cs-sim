@@ -712,7 +712,7 @@ function syncAimAssistControls() {
   $('aim-assist-strength').value = String(aimAssistConfig.strength);
   $('aim-assist-strength-val').textContent = `${Math.round(aimAssistConfig.strength * 100)}%`;
   $('aim-assist-fov').value = String(aimAssistConfig.fov);
-  $('aim-assist-fov-val').textContent = `${Math.round(aimAssistConfig.fov)}Â°`;
+  $('aim-assist-fov-val').textContent = `${Math.round(aimAssistConfig.fov)}°`;
   $('aim-assist-target').value = aimAssistConfig.target;
   $('aim-assist-magnet').checked = Boolean(aimAssistConfig.magnet);
   const activePreset = matchingAimAssistPreset(current);
@@ -744,7 +744,7 @@ function toggleAimAssist() {
   saveSettings();
   const preset = matchingAimAssistPreset();
   const label = AIM_ASSIST_PRESET_LABELS[preset] ?? 'Custom';
-  toast(`Aim Assist: ON (${label} Â· ${Math.round(aimAssistConfig.strength * 100)}% / ${Math.round(aimAssistConfig.fov)}Â°)`, 1.5);
+  toast(`Aim Assist: ON (${label} · ${Math.round(aimAssistConfig.strength * 100)}% / ${Math.round(aimAssistConfig.fov)}°)`, 1.5);
 }
 
 function activeAimAssistWorld() {
@@ -886,6 +886,7 @@ function scheduleMapGraphicsWarmup(course) {
     const ready = await view?.prewarm?.(renderer, { uploadTextures: false, cancelled: () => !current() }).catch(() => true);
     if (ready !== false && current()) {
       prepareMapGraphics(course);
+      releaseMapTextureSources(viewFor(course));
     }
   }, 16);
 }
@@ -1021,7 +1022,7 @@ async function applyCosmeticSkin(slot, skinKey) {
     return true;
   }
 
-  if (statusEl) statusEl.textContent = 'Loading skin model & animationsâ€¦';
+  if (statusEl) statusEl.textContent = 'Loading skin model & animations…';
   try {
     const current = () => skinRequests.get(slot) === request;
     const prior = skinLoads.get(slot);
@@ -1399,8 +1400,8 @@ function selectMap(course, waypoint = course.checkpoints.find(point => point.id 
   refresh();
   if (match && !atMenu) {
     toast(match.activeSite
-      ? `Round ${match.round} Â· Enemies setting up on ${match.activeSite.name}`
-      : `Round ${match.round} Â· Enemies roaming full map`, 2.4);
+      ? `Round ${match.round} · Enemies setting up on ${match.activeSite.name}`
+      : `Round ${match.round} · Enemies roaming full map`, 2.4);
   }
 }
 
@@ -1418,7 +1419,7 @@ function updateTimeline() {
   const duration = replay ? replayDuration(replay) : 0;
   elements.clock.textContent = `${clock(time)} / ${clock(duration)}`;
   elements.seek.value = Math.min(time, duration);
-  elements.play.textContent = playing ? 'â…¡ Pause' : 'â–¶ Play';
+  elements.play.textContent = playing ? 'Ⅱ Pause' : '▶ Play';
   const hasTake = reviewing && duration > 0;
   const inPct = hasTake ? Math.max(0, Math.min(100, (trimIn / duration) * 100)) : 0;
   const outPct = hasTake ? Math.max(inPct, Math.min(100, (trimOut / duration) * 100)) : 100;
@@ -1442,7 +1443,7 @@ function updateTimeline() {
   outHandle.title = hasTake ? `Mark Out: ${clock(trimOut)} (drag to adjust)` : 'Mark Out';
   $('trim-reset').disabled = !trimmed || busy;
   $('trim-label').textContent = hasTake
-    ? `In ${clock(trimIn)} â†’ Out ${clock(trimOut)} (${clock(Math.max(0, trimOut - trimIn))} selected)`
+    ? `In ${clock(trimIn)} → Out ${clock(trimOut)} (${clock(Math.max(0, trimOut - trimIn))} selected)`
     : 'Record or open a take to scrub and export it.';
 }
 
@@ -1523,9 +1524,9 @@ function renderArmory() {
   if (!loadout) return;
   const exclusive = mapExclusiveArmory();
   elements['buy-round'].textContent = match
-    ? `${map.name} Â· Round ${match.round}`
-    : `${map.name} Â· ${exclusive ? 'Armory' : 'Practice & Skins'}`;
-  $('buy-done').textContent = match ? 'PLAY ROUND' : 'RESUME';
+    ? `${map.name} · Round ${match.round}`
+    : `${map.name} · ${exclusive ? 'Armory' : 'Practice and skins'}`;
+  $('buy-done').textContent = match ? 'Play round' : 'Resume';
 
   const slots = exclusive
     ? [...new Set([...map.weapons.keys(), ...(map.nativeArmory?.entries.keys() ?? [])])].sort((a, b) => a - b)
@@ -1556,10 +1557,10 @@ function renderArmory() {
     title.textContent = exclusive ? weaponName(index) : (index === FIREFLY_SLOT ? 'Melee' : item.name);
     const category = document.createElement('small');
     if (exclusive) {
-      category.textContent = item.melee || item.category === 'Grenade' ? item.category : `${item.category} Â· ${item.magazine}/${infiniteAmmoEnabled() ? 'âˆž' : item.reserve}`;
+      category.textContent = item.melee || item.category === 'Grenade' ? item.category : `${item.category} · ${item.magazine}/${infiniteAmmoEnabled() ? '∞' : item.reserve}`;
     } else {
       const riotSkinCount = skinsBySlot.get(index)?.length ?? 0;
-      category.textContent = index === KESTREL_SLOT ? 'Sniper Â· Bolt-action' : `${item.category}${riotSkinCount ? ` Â· ${riotSkinCount} skins` : ''}`;
+      category.textContent = index === KESTREL_SLOT ? 'Sniper · Bolt-action' : `${item.category}${riotSkinCount ? ` · ${riotSkinCount} skins` : ''}`;
     }
     button.append(title, category);
     const equippedLabel = exclusive
@@ -1578,7 +1579,7 @@ function renderArmory() {
       if (exclusive && !course.weapons.has(index)) {
         if (course.nativeArmory?.pending.has(index)) return;
         button.disabled = true;
-        category.textContent = 'Loadingâ€¦';
+        category.textContent = 'Loading…';
         const loaded = await ensureNativeMapWeapon(course, index).catch(() => false);
         if (map !== course || loadout !== (match ?? practiceLoadout) || overlay !== 'buy') {
           if (map === course) trimNativeMapWeapons();
@@ -1631,7 +1632,7 @@ function renderArmorySkins(loadout, focused) {
   const terms = melee ? normalizeKnifeSearch(search.value).split(/[^\p{L}\p{N}]+/u).filter(Boolean) : [];
   const matches = text => terms.every(term => text.includes(term));
   const stockName = stockWeapons.get(focused)?.displayName ?? `Standard ${weaponBaseName(focused)}`;
-  $('skin-weapon-title').textContent = melee ? 'KNIVES' : weaponBaseName(focused).toUpperCase();
+  $('skin-weapon-title').textContent = melee ? 'Knives' : weaponBaseName(focused);
   const skins = (skinsBySlot.get(focused) ?? []).filter(skin => !melee || matches(skin.searchText));
   const selected = selectedSkinBySlot.get(focused);
   const stockSkin = melee && stockWeapons.has(focused) ? skinsByKey.get(stockKnifeKey()) : null;
@@ -1713,20 +1714,20 @@ function refreshRoutesUi() {
     list.disabled = false;
   }
   const hasRoute = Boolean(selected);
-  $('move-rec-toggle').textContent = moveRecorder ? 'Stop & Save (F6)' : 'Record Route (F6)';
+  $('move-rec-toggle').textContent = moveRecorder ? 'Stop and save (F6)' : 'Record route (F6)';
   $('route-play-toggle').disabled = !hasRoute || Boolean(moveRecorder);
-  $('route-play-toggle').textContent = routePlayback.active ? 'Stop Route (F7)' : 'Play Route (F7)';
+  $('route-play-toggle').textContent = routePlayback.active ? 'Stop route (F7)' : 'Play route (F7)';
   $('route-delete').disabled = !hasRoute || routePlayback.active;
   $('route-record-replay').disabled = !hasRoute || busy || Boolean(moveRecorder) || Boolean(recorder);
   $('route-open-replay').disabled = !hasRoute || busy || Boolean(recorder);
   $('route-export').disabled = !hasRoute || busy;
   $('route-status').textContent = moveRecorder
-    ? `Recording route (${clock(moveRecordedTicks * TICK)})â€¦ Press F6 to save.`
+    ? `Recording route (${clock(moveRecordedTicks * TICK)})… Press F6 to save.`
     : routePlayback.active
-      ? `Playing "${routePlayback.route.name}"${routePlayback.recordToTake ? ' (recording to Replay)' : ''}â€¦ F7 stops.`
+      ? `Playing "${routePlayback.route.name}"${routePlayback.recordToTake ? ' (recording a take)' : ''}… F7 stops.`
       : hasRoute
-        ? `${mapRoutes.length} route(s) saved on ${map.name}. F7 plays live; Record Route to Replay captures a take.`
-        : 'Press F6 in-game to record & save a movement route, then F7 or Record Route to Replay.';
+        ? `${mapRoutes.length} ${mapRoutes.length === 1 ? 'route' : 'routes'} saved on ${map.name}. F7 plays the selected one live, and "Record route to replay" captures it as a take.`
+        : 'Press F6 in-game to record a movement route, then F7 to play it back.';
 }
 
 function refresh() {
@@ -1749,7 +1750,7 @@ function refresh() {
   elements['stage-mode'].textContent = reviewing
     ? 'Replay'
     : mode === 'match'
-      ? (map?.team ? `1v5 vs ${map.team === 't' ? 'CT' : 'T'}` : match?.activeSite ? `1v5 Bots Â· ${match.activeSite.name}` : '1v5 Bots')
+      ? (map?.team ? `1v5 vs ${map.team === 't' ? 'CT' : 'T'}` : match?.activeSite ? `1v5 bots · ${match.activeSite.name}` : '1v5 bots')
       : 'Practice';
   $('pause-heading').textContent = map?.name ?? 'Haven';
   elements.pause.hidden = !settingsOpen;
@@ -1775,7 +1776,8 @@ function refresh() {
   $('review-menu').disabled = $('return-menu').disabled = busy;
   const missing = missingStartupAssets();
   $('play-haven').disabled = busy || restoringLibrary || missing.length > 0;
-  $('play-sub').textContent = restoringLibrary ? 'Loadingâ€¦' : busy ? 'Preparingâ€¦' : 'Play ' + chosenMap().name;
+  $('play-sub').textContent = restoringLibrary ? 'Loading…' : busy ? 'Preparing…' : 'Play ' + chosenMap().name;
+  $('lobby-map-title').textContent = chosenMap().name;
   $('lobby-team-row').hidden = !(chosenMap().external || maps.get(chosenMap().id)?.teamSpawns);
   $('lobby-agent').closest('.lobby-row').hidden = Boolean(chosenMap().external);
   const usesMapGloves = atMenu ? chosenMap().external : map?.teamModels;
@@ -1792,7 +1794,7 @@ function refresh() {
   $('lobby-team').disabled = busy || restoringLibrary;
   $('map-choice').disabled = busy || restoringLibrary;
   $('lobby-open-take').disabled = busy || restoringLibrary;
-  $('haven-status').textContent = restoringLibrary ? 'Loading prepared assetsâ€¦' : (settingsError || startupError);
+  $('haven-status').textContent = restoringLibrary ? 'Loading prepared assets…' : (settingsError || startupError);
   $('haven-status').hidden = !restoringLibrary && !settingsError && !startupError;
   $('save-fps-log').disabled = busy || !frameLog.latest();
   elements.practice.disabled = busy || reviewing || Boolean(recorder);
@@ -1828,12 +1830,12 @@ function refresh() {
     const keys = bindingKeys(bound);
     const primaryBtn = $(`${action}-bind`);
     const capturingPrimary = binding?.action === action && binding?.slot === 0;
-    primaryBtn.textContent = capturingPrimary ? 'â€¦' : movementKeyLabel(keys[0]);
+    primaryBtn.textContent = capturingPrimary ? '…' : movementKeyLabel(keys[0]);
     primaryBtn.setAttribute('aria-pressed', String(capturingPrimary));
     const altBtn = $(`${action}-bind-alt`);
     if (altBtn) {
       const capturingAlt = binding?.action === action && binding?.slot === 1;
-      altBtn.textContent = capturingAlt ? 'â€¦' : (keys[1] ? movementKeyLabel(keys[1]) : '+');
+      altBtn.textContent = capturingAlt ? '…' : (keys[1] ? movementKeyLabel(keys[1]) : '+');
       altBtn.classList.toggle('has-alt', Boolean(keys[1]));
       altBtn.setAttribute('aria-pressed', String(capturingAlt));
       altBtn.title = keys[1] ? 'Click to change alternate key (Right-click or Backspace to clear)' : 'Add a second key for this action';
@@ -1898,11 +1900,13 @@ function openReplay(take) {
   const bhopCount = replay.events.filter(e => e.type === 'bhop').length;
   const jbCount = replay.events.filter(e => e.type === 'jumpbug').length;
   const ebCount = replay.events.filter(e => e.type === 'edgebug').length;
-  const statBits = [map.name.toUpperCase(), clock(trimOut)];
-  if (bhopCount) statBits.push(`${bhopCount} BHOP`);
-  if (jbCount) statBits.push(`${jbCount} JB`);
-  if (ebCount) statBits.push(`${ebCount} EB`);
-  elements['take-summary'].textContent = statBits.join('  Â·  ');
+  const counted = (count, word) => `${count} ${count === 1 ? word : `${word}s`}`;
+  const stats = [map.name, clock(trimOut)];
+  if (bhopCount) stats.push(counted(bhopCount, 'bhop'));
+  if (jbCount) stats.push(counted(jbCount, 'jumpbug'));
+  if (ebCount) stats.push(counted(ebCount, 'edgebug'));
+  elements['take-summary'].replaceChildren(...stats.map(text =>
+    Object.assign(document.createElement('span'), { textContent: text })));
   elements.seek.max = String(trimOut);
   elements.markers.replaceChildren(...markerLimit(replay.events).map(event => {
     const mark = document.createElement('i');
@@ -1921,7 +1925,7 @@ function scrapActiveRecording() {
   calculatedRun = null;
   recordedTicks = 0;
   stopRoutePlayback(routePlayback);
-  toast('Recording scrapped â€” stayed in place', 1.4);
+  toast('Recording scrapped — stayed in place', 1.4);
   tell('Recording scrapped.');
   refresh();
 }
@@ -2060,7 +2064,7 @@ function record() {
       return;
     }
     pendingTake = take;
-    tell('Recording ready â€” press Tab to open or Backspace to discard.');
+    tell('Recording ready — press Tab to open or Backspace to discard.');
     refresh();
     return;
   }
@@ -2084,7 +2088,7 @@ function toggleMoveRecorder() {
   moveRecorder = startTakeRecorder();
   moveRecordedTicks = 0;
   moveRecorder.capture(gameplayPose(), [], combatSnapshot(false, hasActiveInspect()));
-  toast('Recording movement routeâ€¦ (F6 to save)');
+  toast('Recording movement route… (F6 to save)');
   refresh();
 }
 
@@ -2096,7 +2100,7 @@ function stopMoveRecorder(save = true) {
     const entry = saveMovementRoute(routeStore, take, { mapName: map?.name });
     if (entry) {
       persistRoutes();
-      toast(`Saved "${entry.name}" (${clock(entry.duration)}) Â· F7 to play!`);
+      toast(`Saved "${entry.name}" (${clock(entry.duration)}) · F7 to play!`);
     }
   } else {
     toast('Route recording discarded');
@@ -2125,7 +2129,7 @@ function toggleRoutePlayback({ recordToTake = false } = {}) {
     elements['rec-time'].textContent = clock(0);
     recorder.capture(gameplayPose(), [], combatSnapshot(false, hasActiveInspect()));
   }
-  toast(recordToTake ? `Recording "${route.name}" to Replayâ€¦` : `Playing "${route.name}" (F7 stops)`, 1.6);
+  toast(recordToTake ? `Recording "${route.name}" to Replay…` : `Playing "${route.name}" (F7 stops)`, 1.6);
   refresh();
   if (!active()) lock();
 }
@@ -2163,8 +2167,8 @@ function resetPosition() {
   if (match) {
     refresh();
     toast(match.activeSite
-      ? `Round ${match.round} Â· Enemies setting up on ${match.activeSite.name}`
-      : `Round ${match.round} Â· Enemies roaming full map`, 2.2);
+      ? `Round ${match.round} · Enemies setting up on ${match.activeSite.name}`
+      : `Round ${match.round} · Enemies roaming full map`, 2.2);
   }
 }
 
@@ -2456,10 +2460,10 @@ async function switchMode(next) {
   saveSettings();
   overlay = next === 'match' ? 'buy' : 'settings';
   selectMap(map);
-  tell(next === 'match' ? '1v5 Bots: 1/2/3 weapons, R reload.' : '');
+  tell(next === 'match' ? '1v5 bots: 1/2/3 weapons, R reload.' : '');
 }
 
-// â”€â”€ KZ Checkpoint & Teleport Actions â”€â”€
+// ── KZ Checkpoint & Teleport Actions ──
 function handleSaveCp() {
   if (!map || !player || mode === 'match') return;
   const entry = saveCheckpoint(getCpStack(), player, { keepVelocity: $('cp-keep-vel').checked });
@@ -2475,7 +2479,7 @@ function handleLoadCp(targetIndex) {
   applyTeleportPose(pose);
   const respawned = practiceLoadout ? respawnAllPracticeTargets(practiceLoadout) : 0;
   if (respawned) refresh();
-  toast(`Teleported to ${pose.name}${respawned ? ` Â· ${respawned} target${respawned === 1 ? '' : 's'} respawned` : ''}`);
+  toast(`Teleported to ${pose.name}${respawned ? ` · ${respawned} target${respawned === 1 ? '' : 's'} respawned` : ''}`);
   refreshCheckpointsUi();
 }
 function handleUndoTp() {
@@ -2485,7 +2489,7 @@ function handleUndoTp() {
   applyTeleportPose(pose);
   const respawned = practiceLoadout ? respawnAllPracticeTargets(practiceLoadout) : 0;
   if (respawned) refresh();
-  toast(`Undid last teleport${respawned ? ` Â· ${respawned} target${respawned === 1 ? '' : 's'} respawned` : ''}`);
+  toast(`Undid last teleport${respawned ? ` · ${respawned} target${respawned === 1 ? '' : 's'} respawned` : ''}`);
   refreshCheckpointsUi();
 }
 function handleStepCp(delta) {
@@ -2596,7 +2600,7 @@ async function findCalculatedRoute() {
   const movement = practiceMovement();
   draft.result = null;
   routeJob = job;
-  showRouteDraft('Searching with the active movement physicsâ€¦');
+  showRouteDraft('Searching with the active movement physics…');
   let status = 'No route found. Try a closer finish or fewer waypoints.';
   try {
     const result = await calculateRoute({
@@ -2605,7 +2609,7 @@ async function findCalculatedRoute() {
       signal: job.signal, requireBoost: draft.requireBoost,
       report: ({ reached }) => {
         if (reached > 0) status = `Passed ${reached} of ${draft.waypoints.length} waypoints. Try a closer landing or move the first missed waypoint.`;
-        else if (draft.waypoints.length) status = 'Couldnâ€™t reach the first waypoint. Aim lower or move it closer to the start.';
+        else if (draft.waypoints.length) status = 'Couldn’t reach the first waypoint. Aim lower or move it closer to the start.';
       },
       ...(draft.start.boostState && { step: (candidate, input, solids, options) => {
         // Search branches own their teammate state, including the sprint phase.
@@ -2617,7 +2621,7 @@ async function findCalculatedRoute() {
     if (result?.inputs.length && !job.signal.aborted) {
       draft.result = result;
       draft.movement = movement;
-      status = `Route found Â· ${(result.inputs.length * TICK).toFixed(2)} s Â· F8 runs it.`;
+      status = `Route found · ${(result.inputs.length * TICK).toFixed(2)} s · F8 runs it.`;
     }
   } catch (error) {
     if (!job.signal.aborted) {
@@ -2655,7 +2659,7 @@ function finishCalculatedRun(message, keepRecording = false) {
   const save = calculatedRun?.recordToTake && recorder;
   calculatedRun = null;
   if (save && !keepRecording) record();
-  toast(save && keepRecording ? `${message} Â· F9 stops recording` : message, 2.4);
+  toast(save && keepRecording ? `${message} · F9 stops recording` : message, 2.4);
   refreshRouteCalculator();
 }
 
@@ -2673,7 +2677,7 @@ function cueBoost() {
   if (!active()) lock();
 }
 
-// â”€â”€ Wire UI Event Handlers â”€â”€
+// ── Wire UI Event Handlers ──
 $('calc-route-start').onclick = markRouteStart;
 $('calc-route-waypoint').onclick = () => markRoutePoint(false);
 $('calc-route-finish').onclick = () => markRoutePoint(true);
@@ -2694,7 +2698,7 @@ $('runboost-place').onclick = () => {
 };
 $('runboost-cue').onclick = cueBoost;
 $('runboost-reset').onclick = () => {
-  if (!resetRunboostTeammate(runboostTeammate, player)) { toast('Move away from the teammateâ€™s start first'); return; }
+  if (!resetRunboostTeammate(runboostTeammate, player)) { toast('Move away from the teammate’s start first'); return; }
   setRunboostTeammate(runboostTeammate);
 };
 $('runboost-remove').onclick = () => setRunboostTeammate(null);
@@ -2863,11 +2867,11 @@ function syncBotSiteControls() {
   if (lobbyRow && lobbySelect) {
     lobbyRow.hidden = lobbyMode !== 'match';
     const lobbyOptions = [
-      new Option('Auto (Rotate Sites)', 'auto'),
+      new Option('Auto (rotate sites)', 'auto'),
       new Option('A Site', 'a'),
       new Option('B Site', 'b'),
       ...(hasThirdSite ? [new Option('C Site', 'c')] : []),
-      new Option('Roam (Full Map)', 'roam'),
+      new Option('Roam (full map)', 'roam'),
     ];
     lobbySelect.replaceChildren(...lobbyOptions);
     lobbySelect.value = lobbyOptions.some(o => o.value === botSite) ? botSite : 'auto';
@@ -2880,9 +2884,9 @@ function syncBotSiteControls() {
   if (!showMatchSites) return;
   const activeLabel = match.activeSite ? ` (${match.activeSite.name})` : '';
   const options = [
-    new Option(`Auto (Rotate)${match.targetSite === 'auto' ? activeLabel : ''}`, 'auto'),
+    new Option(`Auto (rotate)${match.targetSite === 'auto' ? activeLabel : ''}`, 'auto'),
     ...(match.sites ?? []).map(site => new Option(site.name, site.id)),
-    new Option('Roam (Full Map)', 'roam'),
+    new Option('Roam (full map)', 'roam'),
   ];
   select.replaceChildren(...options);
   select.value = options.some(o => o.value === botSite) ? botSite : 'auto';
@@ -3089,7 +3093,7 @@ $('live-map-switch').onchange = async () => {
       renderer.renderLists.dispose();
       void sfx.setMapWeaponAudio();
     }
-    tell(`Loading ${def.name}â€¦`);
+    tell(`Loading ${def.name}…`);
     const ok = await ensureMenuMap(def);
     if (!ok) {
       const error = startupError || `Failed to load ${def.name}.`;
@@ -3160,7 +3164,7 @@ for (const [control] of mirageGradeControls) {
   };
   control.onchange = saveSettings;
 }
-function refreshViewmodelFov() { $('viewmodel-fov-value').textContent = `${$('viewmodel-fov').value}Â°`; }
+function refreshViewmodelFov() { $('viewmodel-fov-value').textContent = `${$('viewmodel-fov').value}°`; }
 refreshViewmodelFov();
 viewmodelFovControl.oninput = () => { viewmodelFov = viewmodelFovControl.valueAsNumber; refreshViewmodelFov(); needsDraw = true; saveSettings(); };
 for (const [index, control] of viewmodelControls.entries()) {
@@ -3471,8 +3475,8 @@ document.addEventListener('keydown', event => {
     }
     if (usable && toggleAscender(player, map.traversal?.ascenders)) {
       if (!player.ascender) toast('Detached', 1.4);
-      else if (player.ascender.rope.autoStart !== undefined) toast('Zipline Â· Riding to the other side', 1.4);
-      else toast('Ascender Â· Forward/back to move, jump or E to detach', 1.4);
+      else if (player.ascender.rope.autoStart !== undefined) toast('Zipline · Riding to the other side', 1.4);
+      else toast('Ascender · Forward/back to move, jump or E to detach', 1.4);
     } else if (weaponAvailable(lastWeaponSlot)) weapon = lastWeaponSlot;
   }
   else if (event.code === 'KeyB') openBuy();
@@ -3504,7 +3508,7 @@ document.addEventListener('keydown', event => {
   else if (event.code === 'Enter' && practiceLoadout?.health <= 0 && !recorder) resetPosition();
 }, true);
 
-// â”€â”€ Take Loading (.json) â”€â”€
+// ── Take Loading (.json) ──
 for (const id of ['lobby-open-take', 'review-open-take', 'settings-open-take']) {
   $(id).onclick = () => $('take-file').click();
 }
@@ -3710,7 +3714,7 @@ elements.video.onclick = async () => {
   $('progress-box').hidden = false;
   elements.progress.value = 0;
   elements.cancel.disabled = false;
-  tell(`Rendering 1080p at ${fps} fpsâ€¦`);
+  tell(`Rendering 1080p at ${fps} fps…`);
   refresh();
   try {
     await ensureDirectorPlayerModels(replay);
@@ -3756,7 +3760,7 @@ elements.video.onclick = async () => {
 };
 elements.cancel.onclick = () => videoJob?.abort();
 
-// â”€â”€ Director Bridge Dialog (New Standalone Project per Map + Optional Existing Project) â”€â”€
+// ── Director Bridge Dialog (New Standalone Project per Map + Optional Existing Project) ──
 const directorDialog = $('director-dialog');
 const directorProject = $('director-project');
 const directorStatus = $('director-status');
@@ -3783,7 +3787,7 @@ function syncDirectorDialogMode() {
   $('director-mode-existing').setAttribute('aria-pressed', String(!isNew));
   $('director-new-section').hidden = !isNew;
   $('director-existing-section').hidden = isNew;
-  $('director-submit').textContent = isNew ? 'Create & Open' : 'Save Copy & Open';
+  $('director-submit').textContent = isNew ? 'Create and open' : 'Save a copy and open';
   if (isNew) {
     const ready = Boolean(directorDemoInfo?.sourceScene || (directorDemoInfo?.sha256 && directorDemoInfo?.path));
     $('director-placement').hidden = !ready;
@@ -3810,8 +3814,8 @@ function setDirectorProject(base, request) {
     $('director-start').value = info.playheadMs / 1000;
     if (directorMode === 'existing') {
       directorStatus.textContent = info.actors.length
-        ? `${info.name} Â· ${info.actors.length} actor(s), ${info.shots} shot(s) ready.`
-        : `${info.name} has no actors yet â€” a fresh world-attached actor will be added automatically.`;
+        ? `${info.name} · ${info.actors.length} actor(s), ${info.shots} shot(s) ready.`
+        : `${info.name} has no actors yet — a fresh world-attached actor will be added automatically.`;
     }
     syncDirectorDialogMode();
   } catch (error) { directorStatus.textContent = error.message; }
@@ -3832,8 +3836,8 @@ async function loadDirectorMapDemo(request) {
   directorDemoInfo = null;
   directorSourceScene = null;
   $('director-demo-label').value = '';
-  $('director-demo-label').placeholder = `Searching for ${def.name} (.vrf) demoâ€¦`;
-  directorStatus.textContent = `Matching ${def.name} replay demo for Directorâ€¦`;
+  $('director-demo-label').placeholder = `Searching for ${def.name} (.vrf) demo…`;
+  directorStatus.textContent = `Matching ${def.name} replay demo for Director…`;
   syncDirectorDialogMode();
   try {
     const sceneSha256 = replay?.sceneSha256 ?? map.sceneSha256;
@@ -3851,7 +3855,7 @@ async function loadDirectorMapDemo(request) {
       selectDirectorTake();
     } else if (info?.found && info.sha256 && info.path) {
       directorDemoInfo = info;
-      $('director-demo-label').value = `${def.name} Â· ${info.filename} (${info.source})`;
+      $('director-demo-label').value = `${def.name} · ${info.filename} (${info.source})`;
       $('director-start').value = '5';
       directorStatus.textContent = `Ready to create a brand-new ${def.name} project in the projects folder.`;
     } else if (directorSourceScene) {
@@ -3859,7 +3863,7 @@ async function loadDirectorMapDemo(request) {
     } else {
       $('director-demo-label').value = '';
       $('director-demo-label').placeholder = `No local ${def.name} .vrf demo found`;
-      directorStatus.textContent = `No local ${def.name} (.vrf) replay was found on disk. Click Browse .vrfâ€¦ to pick a ${def.name} demo, or switch to Existing Project.`;
+      directorStatus.textContent = `No local ${def.name} (.vrf) replay was found on disk. Click Browse .vrf… to pick a ${def.name} demo, or switch to Existing Project.`;
     }
     syncDirectorDialogMode();
   } catch (error) {
@@ -3870,7 +3874,7 @@ async function loadDirectorMapDemo(request) {
 function selectDirectorTake() {
   if (!directorSourceScene) return;
   directorDemoInfo = { found: true, sourceScene: directorSourceScene };
-  $('director-demo-label').value = `${map.name} Â· recorded Source take`;
+  $('director-demo-label').value = `${map.name} · recorded Source take`;
   $('director-start').value = '0';
   directorStatus.textContent = replay?.mapProps?.length
     ? 'Director will use the recorded actors and moving map objects.'
@@ -3952,12 +3956,12 @@ $('director-vrf-file').onchange = async () => {
   directorDemoInfo = null;
   $('director-demo-label').value = '';
   syncDirectorDialogMode();
-  directorStatus.textContent = 'Reading and hashing .vrf replayâ€¦';
+  directorStatus.textContent = 'Reading and hashing .vrf replay…';
   try {
     const filePath = window.studio.pathForFile(file);
     const info = await window.studio.inspectLocalVrfDemo(filePath);
     if (request !== directorSelection || !directorDialog.open) return;
-    $('director-demo-label').value = `${info.mapCode || 'Demo'} Â· ${info.filename}`;
+    $('director-demo-label').value = `${info.mapCode || 'Demo'} · ${info.filename}`;
     const def = currentMapDefinition();
     if (info.mapCode?.toLowerCase() !== def.code.toLowerCase()) {
       directorStatus.textContent = `Choose a ${def.name} replay. The selected file's map is ${info.mapCode || 'unrecognized'}.`;
@@ -3965,7 +3969,7 @@ $('director-vrf-file').onchange = async () => {
     }
     directorDemoInfo = { found: true, ...info, source: 'Selected .vrf' };
     directorStatus.textContent = replay?.mapProps?.length
-      ? `This imports the captured actors into ${info.filename}. Use Source take to include recorded map objects.`
+      ? `This imports the captured actors into ${info.filename}. "Use source take" includes the recorded map objects.`
       : `Ready to create a new ${def.name} Director project using ${info.filename}.`;
     syncDirectorDialogMode();
   } catch (error) {
@@ -4099,7 +4103,7 @@ $('director-form').onsubmit = async event => {
   finally { busy = false; refresh(); }
 };
 
-// â”€â”€ Map & Asset Bootstrapping â”€â”€
+// ── Map & Asset Bootstrapping ──
 async function ensureMenuMap(definition) {
   cancelGraphicsWarmup();
   startupError = '';
@@ -4110,7 +4114,7 @@ async function ensureMenuMap(definition) {
     return true;
   }
   busy = true;
-  startupError = `Loading ${definition.name}â€¦`;
+  startupError = `Loading ${definition.name}…`;
   refresh();
   try {
     await loadAdditionalMap(definition);
@@ -4712,7 +4716,7 @@ async function bootstrapAssets() {
     sfx.setWeaponAudioCatalog(weaponAudioCatalog, clipPath => window.studio.readWeaponAudioClip(clipPath));
   }
   $('director-pill-text').textContent = dirStatus.installed
-    ? (dirStatus.actorPov ? 'Director linked Â· Runner POV' : 'Director linked')
+    ? (dirStatus.actorPov ? 'Director linked · Runner POV' : 'Director linked')
     : 'Director unavailable';
 
   if (!chosenMap().external) await ensureStartupDirectorArmory();
@@ -4724,7 +4728,7 @@ async function bootstrapAssets() {
   if (!missingStartupAssets().length && course) scheduleMapGraphicsWarmup(course);
 }
 
-// â”€â”€ Minimap Renderer â”€â”€
+// ── Minimap Renderer ──
 const minimapCanvas = $('val-minimap');
 const minimapCtx = minimapCanvas?.getContext?.('2d') ?? null;
 
@@ -4823,7 +4827,7 @@ function drawValorantMinimap(pose, loadout) {
   $('val-map-callout').textContent = map.name.toUpperCase();
 }
 
-// â”€â”€ Main Simulation & Render Loop â”€â”€
+// ── Main Simulation & Render Loop ──
 let previous = performance.now();
 let lastHudUpdate = -Infinity;
 let lastCamera;
@@ -4883,9 +4887,9 @@ function renderValorantHud(loadout, pose) {
   const item = WEAPONS[loadout.weapon];
   const magEl = $('val-ammo-mag');
   const lowAmmo = !item.melee && !loadout.reloading && item.magazine > 0 && loadout.ammo <= Math.ceil(item.magazine * 0.25);
-  magEl.textContent = item.melee ? 'âˆž' : loadout.reloading ? 'RLD' : String(loadout.ammo);
+  magEl.textContent = item.melee ? '∞' : loadout.reloading ? 'RLD' : String(loadout.ammo);
   magEl.classList.toggle('low', lowAmmo);
-  $('val-ammo-res').textContent = item.melee ? '' : infiniteAmmoEnabled() ? '/ âˆž' : `/ ${loadout.reserve}`;
+  $('val-ammo-res').textContent = item.melee ? '' : infiniteAmmoEnabled() ? '/ ∞' : `/ ${loadout.reserve}`;
   const ammoFill = $('val-ammo-fill');
   ammoFill.style.width = item.melee ? '100%' : `${Math.max(0, Math.min(100, (loadout.ammo / Math.max(1, item.magazine)) * 100))}%`;
   ammoFill.classList.toggle('low', lowAmmo);
@@ -4952,12 +4956,14 @@ function renderIndicators(pose, isLive) {
 }
 
 const textureReleaseViews = new WeakSet();
-function releaseMapTextureSources() {
-  const view = viewFor(map);
+// Uploads the map textures the first draw did not need, then closes their decoded bitmaps.
+// Started from the lobby warm-up so the uploads finish before play instead of hitching its first seconds.
+function releaseMapTextureSources(view = viewFor(map)) {
   if (!view?.releaseTextureSources || textureReleaseViews.has(view)) return;
   textureReleaseViews.add(view);
   const evicted = () => ![...scenes.values()].includes(view);
-  view.releaseTextureSources(renderer, { cancelled: evicted }).catch(error => console.warn('Map texture release failed.', error));
+  view.releaseTextureSources(renderer, { cancelled: evicted, budgetMs: () => atMenu ? 8 : 2 })
+    .catch(error => console.warn('Map texture release failed.', error));
 }
 
 function frame(now) {
@@ -5147,7 +5153,7 @@ function frame(now) {
       kbEl.classList.toggle('hs', killBannerHeadshot);
       kbEl.classList.toggle('pop', simulated < killBannerPopUntil);
       const countLabel = killBannerStreak >= 5 ? 'ACE' : `${killBannerStreak}K`;
-      $('val-kb-count').textContent = killBannerHeadshot ? `${countLabel} Â· HEADSHOT` : countLabel;
+      $('val-kb-count').textContent = killBannerHeadshot ? `${countLabel} · HEADSHOT` : countLabel;
     }
   }
 
@@ -5166,16 +5172,16 @@ function frame(now) {
   if (match && !reviewing) {
     if (match.phase === 'ended') {
       elements['match-hud'].hidden = false;
-      elements['match-hud'].textContent = `${match.winner === 0 ? 'ROUND WON' : match.winner === 1 ? 'ROUND LOST' : 'ROUND DRAW'} Â· Press Enter`;
+      elements['match-hud'].textContent = `${match.winner === 0 ? 'ROUND WON' : match.winner === 1 ? 'ROUND LOST' : 'ROUND DRAW'} · Press Enter`;
     } else if (match.health <= 0) {
       elements['match-hud'].hidden = false;
-      elements['match-hud'].textContent = 'ELIMINATED Â· Waiting for round end';
+      elements['match-hud'].textContent = 'ELIMINATED · Waiting for round end';
     } else {
       elements['match-hud'].hidden = true;
     }
   } else if (practiceLoadout && practiceLoadout.health <= 0 && !reviewing) {
     elements['match-hud'].hidden = false;
-    elements['match-hud'].textContent = 'ELIMINATED Â· Press Enter to reset';
+    elements['match-hud'].textContent = 'ELIMINATED · Press Enter to reset';
   } else {
     elements['match-hud'].hidden = true;
   }

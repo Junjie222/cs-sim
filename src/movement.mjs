@@ -79,7 +79,7 @@ export const MOVEMENT_PRESETS = Object.freeze({
   'csgo-standard': Object.freeze({
     id: 'csgo-standard',
     name: 'CS:GO Comp',
-    summary: 'CS:GO/CS2 competitive weapon speed, 12 AA & Shift walk with full assist support.',
+    summary: 'CS:GO/CS2 competitive weapon speed, 12 AA at the 64 Hz rate & Shift walk with full assist support.',
     autoHop: true,
     physics: { ...standardPhysics, runSpeed: 250 / SOURCE_UNITS_PER_METER, crouchSpeed: (250 / SOURCE_UNITS_PER_METER) * 0.34 },
   }),
@@ -161,6 +161,7 @@ export function createPlayer({ x, y, z, yaw = 0, pitch = 0 }) {
     edgebugSkid: false,
     pixelSurfing: false,
     stepOffset: 0,
+    airTicks: 0,
     noclipOrigin: null,
   };
 }
@@ -470,29 +471,31 @@ function slide(position, velocity, height, solids, wallGlide = true, endStepHeig
   return { position, velocity, impactSpeed, hitWall, stepTop, stepSolid, wallGlideX, wallGlideZ };
 }
 
-const STAIR_JUMP_CLEARANCE = 0.26;
 // Collision grids can round a legal stair tread up past 18 units. Allow a
 // small overstep only for thin riser boxes so thick walls stay solid.
 const THIN_STEP_DEPTH = 0.55;
 const THIN_STEP_OVERSTEP = 1.1 / SOURCE_UNITS_PER_METER;
 
-function movePlayer(player, height, solids, onGround, physics, wallGlide = true, airStepHeight = STAIR_JUMP_CLEARANCE) {
+function movePlayer(player, height, solids, onGround, physics, wallGlide = true, airStep = true) {
   const origin = { x: player.x, y: player.y, z: player.z };
   const velocity = { x: player.vx, y: player.vy, z: player.vz };
   const direct = slide({ ...origin }, { ...velocity }, height, solids, wallGlide, onGround ? physics.stepHeight : 0);
   if (!direct.hitWall) return direct;
 
   // On ground: step up walkable steps up to physics.stepHeight.
-  // While rising right after a jump (e.g. jumping up discrete stair AABBs instead of a
-  // Source playerclip ramp): smoothly clear low stair risers (<= 26 cm) without losing
-  // horizontal speed or upward jump impulse.
-  const canStepRise = !onGround && velocity.y > 0 && airStepHeight > 0;
-  if (!onGround && !canStepRise) return direct;
+  // In the air these stairs are separate treads where Source has a playerclip ramp, so a jump
+  // also clears a riser of up to one step without losing horizontal speed or its upward
+  // impulse. Only a riser above stair-like ground counts: a tread within one step below it
+  // must lie under the player, which is the step a grounded player would take anyway. A crate
+  // or ledge has open floor there, and stops the jump as it does in Source instead of adding
+  // to its height.
+  const canStepRise = !onGround && velocity.y > 0 && airStep;
+  if (!onGround && !canStepRise) {
+    return airStep ? landOnTread(origin, velocity, direct, height, solids, physics, wallGlide) : direct;
+  }
   const thinStep = onGround && direct.stepSolid &&
     Math.min(direct.stepSolid.w, direct.stepSolid.d) <= THIN_STEP_DEPTH;
-  const maxLift = onGround
-    ? physics.stepHeight + (thinStep ? THIN_STEP_OVERSTEP : 0)
-    : Math.min(physics.stepHeight, airStepHeight);
+  const maxLift = physics.stepHeight + (thinStep ? THIN_STEP_OVERSTEP : 0);
 
   const rise = { x: 0, y: maxLift, z: 0 };
   const ceiling = sweep(origin, rise, height, solids);
@@ -510,6 +513,8 @@ function movePlayer(player, height, solids, onGround, physics, wallGlide = true,
     const stepFloor = floorBetween(step.position, origin.y, solids);
     if (stepFloor === null || stepFloor <= origin.y + EPSILON || progress(step) <= progress(best) + EPSILON) continue;
     if (canStepRise && stepFloor > origin.y + maxLift + EPSILON) continue;
+    if (canStepRise && floorBetween({ x: origin.x, y: stepFloor - EPSILON, z: origin.z },
+      stepFloor - physics.stepHeight, solids) === null) continue;
     const targetY = canStepRise ? Math.max(stepFloor, direct.position.y) : stepFloor;
     const obstruction = sweep(step.position, { x: 0, y: targetY - step.position.y, z: 0 }, height, solids);
     if (obstruction && obstruction.time < 1 - EPSILON) continue;
@@ -519,6 +524,29 @@ function movePlayer(player, height, solids, onGround, physics, wallGlide = true,
     if (!step.hitWall) break;
   }
   return best;
+}
+
+// A jump coming down onto a Source staircase lands on its clip ramp and keeps its speed. Here
+// the same jump meets the face of a riser below its lip and would stop dead. When that riser
+// sits on stair-like ground (a tread within one step below it lies under the player), land on
+// its tread instead.
+function landOnTread(origin, velocity, direct, height, solids, physics, wallGlide) {
+  const top = direct.stepTop;
+  if (top === undefined || top - Math.min(origin.y, direct.position.y) > physics.stepHeight + EPSILON) return direct;
+  if (floorBetween({ x: origin.x, y: top - EPSILON, z: origin.z }, top - physics.stepHeight, solids) === null) return direct;
+  const raised = { ...origin, y: Math.max(origin.y, top) };
+  if (raised.y > origin.y) {
+    const ceiling = sweep(origin, { x: 0, y: raised.y - origin.y, z: 0 }, height, solids);
+    if (ceiling && ceiling.time < 1 - EPSILON) return direct;
+  }
+  const step = slide(raised, { ...velocity, y: 0 }, height, solids, wallGlide);
+  const travelled = ({ position }) => Math.hypot(position.x - origin.x, position.z - origin.z);
+  if (travelled(step) <= travelled(direct) + EPSILON) return direct;
+  const tread = floorBetween(step.position, top - EPSILON, solids);
+  if (tread === null) return direct;
+  step.position.y = tread;
+  step.velocity.y = velocity.y;
+  return step;
 }
 
 function adjustStance(player, crouch, onGround, solids) {
@@ -561,17 +589,17 @@ function wishDirection(player, input) {
   return { x: (-forward * sin + strafe * cos) / magnitude, z: (-forward * cos - strafe * sin) / magnitude, magnitude };
 }
 
-function accelerate(player, input, onGround, crouched, physics, competitive, velocityModifier = 1) {
+function accelerate(player, input, onGround, crouched, physics, competitive, velocityModifier = 1, step = TICK, speedScale = 1) {
   const wish = wishDirection(player, input);
   if (!wish) return;
   const along = player.vx * wish.x + player.vz * wish.z;
-  const reach = Math.min(1, wish.magnitude);
+  const reach = speedScale * Math.min(1, wish.magnitude);
   // Crouching lowers the wanted speed only on the ground; in the air a crouched strafe keeps the full run speed.
   // Prestrafe counts on the ground only.
   const goal = reach * (onGround && crouched ? physics.crouchSpeed : physics.runSpeed * ((input.walk ? 0.52 : 1) * (onGround ? velocityModifier : 1)));
   const missing = (onGround ? goal : Math.min(physics.airSpeedCap, goal)) - along;
   if (missing <= 0) return;
-  const gain = (onGround ? physics.groundAcceleration : physics.airAcceleration) * goal * TICK;
+  const gain = (onGround ? physics.groundAcceleration : physics.airAcceleration) * goal * step;
   const part = Math.min(missing, gain);
   player.vx += part * wish.x;
   player.vz += part * wish.z;
@@ -746,7 +774,15 @@ export function stepPlayer(player, input, solids, { autoHop = false, physics: cu
   if (lockedWall) player.vy = 0;
   else if (!onGround) player.vy -= halfGravity;
   const velocityModifier = physics.prestrafe ? prestrafeFactor(player, input, onGround, turnDelta) : 1;
-  accelerate(player, input, onGround, player.crouched && (input.crouch || !jumpbugAssist), physics, competitive, velocityModifier);
+  // CS2 and Valve matchmaking simulate at 64 Hz, where the 30-unit wish-speed cap allows one
+  // air-strafe push per tick. At 128 Hz the same strafe gets two, and gains nearly twice the
+  // speed. Competitive air acceleration therefore takes one 64 Hz step every other airborne tick.
+  player.airTicks = onGround ? 0 : (player.airTicks ?? 0) + 1;
+  const airStrafeAt64 = competitive && !onGround;
+  if (!airStrafeAt64 || player.airTicks % 2 === 1) {
+    accelerate(player, input, onGround, player.crouched && (input.crouch || !jumpbugAssist), physics, competitive,
+      velocityModifier, airStrafeAt64 ? 2 * TICK : TICK, 1);
+  }
   if (lockedWall) player[`v${lockedWall.axis}`] = 0;
   // The assist skips ground friction, so cap the assisted slide independently
   // of the preset's higher (or uncapped) air speed.
@@ -761,7 +797,7 @@ export function stepPlayer(player, input, solids, { autoHop = false, physics: cu
   const stepOnGround = onGround || (noStand && player.vy <= 0);
   const movement = movePlayer(player, height, solids, stepOnGround, physics,
     pixelSurf ? surfContact : (stepOnGround ? (input.strafe ? 'grounded-strafe' : false) : true),
-    surfHeadTap ? 0 : STAIR_JUMP_CLEARANCE);
+    !surfHeadTap);
   const { position, velocity, impactSpeed } = movement;
 
   const probe = onGround ? physics.stepHeight : 0;

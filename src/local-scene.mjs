@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { PLAYER_RADIUS, STAND_HEIGHT } from './movement.mjs'
-import { bakeStaticSkins, batchStaticMap } from './static-map.mjs'
+import { bakeStaticSkins, batchStaticMap, compactSharedGeometry, releaseGeometryAfterUpload } from './static-map.mjs'
 import { restoreMirageMaterialLayers } from './mirage-materials.mjs'
 import { sortOpaqueDraws } from './static-map-materials.mjs'
 import { boundedImageLoader, decodePreparedMapBitmap } from './map-textures.mjs'
@@ -1319,7 +1319,9 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
     }
     if (importedSun) configureImportedSun(scene, importedSun, model, havenMeshes)
     bakeStaticSkins(model)
+    compactSharedGeometry(model)
     batchStaticMap(model, { multiDraw, materialGroups })
+    scene.userData.geometrySources = releaseGeometryAfterUpload(model)
     if (map.id === 'local-mirage') gradeMirageScenery(scene, model)
     if (multiDraw && materialGroups) {
       const configured = new WeakSet()

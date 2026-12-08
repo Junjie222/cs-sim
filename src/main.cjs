@@ -389,7 +389,7 @@ app.whenReady().then(() => {
 
   const window = new BrowserWindow({
     title: `cs-sim ${app.getVersion()}`, width: 1440, height: 960, minWidth: 840, minHeight: 690,
-    backgroundColor: '#171b22',
+    backgroundColor: '#15171a',
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), sandbox: true },
   });
   let cursorGuard;

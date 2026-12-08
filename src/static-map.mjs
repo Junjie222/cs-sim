@@ -1,9 +1,127 @@
-import { BatchedMesh, InstancedMesh, Matrix4, Mesh, Object3D, Vector3 } from 'three'
+import { BatchedMesh, BufferAttribute, InstancedMesh, Matrix4, Mesh, Object3D, Vector3 } from 'three'
 import { collectOverlayBounds, multiMapMaterial, orderedMapGroups } from './static-map-materials.mjs'
 
 const CELL_SIZE = 16
-const MAX_BATCH_GEOMETRY_BYTES = 40 * 1024 ** 2
+// A guard against a malformed pack, not a budget: the supplied maps batch 45-170 MiB in total,
+// and the page gives that memory back once the renderer has uploaded it (see below).
+const MAX_BATCH_GEOMETRY_BYTES = 256 * 1024 ** 2
 const NORMAL_TOLERANCE = 1e-6
+const SPARSE_VERTEX_USE = 0.9
+
+function plainStaticGeometry(geometry) {
+  const position = geometry.getAttribute('position')
+  if (!geometry.index || !position || position.isInterleavedBufferAttribute || geometry.groups.length ||
+      geometry.drawRange.start !== 0 || geometry.drawRange.count !== Infinity ||
+      Object.keys(geometry.morphAttributes).length) return false
+  return Object.values(geometry.attributes).every(attribute =>
+    !attribute.isInterleavedBufferAttribute && attribute.count === position.count)
+}
+
+// Counter-Strike exports hang many small draws off one shared vertex buffer: Mirage has 3,464
+// draws over 680 buffers, and most index under half of the buffer they point at. Three reads each
+// draw's bounds and batch size from the whole buffer, so nothing culls and batching copies the
+// buffer once per draw. Give every sparse draw only the vertices it indexes.
+export function compactSharedGeometry(model) {
+  const geometries = new Set()
+  const excluded = new Set()
+  model.traverse(node => {
+    if (!node.geometry?.isBufferGeometry) return
+    if (node.isMesh && !node.isSkinnedMesh && !node.isInstancedMesh && !node.isBatchedMesh &&
+        !node.morphTargetInfluences) geometries.add(node.geometry)
+    else excluded.add(node.geometry)
+  })
+  let largest = 0
+  for (const geometry of geometries) largest = Math.max(largest, geometry.getAttribute('position')?.count ?? 0)
+  const seenAt = new Uint32Array(largest)
+  const remap = new Uint32Array(largest)
+  let pass = 0
+  let compacted = 0
+  let verticesBefore = 0
+  let verticesAfter = 0
+  for (const geometry of geometries) {
+    if (excluded.has(geometry) || !plainStaticGeometry(geometry)) continue
+    const index = geometry.index.array
+    const count = geometry.getAttribute('position').count
+    pass++
+    let used = 0
+    let valid = true
+    for (let i = 0; i < index.length; i++) {
+      const vertex = index[i]
+      if (vertex >= count) { valid = false; break }
+      if (seenAt[vertex] !== pass) {
+        seenAt[vertex] = pass
+        remap[vertex] = used++
+      }
+    }
+    if (!valid || used === 0 || used > count * SPARSE_VERTEX_USE) continue
+
+    const order = new Uint32Array(used)
+    const nextIndex = new (used > 65535 ? Uint32Array : Uint16Array)(index.length)
+    for (let i = 0; i < index.length; i++) {
+      const vertex = index[i]
+      order[remap[vertex]] = vertex
+      nextIndex[i] = remap[vertex]
+    }
+    for (const [name, source] of Object.entries(geometry.attributes)) {
+      const { itemSize } = source
+      const values = new source.array.constructor(used * itemSize)
+      for (let vertex = 0; vertex < used; vertex++) {
+        const from = order[vertex] * itemSize
+        for (let component = 0; component < itemSize; component++) {
+          values[vertex * itemSize + component] = source.array[from + component]
+        }
+      }
+      const attribute = new BufferAttribute(values, itemSize, source.normalized)
+      attribute.name = source.name
+      attribute.gpuType = source.gpuType
+      attribute.usage = source.usage
+      geometry.setAttribute(name, attribute)
+    }
+    geometry.setIndex(new BufferAttribute(nextIndex, 1))
+    geometry.computeBoundingBox()
+    geometry.computeBoundingSphere()
+    compacted++
+    verticesBefore += count
+    verticesAfter += used
+  }
+  return { compacted, verticesBefore, verticesAfter }
+}
+
+// The renderer reads static scenery's vertex arrays once, when it uploads them. Swap each array
+// for an empty one of the same type at that moment, so the page stops holding a second copy of
+// the map (84 MiB on Mirage, 160 MiB on Nuke). Nothing else reads these arrays: collision is
+// derived before the scene is built, and culling uses the bounds settled here.
+export function releaseGeometryAfterUpload(model) {
+  const state = { released: false }
+  const kept = new Set()
+  const buffersOf = geometry => [...Object.values(geometry.attributes), geometry.index]
+    .filter(Boolean).map(attribute => attribute.isInterleavedBufferAttribute ? attribute.data : attribute)
+  model.traverse(node => {
+    // Animated rigs recompute their bounds from vertex data.
+    if (node.geometry?.isBufferGeometry && (node.isSkinnedMesh || node.morphTargetInfluences)) {
+      for (const buffer of buffersOf(node.geometry)) kept.add(buffer)
+    }
+  })
+  const armed = new Set()
+  model.traverse(node => {
+    const geometry = node.geometry
+    if (!geometry?.isBufferGeometry || node.isSkinnedMesh || node.morphTargetInfluences) return
+    if (!node.isBatchedMesh) {
+      if (!geometry.boundingBox) geometry.computeBoundingBox()
+      if (!geometry.boundingSphere) geometry.computeBoundingSphere()
+    }
+    for (const buffer of buffersOf(geometry)) {
+      if (kept.has(buffer) || armed.has(buffer)) continue
+      armed.add(buffer)
+      buffer.onUpload(function releaseArray() {
+        // Batches read the index element size every frame, so keep a typed array in place.
+        this.array = new this.array.constructor(0)
+        state.released = true
+      })
+    }
+  })
+  return state
+}
 
 function instanceTransformIsSupported(matrix) {
   const [x0, x1, x2, , y0, y1, y2, , z0, z1, z2] = matrix.elements
@@ -155,8 +273,8 @@ export function batchStaticMap(model, { multiDraw = false, materialGroups = fals
         bytes += attribute.count * attribute.itemSize * array.BYTES_PER_ELEMENT
       }
     }
-    // Batching copies position/UV/normal/index buffers. Keep that temporary copy bounded;
-    // meshes beyond the cap still share unchanged geometry through spatial instancing.
+    // Batching copies position/UV/normal/index buffers; the sources are dropped once every
+    // mesh using them has joined a batch. Meshes beyond the guard still instance spatially.
     bytes += indices * 4
     if (batchGeometryBytes + bytes > MAX_BATCH_GEOMETRY_BYTES) continue
     batchGeometryBytes += bytes

@@ -31,9 +31,132 @@ test('Mirage uses weapon-limited run and walk speeds and 12 air acceleration', (
     for (let i = 0; i < TICK_RATE; i++) tick(player, { forward: 1, walk: true }, [floor], options);
     assert.ok(Math.abs(speed(player) * SOURCE_UNITS_PER_METER - units * 0.52) < 0.01);
   }
+  // Air acceleration takes one 64 Hz step: 12 x 215 / 64 is past the 30-unit air wish-speed cap.
   const airborne = createPlayer({ x: 0, y: 8, z: 0 });
   tick(airborne, { strafe: 1 }, [], ak);
-  assert.equal(airborne.vx, 12 * (215 / SOURCE_UNITS_PER_METER) * TICK);
+  assert.ok(Math.abs(airborne.vx * SOURCE_UNITS_PER_METER - 30) < 1e-9);
+});
+
+test('competitive air strafes gain speed at the 64 Hz rate of CS2', () => {
+  const U = SOURCE_UNITS_PER_METER;
+  const strafeFor = options => {
+    const player = createPlayer({ x: 0, y: 400, z: 0 });
+    player.vz = -250 / U;
+    // Half a second of strafing with the wish direction held square to the velocity.
+    for (let i = 0; i < TICK_RATE / 2; i++) {
+      tick(player, { yaw: Math.atan2(-player.vx, -player.vz), strafe: 1 }, [], options);
+    }
+    return speed(player) * U;
+  };
+  // 32 pushes of the 30-unit cap: the most a 64 Hz server allows in half a second.
+  assert.ok(Math.abs(strafeFor(mirageMovement(12)) - Math.hypot(250, Math.sqrt(32) * 30)) < 0.01);
+  // The same physics stepped at 128 Hz, as KZ servers run it, gains more.
+  const uncapped = { physics: mirageMovement(12).physics };
+  assert.ok(strafeFor(uncapped) > strafeFor(mirageMovement(12)) + 4);
+});
+
+test('a rising jump is not lifted onto a ledge taller than the jump', () => {
+  const U = SOURCE_UNITS_PER_METER;
+  const options = mirageMovement(12);
+  const jumpAt = height => {
+    const player = createPlayer({ x: 0, y: 0, z: 0 });
+    for (let i = 0; i < TICK_RATE; i++) tick(player, { forward: 1 }, [floor], options);
+    player.z = 0;
+    // The face is 100 units ahead, where a running jump arrives near its 57-unit apex, still rising.
+    const ledge = { x: 0, y: height / U / 2, z: -160 / U, w: 8, h: height / U, d: 120 / U };
+    let slowest = Infinity;
+    for (let i = 0; i < TICK_RATE && (i < 4 || !player.grounded); i++) {
+      tick(player, { forward: 1, jump: i === 0 }, [floor, ledge], options);
+      slowest = Math.min(slowest, speed(player) * U);
+    }
+    return { feet: player.y * U, slowest };
+  };
+  const reachable = jumpAt(56);
+  assert.ok(Math.abs(reachable.feet - 56) < 0.01 && reachable.slowest > 249);
+  const tooTall = jumpAt(60);
+  assert.ok(Math.abs(tooTall.feet) < 0.01 && tooTall.slowest < 1);
+});
+
+test('a bhop that comes down onto a stair riser lands on the tread and keeps its speed', () => {
+  const U = SOURCE_UNITS_PER_METER;
+  const options = mirageMovement(12, true);
+  // Forty 8-unit risers, each tread a solid block down to the floor. Map collision stores stairs
+  // in 0.3 m columns as tall as the highest tread inside, which merges some risers into 16 units.
+  const staircase = (start, run, column = run) => Array.from({ length: Math.ceil(40 * run / column) }, (_, index) => {
+    const top = Math.min(40, Math.ceil((index + 1) * column / run)) * 8;
+    return { x: 0, y: top / U / 2, z: -(start + (index + 0.5) * column) / U, w: 8, h: top / U, d: column / U };
+  });
+  for (const [start, run, column] of [[300, 12], [306, 12], [313, 12], [322, 12], [300, 10, 0.3 * U], [307, 10, 0.3 * U]]) {
+    const player = createPlayer({ x: 0, y: 0, z: 0 });
+    player.vz = -250 / U;
+    const solids = [floor, ...staircase(start, run, column)];
+    let slowest = Infinity;
+    let highest = 0;
+    for (let i = 0; i < 4 * TICK_RATE; i++) {
+      tick(player, { forward: 1, jump: true }, solids, options);
+      slowest = Math.min(slowest, speed(player) * U);
+      highest = Math.max(highest, player.y * U);
+    }
+    assert.ok(slowest > 249 && highest > 320, `start ${start}: slowest ${slowest}, highest ${highest}`);
+  }
+});
+
+test('a falling player is lifted onto a low lip only from stair-like ground', () => {
+  const U = SOURCE_UNITS_PER_METER;
+  const options = mirageMovement(12);
+  // A 60-unit ledge whose face is 4 units ahead of a player falling past its lip.
+  const ledge = { x: 0, y: 30 / U, z: -100 / U, w: 8, h: 60 / U, d: 120 / U };
+  const tread = { x: 0, y: 25 / U, z: 0, w: 8, h: 50 / U, d: 80 / U };
+  const fallInto = solids => {
+    const player = createPlayer({ x: 0, y: 58 / U, z: -(40 - 4) / U + PLAYER_RADIUS });
+    player.grounded = false;
+    player.vz = -250 / U;
+    player.vy = -100 / U;
+    for (let i = 0; i < 8; i++) tick(player, {}, solids, options);
+    return { feet: player.y * U, speed: speed(player) * U };
+  };
+  // Over a tread one step below the lip, as on a staircase, the player lands on the ledge.
+  const stairs = fallInto([floor, tread, ledge]);
+  assert.ok(Math.abs(stairs.feet - 60) < 0.01 && stairs.speed > 200, JSON.stringify(stairs));
+  // Over open ground the same lip is a wall.
+  const wall = fallInto([floor, ledge]);
+  assert.ok(wall.feet < 56 && wall.speed < 1, JSON.stringify(wall));
+});
+
+test('every bunny hop reaches the full jump height in every preset', () => {
+  const U = SOURCE_UNITS_PER_METER;
+  const apexes = (options, late = 0) => {
+    const player = createPlayer({ x: 0, y: 0, z: 0 });
+    tick(player, {}, [floor], options);
+    const heights = [];
+    let ground = 0;
+    for (let i = 0; i < 4 * TICK_RATE; i++) {
+      ground = player.grounded ? ground + 1 : 0;
+      const events = tick(player, { forward: 1, jump: options.autoHop || ground > late }, [floor], options);
+      if (events.some(event => event === 'jump' || event === 'bhop')) heights.push(0);
+      if (heights.length) heights[heights.length - 1] = Math.max(heights.at(-1), player.y * U);
+    }
+    return heights.slice(0, -1);
+  };
+  const runs = [mirageMovement(12, true), mirageMovement(12), ...Object.values(MOVEMENT_PRESETS)
+    .map(({ physics }) => ({ physics, autoHop: true }))];
+  for (const options of runs) {
+    const full = (options.physics.jumpSpeed * U) ** 2 / (2 * options.physics.gravity * U);
+    const heights = apexes(options);
+    assert.ok(heights.length >= 4);
+    for (const height of heights) assert.ok(Math.abs(height - full) < 0.05, `${height} of ${full}`);
+  }
+  for (const height of apexes(mirageMovement(12), 8)) assert.ok(Math.abs(height - 57) < 0.05, `late ${height}`);
+});
+
+test('a competitive landing keeps the run speed', () => {
+  const player = createPlayer({ x: 0, y: 0, z: 0 });
+  const options = mirageMovement(12);
+  for (let i = 0; i < TICK_RATE; i++) tick(player, { forward: 1 }, [floor], options);
+  tick(player, { forward: 1, jump: true }, [floor], options);
+  while (!player.grounded) tick(player, { forward: 1 }, [floor], options);
+  for (let i = 0; i < 8; i++) tick(player, { forward: 1 }, [floor], options);
+  assert.ok(Math.abs(speed(player) * SOURCE_UNITS_PER_METER - 250) < 0.01);
 });
 
 test('Mirage limits takeoff momentum and treats held jump as a single press', () => {
