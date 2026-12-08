@@ -11,7 +11,7 @@ import {
 import { bakeLighting } from '../src/local-scene.mjs';
 import { normalizeTakeEdit } from '../src/take-edit.mjs';
 import { createRecorder, parseReplay } from '../src/replay.mjs';
-import { videoBitrate, videoSize } from '../src/video.mjs';
+import { sizedVideoBitrate, videoBitrate, videoSize, VIDEO_SIZE_TARGETS } from '../src/video.mjs';
 
 const close = (actual, expected, epsilon = 1e-6) =>
   assert.ok(Math.abs(actual - expected) <= epsilon, `${actual} should be within ${epsilon} of ${expected}`);
@@ -196,6 +196,27 @@ test('video sizes keep even sides for every aspect and bitrates stay in range', 
   assert.ok(standard < max);
   assert.ok(videoBitrate(3840, 2160, 240, 'max') <= 180_000_000);
   assert.ok(videoBitrate(320, 240, 24, 'standard') >= 4_000_000);
+});
+
+test('size-capped renders pick a bitrate that keeps the clip and its sound under the cap', () => {
+  const tenMb = VIDEO_SIZE_TARGETS['size-10'];
+  const frame = { width: 1280, height: 720, fps: 60 };
+  for (const seconds of [8, 27, 60, 100]) {
+    const { bitrate, fits } = sizedVideoBitrate(tenMb, seconds, frame);
+    assert.equal(fits, true, `${seconds} s fits`);
+    const bytes = (bitrate + 192_000) * seconds / 8;
+    assert.ok(bytes <= tenMb * 0.85, `${seconds} s: ${(bytes / 1e6).toFixed(2)} MB leaves room for encoder overshoot`);
+    assert.ok(bytes >= tenMb * 0.75 || bitrate === videoBitrate(1280, 720, 60, 'max'), `${seconds} s uses the room it has`);
+  }
+  // A short clip stops at the Max quality rate instead of padding the file.
+  assert.equal(sizedVideoBitrate(tenMb, 2, frame).bitrate, videoBitrate(1280, 720, 60, 'max'));
+  // Without sound the picture gets the whole budget.
+  assert.ok(sizedVideoBitrate(tenMb, 60, { ...frame, audio: false }).bitrate > sizedVideoBitrate(tenMb, 60, frame).bitrate);
+  // Ten minutes cannot fit in 10 MB at a watchable rate.
+  const long = sizedVideoBitrate(tenMb, 600, frame);
+  assert.equal(long.fits, false);
+  assert.equal(long.bitrate, 400_000);
+  assert.equal(sizedVideoBitrate(VIDEO_SIZE_TARGETS['size-50'], 300, frame).fits, true);
 });
 
 test('ready-made shots span the range and keep the player in frame', () => {

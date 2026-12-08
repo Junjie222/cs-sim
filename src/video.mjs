@@ -42,6 +42,23 @@ export function videoSize(resolution = 1080, aspect = '16:9') {
   return w >= h ? { width: even(short * w / h), height: even(short) } : { width: even(short), height: even(short * h / w) };
 }
 
+// Size-capped qualities (for chat uploads such as Discord's 10 MB): the bitrate follows from the clip's length.
+export const VIDEO_SIZE_TARGETS = Object.freeze({ 'size-10': 10_000_000, 'size-50': 50_000_000 });
+// Hardware encoders overshoot their target (about 6% on a busy 720p60 clip) and the container adds a little.
+const SIZE_HEADROOM = 0.8;
+const MIN_SIZED_BITRATE = 400_000;
+
+/**
+ * Video bits per second that keep a clip of `duration` seconds under `bytes`, after its sound. Short clips stop at the
+ * Max quality rate for the frame; a clip too long to fit even at the floor rate reports `fits: false`.
+ */
+export function sizedVideoBitrate(bytes, duration, { audio = true, width = 1920, height = 1080, fps = 60 } = {}) {
+  const seconds = Math.max(duration, 0.1);
+  const budget = bytes * 8 * SIZE_HEADROOM - (audio ? AUDIO_BITRATE * seconds : 0);
+  const bitrate = Math.round(Math.min(videoBitrate(width, height, fps, 'max'), Math.max(MIN_SIZED_BITRATE, budget / seconds)));
+  return { bitrate, fits: budget / seconds >= MIN_SIZED_BITRATE };
+}
+
 /** Bits per second for a frame size, rate and quality, in a range hardware encoders accept. */
 export function videoBitrate(width, height, fps, quality = 'high') {
   const bitsPerPixel = VIDEO_QUALITIES[quality] ?? VIDEO_QUALITIES.high;
@@ -117,6 +134,7 @@ function audioSlice(audio, start, length) {
  * becomes the sound track when the runtime can encode it; the result's `audioCodec` says which.
  */
 export async function renderVideo({ canvas, duration, fps, draw, onProgress, signal, quality: qualityName = 'high', stream, audio }) {
+  const sizeTarget = VIDEO_SIZE_TARGETS[qualityName];
   const maxDuration = stream ? maxStreamedDuration : maxBufferedDuration;
   if (!Number.isFinite(duration) || duration <= 0 || duration > maxDuration) {
     throw new RangeError(`Select a positive video duration of at most ${maxDuration} seconds.`);
@@ -128,7 +146,10 @@ export async function renderVideo({ canvas, duration, fps, draw, onProgress, sig
   signal?.throwIfAborted();
   onProgress?.(0);
 
-  const quality = new Quality({ bitrate: videoBitrate(canvas.width, canvas.height, fps, qualityName) });
+  const bitrate = sizeTarget
+    ? sizedVideoBitrate(sizeTarget, duration, { audio: Boolean(audio), width: canvas.width, height: canvas.height, fps }).bitrate
+    : videoBitrate(canvas.width, canvas.height, fps, qualityName);
+  const quality = new Quality({ bitrate });
   const { codec, extension } = await selectEncoder(canvas, fps, quality, signal);
   const frameCount = Math.max(1, Math.ceil(duration * fps));
   const target = stream ? new StreamTarget(stream(extension), { chunked: true, chunkSize: 8 * 1024 ** 2 }) : new BufferTarget();
@@ -138,7 +159,8 @@ export async function renderVideo({ canvas, duration, fps, draw, onProgress, sig
   const source = new CanvasSource(canvas, {
     codec,
     quality,
-    keyFrameInterval: 1,
+    // A key frame every second keeps editors seeking fast; size-capped clips spend those bits on the picture.
+    keyFrameInterval: sizeTarget ? 4 : 1,
     onEncodedPacket: packet => { packetBytes += packet.data.byteLength; },
   });
   output.addVideoTrack(source, { frameRate: fps, maximumPacketCount: frameCount });

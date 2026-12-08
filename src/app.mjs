@@ -16,7 +16,7 @@ import { createFrameLog } from './frame-log.mjs';
 import { createMouseLook, equivalentSourceSensitivity, lockMouse, mouseTickWindow, sourceLookSensitivity } from './mouse-look.mjs';
 import { createCrouchView, stepCrouchView } from './crouch-view.mjs';
 import { createRenderer, createView, findWeaponClip } from './view.mjs';
-import { renderVideo, videoSize, VIDEO_SPEEDS } from './video.mjs';
+import { renderVideo, sizedVideoBitrate, videoSize, VIDEO_SIZE_TARGETS, VIDEO_SPEEDS } from './video.mjs';
 import { blendOffsets, createFrameBlender, fadeAudio, fadeLevel, FADE_CHOICES, normalizeBlend } from './export-effects.mjs';
 import { EXPORT_PRESET_FIELDS, EXPORT_PRESETS, matchExportPreset } from './export-presets.mjs';
 import { cuesBetween, exportCueTimes, mixTakeAudio, takeSoundCues } from './take-audio.mjs';
@@ -4195,7 +4195,12 @@ function refreshVideoSummary() {
   const faded = fadeIn || fadeOut ? ' · fade' : '';
   const captioned = exportSettings().caption.text ? ' · caption' : '';
   const scored = clipMusic ? ' · music' : '';
-  summary.textContent = `${width}×${height} · ${fps} fps · ${clock(seconds)} · ${Math.ceil(seconds * fps).toLocaleString()} frames${ramp}${blended}${faded}${captioned}${scored}`;
+  // Size-capped renders say whether the marked range fits; a long one needs a shorter range or a bigger cap.
+  const cap = VIDEO_SIZE_TARGETS[$('video-quality').value];
+  const megabytes = cap / 1e6;
+  const sized = !cap ? '' : sizedVideoBitrate(cap, seconds, { audio: exportSettings().audio || Boolean(clipMusic), width, height, fps }).fits
+    ? ` · under ${megabytes} MB` : ` · too long for ${megabytes} MB: mark a shorter range`;
+  summary.textContent = `${width}×${height} · ${fps} fps · ${clock(seconds)} · ${Math.ceil(seconds * fps).toLocaleString()} frames${ramp}${blended}${faded}${captioned}${scored}${sized}`;
 }
 
 // Shows the render's framing over the viewport (vertical and square renders crop the sides) and the speed counter.
