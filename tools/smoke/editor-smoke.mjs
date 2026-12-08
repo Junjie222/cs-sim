@@ -54,6 +54,16 @@ try {
   results.afterRedo = await keyCount();
   await tap('KeyZ', 0, { ctrlKey: true });
 
+  // A speed ramp: 0.25x from 0.5 s, easing back to 1x at 1.5 s (the second key added with Shift+K).
+  await setValue('seek', 0.5, 'input');
+  await setValue('speed-key-value', '0.25');
+  await evaluate(`document.getElementById('speed-key-add').click(), true`);
+  await setValue('seek', 1.5, 'input');
+  await setValue('speed-key-value', '1');
+  await tap('KeyK', 0, { shiftKey: true });
+  results.speedKeys = await evaluate(`document.getElementById('speed-key-count').textContent`);
+  results.speedMarkers = await evaluate(`document.querySelectorAll('.speed-key-marker').length`);
+
   // A ready-made orbit from the playhead, with the speed counter and key overlay over the view.
   await setValue('seek', 0.5, 'input');
   await setValue('cam-shot', 'orbit');
@@ -92,7 +102,8 @@ try {
   await waitFor(`/Saved/.test(document.getElementById('status').textContent)`, 20_000, 'take save');
   const saved = (await fs.readdir(saveDir)).filter(name => name.endsWith('.json'));
   const take = JSON.parse(await fs.readFile(path.join(saveDir, saved.at(-1)), 'utf8'));
-  results.savedEdit = { keys: take.edit?.cameraKeys?.length, look: take.edit?.look?.preset, track: take.edit?.track };
+  results.savedEdit = { keys: take.edit?.cameraKeys?.length, speedKeys: take.edit?.speedKeys, look: take.edit?.look?.preset,
+    track: take.edit?.track };
 
   await evaluate(`document.getElementById('video-still').click(), true`);
   await waitFor(`/Saved .*\\.png/.test(document.getElementById('status').textContent)`, 20_000, 'frame save');
@@ -113,6 +124,8 @@ try {
       return true;
     })()`);
     await shot('08-vertical-guide');
+    // 2 s of take at 0.5x is 4 s; the 0.25x stretch at the start makes it longer.
+    results.rampSummary = await evaluate(`document.getElementById('video-summary').textContent`);
     const renderStarted = Date.now();
     await evaluate(`document.getElementById('video').click(), true`);
     await waitFor(`/Saved|canceled|Error|failed|exceeds|No video/i.test(document.getElementById('status').textContent) && document.getElementById('progress-box').hidden`, 600_000, 'render');
