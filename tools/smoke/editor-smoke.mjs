@@ -38,6 +38,11 @@ try {
   await tap('KeyD', 700);
   await tap('KeyK');
   results.cameraKeys = await evaluate(`document.getElementById('cam-key-count').textContent`);
+  // Back off so the path preview (curve, key dots and aim strokes) is in view.
+  await tap('KeyS', 900);
+  await tap('KeyE', 400);
+  await sleep(500);
+  await shot('03b-path-preview');
   await tap('Digit5');
   await setValue('seek', 0.75, 'input');
   await sleep(600);

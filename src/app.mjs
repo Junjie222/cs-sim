@@ -327,6 +327,7 @@ for (const [id, value] of [['video-fps', stored.videoFps],
 if ($('camera').value === 'path') $('camera').value = 'pov';
 $('video-caption').value = normalizeCaption(stored.videoCaption);
 $('video-speedo').checked = stored.videoSpeedo === true;
+$('cam-path-show').checked = stored.cameraPathShow !== false;
 $('video-keys').checked = stored.videoKeys === true;
 $('video-audio').checked = stored.videoAudio !== false;
 $('video-hide-viewmodel').checked = stored.videoHideViewmodel === true;
@@ -604,6 +605,7 @@ function settingsSnapshot() {
     videoCaptionPlace: $('video-caption-place').value,
     videoCaptionTime: $('video-caption-time').value,
     videoSpeedo: $('video-speedo').checked,
+    cameraPathShow: $('cam-path-show').checked,
     videoKeys: $('video-keys').checked,
     videoAudio: $('video-audio').checked,
     videoHideViewmodel: $('video-hide-viewmodel').checked,
@@ -2882,6 +2884,7 @@ for (const id of ['video-fps', 'rate', 'director-export-camera', 'video-resoluti
   'video-fade-in', 'video-fade-out', 'video-caption-place', 'video-caption-time']) {
   $(id).onchange = () => { needsDraw = true; saveSettings(); refreshVideoSummary(); };
 }
+$('cam-path-show').onchange = () => { needsDraw = true; saveSettings(); };
 $('video-caption').oninput = () => { needsDraw = true; refreshVideoSummary(); };
 $('video-caption').onchange = () => { $('video-caption').value = normalizeCaption($('video-caption').value); saveSettings(); };
 // Aim Assist controls
@@ -5472,6 +5475,8 @@ function frame(now) {
     ...(reviewing && {mapProps: []}),
     ...sampled,
     ...(!reviewing && !recorder && !calculatedRun && routeDraft.preview && { routePreview: routeDraft.preview }),
+    ...(reviewing && !busy && elements.camera.value === 'free' && $('cam-path-show').checked && replayEditor?.cameraKeys.length &&
+      { cameraPathPreview: { keys: replayEditor.cameraKeys, interpolation: replayEditor.interpolation } }),
     agentCode: sampled.agentCode ?? selectedAgentCode,
     viewmodelFov: Number($('viewmodel-fov').value),
     viewmodelOffset,

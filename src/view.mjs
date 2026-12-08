@@ -9,6 +9,7 @@ import { BOT_FALL_SECONDS, botAgentCodeForSlot, AWP_SLOT, DEAGLE_SLOT, FIREFLY_S
 import { TRACER_SECONDS } from './replay.mjs';
 import { createMotionBlurPass } from './motion-blur.mjs';
 import { createBotEsp } from './bot-esp.mjs';
+import { createCameraPathPreview } from './camera-path-preview.mjs';
 import { createRoutePreview } from './route-preview.mjs';
 import { applySceneLook, createGradePass, DEFAULT_LOOK, gradeIsNeutral } from './editor-look.mjs';
 import { disposeMapTextureSources, disposePreparedMapBitmap, mapTextureSourcesReleased, releaseUploadedMapTextureSources } from './map-textures.mjs';
@@ -751,6 +752,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
   const grenadeModels = new Map();
   const stillView = scene.userData.staticScenery ? createStillView() : null;
   const routePreview = createRoutePreview(scene);
+  const cameraPathPreview = createCameraPathPreview(scene);
   let motionBlur;
   let botEsp;
   let gradePass;
@@ -814,6 +816,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     const propsChanged = map.mapProps?.show(pose.mapProps);
     const showBotEsp = pose.botEsp && pose.bots?.length && !thumbnailSize;
     if (routePreview.show(thumbnailSize ? undefined : pose.routePreview)) stillView?.invalidate();
+    if (cameraPathPreview.show(thumbnailSize ? undefined : pose.cameraPathPreview)) stillView?.invalidate();
     if (renderer !== shadowRenderer || renderer.info !== shadowRenderInfo) {
       for (const shadow of staticShadows) shadow.needsUpdate = true;
       shadowRenderer = renderer;
@@ -1097,6 +1100,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     }
     stillView?.dispose();
     routePreview.dispose();
+    cameraPathPreview.dispose();
     motionBlur?.dispose();
     gradePass?.dispose();
     botEsp?.dispose();

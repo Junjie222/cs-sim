@@ -449,6 +449,9 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     get look() { return look; },
     /** The current speed keys. Edits replace the array, so a changed ramp is a different object. */
     get speedKeys() { return speedKeys; },
+    /** The camera path's keys and interpolation. Edits replace the key array. */
+    get cameraKeys() { return keys; },
+    get interpolation() { return interpolation; },
     /** The ramp's factor at take time `t` (1 without speed keys). */
     rampAt: t => speedAt(speedKeys, t, 1),
     /** Output-to-take time map for an export of [start, end] at `base` speed. */
