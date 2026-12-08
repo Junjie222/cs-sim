@@ -229,7 +229,7 @@ const SPATIAL_CELL = 4;
 const LOS_SCAN_STRIDE = 8; // 16 Hz bot LOS checks instead of 128 Hz — 8× faster with smooth per-tick movement
 const NEIGHBORS = [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [-1, 1], [1, -1], [1, 1]];
 
-// Real Valorant bomb site anchors in glTF meters (extracted directly from observed map spike_plants).
+// Real Valorant & CS2 bomb site anchors in glTF meters.
 export const MAP_SITES = Object.freeze({
   'local-haven': Object.freeze([
     Object.freeze({ id: 'a', name: 'A Site', x: 65.27, y: 3.0, z: -93.17 }),
@@ -249,7 +249,46 @@ export const MAP_SITES = Object.freeze({
     Object.freeze({ id: 'b', name: 'B Site', x: 65.27, y: 1.51, z: 0.96 }),
     Object.freeze({ id: 'c', name: 'C Site', x: 60.03, y: 2.0, z: -53.89 }),
   ]),
+  'local-mirage': Object.freeze([
+    Object.freeze({ id: 'a', name: 'A Site', x: -40.96, y: -3.02, z: -16.83 }),
+    Object.freeze({ id: 'b', name: 'B Site', x: 4.13, y: -2.82, z: -64.77 }),
+  ]),
+  'local-nuke': Object.freeze([
+    Object.freeze({ id: 'a', name: 'A Site', x: -26.34, y: -8.96, z: 10.14 }),
+    Object.freeze({ id: 'b', name: 'B Site', x: -8.83, y: -15.53, z: 20.49 }),
+  ]),
+  'local-dust2': Object.freeze([
+    Object.freeze({ id: 'a', name: 'A Site', x: 64.87, y: 4.47, z: 27.89 }),
+    Object.freeze({ id: 'b', name: 'B Site', x: 65.87, y: 0.58, z: -44.64 }),
+  ]),
+  'local-inferno': Object.freeze([
+    Object.freeze({ id: 'a', name: 'A Site', x: 11.68, y: 5.3, z: 51.58 }),
+    Object.freeze({ id: 'b', name: 'B Site', x: 77.66, y: 6.11, z: 14.9 }),
+  ]),
+  'local-ancient': Object.freeze([
+    Object.freeze({ id: 'a', name: 'A Site', x: 27.62, y: 3.11, z: -24.77 }),
+    Object.freeze({ id: 'b', name: 'B Site', x: 18.41, y: 4.48, z: 33.02 }),
+  ]),
+  'local-anubis': Object.freeze([
+    Object.freeze({ id: 'a', name: 'A Site', x: 43.79, y: -1.83, z: 26.28 }),
+    Object.freeze({ id: 'b', name: 'B Site', x: 14.09, y: 2.44, z: -29.8 }),
+  ]),
+  'local-overpass': Object.freeze([
+    Object.freeze({ id: 'a', name: 'A Site', x: 18.73, y: 13.65, z: -76.83 }),
+    Object.freeze({ id: 'b', name: 'B Site', x: 1.91, y: 2.74, z: -18.73 }),
+  ]),
+  'local-vertigo': Object.freeze([
+    Object.freeze({ id: 'a', name: 'A Site', x: -19.37, y: 297.48, z: -9.75 }),
+    Object.freeze({ id: 'b', name: 'B Site', x: 14.43, y: 301.14, z: -57.51 }),
+  ]),
+  'local-train': Object.freeze([
+    Object.freeze({ id: 'a', name: 'A Site', x: 0.2, y: -2.03, z: 2.03 }),
+    Object.freeze({ id: 'b', name: 'B Site', x: -32.72, y: -4.47, z: 11.43 }),
+  ]),
 });
+
+const MAX_ASTAR_EXPANSIONS = 1400;
+const MAX_ROUTES_PER_TICK = 1;
 
 const angleDelta = (target, angle) => Math.atan2(Math.sin(target - angle), Math.cos(target - angle));
 const horizontalDistance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
@@ -275,6 +314,90 @@ function intersect(origin, vector, bounds, maxDistance) {
     if (enter > exit) return Infinity;
   }
   return enter;
+}
+
+// Allocation-free AABB slab hit distance against a raw { x, y, z, w, h, d } solid.
+function intersectSolidDistance(origin, vector, solid, maxDistance) {
+  const hw = solid.w * 0.5;
+  const hh = solid.h * 0.5;
+  const hd = solid.d * 0.5;
+  let enter = 0;
+  let exit = maxDistance;
+
+  const vx = vector[0];
+  if (Math.abs(vx) < 1e-9) {
+    if (origin[0] < solid.x - hw || origin[0] > solid.x + hw) return Infinity;
+  } else {
+    const t0 = (solid.x - hw - origin[0]) / vx;
+    const t1 = (solid.x + hw - origin[0]) / vx;
+    enter = Math.max(enter, t0 < t1 ? t0 : t1);
+    exit = Math.min(exit, t0 < t1 ? t1 : t0);
+    if (enter > exit) return Infinity;
+  }
+
+  const vy = vector[1];
+  if (Math.abs(vy) < 1e-9) {
+    if (origin[1] < solid.y - hh || origin[1] > solid.y + hh) return Infinity;
+  } else {
+    const t0 = (solid.y - hh - origin[1]) / vy;
+    const t1 = (solid.y + hh - origin[1]) / vy;
+    enter = Math.max(enter, t0 < t1 ? t0 : t1);
+    exit = Math.min(exit, t0 < t1 ? t1 : t0);
+    if (enter > exit) return Infinity;
+  }
+
+  const vz = vector[2];
+  if (Math.abs(vz) < 1e-9) {
+    if (origin[2] < solid.z - hd || origin[2] > solid.z + hd) return Infinity;
+  } else {
+    const t0 = (solid.z - hd - origin[2]) / vz;
+    const t1 = (solid.z + hd - origin[2]) / vz;
+    enter = Math.max(enter, t0 < t1 ? t0 : t1);
+    exit = Math.min(exit, t0 < t1 ? t1 : t0);
+    if (enter > exit) return Infinity;
+  }
+  return enter;
+}
+
+// Slab intersection returning [enter, exit] along the ray together with entry & exit face normals.
+function intersectSlabSpan(origin, vector, minX, minY, minZ, maxX, maxY, maxZ, maxDistance) {
+  let enter = -Infinity;
+  let exit = Infinity;
+  let enterAxis = -1;
+  let exitAxis = -1;
+  let enterSign = 1;
+  let exitSign = 1;
+  const mins = [minX, minY, minZ];
+  const maxs = [maxX, maxY, maxZ];
+  for (let axis = 0; axis < 3; axis += 1) {
+    const dir = vector[axis];
+    if (Math.abs(dir) < 1e-9) {
+      if (origin[axis] < mins[axis] || origin[axis] > maxs[axis]) return null;
+      continue;
+    }
+    const tMin = (mins[axis] - origin[axis]) / dir;
+    const tMax = (maxs[axis] - origin[axis]) / dir;
+    const near = tMin <= tMax ? tMin : tMax;
+    const far = tMin <= tMax ? tMax : tMin;
+    const nSign = dir > 0 ? -1 : 1;
+    const xSign = dir > 0 ? 1 : -1;
+    if (near > enter) { enter = near; enterAxis = axis; enterSign = nSign; }
+    if (far < exit) { exit = far; exitAxis = axis; exitSign = xSign; }
+    if (enter > exit) return null;
+  }
+  if (exit <= 1e-5 || enter >= maxDistance) return null;
+  const enterNormal = [0, 0, 0];
+  if (enterAxis >= 0) enterNormal[enterAxis] = enterSign;
+  else { enterNormal[0] = -vector[0]; enterNormal[1] = -vector[1]; enterNormal[2] = -vector[2]; }
+  const exitNormal = [0, 0, 0];
+  if (exitAxis >= 0) exitNormal[exitAxis] = exitSign;
+  else { exitNormal[0] = vector[0]; exitNormal[1] = vector[1]; exitNormal[2] = vector[2]; }
+  return {
+    enter: Math.max(0, enter),
+    exit: Math.min(maxDistance, exit),
+    enterNormal,
+    exitNormal,
+  };
 }
 
 /**
@@ -415,7 +538,7 @@ function createNearbyIndex(map) {
       const vertical = half * Math.abs(uy) + 0.05;
       const endT = Math.min(bestT, end / len);
       for (const solid of map.nearbySolids(px, pz, radius, py - vertical, py + vertical)) {
-        const t = intersect(origin, vector, boundsOf(solid), endT);
+        const t = intersectSolidDistance(origin, vector, solid, endT);
         if (t < bestT) bestT = t;
       }
       if (bestT <= end / len + 1e-6) break;
@@ -507,16 +630,109 @@ function intersectActorZones(from, vector, actor, maxDistance) {
   return bestZone ? { distance: bestDist, zone: bestZone } : null;
 }
 
-function shoot(match, actor, team, yaw, pitch, damage, range = MAX_RANGE, { headDamage = damage, legDamage = damage, melee = false } = {}) {
+function penetrationProfile(weapon) {
+  const category = weapon?.category ?? 'Rifle';
+  const name = weapon?.name ?? '';
+  if (category === 'Sniper') return { maxWalls: 6, wallRetention: 0.86, thicknessDecay: 0.05, minScale: 0.45 };
+  if (category === 'Heavy') return { maxWalls: 6, wallRetention: 0.80, thicknessDecay: 0.08, minScale: 0.38 };
+  if (category === 'Rifle' || name === 'Desert Eagle' || name === 'Sheriff') {
+    return { maxWalls: 6, wallRetention: 0.76, thicknessDecay: 0.11, minScale: 0.32 };
+  }
+  if (category === 'Pistol') return { maxWalls: 5, wallRetention: 0.65, thicknessDecay: 0.15, minScale: 0.25 };
+  return { maxWalls: 4, wallRetention: 0.60, thicknessDecay: 0.18, minScale: 0.22 };
+}
+
+function mergeWallSpans(rawSpans) {
+  if (rawSpans.length <= 1) return rawSpans;
+  rawSpans.sort((a, b) => a.enter - b.enter);
+  const merged = [rawSpans[0]];
+  for (let i = 1; i < rawSpans.length; i += 1) {
+    const next = rawSpans[i];
+    const cur = merged[merged.length - 1];
+    // Adjacent 0.30m collision-grid cells along one wall touch or nearly touch; fuse them into one wall span.
+    if (next.enter <= cur.exit + 0.09) {
+      if (next.exit > cur.exit) {
+        cur.exit = next.exit;
+        cur.exitNormal = next.exitNormal;
+      }
+    } else {
+      merged.push(next);
+    }
+  }
+  return merged;
+}
+
+function collectWallSpans(map, world, origin, vector, maxDistance) {
+  const spans = [];
+  if (map?.nearbySolids) {
+    const seen = new Set();
+    const stepSize = 3.5;
+    for (let start = 0; start < maxDistance; start += stepSize) {
+      const end = Math.min(maxDistance, start + stepSize);
+      const mid = (start + end) * 0.5;
+      const half = (end - start) * 0.5;
+      const px = origin[0] + vector[0] * mid;
+      const py = origin[1] + vector[1] * mid;
+      const pz = origin[2] + vector[2] * mid;
+      const radius = half * Math.max(Math.abs(vector[0]), Math.abs(vector[2])) + 0.06;
+      const vertical = half * Math.abs(vector[1]) + 0.06;
+      for (const solid of map.nearbySolids(px, pz, radius, py - vertical, py + vertical)) {
+        const key = `${Math.round(solid.x * 100)},${Math.round(solid.y * 100)},${Math.round(solid.z * 100)},${Math.round(solid.w * 100)},${Math.round(solid.h * 100)}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const span = intersectSlabSpan(
+          origin, vector,
+          solid.x - solid.w * 0.5, solid.y - solid.h * 0.5, solid.z - solid.d * 0.5,
+          solid.x + solid.w * 0.5, solid.y + solid.h * 0.5, solid.z + solid.d * 0.5,
+          maxDistance,
+        );
+        if (span) spans.push(span);
+      }
+    }
+  } else if (map?.solids) {
+    for (const solid of map.solids) {
+      const span = intersectSlabSpan(
+        origin, vector,
+        solid.x - solid.w * 0.5, solid.y - solid.h * 0.5, solid.z - solid.d * 0.5,
+        solid.x + solid.w * 0.5, solid.y + solid.h * 0.5, solid.z + solid.d * 0.5,
+        maxDistance,
+      );
+      if (span) spans.push(span);
+    }
+  } else if (world) {
+    for (const [min, max] of world) {
+      const span = intersectSlabSpan(origin, vector, min[0], min[1], min[2], max[0], max[1], max[2], maxDistance);
+      if (span) spans.push(span);
+    }
+  }
+  return mergeWallSpans(spans);
+}
+
+export function traceBulletSurface(map, pose, range = MAX_RANGE) {
+  const from = eyes(pose);
+  const vector = direction(pose.yaw, pose.pitch);
+  const spans = collectWallSpans(map, null, from, vector, range);
+  if (!spans.length) {
+    return { from, to: pointAt(from, vector, range), impact: false, normal: null, impacts: [] };
+  }
+  const first = spans[0];
+  const entryPos = pointAt(from, vector, first.enter);
+  const impacts = [{ pos: entryPos, normal: first.enterNormal, kind: 'wall' }];
+  const thickness = first.exit - first.enter;
+  if (first.exit < range - 0.05 && thickness > 0.02 && thickness <= 2.4) {
+    impacts.push({ pos: pointAt(from, vector, first.exit), normal: first.exitNormal, kind: 'exit' });
+  }
+  return { from, to: entryPos, impact: true, normal: first.enterNormal, impacts };
+}
+
+function shoot(match, actor, team, yaw, pitch, damage, range = MAX_RANGE, { headDamage = damage, legDamage = damage, melee = false, penetrate = !melee, weapon = null } = {}) {
   const from = eyes(actor);
   const vector = direction(yaw, pitch);
-  let distance;
-  if (match.practice) {
-    const { to, impact } = tracePracticeShot(match.map, { ...actor, yaw, pitch }, range);
-    distance = impact ? Math.min(range, Math.hypot(to[0] - from[0], to[1] - from[1], to[2] - from[2])) : range;
-  } else {
-    distance = traceWorld(match.worldIndex ?? match.world, from, vector, range);
-  }
+  const spans = collectWallSpans(match.map, match.world, from, vector, range);
+  const firstWallDist = spans.length ? spans[0].enter : range;
+  const maxActorDist = penetrate ? range : firstWallDist;
+
+  let distance = maxActorDist;
   let target = null;
   let hitZone = null;
   for (const candidate of [match.player, ...match.bots]) {
@@ -536,12 +752,67 @@ function shoot(match, actor, team, yaw, pitch, damage, range = MAX_RANGE, { head
     }
   }
 
+  // Evaluate all penetrated walls between shooter and target (or first wall if no actor hit).
+  const profile = penetrationProfile(weapon ?? WEAPONS[match.weapon ?? 0]);
+  let penScale = 1;
+  let penetratedWalls = 0;
+  const impacts = [];
+
+  if (target !== null) {
+    let blockedByMaxWalls = false;
+    for (let i = 0; i < spans.length; i += 1) {
+      const span = spans[i];
+      if (span.enter >= distance - 1e-4) break;
+      if (!penetrate || penetratedWalls >= profile.maxWalls) {
+        blockedByMaxWalls = true;
+        distance = span.enter;
+        impacts.push({ pos: pointAt(from, vector, span.enter), normal: span.enterNormal, kind: 'wall' });
+        target = null;
+        hitZone = null;
+        break;
+      }
+      penetratedWalls += 1;
+      const thickness = Math.max(0.02, Math.min(span.exit, distance) - span.enter);
+      penScale *= profile.wallRetention * Math.exp(-thickness * profile.thicknessDecay);
+      impacts.push({ pos: pointAt(from, vector, span.enter), normal: span.enterNormal, kind: 'wall' });
+      if (span.exit < distance - 1e-4) {
+        impacts.push({ pos: pointAt(from, vector, span.exit), normal: span.exitNormal, kind: 'exit' });
+      }
+    }
+    if (!blockedByMaxWalls && penetratedWalls > 0) {
+      penScale = Math.max(profile.minScale, penScale);
+    }
+  }
+
+  if (target === null) {
+    distance = firstWallDist;
+    if (spans.length && firstWallDist < range) {
+      const first = spans[0];
+      impacts.length = 0;
+      impacts.push({ pos: pointAt(from, vector, first.enter), normal: first.enterNormal, kind: 'wall' });
+      const thickness = first.exit - first.enter;
+      if (penetrate && first.exit < range - 0.05 && thickness > 0.02 && thickness <= 2.4) {
+        impacts.push({ pos: pointAt(from, vector, first.exit), normal: first.exitNormal, kind: 'exit' });
+      }
+    }
+  }
+
   const hit = target !== null && target.team !== team;
   const headshot = hit && !melee && hitZone === 'head';
+  const wallbang = hit && penetratedWalls > 0;
+  if (target !== null && !melee) {
+    impacts.push({
+      pos: pointAt(from, vector, distance),
+      normal: [-vector[0], -vector[1], -vector[2]],
+      kind: headshot ? 'headshot' : 'flesh',
+    });
+  }
+
   let appliedDamage = 0;
   let killed = false;
   if (hit) {
-    appliedDamage = melee ? damage : (hitZone === 'head' ? headDamage : hitZone === 'leg' ? legDamage : damage);
+    const rawDamage = melee ? damage : (hitZone === 'head' ? headDamage : hitZone === 'leg' ? legDamage : damage);
+    appliedDamage = penetratedWalls > 0 ? Math.max(1, Math.round(rawDamage * penScale)) : rawDamage;
     if (target === match.player && match.playerInvulnerable) {
       target.health = 100;
       match.health = 100;
@@ -556,12 +827,16 @@ function shoot(match, actor, team, yaw, pitch, damage, range = MAX_RANGE, { head
       }
       if (actor === match.player && target.health === 0) {
         match.playerKills += 1;
-        match.lastKill = { victimId: target.id, hitZone: hitZone ?? 'body', headshot, weapon: match.weapon };
+        match.lastKill = { victimId: target.id, hitZone: hitZone ?? 'body', headshot, wallbang, weapon: match.weapon };
       }
     }
   }
   return {
     from, to: pointAt(from, vector, distance), hit, impact: distance < range,
+    normal: impacts[impacts.length - 1]?.normal ?? null,
+    impacts,
+    wallbang,
+    penetratedWalls,
     hitZone: hit ? hitZone : null, headshot, killed, damage: appliedDamage,
     victimId: hit ? (target.id ?? null) : null,
   };
@@ -737,6 +1012,8 @@ function shootWeapon(match, weapon, secondary, aimAssist = null) {
     headDamage: secondary ? attack.damage : (weapon.headDamage ?? attack.damage),
     legDamage: secondary ? attack.damage : (weapon.legDamage ?? attack.damage),
     melee: Boolean(weapon.melee),
+    penetrate: !weapon.melee,
+    weapon,
   };
   const shot = shoot(match, match.player, 0, yaw, pitch, attack.damage, attack.range, dmgOpts);
   for (let pellet = 1; pellet < (weapon.pellets ?? 1); pellet += 1) {
@@ -746,7 +1023,9 @@ function shootWeapon(match, weapon, secondary, aimAssist = null) {
     shot.hit ||= scatter.hit;
     shot.headshot ||= scatter.headshot;
     shot.killed ||= scatter.killed;
+    shot.wallbang ||= scatter.wallbang;
     shot.damage += scatter.damage;
+    if (scatter.impacts?.length && shot.impacts.length < 18) shot.impacts.push(scatter.impacts[0]);
     if (scatter.headshot) shot.hitZone = 'head';
     else if (!shot.hitZone && scatter.hitZone) shot.hitZone = scatter.hitZone;
     if (shot.victimId === null && scatter.victimId !== null) shot.victimId = scatter.victimId;
@@ -827,7 +1106,8 @@ function nearestWalkableNode(nav, from, { requireTravel = true, component = -1 }
   const cz = Math.floor(from.z / cellSize);
   let best = null;
   let bestScore = Infinity;
-  // Search expanding local rings first (O(1) on big maps) before falling back to full scan.
+  // Search expanding local rings first (O(1) on big maps). Never run nav.travel() over all 12,000 nodes!
+  const travelCandidates = requireTravel ? [] : null;
   for (let ring = 0; ring <= 4; ring += 1) {
     for (let dx = -ring; dx <= ring; dx += 1) {
       for (let dz = -ring; dz <= ring; dz += 1) {
@@ -840,20 +1120,33 @@ function nearestWalkableNode(nav, from, { requireTravel = true, component = -1 }
           const dy = Math.abs((node.y ?? 0) - (from.y ?? 0));
           if (dy > 2.6) continue;
           const score = horizontalDistance(from, node) + dy * 1.4;
-          if (score < bestScore && (!requireTravel || nav.travel(from, node))) {
+          if (requireTravel) {
+            if (score < 16) travelCandidates.push({ node, score });
+          } else if (score < bestScore) {
             best = node;
             bestScore = score;
           }
         }
       }
     }
-    if (best) return best;
+    if (!requireTravel && best) return best;
+    if (requireTravel && travelCandidates.length > 0) {
+      travelCandidates.sort((a, b) => a.score - b.score);
+      const limit = Math.min(16, travelCandidates.length);
+      for (let i = 0; i < limit; i += 1) {
+        const cand = travelCandidates[i];
+        if (nav.travel(from, cand.node)) return cand.node;
+      }
+      travelCandidates.length = 0;
+    }
   }
+  // When requireTravel is true and local rings failed, return null so caller cleanly falls back to geometric lookup.
+  if (requireTravel) return null;
   for (let i = 0; i < nav.nodes.length; i += 1) {
     const node = nav.nodes[i];
     if (component !== -1 && node.component !== component) continue;
     const score = horizontalDistance(from, node) + Math.abs((node.y ?? 0) - (from.y ?? 0)) * 2;
-    if (score < bestScore && (!requireTravel || nav.travel(from, node))) {
+    if (score < bestScore) {
       best = node;
       bestScore = score;
     }
@@ -1349,11 +1642,13 @@ function route(nav, from, target, avoidPoints = null) {
 
   let best = start;
   let bestTargetScore = Math.hypot(start.x - target.x, start.z - target.z) + Math.abs((start.y ?? 0) - targetY) * 1.4;
+  let expansions = 0;
 
-  while (heapSize > 0) {
+  while (heapSize > 0 && expansions < MAX_ASTAR_EXPANSIONS) {
     const u = heapPop();
     if (closed[u] === run) continue;
     closed[u] = run;
+    expansions += 1;
     const node = nav.nodes[u];
 
     const tScore = Math.hypot(node.x - target.x, node.z - target.z) + Math.abs((node.y ?? 0) - targetY) * 1.4;
@@ -1376,8 +1671,10 @@ function route(nav, from, target, avoidPoints = null) {
       if (avoidPoints?.length) {
         for (let a = 0; a < avoidPoints.length; a += 1) {
           const ap = avoidPoints[a];
-          const ad = Math.hypot(edge.x - ap.x, edge.z - ap.z);
-          if (ad < 3.6) edgeCost += (3.6 - ad) * 1.45;
+          const adx = edge.x - ap.x;
+          const adz = edge.z - ap.z;
+          const adSq = adx * adx + adz * adz;
+          if (adSq < 12.96) edgeCost += (3.6 - Math.sqrt(adSq)) * 1.45;
         }
       }
       const tentativeG = gU + edgeCost;
@@ -1399,9 +1696,10 @@ function route(nav, from, target, avoidPoints = null) {
   }
   raw.push(start);
   raw.reverse();
-  if (horizontalDistance(best, target) > 0.25 && nav.travel(best, target)) {
+  if (horizontalDistance(best, target) > 0.25 && horizontalDistance(best, target) <= 10 && nav.travel(best, target)) {
     raw.push(target);
   }
+  if (raw.length <= 1 && horizontalDistance(from, target) > 1.2) return [];
   if (raw.length <= 2) return raw;
 
   // Short-range line-of-sight smoothing to eliminate grid zigzagging around doorways and stairs.
@@ -1474,6 +1772,16 @@ function newBot(spawn, id, team = id < 4 ? 0 : 1, roleIndex = id) {
     scanPhase: id * 1.37,
     lastSeenPos: null,
     lastSeenTick: -Infinity,
+    alertedTick: -Infinity,
+    alertScan: false,
+    minPlanAt: 0,
+    replanFailCount: 0,
+    crouched: false,
+    crouchUntil: 0,
+    shotsInMag: 0,
+    reloadingUntil: 0,
+    retreatUntil: 0,
+    suppressShots: 0,
     siteSpot: null,
     siteArrived: false,
     siteWatchYaw: spawn.yaw ?? (team === 0 ? 0 : Math.PI),
@@ -1562,9 +1870,9 @@ export function stepPracticeRange(range, player, input, enemyFire, options = {})
     const alignment = face(bot, range.player.x, height, range.player.z);
     if (!enemyFire || alignment > 0.035 || range.tick < bot.fireAt) continue;
     bot.fireAt = range.tick + Math.ceil(0.28 * TICK_RATE);
-    const ray = shoot(range, bot, bot.team, bot.yaw, bot.pitch, 22, Math.hypot(distance, height - (bot.y + 1.62)) + 0.4);
+    const ray = shoot(range, bot, bot.team, bot.yaw, bot.pitch, 22, Math.hypot(distance, height - (bot.y + 1.62)) + 0.4, { penetrate: false });
     bot.shot = ray.hit;
-    range.botTracers.push({ from: ray.from, to: ray.to, impact: ray.impact });
+    range.botTracers.push({ from: ray.from, to: ray.to, impact: ray.impact, impacts: ray.impacts });
   }
 }
 
@@ -1705,6 +2013,28 @@ function collectSiteNodes(nav, siteNode, site, maxPathDist = 13.5, maxHeightDelt
  * using walkable-edge BFS from the site center so spots stay strictly inside the actual bomb site
  * rather than leaking through walls into unrelated rooms.
  */
+const WATCH_OFFSETS = [0, 0.34, -0.34, 0.72, -0.72, 1.18, -1.18];
+
+// Picks the clearest real corridor / choke sightline near `preferredYaw` so bots never stare into walls.
+function pickBestWatchYaw(worldOrIndex, spot, preferredYaw) {
+  if (!worldOrIndex) return preferredYaw;
+  const from = [spot.x, (spot.y ?? 0) + 1.56, spot.z];
+  let bestYaw = preferredYaw;
+  let bestScore = -Infinity;
+  for (let i = 0; i < WATCH_OFFSETS.length; i += 1) {
+    const offset = WATCH_OFFSETS[i];
+    const yaw = angleDelta(preferredYaw + offset, 0);
+    const dir = [-Math.sin(yaw), 0, -Math.cos(yaw)];
+    const clearDist = traceWorld(worldOrIndex, from, dir, 16);
+    const score = Math.min(16, clearDist) - Math.abs(offset) * 3.4;
+    if (score > bestScore) {
+      bestScore = score;
+      bestYaw = yaw;
+    }
+  }
+  return bestYaw;
+}
+
 function assignSiteSetupSpots(match, { resetPaths = false } = {}) {
   const enemies = match.bots.filter(bot => bot.team === 1 && bot.alive);
   const site = match.activeSite;
@@ -1716,6 +2046,8 @@ function assignSiteSetupSpots(match, { resetPaths = false } = {}) {
       if (resetPaths) {
         bot.path = [];
         bot.planAt = match.tick;
+        bot.minPlanAt = match.tick;
+        bot.replanFailCount = 0;
         bot.holdUntil = 0;
       }
     }
@@ -1759,7 +2091,9 @@ function assignSiteSetupSpots(match, { resetPaths = false } = {}) {
         const lat = (dx * rightX + dz * rightZ) * roundSpin;
         const elevated = node.y - site.y;
 
-        let score = (node.edges.length >= 4 ? 2.4 : node.edges.length >= 3 ? 1.2 : -1.5);
+        // Prefer spots adjacent to partial cover (boxes/pillars/corners: 3..6 edges) over exposed open centers (8 edges).
+        let score = (node.edges.length >= 3 && node.edges.length <= 6) ? 3.0
+          : (node.edges.length >= 7 ? 1.1 : -1.5);
         if (role === 'entry') {
           // Front site / entrance contact holder
           score += fwd * 1.15 - Math.abs(lat) * 0.45 - Math.abs(dist - 5.5) * 0.7;
@@ -1795,10 +2129,11 @@ function assignSiteSetupSpots(match, { resetPaths = false } = {}) {
     chosen.push(spot);
     bot.siteSpot = spot;
     bot.siteArrived = horizontalDistance(bot, spot) <= 1.25 && Math.abs((spot.y ?? bot.y) - bot.y) <= 1.15;
-    // Watch toward the incoming attacker lane from the site spot (blended slightly toward site choke).
+    // Validate watch angle with short raycasts so the bot holds an actual open sightline/choke.
     const watchTargetX = site.x + appX * 14;
     const watchTargetZ = site.z + appZ * 14;
-    bot.siteWatchYaw = Math.atan2(spot.x - watchTargetX, spot.z - watchTargetZ);
+    const rawWatchYaw = Math.atan2(spot.x - watchTargetX, spot.z - watchTargetZ);
+    bot.siteWatchYaw = pickBestWatchYaw(match.worldIndex ?? match.world, spot, rawWatchYaw);
     bot.scanBaseYaw = bot.siteWatchYaw;
     bot.siteShiftAt = match.tick + Math.round((7.0 + idx * 1.4) * TICK_RATE);
     bot.moveSpeed = SITE_SETUP_SPEED[role] ?? 4.75;
@@ -1806,6 +2141,8 @@ function assignSiteSetupSpots(match, { resetPaths = false } = {}) {
       bot.startDelayTicks = Math.min(bot.startDelayTicks ?? 0, match.tick);
       bot.path = [];
       bot.planAt = match.tick;
+      bot.minPlanAt = match.tick;
+      bot.replanFailCount = 0;
       bot.holdUntil = 0;
       bot.patrolGoal = null;
       bot.tacticalGoal = null;
@@ -1854,15 +2191,60 @@ function pickSiteMicroShift(match, bot) {
   return best;
 }
 
-function alertSiteSquad(match, sourceActor, threatPos) {
+function alertSiteSquad(match, sourceActor, threatPos, includeSelf = false) {
   if (!threatPos) return;
   for (const mate of match.bots) {
-    if (mate === sourceActor || !mate.alive || mate.team !== 1) continue;
-    const nearThreat = horizontalDistance(mate, sourceActor) <= 22 || mate.siteArrived;
+    if (!mate.alive || mate.team !== 1) continue;
+    if (!includeSelf && mate === sourceActor) continue;
+    const dist = horizontalDistance(mate, sourceActor);
+    const nearThreat = mate === sourceActor || dist <= 24 || mate.siteArrived;
     if (!nearThreat) continue;
     mate.lastSeenPos = { x: threatPos.x, y: threatPos.y, z: threatPos.z };
     mate.lastSeenTick = match.tick;
+    mate.alertedTick = match.tick;
+    mate.alertScan = true;
+    mate.holdUntil = 0;
+    // Nearby entry/flank teammates actively swing to trade when a teammate takes contact.
+    if (mate !== sourceActor && mate.siteArrived && dist <= 16 &&
+        (mate.role === 'entry' || mate.role === 'flank-left' || mate.role === 'flank-right')) {
+      mate.siteArrived = false;
+      mate.path = [];
+      mate.planAt = Math.min(mate.planAt, match.tick + 4);
+    }
   }
+}
+
+function alertBotsToSound(match, sourcePos, radius) {
+  if (!sourcePos || !match.bots?.length) return;
+  for (const bot of match.bots) {
+    if (!bot.alive || bot.team !== 1) continue;
+    const dist = horizontalDistance(bot, sourcePos);
+    if (dist > radius || Math.abs((bot.y ?? 0) - (sourcePos.y ?? 0)) > 8.5) continue;
+    bot.alertedTick = match.tick;
+    bot.alertScan = true;
+    if (!bot.visibleEnemy) {
+      bot.lastSeenPos = { x: sourcePos.x, y: sourcePos.y, z: sourcePos.z };
+      bot.lastSeenTick = match.tick;
+      bot.holdUntil = 0;
+    }
+  }
+}
+
+function onBotDamaged(match, victim, attacker) {
+  if (!victim || !attacker) return;
+  if (victim.alive) {
+    victim.lastSeenPos = { x: attacker.x, y: attacker.y, z: attacker.z };
+    victim.lastSeenTick = match.tick;
+    victim.alertedTick = match.tick;
+    victim.alertScan = true;
+    victim.holdUntil = 0;
+    victim.crouched = false;
+    // Snap partway toward the shooter immediately and seek cover if hurt.
+    const threatYaw = Math.atan2(victim.x - attacker.x, victim.z - attacker.z);
+    victim.yaw = angleDelta(victim.yaw + angleDelta(threatYaw, victim.yaw) * 0.65, 0);
+    if (victim.health <= 55) victim.retreatUntil = match.tick + Math.round(1.1 * TICK_RATE);
+  }
+  alertSiteSquad(match, victim, attacker, false);
 }
 
 export function selectCourseTeam(map, side) {
@@ -2049,12 +2431,13 @@ export function stepPracticeLoadout(loadout, input = {}) {
   loadout.shot = updateWeapon(loadout, input, input.canAttack !== false) !== null;
 }
 
-function face(bot, x, y, z, turnRate = 0.052) {
+function face(bot, x, y, z, turnRate = 0.068, pitchRate = 0.052) {
   const yaw = Math.atan2(bot.x - x, bot.z - z);
-  const pitch = Math.atan2(y - bot.y - 1.62, Math.hypot(bot.x - x, bot.z - z));
+  const eyeHeight = bot.crouched ? 1.18 : 1.62;
+  const pitch = Math.atan2(y - (bot.y + eyeHeight), Math.hypot(bot.x - x, bot.z - z));
   bot.yaw += Math.max(-turnRate, Math.min(turnRate, angleDelta(yaw, bot.yaw)));
   bot.yaw = angleDelta(bot.yaw, 0);
-  bot.pitch += Math.max(-0.038, Math.min(0.038, pitch - bot.pitch));
+  bot.pitch += Math.max(-pitchRate, Math.min(pitchRate, pitch - bot.pitch));
   return Math.abs(angleDelta(yaw, bot.yaw)) + Math.abs(pitch - bot.pitch);
 }
 
@@ -2297,30 +2680,36 @@ function botMove(match, bot, target) {
   const prevX = bot.x;
   const prevZ = bot.z;
   const siteSpot = bot.team === 1 ? bot.siteSpot : null;
+  bot.crouched = false;
 
   // Staggered opening beat so bots don't all sprint out of spawn in lockstep on tick 1.
-  if (match.tick < (bot.startDelayTicks ?? 0)) {
+  if (match.tick < (bot.startDelayTicks ?? 0) && match.tick - (bot.alertedTick ?? -Infinity) > TICK_RATE * 2) {
     const lookGoal = siteSpot ?? target;
     const idleLookYaw = Math.atan2(bot.x - lookGoal.x, bot.z - lookGoal.z);
     const sweep = Math.sin(match.tick * 0.025 + bot.scanPhase) * 0.22;
-    bot.yaw += Math.max(-0.035, Math.min(0.035, angleDelta(idleLookYaw + sweep, bot.yaw)));
+    bot.yaw += Math.max(-0.04, Math.min(0.04, angleDelta(idleLookYaw + sweep, bot.yaw)));
     bot.yaw = angleDelta(bot.yaw, 0);
     return;
   }
 
-  // Site setup hold: once arrived on the chosen bomb site, hold crossfire angles and make
-  // subtle periodic micro-repositions on site instead of wandering across the map.
+  const recentSeen = Boolean(bot.lastSeenPos && (match.tick - bot.lastSeenTick < TICK_RATE * 4.5));
+  const aggressiveRole = bot.role === 'entry' || bot.role === 'flank-left' || bot.role === 'flank-right';
+
+  // Site setup hold: once arrived on the chosen bomb site, hold validated crossfire angles,
+  // swing to trade/peek nearby contacts, and micro-reposition periodically.
   if (siteSpot) {
     const distToSpot = horizontalDistance(bot, siteSpot);
     const dyToSpot = Math.abs((siteSpot.y ?? bot.y) - bot.y);
-    if (!bot.siteArrived && distToSpot <= 1.25 && dyToSpot <= 1.15) {
+    const shouldTradePeek = recentSeen && aggressiveRole &&
+      horizontalDistance(bot, bot.lastSeenPos) <= 22 && horizontalDistance(siteSpot, bot.lastSeenPos) <= 20;
+    if (!bot.siteArrived && !shouldTradePeek && distToSpot <= 1.25 && dyToSpot <= 1.15) {
       bot.siteArrived = true;
       bot.path = [];
       bot.patrolGoal = null;
       bot.stuckTicks = 0;
+      bot.replanFailCount = 0;
       bot.siteShiftAt = match.tick + Math.round((7.0 + (bot.id % 5) * 1.4) * TICK_RATE);
-    } else if (bot.siteArrived && distToSpot > 2.4) {
-      // Combat strafing pushed us off our hold spot; walk back cleanly when clear.
+    } else if (bot.siteArrived && (distToSpot > 2.4 || shouldTradePeek)) {
       bot.siteArrived = false;
     }
 
@@ -2329,11 +2718,18 @@ function botMove(match, bot, target) {
       const baseYaw = recentAlert
         ? Math.atan2(bot.x - bot.lastSeenPos.x, bot.z - bot.lastSeenPos.z)
         : (bot.siteWatchYaw ?? Math.atan2(bot.x - target.x, bot.z - target.z));
-      const sweepAmp = recentAlert ? 0.16 : 0.34;
-      const sweep = Math.sin((match.tick * 0.024) + bot.scanPhase) * sweepAmp;
-      bot.yaw += Math.max(-0.042, Math.min(0.042, angleDelta(baseYaw + sweep, bot.yaw)));
+      const sweepAmp = recentAlert ? 0.12 : 0.28;
+      const sweep = Math.sin((match.tick * 0.026) + bot.scanPhase) * sweepAmp;
+      bot.yaw += Math.max(-0.06, Math.min(0.06, angleDelta(baseYaw + sweep, bot.yaw)));
       bot.yaw = angleDelta(bot.yaw, 0);
-      bot.pitch += Math.max(-0.02, Math.min(0.02, -bot.pitch));
+      if (recentAlert) {
+        const dy = ((bot.lastSeenPos.y ?? bot.y) + 1.35) - (bot.y + 1.62);
+        const horiz = Math.max(0.5, horizontalDistance(bot, bot.lastSeenPos));
+        const wantPitch = Math.atan2(dy, horiz);
+        bot.pitch += Math.max(-0.03, Math.min(0.03, wantPitch - bot.pitch));
+      } else {
+        bot.pitch += Math.max(-0.02, Math.min(0.02, -bot.pitch));
+      }
       bot.progressX = bot.x;
       bot.progressZ = bot.z;
       bot.progressTick = match.tick;
@@ -2344,6 +2740,7 @@ function botMove(match, bot, target) {
         bot.siteShiftAt = match.tick + Math.round((8.0 + ((bot.id * 3 + match.round) % 5) * 1.5) * TICK_RATE);
         if (shifted) {
           bot.siteSpot = shifted;
+          bot.siteWatchYaw = pickBestWatchYaw(match.worldIndex ?? match.world, shifted, bot.siteWatchYaw);
           bot.siteArrived = false;
           bot.path = [];
           bot.planAt = match.tick;
@@ -2353,12 +2750,14 @@ function botMove(match, bot, target) {
     }
   }
 
-  // Tactical angle hold (roam mode): pause briefly at a lane position and check corners smoothly before rotating.
+  // Tactical angle hold (roam mode): hold a validated sightline briefly before rotating.
   if (!siteSpot && match.tick < (bot.holdUntil ?? 0)) {
-    const threat = bot.lastSeenPos ?? target;
-    const baseYaw = threat ? Math.atan2(bot.x - threat.x, bot.z - threat.z) : bot.scanBaseYaw;
-    const sweep = Math.sin((match.tick * 0.028) + bot.scanPhase) * 0.34;
-    bot.yaw += Math.max(-0.036, Math.min(0.036, angleDelta(baseYaw + sweep, bot.yaw)));
+    const threat = recentSeen ? bot.lastSeenPos : target;
+    const baseYaw = recentSeen
+      ? Math.atan2(bot.x - threat.x, bot.z - threat.z)
+      : (bot.scanBaseYaw ?? (threat ? Math.atan2(bot.x - threat.x, bot.z - threat.z) : bot.yaw));
+    const sweep = Math.sin((match.tick * 0.028) + bot.scanPhase) * (recentSeen ? 0.14 : 0.28);
+    bot.yaw += Math.max(-0.055, Math.min(0.055, angleDelta(baseYaw + sweep, bot.yaw)));
     bot.yaw = angleDelta(bot.yaw, 0);
     bot.pitch += Math.max(-0.02, Math.min(0.02, -bot.pitch));
     bot.progressX = bot.x;
@@ -2387,55 +2786,68 @@ function botMove(match, bot, target) {
     bot.tacticalGoal = null;
     bot.patrolUntil = match.tick + (siteSpot ? 192 : 280);
     bot.path = [];
-    bot.planAt = match.tick;
+    bot.planAt = Math.max(match.tick, bot.minPlanAt ?? 0);
   }
 
   if (bot.patrolGoal && (horizontalDistance(bot, bot.patrolGoal) <= 1.2 || match.tick >= (bot.patrolUntil ?? Infinity))) {
     bot.patrolGoal = null;
   }
 
-  // Expire or complete current tactical lane waypoint (roam mode) -> brief natural angle hold.
+  // Expire or complete current tactical lane waypoint (roam mode) -> brief validated angle hold.
   if (!siteSpot && bot.tacticalGoal) {
     const arrived = horizontalDistance(bot, bot.tacticalGoal) <= 1.35 && Math.abs((bot.tacticalGoal.y ?? bot.y) - bot.y) < 1.1;
     if (arrived || match.tick >= (bot.tacticalUntil ?? 0)) {
       bot.tacticalGoal = null;
       bot.path = [];
-      bot.planAt = match.tick;
+      bot.planAt = Math.max(match.tick, bot.minPlanAt ?? 0);
       if (arrived && horizontalDistance(bot, target) > 5.5) {
-        const holdSec = bot.role === 'anchor' ? 2.1 : bot.role === 'lurker' ? 1.55 : bot.role === 'entry' ? 0.55 : 1.05;
+        const holdSec = bot.role === 'anchor' ? 1.8 : bot.role === 'lurker' ? 1.35 : bot.role === 'entry' ? 0.45 : 0.9;
         bot.holdUntil = match.tick + Math.round(holdSec * TICK_RATE);
-        bot.scanBaseYaw = Math.atan2(bot.x - target.x, bot.z - target.z);
+        const rawYaw = Math.atan2(bot.x - target.x, bot.z - target.z);
+        bot.scanBaseYaw = pickBestWatchYaw(match.worldIndex ?? match.world, bot, rawYaw);
         return;
       }
     }
   }
 
-  if (match.tick >= bot.planAt || !bot.path.length) {
+  // Strict route budget & failure backoff: prevents round-2+ multi-level A* stalls (e.g. Nuke 3 FPS lock).
+  const wantsPlan = match.tick >= bot.planAt || (!bot.path.length && match.tick >= (bot.minPlanAt ?? 0));
+  if (wantsPlan && (match.routesThisTick ?? 0) < MAX_ROUTES_PER_TICK) {
     let goal;
     if (siteSpot) {
-      goal = bot.patrolGoal ?? siteSpot;
+      const pursueContact = recentSeen && aggressiveRole &&
+        horizontalDistance(bot, bot.lastSeenPos) <= 22 && horizontalDistance(siteSpot, bot.lastSeenPos) <= 20;
+      goal = bot.patrolGoal ?? (pursueContact ? bot.lastSeenPos : siteSpot);
     } else {
-      // Choose a spread tactical lane waypoint when far from the enemy so bots naturally fan out across lanes.
-      const recentSight = bot.lastSeenPos && (match.tick - bot.lastSeenTick < TICK_RATE * 4);
+      const recentSight = bot.lastSeenPos && (match.tick - bot.lastSeenTick < TICK_RATE * 4.5);
       if (!bot.patrolGoal && !bot.tacticalGoal && !recentSight && horizontalDistance(bot, target) > 8.5 &&
           match.tick >= (bot.tacticalUntil ?? 0)) {
         const laneWp = pickTacticalWaypoint(match, bot, target);
         if (laneWp) {
           bot.tacticalGoal = laneWp;
-          const roamSec = bot.role === 'anchor' ? 4.5 : bot.role === 'lurker' ? 5.2 : 3.6;
+          const roamSec = bot.role === 'anchor' ? 4.2 : bot.role === 'lurker' ? 4.8 : 3.4;
           bot.tacticalUntil = match.tick + Math.round(roamSec * TICK_RATE);
         }
       }
       goal = bot.patrolGoal ?? bot.tacticalGoal ?? (recentSight ? bot.lastSeenPos : target);
     }
     const avoid = squadAvoidPoints(match, bot);
+    match.routesThisTick = (match.routesThisTick ?? 0) + 1;
     bot.path = goal ? route(match.nav, bot, goal, avoid) : [];
-    if (!bot.path.length && match.nav.nodes.length) {
-      const patrol = pickPatrolTarget(match, bot, null);
-      bot.patrolUntil = match.tick + 220;
-      if (patrol) bot.path = route(match.nav, bot, patrol, avoid);
+    if (!bot.path.length) {
+      bot.replanFailCount = Math.min(6, (bot.replanFailCount ?? 0) + 1);
+      const backoff = Math.min(128, 24 * bot.replanFailCount);
+      bot.minPlanAt = match.tick + backoff;
+      bot.planAt = match.tick + backoff + bot.id * 7;
+      if (match.nav.nodes.length) {
+        pickPatrolTarget(match, bot, null);
+        bot.patrolUntil = match.tick + 220;
+      }
+    } else {
+      bot.replanFailCount = 0;
+      bot.minPlanAt = match.tick + 18;
+      bot.planAt = match.tick + 78 + bot.id * 9;
     }
-    bot.planAt = match.tick + 78 + bot.id * 9;
   }
 
   while (bot.path.length > 0) {
@@ -2452,6 +2864,10 @@ function botMove(match, bot, target) {
     bot.patrolGoal = null;
     bot.tacticalGoal = null;
     bot.stuckTicks += 1;
+    // Even while waiting on a backoff replan, stay alert and look toward the threat or corridor.
+    if (recentSeen) {
+      face(bot, bot.lastSeenPos.x, (bot.lastSeenPos.y ?? bot.y) + 1.4, bot.lastSeenPos.z, 0.055);
+    }
     return;
   }
 
@@ -2482,7 +2898,6 @@ function botMove(match, bot, target) {
       adjDx += nx * overlap;
       adjDz += nz * overlap;
     } else {
-      // Smooth steering cushion before contact so squadmates fan out naturally around each other.
       const factor = (BOT_AVOID_RADIUS - separation) / (BOT_AVOID_RADIUS - BOT_MIN_SEPARATION);
       const side = bot.id % 2 === 0 ? 1 : -1;
       const steer = factor * moveSpeed * TICK * 0.72;
@@ -2500,17 +2915,23 @@ function botMove(match, bot, target) {
     if (steppedBase && !crowdedAt(match, bot, steppedBase, BOT_MIN_SEPARATION * 0.96)) {
       destination = steppedBase;
     } else if (!steppedAdj && !steppedBase) {
-      // Direct + wall-slide both failed: trigger quick replan so bot routes cleanly around the obstacle.
-      bot.planAt = Math.min(bot.planAt, match.tick + 12);
+      bot.replanFailCount = Math.min(6, (bot.replanFailCount ?? 0) + 1);
+      const backoff = Math.min(96, 18 * bot.replanFailCount);
+      bot.minPlanAt = Math.max(bot.minPlanAt ?? 0, match.tick + backoff);
+      bot.planAt = Math.min(bot.planAt, bot.minPlanAt);
       bot.path = [];
       bot.stuckTicks += 6;
       return;
     }
   }
 
-  // Look 2 waypoints ahead along the path so bots check corners smoothly instead of snapping grid-to-grid.
-  const lookTarget = bot.path[Math.min(2, bot.path.length - 1)] ?? point;
-  face(bot, lookTarget.x, (lookTarget.y ?? bot.y) + 1.62, lookTarget.z, 0.044);
+  // Pre-aim known enemy position when closing in, otherwise look smoothly ahead along path corners.
+  if (recentSeen && horizontalDistance(bot, bot.lastSeenPos) <= 24) {
+    face(bot, bot.lastSeenPos.x, (bot.lastSeenPos.y ?? bot.y) + 1.48, bot.lastSeenPos.z, 0.072);
+  } else {
+    const lookTarget = bot.path[Math.min(2, bot.path.length - 1)] ?? point;
+    face(bot, lookTarget.x, (lookTarget.y ?? bot.y) + 1.62, lookTarget.z, 0.056);
+  }
 
   if (destination) {
     bot.x = destination.x;
@@ -2523,11 +2944,20 @@ function botMove(match, bot, target) {
 }
 
 function botCombatStrafe(match, bot, enemy) {
-  // Valorant-style counter-strafe: burst 2-3 shots while stationary, then micro-strafe between bursts.
-  const bursting = bot.burstShots > 0 && bot.burstShots < 3;
-  if (bursting) return;
+  const distToEnemy = horizontalDistance(bot, enemy);
+  const reloading = match.tick < (bot.reloadingUntil ?? 0);
+  const seekingCover = reloading || match.tick < (bot.retreatUntil ?? 0) || bot.health <= 45;
+  const bursting = !reloading && bot.burstShots > 0 && bot.burstShots < 3;
 
-  // Fan out laterally away from any nearby squadmate so enemies form a natural crossfire instead of stacking.
+  // Dynamic CS crouch-peek during close/mid bursts so bots don't stand rigidly at one head height.
+  if (bursting && distToEnemy < 17 && distToEnemy > 3.5 && ((bot.id + match.round + Math.floor(match.tick / 96)) % 3 === 0)) {
+    bot.crouched = true;
+    return;
+  }
+  bot.crouched = false;
+  if (bursting && !seekingCover) return;
+
+  // Fan out laterally away from any nearby squadmate to create crossfires instead of stacking.
   let forcedDir = 0;
   for (const mate of match.bots) {
     if (mate === bot || !mate.alive || mate.team !== bot.team) continue;
@@ -2540,18 +2970,37 @@ function botCombatStrafe(match, bot, enemy) {
       break;
     }
   }
+
+  // When hurt or reloading, check if dipping left or right breaks LOS behind adjacent cover!
+  if (forcedDir === 0 && seekingCover && (match.tick % 16 === 0)) {
+    const rightX = Math.cos(bot.yaw);
+    const rightZ = -Math.sin(bot.yaw);
+    const enemyEye = eyes(enemy);
+    const worldIdx = match.worldIndex ?? match.world;
+    for (const dir of [1, -1]) {
+      const probeX = bot.x + rightX * dir * 1.45;
+      const probeZ = bot.z + rightZ * dir * 1.45;
+      if (match.nav.canStand(probeX, probeZ, bot.y) === null) continue;
+      const vec = [probeX - enemyEye[0], (bot.y + 1.45) - enemyEye[1], probeZ - enemyEye[2]];
+      if (traceWorld(worldIdx, enemyEye, vec, 1) < 0.96) {
+        forcedDir = dir;
+        break;
+      }
+    }
+  }
+
   if (forcedDir !== 0) {
     bot.strafeDir = forcedDir;
   } else if (match.tick >= bot.strafeUntil) {
     bot.strafeDir = -bot.strafeDir;
-    bot.strafeUntil = match.tick + 28 + ((bot.id * 13 + match.tick) % 40);
+    bot.strafeUntil = match.tick + 22 + ((bot.id * 13 + match.tick) % 30);
   }
   const perpX = Math.cos(bot.yaw) * bot.strafeDir;
   const perpZ = -Math.sin(bot.yaw) * bot.strafeDir;
-  const strafeStep = (forcedDir !== 0 ? 2.65 : 2.15) * TICK;
+  const strafeSpeed = seekingCover ? 3.8 : (forcedDir !== 0 ? 3.4 : 3.1);
+  const strafeStep = strafeSpeed * TICK;
   const stepped = match.nav.tryStep(bot, perpX * strafeStep, perpZ * strafeStep, false);
-  // Keep comfortable engagement distance, stay strictly on walkable floor / out of walls, and avoid crowding.
-  if (stepped && horizontalDistance(stepped, enemy) > 2.6 && !crowdedAt(match, bot, stepped, BOT_MIN_SEPARATION)) {
+  if (stepped && horizontalDistance(stepped, enemy) > 2.4 && !crowdedAt(match, bot, stepped, BOT_MIN_SEPARATION)) {
     bot.x = stepped.x;
     bot.z = stepped.z;
     updateBotElevation(bot, stepped.y);
@@ -2564,24 +3013,45 @@ function botStep(match, bot, enemies) {
   if (!bot.alive) return;
   depenetrateBot(match, bot);
 
-  // Throttle expensive LOS sight scans to 16 Hz (staggered per bot), while verifying cached target is alive.
-  const shouldScan = ((match.tick + bot.id) % LOS_SCAN_STRIDE) === 0 || !bot.visibleEnemy || bot.visibleEnemy.health <= 0;
+  // True staggered 16 Hz LOS throttle (1 bot per tick), plus immediate re-scan when alerted or target died.
+  const shouldScan = ((match.tick + bot.id) % LOS_SCAN_STRIDE) === 0 ||
+    (bot.visibleEnemy && bot.visibleEnemy.health <= 0) ||
+    bot.alertScan;
   if (shouldScan) {
+    bot.alertScan = false;
     const from = eyes(bot);
+    const lookX = -Math.sin(bot.yaw);
+    const lookZ = -Math.cos(bot.yaw);
+    const alertActive = match.tick - (bot.alertedTick ?? -Infinity) < TICK_RATE * 3.5;
     let visible = null;
-    // Partial sort by horizontal distance (small array <= 5).
     const nearest = enemies.map(enemy => ({ enemy, distance: horizontalDistance(bot, enemy) }))
       .sort((a, b) => a.distance - b.distance);
+    const worldIdx = match.worldIndex ?? match.world;
     for (const { enemy, distance } of nearest) {
       if (distance > BOT_VIEW) break;
-      const height = enemy.y + (enemy.crouched ? 0.75 : 1.25);
-      const vector = [enemy.x - from[0], height - from[1], enemy.z - from[2]];
-      const clear = traceWorld(match.worldIndex ?? match.world, from, vector, 1) >= 1;
-      if (!clear) continue;
-      const friendly = [match.player, ...match.bots].some(ally => ally !== bot && ally.team === bot.team && ally.health > 0
-        && intersect(from, vector, actorBounds(ally), 1) < 1);
-      if (!friendly) {
-        visible = { enemy, height };
+      // Realistic ~125° vision cone unless the enemy is very close or the bot was alerted by damage/sound.
+      if (!alertActive && distance > 6.0 && bot.visibleEnemy !== enemy) {
+        const toX = (enemy.x - bot.x) / Math.max(1e-4, distance);
+        const toZ = (enemy.z - bot.z) / Math.max(1e-4, distance);
+        if (toX * lookX + toZ * lookZ < 0.44) continue;
+      }
+      // Check both head (catches headglitches & peeks) and upper chest!
+      const headH = enemy.y + (enemy.crouched ? 1.44 : 1.72);
+      const chestH = enemy.y + (enemy.crouched ? 0.92 : 1.32);
+      let seenHeight = null;
+      for (const h of [headH, chestH]) {
+        const vector = [enemy.x - from[0], h - from[1], enemy.z - from[2]];
+        if (traceWorld(worldIdx, from, vector, 1) >= 1) {
+          const friendly = [match.player, ...match.bots].some(ally => ally !== bot && ally.team === bot.team && ally.health > 0
+            && intersect(from, vector, actorBounds(ally), 1) < 1);
+          if (!friendly) {
+            seenHeight = h;
+            break;
+          }
+        }
+      }
+      if (seenHeight !== null) {
+        visible = { enemy, height: seenHeight };
         break;
       }
     }
@@ -2589,10 +3059,25 @@ function botStep(match, bot, enemies) {
     bot.visibleHeight = visible?.height ?? 0;
     bot.nearestEnemy = nearest[0]?.enemy ?? null;
   } else if (bot.visibleEnemy) {
-    bot.visibleHeight = bot.visibleEnemy.y + (bot.visibleEnemy.crouched ? 0.75 : 1.25);
+    bot.visibleHeight = bot.visibleEnemy.y + (bot.visibleEnemy.crouched ? 1.38 : 1.56);
   }
 
   if (!bot.visibleEnemy) {
+    // Brief wallbang suppression if enemy JUST slipped behind a corner (< 0.45s ago).
+    if (bot.lastSeenPos && bot.suppressShots > 0 && match.tick - bot.lastSeenTick < Math.round(0.45 * TICK_RATE) &&
+        match.tick >= bot.fireAt && match.tick >= (bot.reloadingUntil ?? 0)) {
+      const aimPos = bot.lastSeenPos;
+      const alignment = face(bot, aimPos.x, (aimPos.y ?? bot.y) + 1.42, aimPos.z, 0.085, 0.06);
+      if (alignment < 0.09) {
+        const drift = (bot.id * 9 + match.tick) * 1.47;
+        const ray = shoot(match, bot, bot.team, bot.yaw + Math.sin(drift) * 0.022, bot.pitch + Math.cos(drift) * 0.012,
+          22, MAX_RANGE, { headDamage: 48, legDamage: 16, penetrate: true });
+        bot.shot = true;
+        bot.suppressShots -= 1;
+        bot.fireAt = match.tick + 16;
+        match.botTracers.push({ from: ray.from, to: ray.to, impact: ray.impact, impacts: ray.impacts });
+      }
+    }
     bot.target = null;
     bot.burstShots = 0;
     const goal = bot.nearestEnemy ?? enemies[0];
@@ -2605,7 +3090,9 @@ function botStep(match, bot, enemies) {
   bot.tacticalGoal = null;
   bot.lastSeenPos = { x: enemy.x, y: enemy.y, z: enemy.z };
   bot.lastSeenTick = match.tick;
-  if (bot.team === 1 && bot.siteSpot) alertSiteSquad(match, bot, enemy);
+  bot.alertedTick = match.tick;
+  bot.suppressShots = 2;
+  if (bot.team === 1) alertSiteSquad(match, bot, enemy);
   bot.stuckTicks = 0;
   bot.progressX = bot.x;
   bot.progressZ = bot.z;
@@ -2615,17 +3102,33 @@ function botStep(match, bot, enemies) {
     bot.targetSince = match.tick;
     bot.burstShots = 0;
   }
-  const alignment = face(bot, enemy.x, bot.visibleHeight, enemy.z, 0.062);
+  const alignment = face(bot, enemy.x, bot.visibleHeight, enemy.z, 0.095, 0.068);
   botCombatStrafe(match, bot, enemy);
-  const reactionTicks = 34 + (bot.id * 17 + match.round * 7) % 44;
-  if (alignment < 0.09 && match.tick >= bot.fireAt && match.tick >= bot.targetSince + reactionTicks) {
+  if (match.tick < (bot.reloadingUntil ?? 0)) return;
+  const preAimed = alignment < 0.14 && (match.tick - (bot.alertedTick ?? -Infinity) < TICK_RATE * 2.5);
+  const reactionTicks = preAimed
+    ? (14 + (bot.id * 5 + match.round * 3) % 10)
+    : (22 + (bot.id * 11 + match.round * 7) % 18);
+  if (alignment < 0.075 && match.tick >= bot.fireAt && match.tick >= bot.targetSince + reactionTicks) {
+    const burstSpread = 0.014 + bot.burstShots * 0.0055;
     const drift = (bot.id * 9 + match.tick) * 1.47;
-    const ray = shoot(match, bot, bot.team, bot.yaw + Math.sin(drift) * 0.032, bot.pitch + Math.cos(drift) * 0.015, 16);
+    const ray = shoot(match, bot, bot.team,
+      bot.yaw + Math.sin(drift) * burstSpread,
+      bot.pitch + Math.cos(drift) * (burstSpread * 0.55),
+      24, MAX_RANGE, { headDamage: 52, legDamage: 18, penetrate: true });
     bot.shot = true;
-    match.botTracers.push({ from: ray.from, to: ray.to, impact: ray.impact });
-    bot.burstShots = (bot.burstShots + 1) % 4;
-    // Brief rhythmic pause after 3-shot burst so bots counter-strafe cleanly.
-    bot.fireAt = match.tick + (bot.burstShots === 0 ? 44 : 18 + (bot.id % 4) * 3);
+    match.botTracers.push({ from: ray.from, to: ray.to, impact: ray.impact, impacts: ray.impacts });
+    bot.shotsInMag = (bot.shotsInMag ?? 0) + 1;
+    if (bot.shotsInMag >= 24) {
+      bot.shotsInMag = 0;
+      bot.reloadingUntil = match.tick + Math.round(1.5 * TICK_RATE);
+      bot.burstShots = 0;
+      bot.fireAt = bot.reloadingUntil;
+    } else {
+      bot.burstShots = (bot.burstShots + 1) % 4;
+      // Crisp CS counter-strafe rhythm: 3-shot burst, quick strafe reset, repeat.
+      bot.fireAt = match.tick + (bot.burstShots === 0 ? 34 : 12 + (bot.id % 3) * 2);
+    }
   }
 }
 
@@ -2641,6 +3144,7 @@ function advanceBotEffects(match) {
 export function stepMatch(match, player, input = {}, options = {}) {
   match.shot = null;
   match.shotSecondary = false;
+  match.routesThisTick = 0;
   advanceBotEffects(match);
   if (options?.playerInvulnerable) {
     match.playerInvulnerable = true;
@@ -2653,12 +3157,20 @@ export function stepMatch(match, player, input = {}, options = {}) {
   match.grenadeThrown = weapon?.category === 'Grenade';
   if (weapon && weapon.category !== 'Grenade') {
     match.shot = shootWeapon(match, weapon, match.shotSecondary, options?.aimAssist);
-    if (match.shot.hit && match.activeSite) {
+    if (!weapon.melee) alertBotsToSound(match, match.player, 30);
+    if (match.shot.hit) {
       const victim = match.bots.find(b => b.id === match.shot.victimId);
-      if (victim) alertSiteSquad(match, victim, match.player);
+      if (victim) onBotDamaged(match, victim, match.player);
     }
   }
   if (match.phase !== 'playing') return;
+
+  // Running footsteps alert nearby enemies within ~10m.
+  if ((match.tick % 32) === 0 && match.health > 0 && player.grounded && !player.crouched) {
+    if (Math.hypot(player.vx ?? 0, player.vz ?? 0) > 4.2) {
+      alertBotsToSound(match, match.player, 10.5);
+    }
+  }
 
   const allies = [];
   const enemies = [];

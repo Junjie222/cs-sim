@@ -158,18 +158,74 @@ test('a round stays active past 150 seconds and scores only after a team is elim
   assert.deepEqual(match.score, [1, 0]);
 });
 
-test('player weapon shots drain the magazine, hit enemies, and stop at cover', () => {
+test('player weapon shots drain the magazine, hit enemies, and wallbang through cover with entry/exit impacts', () => {
   const clear = createMatch(arena());
   stepMatch(clear, player, { fire: true });
   assert.equal(clear.ammo, WEAPONS[0].magazine - 1);
   assert.ok(clear.bots[4].health < 100);
   assert.ok(clear.shot.hit);
+  assert.equal(clear.shot.wallbang, false);
 
+  // Rifle wallbangs cleanly through a 1m wall with reduced penetration damage and entry+exit+flesh impacts.
   const blocked = createMatch(arena({ x: 0, y: 2, z: 0, w: 7, h: 4, d: 1 }));
   stepMatch(blocked, player, { fire: true });
-  assert.equal(blocked.bots[4].health, 100);
-  assert.equal(blocked.shot.hit, false);
-  assert.equal(blocked.shot.to[2], 0.5);
+  assert.equal(blocked.shot.hit, true);
+  assert.equal(blocked.shot.wallbang, true);
+  assert.equal(blocked.shot.penetratedWalls, 1);
+  assert.ok(blocked.shot.damage > 0 && blocked.shot.damage < clear.shot.damage);
+  assert.ok(blocked.bots[4].health < 100);
+  assert.deepEqual(blocked.shot.impacts.map(i => i.kind), ['wall', 'exit', blocked.shot.headshot ? 'headshot' : 'flesh']);
+  assert.deepEqual(blocked.shot.impacts[0].normal, [0, 0, 1]);
+  assert.deepEqual(blocked.shot.impacts[1].normal, [0, 0, -1]);
+
+  // Multi-wall wallbang through two separate concrete walls still penetrates with further attenuation.
+  const twoWalls = createMatch({
+    ...arena(),
+    solids: [ground, { x: 0, y: 2, z: 2, w: 7, h: 4, d: 1 }, { x: 0, y: 2, z: -2, w: 7, h: 4, d: 1 }],
+  });
+  stepMatch(twoWalls, player, { fire: true });
+  assert.equal(twoWalls.shot.hit, true);
+  assert.equal(twoWalls.shot.wallbang, true);
+  assert.equal(twoWalls.shot.penetratedWalls, 2);
+  assert.ok(twoWalls.shot.damage > 0 && twoWalls.shot.damage < blocked.shot.damage);
+
+  // Melee strikes still stop at solid cover.
+  const meleeBlocked = createMatch(arena({ x: 0, y: 2, z: -8, w: 7, h: 4, d: 0.4 }));
+  stepMatch(meleeBlocked, { ...player, z: -7.4 }, { weapon: FIREFLY_SLOT, fire: true });
+  assert.equal(meleeBlocked.shot.hit, false);
+  assert.equal(meleeBlocked.bots[4].health, 100);
+});
+
+test('bots react immediately when shot or hearing nearby gunfire and never spin A* on unreachable goals', () => {
+  const match = createMatch(arena(), { includeAllies: false });
+  // Turn enemy bot away from player, then fire a shot nearby — bot should alert and turn toward shooter.
+  const bot = match.bots[0];
+  bot.yaw = 0; // facing away from player at z=9
+  bot.startDelayTicks = 0;
+  stepMatch(match, { ...player, yaw: 0.35 }, { fire: true });
+  assert.equal(bot.visibleEnemy, match.player);
+  assert.ok(bot.lastSeenPos !== null && bot.alertedTick === match.tick);
+
+  // Shooting a bot directly alerts it and snaps its aim toward the attacker.
+  const bot2 = match.bots[0];
+  bot2.yaw = 0;
+  bot2.health = 100;
+  stepMatch(match, { ...player, yaw: 0, pitch: -0.02 }, { weapon: 1, fire: true, firePressed: true });
+  assert.ok(Math.abs(Math.atan2(Math.sin(bot2.yaw - Math.PI), Math.cos(bot2.yaw - Math.PI))) < 1.3);
+
+  // Unreachable multi-level target backs off cleanly without exceeding 1 route per tick.
+  const upper = { x: 0, y: 8, z: 0, w: 4, h: 0.4, d: 4 };
+  const stacked = createMatch({ ...arena(), solids: [ground, upper] }, { includeAllies: false });
+  for (const b of stacked.bots) {
+    b.siteSpot = { x: 0, y: 8.2, z: 0 };
+    b.siteArrived = false;
+    b.startDelayTicks = 0;
+  }
+  const t0 = performance.now();
+  for (let tick = 0; tick < 256; tick += 1) {
+    stepMatch(stacked, player, {}, { playerInvulnerable: true });
+  }
+  assert.ok(performance.now() - t0 < 250, 'Unreachable multi-level site must not stall tick loop');
 });
 
 test('defeated bots stay at the hit location and finish falling even after the winning shot', () => {
