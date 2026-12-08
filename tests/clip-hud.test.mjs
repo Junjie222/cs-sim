@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { CAPTION_LIMIT, KEY_BITS, captionAlpha, drawClipHud, keyBits, normalizeCaption, speedColor } from '../src/clip-hud.mjs';
+import { CAPTION_LIMIT, KEY_BITS, captionAlpha, crosshairRects, drawClipHud, keyBits, normalizeCaption, speedColor } from '../src/clip-hud.mjs';
 import { createRecorder, parseReplay, sampleReplay } from '../src/replay.mjs';
 
 const pose = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, yaw: 0, pitch: 0, grounded: true, crouched: false };
@@ -60,4 +60,18 @@ test('a long caption shrinks to fit the frame', () => {
   const fitted = 60 * 40 * sizes.at(-1) / sizes[0];
   assert.ok(sizes.at(-1) < sizes[0] && fitted <= 1280, `fitted width ${fitted}`);
   assert.equal(context.textAlign, 'right');
+});
+
+test('the crosshair scales from 1080p and stays centred on whole pixels', () => {
+  const settings = { length: 4, thickness: 2, gap: 3, dot: true };
+  const full = crosshairRects(settings, 1920, 1080);
+  assert.equal(full.length, 5);
+  assert.deepEqual(full[0], [959, 533, 2, 4], 'top arm');
+  assert.deepEqual(full[3], [963, 539, 4, 2], 'right arm');
+  const uhd = crosshairRects(settings, 3840, 2160);
+  assert.deepEqual(uhd[0], [1918, 1066, 4, 8]);
+  // A dot-only crosshair, and a thin one that never disappears at small sizes.
+  assert.equal(crosshairRects({ length: 0, thickness: 2, gap: 3, dot: true }, 1920, 1080).length, 1);
+  assert.equal(crosshairRects({ length: 0, thickness: 2, gap: 3, dot: false }, 1920, 1080).length, 0);
+  assert.ok(crosshairRects({ length: 1, thickness: 1, gap: 1 }, 640, 360).every(([, , w, h]) => w >= 1 && h >= 1));
 });

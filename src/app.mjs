@@ -329,6 +329,7 @@ $('video-caption').value = normalizeCaption(stored.videoCaption);
 $('video-speedo').checked = stored.videoSpeedo === true;
 $('cam-path-show').checked = stored.cameraPathShow !== false;
 $('video-keys').checked = stored.videoKeys === true;
+$('video-crosshair').checked = stored.videoCrosshair === true;
 $('video-audio').checked = stored.videoAudio !== false;
 $('video-hide-viewmodel').checked = stored.videoHideViewmodel === true;
 let editorLook = normalizeLook(stored.editorLook ?? DEFAULT_LOOK);
@@ -607,6 +608,7 @@ function settingsSnapshot() {
     videoSpeedo: $('video-speedo').checked,
     cameraPathShow: $('cam-path-show').checked,
     videoKeys: $('video-keys').checked,
+    videoCrosshair: $('video-crosshair').checked,
     videoAudio: $('video-audio').checked,
     videoHideViewmodel: $('video-hide-viewmodel').checked,
     editorLook,
@@ -2880,7 +2882,7 @@ $('cs-mouse-smoothing').onchange = saveSettings;
 $('raw-mouse').onchange = saveSettings;
 $('left-hand').onchange = () => { needsDraw = true; saveSettings(); refresh(); };
 for (const id of ['video-fps', 'rate', 'director-export-camera', 'video-resolution', 'video-aspect', 'video-quality',
-  'video-speed', 'video-speedo', 'video-keys', 'video-hide-viewmodel', 'video-audio', 'video-blend', 'video-shutter',
+  'video-speed', 'video-speedo', 'video-keys', 'video-crosshair', 'video-hide-viewmodel', 'video-audio', 'video-blend', 'video-shutter',
   'video-fade-in', 'video-fade-out', 'video-caption-place', 'video-caption-time']) {
   $(id).onchange = () => { needsDraw = true; saveSettings(); refreshVideoSummary(); };
 }
@@ -3854,7 +3856,7 @@ function exportSettings() {
   const { width, height } = videoSize(Number($('video-resolution').value), $('video-aspect').value);
   const fade = id => FADE_CHOICES.includes(Number($(id).value)) ? Number($(id).value) : 0;
   return { fps, speed, width, height, quality: $('video-quality').value, speedo: $('video-speedo').checked,
-    keys: $('video-keys').checked, audio: $('video-audio').checked,
+    keys: $('video-keys').checked, audio: $('video-audio').checked, crosshair: $('video-crosshair').checked,
     blend: normalizeBlend(Number($('video-blend').value), Number($('video-shutter').value)),
     fadeIn: fade('video-fade-in'), fadeOut: fade('video-fade-out'),
     caption: {
@@ -3920,7 +3922,7 @@ function refreshReviewOverlays(pose) {
   if (!guide.hidden) guide.style.width = `${(100 * aspect / stageAspect).toFixed(2)}%`;
   const hud = $('review-hud');
   const state = clipHudState(pose, settings, previewClipTime(settings));
-  hud.hidden = state.speed === null && state.keys === null && !state.caption;
+  hud.hidden = state.speed === null && state.keys === null && !state.crosshair && !state.caption;
   if (hud.hidden) return;
   // The HUD covers the exported framing, at the same proportions the render uses.
   const cssHeight = stage.clientHeight;
@@ -3929,7 +3931,7 @@ function refreshReviewOverlays(pose) {
   const w = Math.max(1, Math.round(cssWidth * ratio));
   const h = Math.max(1, Math.round(cssHeight * ratio));
   const caption = state.caption && `${state.caption.text}:${state.caption.place}:${state.caption.alpha.toFixed(2)}`;
-  const key = `${w}x${h}:${state.speed}:${state.keys}:${caption}`;
+  const key = `${w}x${h}:${state.speed}:${state.keys}:${caption}:${state.crosshair ? JSON.stringify(state.crosshair) : ''}`;
   if (key === lastHudState) return;
   lastHudState = key;
   hud.width = w;
@@ -3964,14 +3966,17 @@ function takeHasKeys(take) {
 
 let hudFont;
 // What the clip HUD shows for a pose: the speed counter, the key overlay (takes recorded before keys were saved
-// have none) and the caption. `clipTime` ({ seconds, duration } into the rendered clip) times a start or end
-// caption; without it the caption shows in full.
-function clipHudState(pose, { speedo, keys, caption }, clipTime = null) {
+// have none), the crosshair in first person and the caption. `clipTime` ({ seconds, duration } into the rendered
+// clip) times a start or end caption; without it the caption shows in full. `mode` is the camera mode drawn.
+function clipHudState(pose, { speedo, keys, crosshair, caption }, clipTime = null, mode = elements.camera.value) {
   hudFont ??= getComputedStyle($('ind-speed')).fontFamily || 'Verdana';
   const alpha = caption?.text ? clipTime ? captionAlpha(clipTime.seconds, clipTime.duration, caption.timing) : 1 : 0;
+  // Like the live crosshair: hidden while scoped and after death.
+  const aiming = crosshair && mode === 'pov' && !pose.scopeLevel && !pose.scoped && !(pose.health <= 0);
   return {
     speed: speedo ? speedUnits(pose) : null,
     keys: keys && replay && takeHasKeys(replay) ? pose.keys ?? 0 : null,
+    crosshair: aiming ? crosshairConfig : null,
     caption: alpha > 0 ? { text: caption.text, place: caption.place, alpha } : null,
     font: hudFont,
   };
@@ -4011,7 +4016,7 @@ function videoStreamFactory(name, onOpened) {
 elements.video.onclick = async () => {
   const settings = exportSettings();
   const { fps, speed, width, height, quality, blend, fadeIn, fadeOut } = settings;
-  const hud = settings.speedo || settings.keys || Boolean(settings.caption.text);
+  const hud = settings.speedo || settings.keys || settings.crosshair || Boolean(settings.caption.text);
   const fading = fadeIn > 0 || fadeOut > 0;
   const timeMap = replayEditor.timeMap(trimIn, trimOut, speed);
   const duration = timeMap.duration;
@@ -4055,6 +4060,7 @@ elements.video.onclick = async () => {
       async draw(seconds) {
         blender?.begin(renderer);
         let framePose;
+        let frameMode;
         for (const offset of offsets) {
           const replayTime = Math.min(trimOut, timeMap.replayTimeAt(Math.min(duration, seconds + offset)));
           const { pose, mode } = exportPose(replayTime, frameIndex++, playbackMotionBlur);
@@ -4068,11 +4074,12 @@ elements.video.onclick = async () => {
           view.draw(renderer, pose, mode, replayTime);
           blender?.add(renderer, 1 / offsets.length);
           framePose ??= pose;
+          frameMode ??= mode;
         }
         blender?.finish(renderer);
         if (context) {
           context.drawImage(renderer.domElement, 0, 0, width, height);
-          if (hud) drawClipHud(context, clipHudState(framePose, settings, { seconds, duration }), width, height);
+          if (hud) drawClipHud(context, clipHudState(framePose, settings, { seconds, duration }, frameMode), width, height);
           const level = fadeLevel(seconds, duration, fadeIn, fadeOut);
           if (level < 1) {
             context.fillStyle = `rgba(0, 0, 0, ${(1 - level).toFixed(4)})`;
@@ -4121,7 +4128,7 @@ $('video-still').onclick = async () => {
     const canvas = new OffscreenCanvas(width, height);
     const context = canvas.getContext('2d', { alpha: false });
     context.drawImage(renderer.domElement, 0, 0, width, height);
-    drawClipHud(context, clipHudState(pose, settings, previewClipTime(settings)), width, height);
+    drawClipHud(context, clipHudState(pose, settings, previewClipTime(settings), mode), width, height);
     const blob = await canvas.convertToBlob({ type: 'image/png' });
     await saveFile('png', await blob.arrayBuffer(), 'frame');
   } catch (error) { tell(error.message); }

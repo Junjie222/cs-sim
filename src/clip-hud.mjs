@@ -1,5 +1,5 @@
 // The clip HUD drawn over review playback and burned into rendered video: the speed counter, a
-// movement key overlay and a caption. All draw on a 2D canvas so the preview and the export match exactly.
+// movement key overlay, the player's crosshair and a caption. All draw on a 2D canvas so the preview and the export match exactly.
 
 export const KEY_BITS = Object.freeze({ forward: 1, back: 2, left: 4, right: 8, jump: 16, crouch: 32, walk: 64 });
 export const MAX_KEY_BITS = 127;
@@ -55,9 +55,10 @@ const KEY_LAYOUT = Object.freeze([
 
 /**
  * Draws the HUD into a width × height frame. `speed` is in units per second (or null to hide it),
- * `keys` a key bitmask (or null to hide the overlay) and `caption` { text, place, alpha } or null.
+ * `keys` a key bitmask (or null to hide the overlay), `crosshair` the crosshair settings (or null) and
+ * `caption` { text, place, alpha } or null.
  */
-export function drawClipHud(context, { speed = null, keys = null, caption = null, font = 'Verdana' }, width, height) {
+export function drawClipHud(context, { speed = null, keys = null, crosshair = null, caption = null, font = 'Verdana' }, width, height) {
   // The height of a 16:9 frame with the same area, so vertical and square clips get a readable HUD.
   const scale = Math.sqrt(width * height * 9 / 16);
   context.save();
@@ -96,7 +97,43 @@ export function drawClipHud(context, { speed = null, keys = null, caption = null
       context.fillText(label, x + w / 2, y + unit / 2 + unit * 0.02);
     }
   }
+  if (crosshair) drawCrosshair(context, crosshair, width, height);
   if (caption?.text && caption.alpha > 0) drawCaption(context, caption, font, scale, width, height);
+  context.restore();
+}
+
+/**
+ * The crosshair from the HUD settings ({ color, length, thickness, gap, outline, dot } in pixels at 1080p),
+ * scaled to the frame height and snapped to whole pixels like the in-game one.
+ */
+export function crosshairRects({ length = 0, thickness = 1, gap = 0, dot = false }, width, height) {
+  const scale = height / 1080;
+  const px = value => Math.max(0, Math.round(value * scale));
+  const t = Math.max(1, px(thickness));
+  const l = length > 0 ? Math.max(1, px(length)) : 0;
+  const g = px(gap);
+  const cx = Math.round(width / 2);
+  const cy = Math.round(height / 2);
+  const half = Math.floor(t / 2);
+  const rects = [];
+  if (l > 0) {
+    rects.push([cx - half, cy - g - l, t, l], [cx - half, cy + g, t, l], [cx - g - l, cy - half, l, t], [cx + g, cy - half, l, t]);
+  }
+  if (dot) rects.push([cx - half, cy - half, t, t]);
+  return rects;
+}
+
+function drawCrosshair(context, crosshair, width, height) {
+  const rects = crosshairRects(crosshair, width, height);
+  if (!rects.length) return;
+  context.save();
+  if (crosshair.outline) {
+    const o = Math.max(1, Math.round(height / 1080));
+    context.fillStyle = 'rgba(0, 0, 0, 0.85)';
+    for (const [x, y, w, h] of rects) context.fillRect(x - o, y - o, w + o * 2, h + o * 2);
+  }
+  context.fillStyle = crosshair.color ?? '#00f5d4';
+  for (const [x, y, w, h] of rects) context.fillRect(x, y, w, h);
   context.restore();
 }
 
