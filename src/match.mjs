@@ -633,13 +633,19 @@ function intersectActorZones(from, vector, actor, maxDistance) {
 function penetrationProfile(weapon) {
   const category = weapon?.category ?? 'Rifle';
   const name = weapon?.name ?? '';
-  if (category === 'Sniper') return { maxWalls: 6, wallRetention: 0.86, thicknessDecay: 0.05, minScale: 0.45 };
-  if (category === 'Heavy') return { maxWalls: 6, wallRetention: 0.80, thicknessDecay: 0.08, minScale: 0.38 };
-  if (category === 'Rifle' || name === 'Desert Eagle' || name === 'Sheriff') {
-    return { maxWalls: 6, wallRetention: 0.76, thicknessDecay: 0.11, minScale: 0.32 };
+  if (category === 'Sniper') {
+    return { maxWalls: 6, wallRetention: 0.86, thicknessDecay: 0.05, minScale: 0.45, maxBodies: 5, bodyRetention: 0.88 };
   }
-  if (category === 'Pistol') return { maxWalls: 5, wallRetention: 0.65, thicknessDecay: 0.15, minScale: 0.25 };
-  return { maxWalls: 4, wallRetention: 0.60, thicknessDecay: 0.18, minScale: 0.22 };
+  if (category === 'Heavy') {
+    return { maxWalls: 6, wallRetention: 0.80, thicknessDecay: 0.08, minScale: 0.38, maxBodies: 4, bodyRetention: 0.78 };
+  }
+  if (category === 'Rifle' || name === 'Desert Eagle' || name === 'Sheriff') {
+    return { maxWalls: 6, wallRetention: 0.76, thicknessDecay: 0.11, minScale: 0.32, maxBodies: 4, bodyRetention: 0.80 };
+  }
+  if (category === 'Pistol') {
+    return { maxWalls: 5, wallRetention: 0.65, thicknessDecay: 0.15, minScale: 0.25, maxBodies: 3, bodyRetention: 0.62 };
+  }
+  return { maxWalls: 4, wallRetention: 0.60, thicknessDecay: 0.18, minScale: 0.22, maxBodies: 3, bodyRetention: 0.58 };
 }
 
 function mergeWallSpans(rawSpans) {
@@ -732,60 +738,145 @@ function shoot(match, actor, team, yaw, pitch, damage, range = MAX_RANGE, { head
   const firstWallDist = spans.length ? spans[0].enter : range;
   const maxActorDist = penetrate ? range : firstWallDist;
 
-  let distance = maxActorDist;
-  let target = null;
-  let hitZone = null;
-  for (const candidate of [match.player, ...match.bots]) {
-    if (candidate === actor || candidate.health <= 0) continue;
-    if (melee) {
-      const hitDistance = intersect(from, vector, actorBounds(candidate), distance);
-      if (hitDistance >= distance) continue;
-      distance = hitDistance;
-      target = candidate;
-      hitZone = 'body';
-    } else {
-      const hitResult = intersectActorZones(from, vector, candidate, distance);
-      if (!hitResult) continue;
-      distance = hitResult.distance;
-      target = candidate;
-      hitZone = hitResult.zone;
+  // Collect all actors intersected along the ray so firearms can pierce lined-up targets for collaterals.
+  const intersected = [];
+  if (melee) {
+    let bestDist = maxActorDist;
+    let bestActor = null;
+    for (const candidate of [match.player, ...match.bots]) {
+      if (candidate === actor || candidate.health <= 0) continue;
+      const hitDistance = intersect(from, vector, actorBounds(candidate), bestDist);
+      if (hitDistance < bestDist) {
+        bestDist = hitDistance;
+        bestActor = candidate;
+      }
     }
+    if (bestActor) intersected.push({ actor: bestActor, distance: bestDist, zone: 'body' });
+  } else {
+    for (const candidate of [match.player, ...match.bots]) {
+      if (candidate === actor || candidate.health <= 0) continue;
+      const hitResult = intersectActorZones(from, vector, candidate, maxActorDist);
+      if (hitResult) intersected.push({ actor: candidate, distance: hitResult.distance, zone: hitResult.zone });
+    }
+    intersected.sort((a, b) => a.distance - b.distance);
   }
 
-  // Evaluate all penetrated walls between shooter and target (or first wall if no actor hit).
   const profile = penetrationProfile(weapon ?? WEAPONS[match.weapon ?? 0]);
+  const impacts = [];
+  const hits = [];
+  const victimIds = [];
   let penScale = 1;
   let penetratedWalls = 0;
-  const impacts = [];
+  let penetratedBodies = 0;
+  let wallIdx = 0;
+  let endDist = firstWallDist;
+  let anyActorReached = false;
+  let anyHeadshot = false;
+  let anyWallbang = false;
+  let anyKilled = false;
+  let killCount = 0;
+  let totalDamage = 0;
+  let primaryZone = null;
+  let stoppedAtWall = false;
 
-  if (target !== null) {
-    let blockedByMaxWalls = false;
-    for (let i = 0; i < spans.length; i += 1) {
-      const span = spans[i];
-      if (span.enter >= distance - 1e-4) break;
+  for (let c = 0; c < intersected.length; c += 1) {
+    const cand = intersected[c];
+    // Process any walls located before this actor along the ray.
+    while (wallIdx < spans.length && spans[wallIdx].enter < cand.distance - 1e-4) {
+      const span = spans[wallIdx];
       if (!penetrate || penetratedWalls >= profile.maxWalls) {
-        blockedByMaxWalls = true;
-        distance = span.enter;
-        impacts.push({ pos: pointAt(from, vector, span.enter), normal: span.enterNormal, kind: 'wall' });
-        target = null;
-        hitZone = null;
+        stoppedAtWall = true;
+        if (!anyActorReached) {
+          endDist = span.enter;
+          impacts.push({ pos: pointAt(from, vector, span.enter), normal: span.enterNormal, kind: 'wall' });
+        }
         break;
       }
       penetratedWalls += 1;
-      const thickness = Math.max(0.02, Math.min(span.exit, distance) - span.enter);
+      wallIdx += 1;
+      const thickness = Math.max(0.02, Math.min(span.exit, cand.distance) - span.enter);
       penScale *= profile.wallRetention * Math.exp(-thickness * profile.thicknessDecay);
       impacts.push({ pos: pointAt(from, vector, span.enter), normal: span.enterNormal, kind: 'wall' });
-      if (span.exit < distance - 1e-4) {
+      if (span.exit < cand.distance - 1e-4) {
         impacts.push({ pos: pointAt(from, vector, span.exit), normal: span.exitNormal, kind: 'exit' });
       }
     }
-    if (!blockedByMaxWalls && penetratedWalls > 0) {
-      penScale = Math.max(profile.minScale, penScale);
+    if (stoppedAtWall) break;
+
+    anyActorReached = true;
+    endDist = cand.distance;
+    const target = cand.actor;
+    const hitZone = cand.zone;
+    const enemyHit = target.team !== team;
+    const headshot = enemyHit && !melee && hitZone === 'head';
+    const wallbang = enemyHit && penetratedWalls > 0;
+    if (!melee) {
+      impacts.push({
+        pos: pointAt(from, vector, cand.distance),
+        normal: [-vector[0], -vector[1], -vector[2]],
+        kind: headshot ? 'headshot' : 'flesh',
+      });
     }
+
+    if (enemyHit) {
+      const rawDamage = melee ? damage : (hitZone === 'head' ? headDamage : hitZone === 'leg' ? legDamage : damage);
+      const effectiveScale = (penetratedWalls > 0 || penetratedBodies > 0) ? Math.max(profile.minScale, penScale) : 1;
+      const appliedDamage = (penetratedWalls > 0 || penetratedBodies > 0)
+        ? Math.max(1, Math.round(rawDamage * effectiveScale))
+        : rawDamage;
+      let killed = false;
+      if (target === match.player && match.playerInvulnerable) {
+        target.health = 100;
+        match.health = 100;
+      } else {
+        target.health = Math.max(0, target.health - appliedDamage);
+        if (target === match.player) match.health = target.health;
+        else if (target.health === 0) {
+          target.alive = false;
+          target.deathAge = 0;
+          target.deathZone = hitZone ?? 'body';
+          killed = true;
+        }
+        if (actor === match.player && target.health === 0) {
+          match.playerKills += 1;
+          const killEvent = {
+            victimId: target.id,
+            hitZone: hitZone ?? 'body',
+            headshot,
+            wallbang,
+            collateral: hits.length > 0,
+            weapon: match.weapon,
+          };
+          match.lastKill = killEvent;
+          match.lastKills ??= [];
+          match.lastKills.push(killEvent);
+        }
+      }
+      totalDamage += appliedDamage;
+      anyHeadshot ||= headshot;
+      anyWallbang ||= wallbang;
+      anyKilled ||= killed;
+      if (killed) killCount += 1;
+      if (headshot || !primaryZone) primaryZone = hitZone;
+      if (target.id != null) victimIds.push(target.id);
+      hits.push({
+        victimId: target.id ?? null,
+        hitZone,
+        headshot,
+        wallbang,
+        killed,
+        damage: appliedDamage,
+        collateral: hits.length > 0,
+      });
+    }
+
+    penetratedBodies += 1;
+    if (!penetrate || penetratedBodies >= profile.maxBodies) break;
+    penScale *= profile.bodyRetention;
   }
 
-  if (target === null) {
-    distance = firstWallDist;
+  if (!anyActorReached) {
+    endDist = firstWallDist;
     if (spans.length && firstWallDist < range) {
       const first = spans[0];
       impacts.length = 0;
@@ -797,48 +888,22 @@ function shoot(match, actor, team, yaw, pitch, damage, range = MAX_RANGE, { head
     }
   }
 
-  const hit = target !== null && target.team !== team;
-  const headshot = hit && !melee && hitZone === 'head';
-  const wallbang = hit && penetratedWalls > 0;
-  if (target !== null && !melee) {
-    impacts.push({
-      pos: pointAt(from, vector, distance),
-      normal: [-vector[0], -vector[1], -vector[2]],
-      kind: headshot ? 'headshot' : 'flesh',
-    });
-  }
-
-  let appliedDamage = 0;
-  let killed = false;
-  if (hit) {
-    const rawDamage = melee ? damage : (hitZone === 'head' ? headDamage : hitZone === 'leg' ? legDamage : damage);
-    appliedDamage = penetratedWalls > 0 ? Math.max(1, Math.round(rawDamage * penScale)) : rawDamage;
-    if (target === match.player && match.playerInvulnerable) {
-      target.health = 100;
-      match.health = 100;
-    } else {
-      target.health = Math.max(0, target.health - appliedDamage);
-      if (target === match.player) match.health = target.health;
-      else if (target.health === 0) {
-        target.alive = false;
-        target.deathAge = 0;
-        target.deathZone = hitZone ?? 'body';
-        killed = true;
-      }
-      if (actor === match.player && target.health === 0) {
-        match.playerKills += 1;
-        match.lastKill = { victimId: target.id, hitZone: hitZone ?? 'body', headshot, wallbang, weapon: match.weapon };
-      }
-    }
-  }
+  const hit = hits.length > 0;
   return {
-    from, to: pointAt(from, vector, distance), hit, impact: distance < range,
+    from, to: pointAt(from, vector, endDist), hit, impact: endDist < range,
     normal: impacts[impacts.length - 1]?.normal ?? null,
     impacts,
-    wallbang,
+    wallbang: anyWallbang,
     penetratedWalls,
-    hitZone: hit ? hitZone : null, headshot, killed, damage: appliedDamage,
-    victimId: hit ? (target.id ?? null) : null,
+    hitZone: hit ? primaryZone : null,
+    headshot: anyHeadshot,
+    killed: anyKilled,
+    kills: killCount,
+    collateral: hits.length > 1,
+    damage: totalDamage,
+    victimId: victimIds[0] ?? null,
+    victimIds,
+    hits,
   };
 }
 
@@ -1023,12 +1088,18 @@ function shootWeapon(match, weapon, secondary, aimAssist = null) {
     shot.hit ||= scatter.hit;
     shot.headshot ||= scatter.headshot;
     shot.killed ||= scatter.killed;
+    shot.kills += scatter.kills ?? 0;
     shot.wallbang ||= scatter.wallbang;
     shot.damage += scatter.damage;
     if (scatter.impacts?.length && shot.impacts.length < 18) shot.impacts.push(scatter.impacts[0]);
     if (scatter.headshot) shot.hitZone = 'head';
     else if (!shot.hitZone && scatter.hitZone) shot.hitZone = scatter.hitZone;
     if (shot.victimId === null && scatter.victimId !== null) shot.victimId = scatter.victimId;
+    for (const id of scatter.victimIds ?? []) {
+      if (!shot.victimIds.includes(id)) shot.victimIds.push(id);
+    }
+    if (scatter.hits?.length) shot.hits.push(...scatter.hits);
+    shot.collateral ||= shot.victimIds.length > 1;
   }
   return { ...shot, melee: Boolean(weapon.melee), secondary };
 }
@@ -1773,7 +1844,10 @@ function newBot(spawn, id, team = id < 4 ? 0 : 1, roleIndex = id) {
     lastSeenPos: null,
     lastSeenTick: -Infinity,
     alertedTick: -Infinity,
+    damagedTick: -Infinity,
+    heardTick: -Infinity,
     alertScan: false,
+    targetReactionTicks: 46,
     minPlanAt: 0,
     replanFailCount: 0,
     crouched: false,
@@ -2197,19 +2271,18 @@ function alertSiteSquad(match, sourceActor, threatPos, includeSelf = false) {
     if (!mate.alive || mate.team !== 1) continue;
     if (!includeSelf && mate === sourceActor) continue;
     const dist = horizontalDistance(mate, sourceActor);
-    const nearThreat = mate === sourceActor || dist <= 24 || mate.siteArrived;
+    const nearThreat = mate === sourceActor || dist <= 22 || mate.siteArrived;
     if (!nearThreat) continue;
     mate.lastSeenPos = { x: threatPos.x, y: threatPos.y, z: threatPos.z };
     mate.lastSeenTick = match.tick;
-    mate.alertedTick = match.tick;
-    mate.alertScan = true;
+    mate.heardTick = match.tick;
     mate.holdUntil = 0;
     // Nearby entry/flank teammates actively swing to trade when a teammate takes contact.
     if (mate !== sourceActor && mate.siteArrived && dist <= 16 &&
         (mate.role === 'entry' || mate.role === 'flank-left' || mate.role === 'flank-right')) {
       mate.siteArrived = false;
       mate.path = [];
-      mate.planAt = Math.min(mate.planAt, match.tick + 4);
+      mate.planAt = Math.min(mate.planAt, match.tick + 12);
     }
   }
 }
@@ -2220,8 +2293,7 @@ function alertBotsToSound(match, sourcePos, radius) {
     if (!bot.alive || bot.team !== 1) continue;
     const dist = horizontalDistance(bot, sourcePos);
     if (dist > radius || Math.abs((bot.y ?? 0) - (sourcePos.y ?? 0)) > 8.5) continue;
-    bot.alertedTick = match.tick;
-    bot.alertScan = true;
+    bot.heardTick = match.tick;
     if (!bot.visibleEnemy) {
       bot.lastSeenPos = { x: sourcePos.x, y: sourcePos.y, z: sourcePos.z };
       bot.lastSeenTick = match.tick;
@@ -2236,12 +2308,11 @@ function onBotDamaged(match, victim, attacker) {
     victim.lastSeenPos = { x: attacker.x, y: attacker.y, z: attacker.z };
     victim.lastSeenTick = match.tick;
     victim.alertedTick = match.tick;
+    victim.damagedTick = match.tick;
     victim.alertScan = true;
     victim.holdUntil = 0;
     victim.crouched = false;
-    // Snap partway toward the shooter immediately and seek cover if hurt.
-    const threatYaw = Math.atan2(victim.x - attacker.x, victim.z - attacker.z);
-    victim.yaw = angleDelta(victim.yaw + angleDelta(threatYaw, victim.yaw) * 0.65, 0);
+    // Do not teleport-snap yaw onto the shooter; let face() turn smoothly at human speed while seeking cover if hurt.
     if (victim.health <= 55) victim.retreatUntil = match.tick + Math.round(1.1 * TICK_RATE);
   }
   alertSiteSquad(match, victim, attacker, false);
@@ -2287,6 +2358,7 @@ export function resetRound(match, preferredMelee = match.meleeWeapon) {
   match.health = 100;
   match.playerKills = 0;
   match.lastKill = null;
+  match.lastKills = [];
   match.player = { ...match.map.spawn, health: match.health, team: 0 };
   const playerNode = nearestWalkableNode(match.nav, match.player, { requireTravel: false });
   const mainComp = playerNode ? playerNode.component : -1;
@@ -3022,15 +3094,16 @@ function botStep(match, bot, enemies) {
     const from = eyes(bot);
     const lookX = -Math.sin(bot.yaw);
     const lookZ = -Math.cos(bot.yaw);
-    const alertActive = match.tick - (bot.alertedTick ?? -Infinity) < TICK_RATE * 3.5;
+    // Only bypass the forward 125° vision cone if point-blank or just took direct damage (no 360° sound ESP).
+    const damagedRecently = match.tick - (bot.damagedTick ?? -Infinity) < TICK_RATE * 2.0;
     let visible = null;
     const nearest = enemies.map(enemy => ({ enemy, distance: horizontalDistance(bot, enemy) }))
       .sort((a, b) => a.distance - b.distance);
     const worldIdx = match.worldIndex ?? match.world;
     for (const { enemy, distance } of nearest) {
       if (distance > BOT_VIEW) break;
-      // Realistic ~125° vision cone unless the enemy is very close or the bot was alerted by damage/sound.
-      if (!alertActive && distance > 6.0 && bot.visibleEnemy !== enemy) {
+      // Realistic ~125° vision cone unless the enemy is point-blank or just shot this bot.
+      if (!damagedRecently && distance > 4.5 && bot.visibleEnemy !== enemy) {
         const toX = (enemy.x - bot.x) / Math.max(1e-4, distance);
         const toZ = (enemy.z - bot.z) / Math.max(1e-4, distance);
         if (toX * lookX + toZ * lookZ < 0.44) continue;
@@ -3063,18 +3136,19 @@ function botStep(match, bot, enemies) {
   }
 
   if (!bot.visibleEnemy) {
-    // Brief wallbang suppression if enemy JUST slipped behind a corner (< 0.45s ago).
-    if (bot.lastSeenPos && bot.suppressShots > 0 && match.tick - bot.lastSeenTick < Math.round(0.45 * TICK_RATE) &&
+    // Occasional 1-shot wallbang suppression if enemy just ducked behind thin cover (brief human hesitation first).
+    const sinceLost = match.tick - bot.lastSeenTick;
+    if (bot.lastSeenPos && bot.suppressShots > 0 && sinceLost > Math.round(0.20 * TICK_RATE) && sinceLost < Math.round(0.50 * TICK_RATE) &&
         match.tick >= bot.fireAt && match.tick >= (bot.reloadingUntil ?? 0)) {
       const aimPos = bot.lastSeenPos;
-      const alignment = face(bot, aimPos.x, (aimPos.y ?? bot.y) + 1.42, aimPos.z, 0.085, 0.06);
+      const alignment = face(bot, aimPos.x, (aimPos.y ?? bot.y) + 1.42, aimPos.z, 0.045, 0.035);
       if (alignment < 0.09) {
         const drift = (bot.id * 9 + match.tick) * 1.47;
-        const ray = shoot(match, bot, bot.team, bot.yaw + Math.sin(drift) * 0.022, bot.pitch + Math.cos(drift) * 0.012,
-          22, MAX_RANGE, { headDamage: 48, legDamage: 16, penetrate: true });
+        const ray = shoot(match, bot, bot.team, bot.yaw + Math.sin(drift) * 0.032, bot.pitch + Math.cos(drift) * 0.018,
+          16, MAX_RANGE, { headDamage: 36, legDamage: 12, penetrate: true });
         bot.shot = true;
         bot.suppressShots -= 1;
-        bot.fireAt = match.tick + 16;
+        bot.fireAt = match.tick + 24;
         match.botTracers.push({ from: ray.from, to: ray.to, impact: ray.impact, impacts: ray.impacts });
       }
     }
@@ -3091,7 +3165,7 @@ function botStep(match, bot, enemies) {
   bot.lastSeenPos = { x: enemy.x, y: enemy.y, z: enemy.z };
   bot.lastSeenTick = match.tick;
   bot.alertedTick = match.tick;
-  bot.suppressShots = 2;
+  bot.suppressShots = 1;
   if (bot.team === 1) alertSiteSquad(match, bot, enemy);
   bot.stuckTicks = 0;
   bot.progressX = bot.x;
@@ -3101,21 +3175,26 @@ function botStep(match, bot, enemies) {
     bot.target = enemy;
     bot.targetSince = match.tick;
     bot.burstShots = 0;
+    // Measure initial angular error BEFORE turning so reaction time is genuinely human (never sub-220ms insta-lock).
+    const initialYaw = Math.atan2(bot.x - enemy.x, bot.z - enemy.z);
+    const initialErr = Math.abs(angleDelta(initialYaw, bot.yaw));
+    const alreadyHoldingAngle = initialErr < 0.16;
+    bot.targetReactionTicks = alreadyHoldingAngle
+      ? (28 + (bot.id * 7 + match.round * 5) % 13)   // ~220–320 ms when enemy walks into crosshair
+      : (42 + (bot.id * 13 + match.round * 7) % 21); // ~330–490 ms when spotting / flicking to enemy
   }
-  const alignment = face(bot, enemy.x, bot.visibleHeight, enemy.z, 0.095, 0.068);
+  // Human flick speed (~350 deg/s) instead of instant snap.
+  const alignment = face(bot, enemy.x, bot.visibleHeight, enemy.z, 0.048, 0.038);
   botCombatStrafe(match, bot, enemy);
   if (match.tick < (bot.reloadingUntil ?? 0)) return;
-  const preAimed = alignment < 0.14 && (match.tick - (bot.alertedTick ?? -Infinity) < TICK_RATE * 2.5);
-  const reactionTicks = preAimed
-    ? (14 + (bot.id * 5 + match.round * 3) % 10)
-    : (22 + (bot.id * 11 + match.round * 7) % 18);
-  if (alignment < 0.075 && match.tick >= bot.fireAt && match.tick >= bot.targetSince + reactionTicks) {
-    const burstSpread = 0.014 + bot.burstShots * 0.0055;
+  const reactionTicks = bot.targetReactionTicks ?? 46;
+  if (alignment < 0.085 && match.tick >= bot.fireAt && match.tick >= bot.targetSince + reactionTicks) {
+    const burstSpread = 0.026 + bot.burstShots * 0.008;
     const drift = (bot.id * 9 + match.tick) * 1.47;
     const ray = shoot(match, bot, bot.team,
       bot.yaw + Math.sin(drift) * burstSpread,
       bot.pitch + Math.cos(drift) * (burstSpread * 0.55),
-      24, MAX_RANGE, { headDamage: 52, legDamage: 18, penetrate: true });
+      18, MAX_RANGE, { headDamage: 42, legDamage: 14, penetrate: true });
     bot.shot = true;
     match.botTracers.push({ from: ray.from, to: ray.to, impact: ray.impact, impacts: ray.impacts });
     bot.shotsInMag = (bot.shotsInMag ?? 0) + 1;
@@ -3125,9 +3204,9 @@ function botStep(match, bot, enemies) {
       bot.burstShots = 0;
       bot.fireAt = bot.reloadingUntil;
     } else {
-      bot.burstShots = (bot.burstShots + 1) % 4;
-      // Crisp CS counter-strafe rhythm: 3-shot burst, quick strafe reset, repeat.
-      bot.fireAt = match.tick + (bot.burstShots === 0 ? 34 : 12 + (bot.id % 3) * 2);
+      bot.burstShots = (bot.burstShots + 1) % 3;
+      // Human burst rhythm: 3-shot burst, strafe reset, repeat.
+      bot.fireAt = match.tick + (bot.burstShots === 0 ? 44 : 16 + (bot.id % 3) * 2);
     }
   }
 }
@@ -3135,6 +3214,7 @@ function botStep(match, bot, enemies) {
 function advanceBotEffects(match) {
   match.botTracers = [];
   match.lastKill = null;
+  match.lastKills = [];
   for (const bot of match.bots) {
     bot.shot = false;
     if (!bot.alive) bot.deathAge = Math.min(BOT_FALL_SECONDS, (bot.deathAge ?? BOT_FALL_SECONDS) + TICK);
@@ -3157,10 +3237,12 @@ export function stepMatch(match, player, input = {}, options = {}) {
   match.grenadeThrown = weapon?.category === 'Grenade';
   if (weapon && weapon.category !== 'Grenade') {
     match.shot = shootWeapon(match, weapon, match.shotSecondary, options?.aimAssist);
-    if (!weapon.melee) alertBotsToSound(match, match.player, 30);
+    if (!weapon.melee) alertBotsToSound(match, match.player, 22);
     if (match.shot.hit) {
-      const victim = match.bots.find(b => b.id === match.shot.victimId);
-      if (victim) onBotDamaged(match, victim, match.player);
+      for (const vid of match.shot.victimIds ?? (match.shot.victimId != null ? [match.shot.victimId] : [])) {
+        const victim = match.bots.find(b => b.id === vid);
+        if (victim) onBotDamaged(match, victim, match.player);
+      }
     }
   }
   if (match.phase !== 'playing') return;

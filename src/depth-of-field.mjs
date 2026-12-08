@@ -95,8 +95,11 @@ export function createDepthOfFieldPass() {
       target?.dispose();
       const depthTexture = new THREE.DepthTexture(width, height, THREE.UnsignedInt248Type);
       depthTexture.format = THREE.DepthStencilFormat;
+      const antialias = renderer.getContextAttributes?.()?.antialias !== false;
+      const samples = antialias ? Math.min(4, renderer.capabilities?.maxSamples ?? 4) : 0;
       target = new THREE.WebGLRenderTarget(width, height, {
         colorSpace: renderer.outputColorSpace, internalFormat: 'RGBA8', stencilBuffer: true, depthTexture,
+        samples, resolveDepthBuffer: samples > 0, resolveStencilBuffer: false, storeMultisampledDepthBuffer: samples > 0,
       });
       // As in the motion blur pass: keep each material's tone mapping and the canvas's sRGB values.
       target.isXRRenderTarget = true;

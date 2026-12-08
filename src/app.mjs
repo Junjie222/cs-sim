@@ -701,7 +701,8 @@ function saveSettings() {
 let renderer;
 let graphicsRenderer = 'unreported';
 try {
-  renderer = createRenderer(elements.arena, 1, { antialias: !performanceMode });
+  const pixelRatio = performanceMode ? 1 : Math.min(2, window.devicePixelRatio || 1);
+  renderer = createRenderer(elements.arena, pixelRatio, { antialias: !performanceMode });
   renderer.info.autoReset = false;
   // Map bitmaps are closed after upload, so a restored context has nothing to re-upload them from.
   // Reload the window so the map decodes again instead of drawing black surfaces.
@@ -2504,13 +2505,16 @@ function advance(yawDelta = 0) {
   }
 
   if ((loadout.playerKills ?? 0) > priorKills) {
-    const kill = loadout.lastKill;
-    pushKillfeed({
-      killer: $('fake-player-name').value.trim() || 'Player',
-      victim: victimDisplayName(kill?.victimId, !match),
-      weaponLabel: `${weaponBaseName(loadout.weapon)}${kill?.wallbang ? ' [WB]' : ''}`,
-      headshot: Boolean(kill?.headshot),
-    });
+    const kills = loadout.lastKills?.length ? loadout.lastKills : (loadout.lastKill ? [loadout.lastKill] : []);
+    const killerName = $('fake-player-name').value.trim() || 'Player';
+    for (const kill of kills) {
+      pushKillfeed({
+        killer: killerName,
+        victim: victimDisplayName(kill?.victimId, !match),
+        weaponLabel: `${weaponBaseName(loadout.weapon)}${kill?.wallbang ? ' [WB]' : ''}`,
+        headshot: Boolean(kill?.headshot),
+      });
+    }
   }
 
   if (canMove && loadout.health <= 0) {
@@ -5734,6 +5738,8 @@ function frame(now) {
   releaseMapTextureSources();
   if (resized && stage.clientWidth && stage.clientHeight) {
     const scale = Number($('render-scale').value);
+    const pixelRatio = performanceMode ? 1 : Math.min(2, window.devicePixelRatio || 1);
+    renderer.setPixelRatio(pixelRatio);
     renderer.setSize(Math.max(1, Math.round(stage.clientWidth * scale)), Math.max(1, Math.round(stage.clientHeight * scale)), false);
     resized = false;
     needsDraw = true;

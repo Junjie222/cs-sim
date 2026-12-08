@@ -967,3 +967,21 @@ test('Competitive ladders climb at 0.78 scale (sv_ladder_scale_speed)', () => {
   assert.equal(MOVEMENT_PRESETS['csgo-standard'].physics.ladderScale, 0.78);
   assert.equal(MOVEMENT_PRESETS['csgo-kz'].physics.ladderScale, 1);
 });
+
+test('crouching and walking accelerate cleanly to cap with rifles and snipers in CS:GO Competitive', () => {
+  for (const weaponSlot of [0, 7]) { // AK-47 (215 u/s) and AWP (200 u/s)
+    const opts = mirageMovement(weaponSlot);
+    const crouched = createPlayer({ x: 0, y: 0, z: 0 });
+    for (let i = 0; i < 64; i++) tick(crouched, { crouch: true, forward: 1 }, [floor], opts);
+    assert.equal(crouched.crouched, true);
+    assert.ok(crouched.z < -0.5, `crouched player should move forward for weapon slot ${weaponSlot}, z=${crouched.z}`);
+    assert.ok(speed(crouched) >= opts.physics.crouchSpeed * 0.95, `crouched speed ${speed(crouched)} vs cap ${opts.physics.crouchSpeed}`);
+    assert.ok(speed(crouched) <= opts.physics.crouchSpeed + 1e-6);
+
+    const walking = createPlayer({ x: 0, y: 0, z: 0 });
+    for (let i = 0; i < 64; i++) tick(walking, { walk: true, forward: 1 }, [floor], opts);
+    const walkCap = opts.physics.runSpeed * 0.52;
+    assert.ok(speed(walking) >= walkCap * 0.95, `walking speed ${speed(walking)} vs cap ${walkCap}`);
+    assert.ok(speed(walking) <= walkCap + 1e-6);
+  }
+});

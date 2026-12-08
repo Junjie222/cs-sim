@@ -599,7 +599,10 @@ function accelerate(player, input, onGround, crouched, physics, competitive, vel
   const goal = reach * (onGround && crouched ? physics.crouchSpeed : physics.runSpeed * ((input.walk ? 0.52 : 1) * (onGround ? velocityModifier : 1)));
   const missing = (onGround ? goal : Math.min(physics.airSpeedCap, goal)) - along;
   if (missing <= 0) return;
-  const gain = (onGround ? physics.groundAcceleration : physics.airAcceleration) * goal * step;
+  // Crouching and walking lower the top speed, but the push on the ground still comes from the full run speed of the gun, so friction
+  // never holds a crouched or walking player in place.
+  const from = onGround ? Math.max(goal, reach * physics.runSpeed * velocityModifier) : goal;
+  const gain = (onGround ? physics.groundAcceleration : physics.airAcceleration) * from * step;
   const part = Math.min(missing, gain);
   player.vx += part * wish.x;
   player.vz += part * wish.z;

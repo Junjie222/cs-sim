@@ -756,26 +756,33 @@ const MAP_LIGHTING = Object.freeze({
   'local-split': { hemiSky: '#eef5ff', hemiGround: '#686d78', hemiIntensity: 1.72, sunIntensity: 2.08 },
   'local-sunset': { hemiSky: '#ffe2c2', hemiGround: '#7a5d52', hemiIntensity: 1.64, sunIntensity: 2.05 },
   'local-mirage': { hemiSky: '#fff5e6', hemiGround: '#d8b894', hemiIntensity: 1.85, sunIntensity: 4.1,
-    zenith: '#579af0', horizon: '#d3e9fb', hazeStart: 25, hazeEnd: 126 },
+    zenith: '#579af0', horizon: '#d3e9fb', hazeStart: 75, hazeEnd: 320 },
   // Dark-only bakedShadowLift opens Nuke's shadowed alleys without washing out sunlit concrete or interiors,
   // paired with crisp daylight contrast and pushed-back haze so the yard stays vibrant like CS:GO's Nuke.
   'local-nuke': { hemiSky: '#dceeff', hemiGround: '#5d6b78', hemiIntensity: 1.25, sunIntensity: 2.35,
     bakedScale: 1.18, bakedShadowLift: 0.28, daylightGrade: { contrast: 0.65, saturation: 1.18, gain: 1.08, gamma: 0.94 },
     zenith: '#3979cf', horizon: '#b4d3ee', hazeStart: 115, hazeEnd: 460 },
-  'local-dust2': { hemiSky: '#fff3e0', hemiGround: '#cdb089', hemiIntensity: 1.3, sunIntensity: 2.6,
-    zenith: '#4f8fd4', horizon: '#d8e6f1', hazeStart: 45, hazeEnd: 240 },
-  'local-inferno': { hemiSky: '#fff1dc', hemiGround: '#b4977a', hemiIntensity: 1.25, sunIntensity: 2.4,
-    zenith: '#5f97d2', horizon: '#dde6ee', hazeStart: 40, hazeEnd: 220 },
-  'local-ancient': { hemiSky: '#eef6e8', hemiGround: '#6f7a5a', hemiIntensity: 1.2, sunIntensity: 2.1,
-    zenith: '#6a95b6', horizon: '#cfdcd6', hazeStart: 30, hazeEnd: 180 },
-  'local-anubis': { hemiSky: '#fff4e2', hemiGround: '#c6ac86', hemiIntensity: 1.3, sunIntensity: 2.6,
-    zenith: '#4b8ed6', horizon: '#d6e7f4', hazeStart: 45, hazeEnd: 240 },
-  'local-overpass': { hemiSky: '#eef4fa', hemiGround: '#7d8a86', hemiIntensity: 1.2, sunIntensity: 2.1,
-    zenith: '#77a3cd', horizon: '#d6e2ea', hazeStart: 50, hazeEnd: 280 },
-  'local-vertigo': { hemiSky: '#eef4ff', hemiGround: '#8a96a8', hemiIntensity: 1.25, sunIntensity: 2.3,
-    zenith: '#5a8ed0', horizon: '#cfe0f2', hazeStart: 90, hazeEnd: 420 },
-  'local-train': { hemiSky: '#e9eff6', hemiGround: '#7f8790', hemiIntensity: 1.15, sunIntensity: 1.9,
-    zenith: '#86a4c0', horizon: '#d3dbe2', hazeStart: 45, hazeEnd: 240 },
+  'local-dust2': { hemiSky: '#fff3e0', hemiGround: '#cdb089', hemiIntensity: 1.35, sunIntensity: 2.8,
+    bakedScale: 1.12, bakedShadowLift: 0.16,
+    zenith: '#4f8fd4', horizon: '#d8e6f1', hazeStart: 105, hazeEnd: 420 },
+  'local-inferno': { hemiSky: '#fff1dc', hemiGround: '#b4977a', hemiIntensity: 1.3, sunIntensity: 2.6,
+    bakedScale: 1.15, bakedShadowLift: 0.22, daylightGrade: { contrast: 0.6, saturation: 1.16, gain: 1.08, gamma: 0.94 },
+    zenith: '#5492d2', horizon: '#d8e4ef', hazeStart: 100, hazeEnd: 400 },
+  'local-ancient': { hemiSky: '#eef6e8', hemiGround: '#6f7a5a', hemiIntensity: 1.3, sunIntensity: 2.35,
+    bakedScale: 1.18, bakedShadowLift: 0.24, daylightGrade: { contrast: 0.58, saturation: 1.15, gain: 1.08, gamma: 0.94 },
+    zenith: '#5e8fb6', horizon: '#c8d8d2', hazeStart: 90, hazeEnd: 360 },
+  'local-anubis': { hemiSky: '#fff4e2', hemiGround: '#c6ac86', hemiIntensity: 1.35, sunIntensity: 2.75,
+    bakedScale: 1.14, bakedShadowLift: 0.18, daylightGrade: { contrast: 0.6, saturation: 1.16, gain: 1.07, gamma: 0.94 },
+    zenith: '#4b8ed6', horizon: '#d6e7f4', hazeStart: 105, hazeEnd: 420 },
+  'local-overpass': { hemiSky: '#eef4fa', hemiGround: '#7d8a86', hemiIntensity: 1.3, sunIntensity: 2.35,
+    bakedScale: 1.16, bakedShadowLift: 0.24, daylightGrade: { contrast: 0.6, saturation: 1.16, gain: 1.08, gamma: 0.94 },
+    zenith: '#6298cc', horizon: '#cfe0eb', hazeStart: 105, hazeEnd: 420 },
+  'local-vertigo': { hemiSky: '#eef4ff', hemiGround: '#8a96a8', hemiIntensity: 1.3, sunIntensity: 2.5,
+    bakedScale: 1.12, bakedShadowLift: 0.2, daylightGrade: { contrast: 0.58, saturation: 1.14, gain: 1.06, gamma: 0.95 },
+    zenith: '#4e88d0', horizon: '#c7ddf2', hazeStart: 120, hazeEnd: 480 },
+  'local-train': { hemiSky: '#e9eff6', hemiGround: '#7f8790', hemiIntensity: 1.25, sunIntensity: 1.9,
+    bakedShadowLift: 0.26, daylightGrade: { contrast: 0.58, saturation: 1.15, gain: 1.16, gamma: 0.93 },
+    zenith: '#7a9cbd', horizon: '#cdd7e0', hazeStart: 100, hazeEnd: 400 },
 })
 
 const BIND_FLOOR_FIXES = Object.freeze({
@@ -1570,7 +1577,9 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
     if (fog) installHavenFog(scene, havenMaterials, fog)
     for (const material of havenMaterials) {
       if (material.transparent && material.side === THREE.DoubleSide && !material.transmission) material.forceSinglePass = true
-      if (material.map) material.map.anisotropy = 8
+      if (material.map) material.map.anisotropy = 16
+      if (material.normalMap) material.normalMap.anisotropy = 16
+      if (material.roughnessMap) material.roughnessMap.anisotropy = 16
     }
     for (const mesh of havenMeshes) {
       const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material]

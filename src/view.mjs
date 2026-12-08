@@ -467,7 +467,44 @@ function useLocalActor(actor, source, team, { outline = false } = {}) {
     if (actions.crouch) actions.crouch.paused = true;
     if (actions.run) actions.run.paused = true;
   }
-  state.localActor = { source, team, outline, model, mixer, actions, weaponSocket: model.getObjectByName('ThirdPersonWeaponSocket'),
+  const pelvis = source.skinned ? model.getObjectByName('pelvis') : null;
+  const deathBoneNames = [
+    ['pelvis', 'pelvis'],
+    ['spine0', 'spine_0'],
+    ['spine1', 'spine_1'],
+    ['spine2', 'spine_2'],
+    ['spine3', 'spine_3'],
+    ['neck', 'neck_0'],
+    ['head', 'head_0'],
+    ['clavicleL', 'clavicle_L'],
+    ['armUpperL', 'arm_upper_L'],
+    ['armLowerL', 'arm_lower_L'],
+    ['clavicleR', 'clavicle_R'],
+    ['armUpperR', 'arm_upper_R'],
+    ['armLowerR', 'arm_lower_R'],
+    ['legUpperL', 'leg_upper_L'],
+    ['legLowerL', 'leg_lower_L'],
+    ['legUpperR', 'leg_upper_R'],
+    ['legLowerR', 'leg_lower_R'],
+  ];
+  const deathBones = pelvis ? (() => {
+    const bones = { list: [] };
+    for (const [key, boneName] of deathBoneNames) {
+      const bone = model.getObjectByName(boneName);
+      bones[key] = bone;
+      if (bone) {
+        bones.list.push({
+          bone,
+          restPos: bone.position.clone(),
+          restQuat: bone.quaternion.clone(),
+          alivePos: bone.position.clone(),
+          aliveQuat: bone.quaternion.clone(),
+        });
+      }
+    }
+    return bones;
+  })() : null;
+  state.localActor = { source, team, outline, model, mixer, actions, deathBones, weaponSocket: model.getObjectByName('ThirdPersonWeaponSocket'),
     knifeSocket: model.getObjectByName('ThirdPersonKnifeSocket'), offhandSocket: model.getObjectByName('ThirdPersonOffhandSocket'),
     leftPalm: model.getObjectByName('L_Middle1') ?? model.getObjectByName('L_Hand') };
   actor.add(model);
@@ -603,6 +640,210 @@ function pickDeathAction(actions, zone, botIndex = 0) {
   return actions.death ?? actions.deathHead ?? null;
 }
 
+const _deathQuat = new THREE.Quaternion();
+const _deathParentInvQ = new THREE.Quaternion();
+const _deathRootQ = new THREE.Quaternion();
+const _deathAxis = new THREE.Vector3();
+
+function rotateBoneLocal(bone, ax, ay, az, angle) {
+  if (!bone || Math.abs(angle) < 1e-5) return;
+  _deathAxis.set(ax, ay, az).normalize();
+  _deathQuat.setFromAxisAngle(_deathAxis, angle);
+  bone.quaternion.multiply(_deathQuat);
+}
+
+function rotateBoneModelSpace(bone, root, ax, ay, az, angle) {
+  if (!bone || !bone.parent || Math.abs(angle) < 1e-5) return;
+  bone.parent.updateWorldMatrix(true, false);
+  root.updateWorldMatrix(true, false);
+  bone.parent.getWorldQuaternion(_deathParentInvQ).invert();
+  root.getWorldQuaternion(_deathRootQ);
+  _deathAxis.set(ax, ay, az).applyQuaternion(_deathRootQ).applyQuaternion(_deathParentInvQ).normalize();
+  _deathQuat.setFromAxisAngle(_deathAxis, angle);
+  bone.quaternion.premultiply(_deathQuat);
+}
+
+/**
+ * Deterministic procedural ragdoll-style collapse for skinned Source 2 rigs lacking authored death clips.
+ * Resets death bones to their clean neutral bind pose before applying time-indexed transforms, then smoothly
+ * blends from the alive idle pose over the first 0.12s so there is zero popping, zero frame accumulation,
+ * and identical poses when scrubbing replays forward or backward.
+ */
+function poseProceduralDeath(local, deathAge, zone = 'body', botIndex = 0, captureAlive = false) {
+  const b = local.deathBones;
+  if (!b?.pelvis) return;
+
+  // Capture the alive stance ONCE on entry to death so multi-frame playback never accumulates transforms,
+  // and always reset every death bone to its clean neutral bind pose before computing the pose at `deathAge`.
+  const entryBlend = THREE.MathUtils.smoothstep(deathAge, 0, 0.12);
+  for (let i = 0; i < b.list.length; i += 1) {
+    const entry = b.list[i];
+    if (captureAlive) {
+      entry.alivePos.copy(entry.bone.position);
+      entry.aliveQuat.copy(entry.bone.quaternion);
+    }
+    entry.bone.position.copy(entry.restPos);
+    entry.bone.quaternion.copy(entry.restQuat);
+  }
+
+  const t = THREE.MathUtils.clamp(deathAge / BOT_FALL_SECONDS, 0, 1);
+  // Punchy CS:GO gravity fall: immediate hit reaction & knee buckle, fast drop hitting the floor at ~0.52s,
+  // followed by a subtle damped floor-impact settle bounce.
+  const fallLinear = THREE.MathUtils.clamp(t / 0.44, 0, 1);
+  const fall = fallLinear * fallLinear * (2.35 - 1.35 * fallLinear);
+  const impactT = Math.max(0, t - 0.43);
+  const bounce = impactT > 0 ? Math.sin(impactT * Math.PI / 0.20) * Math.exp(-impactT * 11.0) * 0.065 : 0;
+  // Immediate arm/elbow fold (never shows a stiff bind A-pose mid-fall), then relaxed flop as body hits ground.
+  const limb = THREE.MathUtils.smoothstep(t, 0.0, 0.62);
+  const armDrop = 0.35 + 0.65 * limb;
+  const kneeBuckle = THREE.MathUtils.smoothstep(t, 0.0, 0.32);
+  const jolt = Math.sin(Math.min(1, t / 0.16) * Math.PI);
+  const mirror = botIndex % 2 === 0 ? 1 : -1;
+  const variant = zone === 'head'
+    ? (botIndex % 2 === 0 ? 'headBack' : 'headTwist')
+    : zone === 'leg'
+      ? 'legSweep'
+      : (botIndex % 2 === 0 ? 'bodyForward' : 'bodyBack');
+
+  const pelvis = b.pelvis;
+  const startY = b.list[0].restPos.y;
+  const root = local.model;
+
+  if (variant === 'headBack') {
+    // Headshot snap-back: head whips backward, knees buckle briefly then relax flat on the ground, arms splay wide.
+    pelvis.position.y = THREE.MathUtils.lerp(startY, 0.135, fall) + bounce;
+    pelvis.position.z -= 0.42 * fall;
+    pelvis.position.x += 0.06 * mirror * fall;
+    rotateBoneLocal(pelvis, 0, 0, 1, -1.50 * fall - 0.12 * jolt);
+    rotateBoneLocal(pelvis, 0, 1, 0, 0.14 * mirror * fall);
+    rotateBoneLocal(pelvis, 1, 0, 0, 0.06 * mirror * fall);
+    rotateBoneLocal(b.spine1, 0, 0, 1, -0.04 * fall - 0.18 * jolt);
+    rotateBoneLocal(b.spine3, 0, 0, 1, 0.05 * fall - 0.20 * jolt);
+    rotateBoneLocal(b.neck, 0, 0, 1, -0.18 * limb - 0.52 * jolt);
+    rotateBoneLocal(b.head, 1, 0, 0, 0.48 * mirror * limb);
+    rotateBoneLocal(b.head, 0, 0, 1, -0.32 * jolt);
+    // Natural lifeless legs resting flat on ground (one slightly bent knee tent, other relaxed straight).
+    rotateBoneLocal(b.legUpperL, 0, 0, 1, -0.26 * kneeBuckle);
+    rotateBoneLocal(b.legUpperL, 1, 0, 0, 0.18 * limb);
+    rotateBoneLocal(b.legLowerL, 0, 0, 1, 0.48 * kneeBuckle);
+    rotateBoneLocal(b.legUpperR, 0, 0, 1, -0.06 * kneeBuckle);
+    rotateBoneLocal(b.legUpperR, 1, 0, 0, -0.22 * limb);
+    rotateBoneLocal(b.legLowerR, 0, 0, 1, 0.14 * kneeBuckle);
+    rotateBoneModelSpace(b.armUpperL, root, 0, 1, 0, -0.68 * armDrop);
+    rotateBoneModelSpace(b.armUpperL, root, 0, 0, 1, -0.35 * armDrop - 0.18 * jolt);
+    rotateBoneLocal(b.armLowerL, 0, 0, 1, 0.56 * armDrop);
+    rotateBoneModelSpace(b.armUpperR, root, 0, 1, 0, 0.56 * armDrop);
+    rotateBoneModelSpace(b.armUpperR, root, 0, 0, 1, 0.36 * armDrop + 0.18 * jolt);
+    rotateBoneLocal(b.armLowerR, 0, 0, 1, 0.42 * armDrop);
+  } else if (variant === 'headTwist') {
+    // Twisting headshot collapse: sharp lateral head whip, body rolls back-sideways onto floor.
+    pelvis.position.y = THREE.MathUtils.lerp(startY, 0.145, fall) + bounce;
+    pelvis.position.z -= 0.32 * fall;
+    pelvis.position.x += 0.18 * mirror * fall;
+    rotateBoneLocal(pelvis, 0, 0, 1, -1.48 * fall - 0.10 * jolt);
+    rotateBoneLocal(pelvis, 0, 1, 0, -0.38 * mirror * fall);
+    rotateBoneLocal(pelvis, 1, 0, 0, -0.22 * mirror * fall);
+    rotateBoneLocal(b.spine2, 1, 0, 0, 0.20 * mirror * limb);
+    rotateBoneLocal(b.spine3, 0, 0, 1, 0.04 * limb - 0.18 * jolt);
+    rotateBoneLocal(b.neck, 0, 0, 1, -0.42 * jolt);
+    rotateBoneLocal(b.head, 1, 0, 0, -0.56 * mirror * limb - 0.28 * jolt);
+    rotateBoneLocal(b.head, 0, 0, 1, -0.10 * limb);
+    rotateBoneLocal(b.legUpperL, 0, 0, 1, -0.10 * kneeBuckle);
+    rotateBoneLocal(b.legUpperL, 1, 0, 0, 0.16 * limb);
+    rotateBoneLocal(b.legLowerL, 0, 0, 1, 0.22 * kneeBuckle);
+    rotateBoneLocal(b.legUpperR, 0, 0, 1, -0.34 * kneeBuckle);
+    rotateBoneLocal(b.legUpperR, 1, 0, 0, -0.24 * limb);
+    rotateBoneLocal(b.legLowerR, 0, 0, 1, 0.62 * kneeBuckle);
+    rotateBoneModelSpace(b.armUpperL, root, 0, 1, 0, -0.82 * armDrop);
+    rotateBoneModelSpace(b.armUpperL, root, 0, 0, 1, -0.16 * armDrop);
+    rotateBoneLocal(b.armLowerL, 0, 0, 1, 0.62 * armDrop);
+    rotateBoneModelSpace(b.armUpperR, root, 0, 1, 0, 0.44 * armDrop);
+    rotateBoneModelSpace(b.armUpperR, root, 0, 0, 1, 0.42 * armDrop);
+    rotateBoneLocal(b.armLowerR, 0, 0, 1, 0.48 * armDrop);
+  } else if (variant === 'bodyForward') {
+    // Chest crumple: hunches forward and drops to knees first, then collapses flat face-down with head turned aside.
+    const dropToKnees = THREE.MathUtils.smoothstep(t, 0.0, 0.26);
+    const pitchFlat = THREE.MathUtils.smoothstep(t, 0.12, 0.50);
+    const flatCurve = pitchFlat * pitchFlat * (2.15 - 1.15 * pitchFlat);
+    pelvis.position.y = THREE.MathUtils.lerp(startY, 0.145, Math.max(dropToKnees * 0.45, fall)) + bounce * 0.7;
+    pelvis.position.z += 0.36 * flatCurve;
+    pelvis.position.x += 0.08 * mirror * flatCurve;
+    rotateBoneLocal(pelvis, 0, 0, 1, 1.48 * flatCurve + 0.26 * jolt);
+    rotateBoneLocal(pelvis, 0, 1, 0, 0.18 * mirror * flatCurve);
+    rotateBoneLocal(b.spine1, 0, 0, 1, 0.24 * jolt - 0.04 * flatCurve);
+    rotateBoneLocal(b.spine2, 0, 0, 1, 0.24 * jolt - 0.05 * flatCurve);
+    rotateBoneLocal(b.spine3, 0, 0, 1, 0.16 * jolt - 0.03 * flatCurve);
+    rotateBoneLocal(b.head, 1, 0, 0, -0.82 * mirror * limb);
+    rotateBoneLocal(b.head, 0, 0, 1, 0.24 * jolt - 0.12 * flatCurve);
+    const hipFlex = -0.68 * dropToKnees * (1 - flatCurve);
+    rotateBoneLocal(b.legUpperL, 0, 0, 1, hipFlex + 0.04 * flatCurve);
+    rotateBoneLocal(b.legLowerL, 0, 0, 1, THREE.MathUtils.lerp(1.05 * dropToKnees, 0.18, flatCurve));
+    rotateBoneLocal(b.legUpperR, 0, 0, 1, hipFlex * 0.85 + 0.08 * flatCurve);
+    rotateBoneLocal(b.legLowerR, 0, 0, 1, THREE.MathUtils.lerp(0.88 * dropToKnees, 0.36, flatCurve));
+    rotateBoneModelSpace(b.armUpperL, root, 0, 1, 0, 0.72 * armDrop);
+    rotateBoneModelSpace(b.armUpperL, root, 0, 0, 1, -0.22 * armDrop);
+    rotateBoneLocal(b.armLowerL, 0, 0, 1, 0.52 * armDrop);
+    rotateBoneModelSpace(b.armUpperR, root, 0, 1, 0, -0.58 * armDrop);
+    rotateBoneModelSpace(b.armUpperR, root, 0, 0, 1, 0.24 * armDrop);
+    rotateBoneLocal(b.armLowerR, 0, 0, 1, 0.58 * armDrop);
+  } else if (variant === 'legSweep') {
+    // Leg shot: knees buckle quickly as hips drop onto the back-side with relaxed bent knees resting low.
+    pelvis.position.y = THREE.MathUtils.lerp(startY, 0.14, fall) + bounce;
+    pelvis.position.z -= 0.26 * fall;
+    rotateBoneLocal(pelvis, 0, 0, 1, -1.48 * fall);
+    rotateBoneLocal(pelvis, 0, 1, 0, 0.30 * mirror * fall);
+    rotateBoneLocal(b.spine1, 0, 0, 1, 0.04 * limb + 0.18 * jolt);
+    rotateBoneLocal(b.spine3, 0, 0, 1, 0.04 * limb + 0.14 * jolt);
+    rotateBoneLocal(b.head, 1, 0, 0, 0.44 * mirror * limb);
+    // Knees buckle sharply mid-fall then settle down onto the floor.
+    const settle = THREE.MathUtils.smoothstep(t, 0.36, 0.78);
+    rotateBoneLocal(b.legUpperL, 0, 0, 1, THREE.MathUtils.lerp(-0.62 * kneeBuckle, -0.32, settle));
+    rotateBoneLocal(b.legUpperL, 1, 0, 0, 0.25 * limb);
+    rotateBoneLocal(b.legLowerL, 0, 0, 1, THREE.MathUtils.lerp(1.02 * kneeBuckle, 0.58, settle));
+    rotateBoneLocal(b.legUpperR, 0, 0, 1, THREE.MathUtils.lerp(-0.38 * kneeBuckle, -0.14, settle));
+    rotateBoneLocal(b.legUpperR, 1, 0, 0, -0.20 * limb);
+    rotateBoneLocal(b.legLowerR, 0, 0, 1, THREE.MathUtils.lerp(0.68 * kneeBuckle, 0.26, settle));
+    rotateBoneModelSpace(b.armUpperL, root, 0, 1, 0, -0.52 * armDrop);
+    rotateBoneModelSpace(b.armUpperL, root, 0, 0, 1, -0.42 * armDrop);
+    rotateBoneLocal(b.armLowerL, 0, 0, 1, 0.44 * armDrop);
+    rotateBoneModelSpace(b.armUpperR, root, 0, 1, 0, 0.68 * armDrop);
+    rotateBoneModelSpace(b.armUpperR, root, 0, 0, 1, 0.32 * armDrop);
+    rotateBoneLocal(b.armLowerR, 0, 0, 1, 0.52 * armDrop);
+  } else {
+    // Body shot back-side stagger fall: torso jolts back-sideways, rolls onto shoulder/back, limbs relax flat.
+    pelvis.position.y = THREE.MathUtils.lerp(startY, 0.14, fall) + bounce;
+    pelvis.position.z -= 0.36 * fall;
+    pelvis.position.x -= 0.14 * mirror * fall;
+    rotateBoneLocal(pelvis, 0, 0, 1, -1.48 * fall);
+    rotateBoneLocal(pelvis, 0, 1, 0, 0.28 * mirror * fall);
+    rotateBoneLocal(pelvis, 1, 0, 0, 0.16 * mirror * fall);
+    rotateBoneLocal(b.spine1, 0, 0, 1, 0.12 * jolt - 0.03 * fall);
+    rotateBoneLocal(b.spine3, 0, 0, 1, 0.06 * limb);
+    rotateBoneLocal(b.head, 1, 0, 0, -0.58 * mirror * limb);
+    rotateBoneLocal(b.legUpperL, 0, 0, 1, -0.18 * kneeBuckle);
+    rotateBoneLocal(b.legUpperL, 1, 0, 0, 0.18 * limb);
+    rotateBoneLocal(b.legLowerL, 0, 0, 1, 0.34 * kneeBuckle);
+    rotateBoneLocal(b.legUpperR, 0, 0, 1, -0.32 * kneeBuckle);
+    rotateBoneLocal(b.legUpperR, 1, 0, 0, -0.22 * limb);
+    rotateBoneLocal(b.legLowerR, 0, 0, 1, 0.56 * kneeBuckle);
+    rotateBoneModelSpace(b.armUpperL, root, 0, 1, 0, -0.56 * armDrop);
+    rotateBoneModelSpace(b.armUpperL, root, 0, 0, 1, -0.42 * armDrop);
+    rotateBoneLocal(b.armLowerL, 0, 0, 1, 0.48 * armDrop);
+    rotateBoneModelSpace(b.armUpperR, root, 0, 1, 0, 0.72 * armDrop);
+    rotateBoneModelSpace(b.armUpperR, root, 0, 0, 1, 0.26 * armDrop);
+    rotateBoneLocal(b.armLowerR, 0, 0, 1, 0.58 * armDrop);
+  }
+
+  // Smoothly blend from the alive stance into the procedural death pose over the first 0.12s.
+  if (entryBlend < 1) {
+    for (let i = 0; i < b.list.length; i += 1) {
+      const entry = b.list[i];
+      entry.bone.position.lerpVectors(entry.alivePos, entry.bone.position, entryBlend);
+      entry.bone.quaternion.slerpQuaternions(entry.aliveQuat, entry.bone.quaternion, entryBlend);
+    }
+  }
+}
+
 function poseActor(actor, pose, swing, speed) {
   const { x, y, z, yaw, pitch = 0, crouched = false } = pose;
   actor.position.set(x, y, z);
@@ -620,8 +861,9 @@ function poseActor(actor, pose, swing, speed) {
       const { idle, run, crouch, equip } = locomotion;
       const allDeaths = [local.actions.death, local.actions.deathHead, local.actions.deathHeadAlt, local.actions.deathLeg].filter(Boolean);
       const chosenDeath = pose.botDeathAge != null ? pickDeathAction(local.actions, pose.botDeathZone, pose.botIndex) : null;
-      const falling = Boolean(chosenDeath);
-      const deathWeight = falling ? THREE.MathUtils.smoothstep(pose.botDeathAge, 0, 0.08) : 0;
+      const proceduralDeath = pose.botDeathAge != null && !chosenDeath && Boolean(local.deathBones?.pelvis);
+      const falling = Boolean(chosenDeath) || proceduralDeath;
+      const deathWeight = chosenDeath ? THREE.MathUtils.smoothstep(pose.botDeathAge, 0, 0.08) : 0;
       for (const action of allDeaths) {
         if (action === chosenDeath) {
           action.play();
@@ -632,27 +874,41 @@ function poseActor(actor, pose, swing, speed) {
           action.paused = true;
         }
       }
-      idle.time = swing % Math.max(0.01, idle.getClip().duration);
-      const crouchWeight = crouch ? stance * (1 - deathWeight) : 0;
+      idle.time = proceduralDeath ? 0 : swing % Math.max(0.01, idle.getClip().duration);
+      const crouchWeight = crouch && !proceduralDeath ? stance * (1 - deathWeight) : 0;
       if (crouch) {
         crouch.time = swing % Math.max(0.01, crouch.getClip().duration);
         crouch.setEffectiveWeight(crouchWeight);
       }
       const nativeDuration = local.knifeAsset?.firstPerson?.animations?.find(clip => clip.name === 'equip')?.duration;
       const equipDuration = pose.quickEquip && nativeDuration ? weaponEquipSeconds(FIREFLY_SLOT, nativeDuration) : nativeDuration;
-      const drawing = equip && pose.equipAge >= 0 && pose.equipAge < (equipDuration ?? equip.getClip().duration) && !pose.equipInterrupted;
+      const drawing = equip && !proceduralDeath && pose.equipAge >= 0 && pose.equipAge < (equipDuration ?? equip.getClip().duration) && !pose.equipInterrupted;
       if (equip) {
         equip.time = drawing ? pose.equipAge * equip.getClip().duration / (equipDuration ?? equip.getClip().duration) : 0;
         equip.setEffectiveWeight(drawing ? 1 : 0);
       }
       const moveWeight = run && !falling && !drawing ? THREE.MathUtils.clamp(speed / 3.4, 0, 1) : 0;
       const fullBodyRun = local.source.native || local.knifeActions === locomotion;
-      idle.setEffectiveWeight(drawing ? 0 : (1 - deathWeight - crouchWeight) * (fullBodyRun ? 1 - moveWeight : 1));
+      idle.setEffectiveWeight(drawing ? 0 : proceduralDeath ? 1 : (1 - deathWeight - crouchWeight) * (fullBodyRun ? 1 - moveWeight : 1));
       if (run) {
         run.time = (swing * 1.15) % Math.max(0.01, run.getClip().duration);
         run.setEffectiveWeight(moveWeight * (1 - crouchWeight));
       }
+      if (!proceduralDeath && local.inProceduralDeath && local.deathBones) {
+        // Restore bind pose and nudge idle time so Three.js PropertyMixer re-applies every track cleanly on respawn/scrub.
+        for (const entry of local.deathBones.list) {
+          entry.bone.position.copy(entry.restPos);
+          entry.bone.quaternion.copy(entry.restQuat);
+        }
+        idle.time = (idle.time + 1e-4) % Math.max(0.01, idle.getClip().duration);
+        local.inProceduralDeath = false;
+      }
       local.mixer.update(0);
+      if (proceduralDeath) {
+        const entering = !local.inProceduralDeath;
+        local.inProceduralDeath = true;
+        poseProceduralDeath(local, pose.botDeathAge, pose.botDeathZone, pose.botIndex, entering);
+      }
       if (local.offhand && local.leftPalm) {
         // Single-knife body poses aim the left weapon target ahead of the palm.
         // Keep its authored orientation while placing a dual blade in that hand.
@@ -1281,8 +1537,9 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
         const deathZone = defeated ? (pose.botDeathZones?.[index] ?? 'body') : null;
         poseActor(model, { x: row[0], y: row[1], z: row[2], yaw: row[3], pitch: row[4],
           shot: !defeated && row[6], botDeathAge: deathAge, botDeathZone: deathZone, botIndex: index }, defeated ? 0 : time + index * 0.23, botSpeed);
-        // Static appearances and box actors lack a skeletal death clip. Tip them onto their back.
-        const hasDeathClip = Boolean(pickDeathAction(ud.localActor?.actions, deathZone, index));
+        // Static appearances and box actors lack a skeletal death animation. Tip them onto their back.
+        const hasDeathClip = Boolean(pickDeathAction(ud.localActor?.actions, deathZone, index)
+          || (ud.localActor?.deathBones?.pelvis && ud.localActor?.mixer));
         const fall = defeated && !hasDeathClip ? THREE.MathUtils.smoothstep(deathAge, 0, 0.55) : 0;
         model.rotation.set(fall * Math.PI / 2, row[3], 0, 'YXZ');
         model.position.y += fall * 0.19;

@@ -196,22 +196,28 @@ test('player weapon shots drain the magazine, hit enemies, and wallbang through 
   assert.equal(meleeBlocked.bots[4].health, 100);
 });
 
-test('bots react immediately when shot or hearing nearby gunfire and never spin A* on unreachable goals', () => {
+test('bots investigate nearby gunfire smoothly without instant 360 snap and never spin A* on unreachable goals', () => {
   const match = createMatch(arena(), { includeAllies: false });
-  // Turn enemy bot away from player, then fire a shot nearby — bot should alert and turn toward shooter.
+  // Turn enemy bot away from player, then fire a shot nearby — bot hears gunfire without instant 360° ESP.
   const bot = match.bots[0];
   bot.yaw = 0; // facing away from player at z=9
   bot.startDelayTicks = 0;
   stepMatch(match, { ...player, yaw: 0.35 }, { fire: true });
-  assert.equal(bot.visibleEnemy, match.player);
-  assert.ok(bot.lastSeenPos !== null && bot.alertedTick === match.tick);
+  assert.equal(bot.visibleEnemy, null, 'hearing gunfire behind the bot must not grant instant 360° lock');
+  assert.ok(bot.lastSeenPos !== null && bot.heardTick === match.tick);
 
-  // Shooting a bot directly alerts it and snaps its aim toward the attacker.
-  const bot2 = match.bots[0];
+  // Shooting a bot directly alerts it and makes it turn smoothly toward the attacker over ~0.6s (not tick-1 teleport).
+  const damagedMatch = createMatch(arena(), { includeAllies: false });
+  const bot2 = damagedMatch.bots[0];
   bot2.yaw = 0;
   bot2.health = 100;
-  stepMatch(match, { ...player, yaw: 0, pitch: -0.02 }, { weapon: 1, fire: true, firePressed: true });
-  assert.ok(Math.abs(Math.atan2(Math.sin(bot2.yaw - Math.PI), Math.cos(bot2.yaw - Math.PI))) < 1.3);
+  bot2.x = 0;
+  bot2.z = 0;
+  bot2.startDelayTicks = 0;
+  stepMatch(damagedMatch, { ...player, yaw: 0, pitch: Math.atan2(1.15 - 1.62, 9) }, { weapon: 0, fire: true, firePressed: true });
+  assert.equal(bot2.damagedTick, damagedMatch.tick);
+  for (let t = 0; t < 80; t += 1) stepMatch(damagedMatch, player, {}, { playerInvulnerable: true });
+  assert.ok(Math.abs(Math.atan2(Math.sin(bot2.yaw - Math.PI), Math.cos(bot2.yaw - Math.PI))) < 0.8);
 
   // Unreachable multi-level target backs off cleanly without exceeding 1 route per tick.
   const upper = { x: 0, y: 8, z: 0, w: 4, h: 0.4, d: 4 };
@@ -1096,4 +1102,78 @@ test('1v5 bots walk to one chosen site, spread across distinct defensive angles,
   assert.equal(autoMatch.activeSite, null);
   assert.ok(autoMatch.bots.every(bot => bot.siteSpot === null));
   assert.equal(MAP_SITES['local-haven'].length, 3);
+});
+
+test('firearms pierce lined-up bots for double and triple collateral kills (including through walls)', () => {
+  // 1. AWP (Operator slot 7) body-shot double collateral in open lane
+  const map = arena();
+  const match = createMatch(map, { includeAllies: false });
+  // Line up 3 enemies directly in front of player (0,0,9) along -Z
+  match.bots[0].x = 0; match.bots[0].z = 1;
+  match.bots[1].x = 0; match.bots[1].z = -2;
+  match.bots[2].x = 0; match.bots[2].z = -5;
+  match.bots[3].x = 7; match.bots[3].z = -5;
+  match.bots[4].x = -7; match.bots[4].z = -5;
+  // Aim at head height (pitch = 0, eyeY = 1.62 hits head zone [1.60..2.02]) with AK-47/Vandal (slot 0)
+  stepMatch(match, { ...player, scoped: true, scopeLevel: 1 }, { weapon: 0, fire: true });
+  assert.equal(match.shot.hit, true);
+  assert.equal(match.shot.collateral, true);
+  assert.equal(match.shot.kills, 3, 'single rifle headshot line-up should triple-collat 3 lined-up bots');
+  assert.equal(match.playerKills, 3);
+  assert.equal(match.lastKills.length, 3);
+  assert.equal(match.bots[0].alive, false);
+  assert.equal(match.bots[1].alive, false);
+  assert.equal(match.bots[2].alive, false);
+  assert.ok(match.shot.to[2] <= -4.5, 'tracer should pierce through all 3 collateral victims');
+
+  // 2. Sniper (Operator/AWP) body-shot double collateral through a wall (wallbang + collateral!)
+  const wall = { x: 0, y: 1.5, z: 4, w: 6, h: 3, d: 0.35 };
+  const wbMatch = createMatch(arena(wall), { includeAllies: false });
+  wbMatch.bots[0].x = 0; wbMatch.bots[0].z = 0;
+  wbMatch.bots[1].x = 0; wbMatch.bots[1].z = -3;
+  wbMatch.bots[2].x = 7; wbMatch.bots[2].z = -3;
+  wbMatch.bots[3].x = -7; wbMatch.bots[3].z = -3;
+  wbMatch.bots[4].x = 7; wbMatch.bots[4].z = -6;
+  const chestPitch = Math.atan2(1.25 - 1.62, 10.5);
+  stepMatch(wbMatch, { ...player, pitch: chestPitch, scoped: true, scopeLevel: 1 }, { weapon: OPERATOR_SLOT, fire: true });
+  assert.equal(wbMatch.shot.hit, true);
+  assert.equal(wbMatch.shot.wallbang, true);
+  assert.equal(wbMatch.shot.collateral, true);
+  assert.equal(wbMatch.shot.victimIds.length, 2, 'sniper wallbang should penetrate both lined-up bots');
+  assert.equal(wbMatch.bots[0].alive, false);
+  assert.equal(wbMatch.bots[1].alive, false);
+  assert.equal(wbMatch.playerKills, 2);
+  assert.equal(wbMatch.lastKills.length, 2);
+});
+
+test('bots turn smoothly at human speed and respect human reaction windows without insta-locking', () => {
+  const match = createMatch(arena(), { includeAllies: false });
+  const bot = match.bots[0];
+  // Place bot looking directly AWAY from the player (facing -Z while player is at +Z behind them).
+  bot.x = 0; bot.z = 0; bot.yaw = 0;
+  for (let i = 1; i < match.bots.length; i += 1) {
+    match.bots[i].alive = false;
+    match.bots[i].health = 0;
+  }
+  const shooter = { x: 0, y: 0, z: 8, yaw: 0, pitch: Math.atan2(1.15 - 1.62, 8), vx: 0, vz: 0, grounded: true };
+  // Shoot bot in the back (body shot so bot survives): yaw must NOT teleport-snap toward shooter!
+  stepMatch(match, shooter, { weapon: 0, fire: true }, { playerInvulnerable: true });
+  assert.ok(bot.alive && bot.health < 100);
+  const deltaFromAway = Math.abs(Math.atan2(Math.sin(bot.yaw - 0), Math.cos(bot.yaw - 0)));
+  assert.ok(deltaFromAway < 0.25, `bot should turn smoothly, not insta-snap on damage (delta=${deltaFromAway.toFixed(3)} rad)`);
+
+  // Even when a bot already sees the player, it must not fire within the first 25 ticks (~195ms).
+  const duel = createMatch(arena(), { includeAllies: false });
+  const enemy = duel.bots[0];
+  enemy.x = 0; enemy.z = 0; enemy.yaw = Math.PI; // facing player at z = 8
+  for (let i = 1; i < duel.bots.length; i += 1) {
+    duel.bots[i].alive = false;
+    duel.bots[i].health = 0;
+  }
+  let firedEarly = false;
+  for (let t = 0; t < 24; t += 1) {
+    stepMatch(duel, { x: 0, y: 0, z: 8, yaw: 0, pitch: 0 }, {}, { playerInvulnerable: true });
+    if (enemy.shot) firedEarly = true;
+  }
+  assert.equal(firedEarly, false, 'bot should wait a human reaction window before firing on sight');
 });

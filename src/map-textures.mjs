@@ -3,19 +3,19 @@ import { Texture } from 'three'
 // Budget the decoded bitmap sources. The renderer allocates another copy of
 // these pixels plus their mip levels; map bitmaps close once that upload is done.
 export const MAP_TEXTURE_BUDGET = Object.freeze({
-  maxPixels: 80 * 1024 ** 2,
-  maxColorSize: 1536,
-  maxNormalSize: 768,
+  maxPixels: 220 * 1024 ** 2,
+  maxColorSize: 2048,
+  maxNormalSize: 1024,
   maxDataSize: 512,
 })
 
 // Mirage packs substantially more texture pixels than the other supplied
-// scenes. Preserve color detail first and spend less on secondary data maps.
+// scenes. Preserve crisp color & normal detail while staying lean on data maps.
 export const MIRAGE_TEXTURE_BUDGET = Object.freeze({
   ...MAP_TEXTURE_BUDGET,
-  maxPixels: 48 * 1024 ** 2,
-  maxNormalSize: 640,
-  maxDataSize: 384,
+  maxPixels: 160 * 1024 ** 2,
+  maxNormalSize: 1024,
+  maxDataSize: 512,
 })
 
 // Performance mode spends half the texture pixels. The graphics driver holds about
