@@ -64,11 +64,12 @@ for (const map of installed) {
     await app.setValue('seek', 1.5, 'input');
     await sleep(800);
     await app.shot('02-spawn-turned');
-    // Free camera: up and back for an overview of the area around spawn.
+    // Free camera: well above the rooftops and back, looking down over the area around spawn.
     await app.tap('Digit4');
-    await app.tap('KeyS', 900);
-    await app.tap('KeyE', 700);
-    await app.drag(0, 4, 8);
+    await app.setValue('cam-speed', 20, 'input');
+    await app.tap('KeyE', 1000);
+    await app.tap('KeyS', 600);
+    await app.drag(0, 19, 10);
     await sleep(600);
     await app.shot('03-overview');
     await app.setValue('look-preset', 'night');
