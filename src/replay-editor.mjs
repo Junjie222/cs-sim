@@ -338,7 +338,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   function refreshEnabled() {
     const on = enabled();
     for (const id of ['cam-fov', 'cam-speed', 'cam-handheld', 'cam-track', 'cam-key-add', 'cam-interp', 'cam-shot', 'cam-shot-add',
-      'look-preset', 'look-reset', 'look-fogColor', 'look-sunColor', 'look-letterbox', 'speed-key-value', 'speed-key-add']) $(id).disabled = !on;
+      'look-preset', 'look-reset', 'look-fogColor', 'look-sunColor', 'look-ambientColor', 'look-letterbox', 'speed-key-value', 'speed-key-add']) $(id).disabled = !on;
     for (const id of ['cam-key-delete', 'cam-key-clear', 'cam-key-prev', 'cam-key-next']) $(id).disabled = !on || !keys.length;
     $('speed-key-clear').disabled = !on || !speedKeys.length;
     for (const input of $('look-controls').querySelectorAll('input')) input.disabled = !on;
@@ -365,6 +365,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   $('look-reset').onclick = () => { remember(); setLook(lookForPreset('default')); };
   $('look-fogColor').oninput = () => updateLook({ fogColor: $('look-fogColor').value, preset: 'custom' }, 'fogColor');
   $('look-sunColor').oninput = () => updateLook({ sunColor: $('look-sunColor').value, preset: 'custom' }, 'sunColor');
+  $('look-ambientColor').oninput = () => updateLook({ ambientColor: $('look-ambientColor').value, preset: 'custom' }, 'ambientColor');
   $('look-letterbox').onchange = () => updateLook({ letterbox: Number($('look-letterbox').value), preset: 'custom' });
 
   function updateLook(values, tag) {
@@ -388,6 +389,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     $('look-preset-label').textContent = LOOK_PRESETS[look.preset]?.name ?? 'Custom';
     $('look-fogColor').value = look.fogColor;
     $('look-sunColor').value = look.sunColor;
+    $('look-ambientColor').value = look.ambientColor;
     $('look-letterbox').value = String(look.letterbox);
   }
 

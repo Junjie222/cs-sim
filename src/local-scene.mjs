@@ -433,13 +433,17 @@ const BAKED_SUN = 'getDirectionalLightInfo( directionalLight, directLight );'
 // CS2 lights a lightmapped surface with albedo * (baked sky and bounce light + sun * N.L * baked sun shadow).
 // The baked light replaces ambient and hemisphere light, and the sun is darkened by the shadow the atlas keeps
 // in alpha.
+// userData.bakedTint colors the baked light, so a look can turn it to moonlight without touching the sun.
 export function bakeLighting(material) {
   const prepare = material.onBeforeCompile
   const key = material.customProgramCacheKey()
+  const tint = new THREE.Color(1, 1, 1)
+  material.userData.bakedTint = tint
   material.customProgramCacheKey = () => `${key}:baked-lighting`
   material.onBeforeCompile = function(shader, renderer) {
     prepare.call(this, shader, renderer)
-    shader.fragmentShader = shader.fragmentShader
+    shader.uniforms.bakedTint = { value: tint }
+    shader.fragmentShader = `uniform vec3 bakedTint;\n${shader.fragmentShader}`
       .replace('#include <lights_fragment_begin>', `#ifdef USE_LIGHTMAP
           float bakedSun = texture2D( lightMap, vLightMapUv ).a;
         #else
@@ -447,7 +451,7 @@ export function bakeLighting(material) {
         #endif
         ${THREE.ShaderChunk.lights_fragment_begin.replace(BAKED_SUN, `${BAKED_SUN}\n\t\tdirectLight.color *= bakedSun;`)}`)
       .replace('#include <lights_fragment_maps>',
-        THREE.ShaderChunk.lights_fragment_maps.replace('irradiance += lightMapIrradiance;', 'irradiance = lightMapIrradiance;'))
+        THREE.ShaderChunk.lights_fragment_maps.replace('irradiance += lightMapIrradiance;', 'irradiance = lightMapIrradiance * bakedTint;'))
   }
   material.needsUpdate = true
   return material

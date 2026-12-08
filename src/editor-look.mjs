@@ -18,7 +18,7 @@ export const LOOK_FIELDS = Object.freeze({
   bloom: { min: 0, max: 1, step: 0.01, value: 0, label: 'Glow' },
   chromatic: { min: 0, max: 1, step: 0.01, value: 0, label: 'Lens fringe' },
 });
-export const LOOK_COLORS = Object.freeze({ fogColor: '#9ba8b5', sunColor: '#ffffff' });
+export const LOOK_COLORS = Object.freeze({ fogColor: '#9ba8b5', sunColor: '#ffffff', ambientColor: '#ffffff' });
 export const LETTERBOX_RATIOS = Object.freeze([0, 1.85, 2, 2.39]);
 
 export const DEFAULT_LOOK = Object.freeze({
@@ -30,11 +30,11 @@ export const DEFAULT_LOOK = Object.freeze({
 
 export const LOOK_PRESETS = Object.freeze({
   default: { name: 'Map default' },
-  night: { name: 'Night', sun: 0.06, ambient: 0.28, sky: 0.08, exposure: 1.05, fog: 0.22, fogColor: '#0b1320',
-    sunColor: '#9db7ff', saturation: 0.72, contrast: 1.12, temperature: -0.42, vignette: 0.4, bloom: 0.35 },
-  dusk: { name: 'Dusk', sun: 0.62, ambient: 0.72, sky: 0.68, fog: 0.24, fogColor: '#c8875c', sunColor: '#ffad6b',
+  night: { name: 'Night', sun: 0.06, ambient: 0.46, sky: 0.08, exposure: 1.25, fog: 0.22, fogColor: '#0b1320',
+    sunColor: '#9db7ff', ambientColor: '#a6bbe8', saturation: 0.72, contrast: 1.12, temperature: -0.42, vignette: 0.4, bloom: 0.35 },
+  dusk: { name: 'Dusk', sun: 0.62, ambient: 0.72, sky: 0.68, fog: 0.24, fogColor: '#c8875c', sunColor: '#ffad6b', ambientColor: '#e2d2d6',
     saturation: 1.08, contrast: 1.06, temperature: 0.38, tint: 0.06, vignette: 0.28, bloom: 0.25 },
-  overcast: { name: 'Overcast', sun: 0.22, ambient: 1.12, sky: 0.82, fog: 0.3, fogColor: '#a9b2ba',
+  overcast: { name: 'Overcast', sun: 0.22, ambient: 1.12, sky: 0.82, fog: 0.3, fogColor: '#a9b2ba', ambientColor: '#e6edf5',
     saturation: 0.82, contrast: 0.96, temperature: -0.1 },
   fog: { name: 'Heavy fog', sun: 0.55, ambient: 1.05, sky: 0.9, fog: 0.82, fogColor: '#b7c0c8', saturation: 0.86, contrast: 0.94 },
   cinematic: { name: 'Cinematic', contrast: 1.12, saturation: 0.94, temperature: 0.06, vignette: 0.32, grain: 0.14,
@@ -68,7 +68,8 @@ export function lookForPreset(id) {
 
 /** True when the scene needs no lighting change for this look. */
 export function sceneLookIsNeutral(look) {
-  return look.sun === 1 && look.ambient === 1 && look.sky === 1 && look.fog === 0 && look.sunColor === '#ffffff';
+  return look.sun === 1 && look.ambient === 1 && look.sky === 1 && look.fog === 0 && look.sunColor === '#ffffff' &&
+    look.ambientColor === '#ffffff';
 }
 
 /** True when the frame needs no screen-space grade pass. */
@@ -96,13 +97,16 @@ function baseFor(scene) {
     if (node.isDirectionalLight || node.isSpotLight || node.isPointLight) {
       base.lights.push({ light: node, kind: 'sun', intensity: node.intensity, color: node.color.clone() });
     } else if (node.isHemisphereLight || node.isAmbientLight) {
-      base.lights.push({ light: node, kind: 'ambient', intensity: node.intensity });
+      base.lights.push({ light: node, kind: 'ambient', intensity: node.intensity, color: node.color.clone(),
+        groundColor: node.groundColor?.clone() });
     }
     if (!node.material) return;
     const sky = node.renderOrder <= -1000 || /sky/i.test(node.name) || /sky/i.test(node.parent?.name ?? '');
     for (const material of [node.material].flat()) {
       if (material.lightMap && Number.isFinite(material.lightMapIntensity)) {
-        base.lightmaps.push({ material, intensity: material.lightMapIntensity });
+        // Baked CS2 lighting carries a tint uniform (see bakeLighting in local-scene.mjs).
+        const tint = material.userData.bakedTint?.isColor ? material.userData.bakedTint : undefined;
+        base.lightmaps.push({ material, intensity: material.lightMapIntensity, tint, tintBase: tint?.clone() });
       }
       const uniforms = material.uniforms;
       if (uniforms?.horizonColor?.value?.isColor && uniforms?.zenithColor?.value?.isColor) {
@@ -128,16 +132,25 @@ export function applySceneLook(scene, look) {
   if (!known && neutral) return false;
   const base = baseFor(scene);
   const sunColor = new THREE.Color(look.sunColor);
+  const ambientColor = new THREE.Color(look.ambientColor);
   const fogColor = new THREE.Color(look.fogColor);
   for (const row of base.lights) {
     if (row.kind === 'sun') {
       row.light.intensity = row.intensity * look.sun;
       row.light.color.copy(row.color).multiply(sunColor);
-    } else row.light.intensity = row.intensity * look.ambient;
+    } else {
+      row.light.intensity = row.intensity * look.ambient;
+      row.light.color.copy(row.color).multiply(ambientColor);
+      row.light.groundColor?.copy(row.groundColor).multiply(ambientColor);
+    }
   }
   // Baked lightmaps hold both sun and bounce light.
   const baked = look.sun * 0.55 + look.ambient * 0.45;
-  for (const row of base.lightmaps) row.material.lightMapIntensity = row.intensity * baked;
+  for (const row of base.lightmaps) {
+    row.material.lightMapIntensity = row.intensity * baked;
+    // The atlas holds sky and bounce light, which take the ambient color.
+    row.tint?.copy(row.tintBase).multiply(ambientColor);
+  }
   const skyFog = look.fog * 0.85;
   for (const row of base.skyUniforms) {
     row.uniforms.horizonColor.value.copy(row.horizon).multiplyScalar(look.sky).lerp(fogColor, skyFog);

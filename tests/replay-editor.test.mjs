@@ -8,6 +8,7 @@ import {
 import {
   applySceneLook, DEFAULT_LOOK, fogRange, gradeIsNeutral, LOOK_PRESETS, lookForPreset, normalizeLook, sceneLookIsNeutral,
 } from '../src/editor-look.mjs';
+import { bakeLighting } from '../src/local-scene.mjs';
 import { normalizeTakeEdit } from '../src/take-edit.mjs';
 import { createRecorder, parseReplay } from '../src/replay.mjs';
 import { videoBitrate, videoSize } from '../src/video.mjs';
@@ -127,6 +128,26 @@ test('a night look darkens lights, lightmaps and sky, and the default restores t
   assert.equal(floor.material.lightMapIntensity, 4);
   assert.equal(scene.fog, null);
   assert.equal(scene.background.getHexString(), '88aaff');
+});
+
+test('the ambient color tints baked CS lighting and the fill light, and the default restores them', () => {
+  const scene = new THREE.Scene();
+  const fill = new THREE.HemisphereLight('#ffffff', '#808080', 1);
+  const wall = bakeLighting(new THREE.MeshStandardMaterial({ lightMap: new THREE.Texture(), lightMapIntensity: 4 }));
+  scene.add(fill, new THREE.Mesh(new THREE.BufferGeometry(), wall));
+  const shader = { uniforms: {}, fragmentShader: '#include <lights_fragment_begin>\n#include <lights_fragment_maps>', vertexShader: '' };
+  wall.onBeforeCompile(shader);
+  assert.equal(shader.uniforms.bakedTint.value, wall.userData.bakedTint);
+  assert.match(shader.fragmentShader, /irradiance = lightMapIrradiance \* bakedTint;/);
+  const night = lookForPreset('night');
+  applySceneLook(scene, night);
+  assert.equal(wall.userData.bakedTint.getHexString(), night.ambientColor.slice(1));
+  assert.ok(wall.userData.bakedTint.b > wall.userData.bakedTint.r, 'moonlight is blue');
+  assert.ok(fill.groundColor.b > fill.groundColor.r);
+  applySceneLook(scene, DEFAULT_LOOK);
+  assert.equal(wall.userData.bakedTint.getHexString(), 'ffffff');
+  assert.equal(fill.color.getHexString(), 'ffffff');
+  assert.equal(fill.groundColor.getHexString(), '808080');
 });
 
 test('a map with its own haze keeps it and thickens it for fog looks', () => {
