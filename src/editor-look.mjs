@@ -17,6 +17,9 @@ export const LOOK_FIELDS = Object.freeze({
   sharpen: { min: 0, max: 1, step: 0.01, value: 0, label: 'Sharpen' },
   bloom: { min: 0, max: 1, step: 0.01, value: 0, label: 'Glow' },
   chromatic: { min: 0, max: 1, step: 0.01, value: 0, label: 'Lens fringe' },
+  dof: { min: 0, max: 1, step: 0.01, value: 0, label: 'Depth of field' },
+  // Meters to the focus plane; 0 focuses on the centre of the frame.
+  focus: { min: 0, max: 50, step: 0.25, value: 0, label: 'Focus', unit: 'm' },
 });
 export const LOOK_COLORS = Object.freeze({ fogColor: '#9ba8b5', sunColor: '#ffffff', ambientColor: '#ffffff' });
 export const LETTERBOX_RATIOS = Object.freeze([0, 1.85, 2, 2.39]);
@@ -38,7 +41,7 @@ export const LOOK_PRESETS = Object.freeze({
     saturation: 0.82, contrast: 0.96, temperature: -0.1 },
   fog: { name: 'Heavy fog', sun: 0.55, ambient: 1.05, sky: 0.9, fog: 0.82, fogColor: '#b7c0c8', saturation: 0.86, contrast: 0.94 },
   cinematic: { name: 'Cinematic', contrast: 1.12, saturation: 0.94, temperature: 0.06, vignette: 0.32, grain: 0.14,
-    bloom: 0.2, letterbox: 2.39 },
+    bloom: 0.2, letterbox: 2.39, dof: 0.25 },
   vivid: { name: 'Vivid', saturation: 1.34, contrast: 1.1, sharpen: 0.35, bloom: 0.12 },
   csgo: { name: 'CS:GO classic', saturation: 1.12, contrast: 1.08, temperature: 0.08, sharpen: 0.2 },
   noir: { name: 'Noir', saturation: 0, contrast: 1.32, vignette: 0.55, grain: 0.3, exposure: 0.95 },

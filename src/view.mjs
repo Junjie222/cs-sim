@@ -7,6 +7,7 @@ import { setMirageColorGrade } from './local-scene.mjs';
 import { CROUCH_HEIGHT, SOURCE_UNITS_PER_METER, STAND_HEIGHT } from './movement.mjs';
 import { BOT_FALL_SECONDS, botAgentCodeForSlot, AWP_SLOT, DEAGLE_SLOT, FIREFLY_SLOT, KESTREL_SLOT, OPERATOR_SLOT, P250_SLOT, operatorSteady, usesScope, weaponEquipSeconds, WEAPONS } from './match.mjs';
 import { TRACER_SECONDS } from './replay.mjs';
+import { createDepthOfFieldPass } from './depth-of-field.mjs';
 import { createMotionBlurPass } from './motion-blur.mjs';
 import { createBotEsp } from './bot-esp.mjs';
 import { createCameraPathPreview } from './camera-path-preview.mjs';
@@ -754,6 +755,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
   const routePreview = createRoutePreview(scene);
   const cameraPathPreview = createCameraPathPreview(scene);
   let motionBlur;
+  let depthOfField;
   let botEsp;
   let gradePass;
   let look = DEFAULT_LOOK;
@@ -1024,10 +1026,19 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     const canBlur = blurStrength > 0 && renderer.isWebGLRenderer && !thumbnailSize &&
       mode !== 'wide' && !renderer.getRenderTarget();
     let blurred = false;
-    if (canBlur) {
-      motionBlur ??= createMotionBlurPass();
-      blurred = motionBlur.renderWorld(renderer, scene, camera, blurStrength, time, pose.motionBlurReset);
-    } else motionBlur?.release();
+    // Depth of field takes over the world pass (and the camera motion blur with it).
+    const focusing = look.dof > 0 && renderer.isWebGLRenderer && !thumbnailSize && !renderer.getRenderTarget();
+    if (focusing) {
+      motionBlur?.release();
+      (depthOfField ??= createDepthOfFieldPass()).renderWorld(renderer, scene, camera, look.dof, look.focus);
+      blurred = true;
+    } else {
+      depthOfField?.release();
+      if (canBlur) {
+        motionBlur ??= createMotionBlurPass();
+        blurred = motionBlur.renderWorld(renderer, scene, camera, blurStrength, time, pose.motionBlurReset);
+      } else motionBlur?.release();
+    }
     if (blurred) stillView?.invalidate();
     else {
       if (stillView && renderer.copyFramebufferToTexture) {
@@ -1102,6 +1113,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     routePreview.dispose();
     cameraPathPreview.dispose();
     motionBlur?.dispose();
+    depthOfField?.dispose();
     gradePass?.dispose();
     botEsp?.dispose();
     scopeView.dispose();
@@ -1250,7 +1262,12 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       if (applySceneLook(scene, look)) {
         for (const shadow of staticShadows) shadow.needsUpdate = true;
         viewmodelFill.intensity = 1.4 * look.ambient;
-        if (viewmodelHemisphere && sceneFill) viewmodelHemisphere.intensity = sceneFill.intensity * 0.75;
+        if (viewmodelHemisphere && sceneFill) {
+          viewmodelHemisphere.intensity = sceneFill.intensity * 0.75;
+          // The weapon takes the scene's ambient tint too, so it is not lit by daylight in a night look.
+          viewmodelHemisphere.color.copy(sceneFill.color);
+          viewmodelHemisphere.groundColor.copy(sceneFill.groundColor);
+        }
       }
       stillView?.invalidate();
     },

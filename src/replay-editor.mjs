@@ -395,7 +395,8 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     for (const [name, { input, output, field }] of sliders) {
       input.value = String(look[name]);
       const neutral = look[name] === field.value;
-      output.textContent = neutral ? '—' : field.min < 0 ? `${look[name] > 0 ? '+' : ''}${Math.round(look[name] * 100)}` : `${Math.round(look[name] * 100)}%`;
+      output.textContent = field.unit === 'm' ? (look[name] ? `${look[name]} m` : 'Auto') : neutral ? '—'
+        : field.min < 0 ? `${look[name] > 0 ? '+' : ''}${Math.round(look[name] * 100)}` : `${Math.round(look[name] * 100)}%`;
     }
     presetSelect.value = look.preset;
     $('look-preset-label').textContent = LOOK_PRESETS[look.preset]?.name ?? 'Custom';
