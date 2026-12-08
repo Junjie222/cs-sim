@@ -23,7 +23,7 @@ import { cuesBetween, exportCueTimes, mixTakeAudio, takeSoundCues } from './take
 import { CAPTION_PLACES, CAPTION_TIMES, captionAlpha, drawClipHud, keyBits, normalizeCaption } from './clip-hud.mjs';
 import { csBotName, killFeedAt, takeKills } from './kill-feed.mjs';
 import { describeMusic, GAME_VOLUMES, mixClipAudio, MUSIC_MAX_SECONDS, MUSIC_VOLUMES, musicPreviewRate, normalizeMusicOffset,
-  normalizeVolume } from './clip-music.mjs';
+  normalizeVolume, peakBetween } from './clip-music.mjs';
 import { createReplayEditor } from './replay-editor.mjs';
 import { clearDistance } from './editor-camera.mjs';
 import { DEFAULT_LOOK, normalizeLook } from './editor-look.mjs';
@@ -460,6 +460,8 @@ let videoJob = null;
 // element that plays it in step with the preview.
 const MUSIC_SAMPLE_RATE = 48000;
 let clipMusic = null;
+// What the timeline waveform was last drawn for.
+let musicWave = { key: '', ramp: null };
 const musicPlayer = new Audio();
 musicPlayer.preload = 'auto';
 let busy = false;
@@ -2916,10 +2918,13 @@ for (const id of ['video-fps', 'rate', 'director-export-camera', 'video-resoluti
   'video-fade-in', 'video-fade-out', 'video-caption-place', 'video-caption-time', 'video-music-volume', 'video-game-volume']) {
   $(id).onchange = () => { needsDraw = true; saveSettings(); refreshVideoSummary(); };
 }
+$('video-music-start').oninput = () => refreshMusicWave();
 $('video-music-start').onchange = () => {
   $('video-music-start').value = String(normalizeMusicOffset($('video-music-start').value));
   saveSettings();
+  refreshMusicWave();
 };
+new ResizeObserver(() => refreshMusicWave()).observe($('trim-track'));
 $('video-music-pick').onclick = () => $('video-music-file').click();
 $('video-music-file').onchange = () => {
   const file = $('video-music-file').files[0];
@@ -3962,6 +3967,42 @@ async function loadClipMusic(file) {
   }
 }
 
+// Draws the song on the timeline between the marks, where it will play in the video (speed ramps and
+// slow motion squeeze or stretch it), so a drop can be lined up with a kill by eye.
+function refreshMusicWave() {
+  const canvas = $('music-wave');
+  const duration = replay ? replayDuration(replay) : 0;
+  const show = Boolean(clipMusic && reviewing && duration > 0 && replayEditor && trimOut > trimIn);
+  canvas.hidden = !show;
+  if (!show) {
+    musicWave.key = '';
+    return;
+  }
+  const ratio = window.devicePixelRatio || 1;
+  const width = Math.max(1, Math.round(canvas.clientWidth * ratio));
+  const height = Math.max(1, Math.round(canvas.clientHeight * ratio));
+  const settings = exportSettings();
+  const key = [width, height, clipMusic.url, settings.music.start, settings.speed, trimIn, trimOut, duration].join(':');
+  if (key === musicWave.key && musicWave.ramp === replayEditor.speedKeys) return;
+  musicWave = { key, ramp: replayEditor.speedKeys };
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext('2d');
+  context.clearRect(0, 0, width, height);
+  context.fillStyle = 'rgba(236, 240, 245, 0.42)';
+  const map = clipTimeMap(settings.speed);
+  const songAt = t => settings.music.start + map.outputTimeAt(Math.min(trimOut, Math.max(trimIn, t)));
+  const middle = height / 2;
+  for (let column = 0; column < width; column++) {
+    const from = duration * column / width;
+    const to = duration * (column + 1) / width;
+    if (to <= trimIn || from >= trimOut) continue;
+    const peak = peakBetween(clipMusic.channels, MUSIC_SAMPLE_RATE, songAt(from), songAt(to));
+    const reach = Math.max(ratio * 0.5, peak * (middle - ratio));
+    context.fillRect(column, middle - reach, 1, reach * 2);
+  }
+}
+
 // The clip's own clock at take time `t`, on the export's time map for `speed`.
 function clipTimeMap(speed) {
   const ramp = replayEditor.speedKeys;
@@ -4033,6 +4074,7 @@ $('video-preset').onchange = () => {
 
 function refreshVideoSummary() {
   refreshExportPreset();
+  refreshMusicWave();
   const summary = $('video-summary');
   if (!summary) return;
   if (!replay || !reviewing) {

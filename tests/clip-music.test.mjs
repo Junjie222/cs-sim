@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  describeMusic, GAME_VOLUMES, mixClipAudio, MUSIC_DECLICK_SECONDS, MUSIC_VOLUMES, musicPreviewRate, normalizeMusicOffset,
+  describeMusic, GAME_VOLUMES, mixClipAudio, peakBetween, MUSIC_DECLICK_SECONDS, MUSIC_VOLUMES, musicPreviewRate, normalizeMusicOffset,
   normalizeVolume, softLimit,
 } from '../src/clip-music.mjs';
 
@@ -26,6 +26,18 @@ test('the preview plays the song at the clip pace', () => {
   assert.equal(musicPreviewRate(0.25, 0.25), 1);
   assert.equal(musicPreviewRate(1, 0.1), null);
   assert.equal(musicPreviewRate(0.1, 1), null);
+});
+
+test('the timeline waveform takes the loudest sample of each stretch', () => {
+  const quiet = constant(1000, 0.1);
+  const loud = constant(1000, 0.1);
+  loud[600] = -0.8;
+  assert.ok(Math.abs(peakBetween([quiet, loud], 1000, 0.5, 0.7, 1) - 0.8) < 1e-6);
+  assert.ok(Math.abs(peakBetween([quiet, loud], 1000, 0, 0.5, 1) - 0.1) < 1e-6);
+  // Past the end of the song, or without one, the column is silent.
+  assert.equal(peakBetween([quiet], 1000, 2, 3), 0);
+  assert.equal(peakBetween(null, 1000, 0, 1), 0);
+  assert.ok(peakBetween([constant(10, 3)], 1000, 0, 1) <= 1);
 });
 
 test('soft limiting leaves quiet samples alone and never passes full scale', () => {

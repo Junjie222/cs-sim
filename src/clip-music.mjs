@@ -32,6 +32,25 @@ export function musicPreviewRate(rate, speed) {
   return Number.isFinite(pace) && pace >= PREVIEW_RATES[0] && pace <= PREVIEW_RATES[1] ? pace : null;
 }
 
+/**
+ * The loudest sample (0 to 1) of the song's channels between song times `from` and `to` (seconds),
+ * looking at every `stride`th sample: one column of the timeline waveform.
+ */
+export function peakBetween(channels, sampleRate, from, to, stride = 4) {
+  if (!channels?.length) return 0;
+  const length = channels[0].length;
+  const first = Math.max(0, Math.floor(from * sampleRate));
+  const last = Math.min(length, Math.max(first + 1, Math.ceil(to * sampleRate)));
+  let peak = 0;
+  for (const samples of channels) {
+    for (let index = first; index < last; index += stride) {
+      const level = Math.abs(samples[index]);
+      if (level > peak) peak = level;
+    }
+  }
+  return Math.min(1, peak);
+}
+
 /** "song.mp3 · 3:12" for the export panel. */
 export function describeMusic(name, seconds) {
   const whole = Math.max(0, Math.round(seconds));
