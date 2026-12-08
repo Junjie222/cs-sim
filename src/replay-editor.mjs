@@ -5,6 +5,7 @@ import {
 import { DEFAULT_LOOK, LOOK_FIELDS, LOOK_PRESETS, lookForPreset, normalizeLook } from './editor-look.mjs';
 import { applySpeedRamp, createTimeMap, normalizeSpeedKeys, removeSpeedKey, SPEED_RAMP_CHOICES, SPEED_RAMPS, speedAt, upsertSpeedKey } from './speed-ramp.mjs';
 import { normalizeTakeEdit } from './take-edit.mjs';
+import { CUT_MODES, cutModeAt, cutSpans, normalizeCameraCuts, removeCameraCut, upsertCameraCut } from './camera-cuts.mjs';
 
 export { normalizeTakeEdit };
 
@@ -12,7 +13,7 @@ const MOVE_KEYS = {
   KeyW: ['forward', 1], KeyS: ['forward', -1], KeyD: ['right', 1], KeyA: ['right', -1],
   KeyE: ['up', 1], KeyQ: ['up', -1], Space: ['up', 1], KeyC: ['roll', 1], KeyZ: ['roll', -1],
 };
-const CAMERA_HOTKEYS = { Digit1: 'pov', Digit2: 'follow', Digit3: 'wide', Digit4: 'free', Digit5: 'path' };
+const CAMERA_HOTKEYS = { Digit1: 'pov', Digit2: 'follow', Digit3: 'wide', Digit4: 'free', Digit5: 'path', Digit6: 'cuts' };
 const LOOK_SENSITIVITY = 0.0032;
 const KEY_SNAP_SECONDS = 1 / 64;
 
@@ -33,6 +34,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   let freeReady = false;
   let keys = [];
   let speedKeys = [];
+  let cuts = [];
   let interpolation = 'smooth';
   let look = normalizeLook(DEFAULT_LOOK);
   let track = false;
@@ -70,7 +72,8 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
 
   // ── Camera for a frame ──
   function cameraFor(time, pose) {
-    const selected = mode();
+    // The Cuts camera films each stretch of the take with the camera its cut picked.
+    const selected = mode() === 'cuts' ? cutModeAt(cuts, time) : mode();
     if (selected !== 'free' && selected !== 'path') return { mode: selected };
     ensureFree();
     let camera = selected === 'path' && keys.length ? sampleCameraPath(keys, time, interpolation) : { ...free };
@@ -236,6 +239,30 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     changed();
     notify(`${CAMERA_SHOTS[shot]} from ${formatSeconds(start)} to ${formatSeconds(end)}. Adjust any key, or press Clear to start over.`);
   };
+  // ── Camera cuts ──
+  $('cam-cut-mode').replaceChildren(...Object.entries(CUT_MODES).map(([value, label]) =>
+    Object.assign(document.createElement('option'), { value, textContent: label, selected: value === 'follow' })));
+  $('cam-cut-add').onclick = () => {
+    const cutMode = $('cam-cut-mode').value;
+    if (!CUT_MODES[cutMode]) return;
+    const t = currentTime();
+    remember();
+    cuts = upsertCameraCut(cuts, { t, mode: cutMode }, KEY_SNAP_SECONDS);
+    refreshKeys();
+    setMode('cuts');
+    changed();
+    notify(`Cut to ${CUT_MODES[cutMode]} at ${formatSeconds(t)}. The Cuts camera (6) plays the edit and renders it.` +
+      (cutMode === 'path' && keys.length < 2 ? ' Add camera keys for the path.' : ''));
+  };
+  $('cam-cut-clear').onclick = () => {
+    if (!cuts.length) return;
+    remember();
+    cuts = [];
+    if (mode() === 'cuts') setMode('pov');
+    refreshKeys();
+    changed();
+    notify('Cleared the camera cuts. Ctrl+Z brings them back.');
+  };
   // ── Speed ramp ──
   const formatSpeed = speed => `${speed}×`;
   $('speed-key-value').replaceChildren(...SPEED_RAMP_CHOICES.map(speed =>
@@ -296,7 +323,8 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     $('cam-handheld-val').textContent = handheld > 0 ? `${Math.round(handheld * 100)}%` : 'Off';
     $('cam-track').checked = track;
     $('cam-interp').value = interpolation;
-    const labels = { pov: 'First person', follow: 'Follow', wide: 'Wide', free: 'Free cam', path: keys.length > 1 ? 'Camera path' : 'Camera path (add keys)' };
+    const labels = { pov: 'First person', follow: 'Follow', wide: 'Wide', free: 'Free cam', path: keys.length > 1 ? 'Camera path' : 'Camera path (add keys)',
+      cuts: cuts.length ? `Cuts (${cuts.length})` : 'Cuts (add cuts)' };
     $('cam-mode-label').textContent = labels[mode()] ?? '';
   }
 
@@ -308,7 +336,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
       if (!enabled() || event.button !== 0) return;
       event.preventDefault();
       event.stopPropagation();
-      const list = kind === 'camera' ? keys : speedKeys;
+      const list = kind === 'camera' ? keys : kind === 'speed' ? speedKeys : cuts;
       const index = list.indexOf(key);
       const total = duration();
       const rect = markerHost.getBoundingClientRect();
@@ -330,11 +358,12 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
         if (Math.abs(t - key.t) < 1e-4) return seek(key.t);
         remember();
         if (kind === 'camera') keys = normalizeCameraKeys(keys.map(row => row === key ? { ...row, t } : row));
-        else speedKeys = normalizeSpeedKeys(speedKeys.map(row => row === key ? { ...row, t } : row));
+        else if (kind === 'speed') speedKeys = normalizeSpeedKeys(speedKeys.map(row => row === key ? { ...row, t } : row));
+        else cuts = normalizeCameraCuts(cuts.map(row => row === key ? { ...row, t } : row));
         refreshKeys();
         changed();
         seek(t);
-        notify(`Moved the ${kind} key to ${formatSeconds(t)}. Ctrl+Z puts it back.`);
+        notify(`Moved the ${kind === 'cut' ? 'cut' : `${kind} key`} to ${formatSeconds(t)}. Ctrl+Z puts it back.`);
       };
     };
   }
@@ -366,6 +395,19 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
       item.append(jump, detail, remove);
       return item;
     }));
+    $('cam-cut-count').textContent = cuts.length ? `${cuts.length} ${cuts.length === 1 ? 'cut' : 'cuts'}` : 'None';
+    $('cam-cut-list').replaceChildren(...cuts.map(cut => {
+      const item = document.createElement('li');
+      const jump = Object.assign(document.createElement('button'), { type: 'button', textContent: formatSeconds(cut.t),
+        title: `Go to ${formatSeconds(cut.t)}` });
+      jump.onclick = () => seek(cut.t);
+      const detail = Object.assign(document.createElement('span'), { className: `fine-print cut-label cut-${cut.mode}`, textContent: CUT_MODES[cut.mode] });
+      const remove = Object.assign(document.createElement('button'), { type: 'button', className: 'icon', textContent: '×',
+        title: 'Delete this cut' });
+      remove.onclick = () => { remember(); cuts = removeCameraCut(cuts, cut.t, 1e-4); refreshKeys(); changed(); };
+      item.append(jump, detail, remove);
+      return item;
+    }));
     markerHost ??= $('cam-key-markers');
     const total = duration();
     if (markerHost) {
@@ -377,7 +419,17 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
         draggableKey(mark, kind, key);
         return mark;
       };
+      // Each stretch between cuts shows as a band in its camera's colour, with a draggable flag at the cut.
+      const band = ([start, end, cutMode]) => {
+        const span = document.createElement('i');
+        span.className = `cam-cut-band cut-${cutMode}`;
+        span.style.left = `${100 * start / total}%`;
+        span.style.width = `${100 * (end - start) / total}%`;
+        return span;
+      };
       markerHost.replaceChildren(...(total > 0 ? [
+        ...cutSpans(cuts, total).map(band),
+        ...cuts.map(cut => marker(cut.t, `cam-cut-marker cut-${cut.mode}`, `${CUT_MODES[cut.mode]} from ${formatSeconds(cut.t)}`, 'cut', cut)),
         ...keys.map(key => marker(key.t, 'cam-key-marker', `Camera key ${formatSeconds(key.t)}`, 'camera', key)),
         ...speedKeys.map(key => marker(key.t, 'speed-key-marker', `${formatSpeed(key.speed)} from ${formatSeconds(key.t)}`, 'speed', key)),
       ] : []));
@@ -391,6 +443,8 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     for (const id of ['cam-fov', 'cam-speed', 'cam-handheld', 'cam-track', 'cam-key-add', 'cam-interp', 'cam-shot', 'cam-shot-add',
       'look-preset', 'look-reset', 'look-fogColor', 'look-sunColor', 'look-ambientColor', 'look-letterbox', 'speed-key-value', 'speed-key-add', 'speed-ramp-shot', 'speed-ramp-add']) $(id).disabled = !on;
     for (const id of ['cam-key-delete', 'cam-key-clear', 'cam-key-prev', 'cam-key-next']) $(id).disabled = !on || !keys.length;
+    $('cam-cut-mode').disabled = $('cam-cut-add').disabled = !on;
+    $('cam-cut-clear').disabled = !on || !cuts.length;
     $('speed-key-clear').disabled = !on || !speedKeys.length;
     for (const input of $('look-controls').querySelectorAll('input')) input.disabled = !on;
   }
@@ -446,7 +500,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   }
 
   // ── Undo ──
-  const editState = () => ({ keys, speedKeys, interpolation, track, handheld, look });
+  const editState = () => ({ keys, speedKeys, cuts, interpolation, track, handheld, look });
   function remember(tag = '') {
     const now = performance.now();
     const merge = tag && tag === lastChange.tag && now - lastChange.at < 1200;
@@ -457,7 +511,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     future.length = 0;
   }
   function restore(state) {
-    ({ keys, speedKeys, interpolation, track, handheld } = state);
+    ({ keys, speedKeys, cuts, interpolation, track, handheld } = state);
     lastChange = { tag: '', at: 0 };
     setLook(state.look);
     refreshKeys();
@@ -482,21 +536,22 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     const parsed = normalizeTakeEdit(edit);
     keys = parsed?.cameraKeys ?? [];
     speedKeys = parsed?.speedKeys ?? [];
+    cuts = parsed?.cameraCuts ?? [];
     interpolation = parsed?.interpolation ?? 'smooth';
     track = parsed?.track ?? false;
     handheld = parsed?.handheld ?? 0;
     freeReady = false;
     setLook(parsed?.look ?? fallbackLook ?? DEFAULT_LOOK, { persist: false });
-    if (cameraSelect.value === 'path' && !keys.length) cameraSelect.value = 'pov';
+    if ((cameraSelect.value === 'path' && !keys.length) || (cameraSelect.value === 'cuts' && !cuts.length)) cameraSelect.value = 'pov';
     refreshKeys();
     return parsed;
   }
 
   function snapshot(trim) {
-    return normalizeTakeEdit({ cameraKeys: keys, speedKeys, interpolation, look, track, handheld, ...trim });
+    return normalizeTakeEdit({ cameraKeys: keys, speedKeys, cameraCuts: cuts, interpolation, look, track, handheld, ...trim });
   }
 
-  function hasEdit() { return keys.length > 0 || speedKeys.length > 0 || look.preset !== 'default' || track || handheld > 0; }
+  function hasEdit() { return keys.length > 0 || speedKeys.length > 0 || cuts.length > 0 || look.preset !== 'default' || track || handheld > 0; }
 
   return {
     cameraFor, step, loadTake, snapshot, hasEdit, refreshEnabled, refreshKeys, refreshCameraControls,
@@ -506,6 +561,10 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     /** The camera path's keys and interpolation. Edits replace the key array. */
     get cameraKeys() { return keys; },
     get interpolation() { return interpolation; },
+    /** The camera cuts, in time order. Edits replace the array. */
+    get cameraCuts() { return cuts; },
+    /** The camera filming at take time `t`: the selected one, or the cut's under the Cuts camera. */
+    modeAt: t => mode() === 'cuts' ? cutModeAt(cuts, t) : mode(),
     /** The ramp's factor at take time `t` (1 without speed keys). */
     rampAt: t => speedAt(speedKeys, t, 1),
     /** Output-to-take time map for an export of [start, end] at `base` speed. */

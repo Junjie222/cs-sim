@@ -291,7 +291,7 @@
         </div>
         <div class="transport">
           <button id="play" type="button" disabled>Play</button>
-          <select id="camera" aria-label="Replay camera" disabled><option value="pov">First person</option><option value="follow">Follow</option><option value="wide">Wide</option><option value="free">Free cam</option><option value="path">Camera path</option></select>
+          <select id="camera" aria-label="Replay camera" disabled><option value="pov">First person</option><option value="follow">Follow</option><option value="wide">Wide</option><option value="free">Free cam</option><option value="path">Camera path</option><option value="cuts">Cuts</option></select>
           <select id="rate" aria-label="Playback speed" disabled><option value="0.1">0.1x</option><option value="0.25">0.25x</option><option value="0.5">0.5x</option><option value="1" selected>1x</option><option value="2">2x</option></select>
           <button id="loop" type="button" aria-pressed="false" title="Loop the marked range (L)" disabled>Loop</button>
           <label class="look transport-blur" for="review-motion-blur"><span>Motion blur</span><input id="review-motion-blur" type="range" min="0" max="1.5" step="0.05" value="0" disabled><output id="review-motion-blur-val">Off</output></label>
@@ -299,7 +299,7 @@
           <button id="live" type="button" disabled>Back to sandbox</button>
         </div>
         <p id="trim-label" class="fine-print">Record a take, or load one, to scrub and export it.</p>
-        <p class="fine-print editor-keys">Space play · ←/→ step a tick (Shift: 1 s) · Home/End jump to in/out · [/] previous/next highlight · I/O mark · L loop · 1–5 cameras · K camera key · Shift+K speed key · Ctrl+Z / Ctrl+Shift+Z undo / redo</p>
+        <p class="fine-print editor-keys">Space play · ←/→ step a tick (Shift: 1 s) · Home/End jump to in/out · [/] previous/next highlight · I/O mark · L loop · 1–6 cameras · K camera key · Shift+K speed key · Ctrl+Z / Ctrl+Shift+Z undo / redo</p>
       </div>
     </section>
 
@@ -328,6 +328,14 @@
           <button id="cam-shot-add" type="button" disabled>Create shot</button>
         </div>
         <ol id="cam-key-list" class="cam-key-list"></ol>
+        <div class="row between cam-keys-head"><h3>Camera cuts</h3><output id="cam-cut-count">None</output></div>
+        <p class="fine-print">Switch cameras mid-clip: scrub to a moment, pick a camera and add a cut. The <b>Cuts</b> camera (6) plays them and renders them; before the first cut it films in first person.</p>
+        <div class="row">
+          <select id="cam-cut-mode" aria-label="Camera from the playhead" disabled></select>
+          <button id="cam-cut-add" type="button" title="Cut to this camera at the playhead" disabled>Add cut</button>
+          <button id="cam-cut-clear" type="button" disabled>Clear</button>
+        </div>
+        <ol id="cam-cut-list" class="cam-key-list"></ol>
       </details>
       <details class="exports editor-section" id="editor-speed" open>
         <summary><h2>Speed ramp</h2><span id="speed-key-count" class="fine-print">Off</span></summary>

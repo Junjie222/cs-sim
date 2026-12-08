@@ -4106,7 +4106,8 @@ let hudFont;
 // What the clip HUD shows for a pose: the speed counter, the key overlay (takes recorded before keys were saved
 // have none), the crosshair in first person and the caption. `clipTime` ({ seconds, duration } into the rendered
 // clip) times a start or end caption; without it the caption shows in full. `mode` is the camera mode drawn.
-function clipHudState(pose, { speedo, keys, crosshair, killFeed, caption }, clipTime = null, mode = elements.camera.value) {
+function clipHudState(pose, { speedo, keys, crosshair, killFeed, caption }, clipTime = null,
+  mode = replayEditor?.modeAt(pose.replayTime ?? time) ?? elements.camera.value) {
   hudFont ??= getComputedStyle($('ind-speed')).fontFamily || 'Verdana';
   const alpha = caption?.text ? clipTime ? captionAlpha(clipTime.seconds, clipTime.duration, caption.timing) : 1 : 0;
   // Like the live crosshair: hidden while scoped and after death.
@@ -4130,6 +4131,9 @@ function exportPose(replayTime, frameIndex, playbackMotionBlur) {
   };
   const choice = replayEditor.cameraFor(replayTime, pose);
   pose.cameraOverride = choice.override;
+  // Camera cuts restart the motion blur, like the first frame.
+  if (choice.mode !== exportPose.lastMode) pose.motionBlurReset = true;
+  exportPose.lastMode = choice.mode;
   return { pose, mode: choice.mode };
 }
 
@@ -5357,6 +5361,7 @@ function drawValorantMinimap(pose, loadout) {
 let previous = performance.now();
 let lastHudUpdate = -Infinity;
 let lastCamera;
+let lastDrawMode;
 let lastViewTime;
 let fpsWasRunning = false;
 new ResizeObserver(() => { resized = true; }).observe(stage);
@@ -5662,6 +5667,8 @@ function frame(now) {
     if (reviewing) {
       const choice = replayEditor.cameraFor(viewTime, pose);
       drawMode = choice.mode;
+      // A camera cut starts the motion blur afresh instead of smearing between the two cameras.
+      if (drawMode !== lastDrawMode) pose.motionBlurReset = true;
       pose.cameraOverride = choice.override;
       pose.hideViewmodel = $('video-hide-viewmodel').checked;
     }
@@ -5675,6 +5682,7 @@ function frame(now) {
         scale: Number($('render-scale').value), mode, graphics: graphicsRenderer });
     }
     lastCamera = camera;
+    lastDrawMode = drawMode;
     lastViewTime = viewTime;
     needsDraw = false;
   }

@@ -1308,9 +1308,22 @@ dialog .row { justify-content: flex-end; margin-top: 14px; }
   position: absolute; top: 1px; width: 7px; height: 7px; margin-left: -3.5px; border-radius: 50%;
   background: var(--out); box-shadow: 0 0 0 1px #0b0d10;
 }
+/* Camera cuts: a band per stretch in its camera's colour, and a flag at each cut. */
+.cut-pov { --cut: #7db8ff; }
+.cut-follow { --cut: #5fd38d; }
+.cut-wide { --cut: #c08cff; }
+.cut-path { --cut: #ffcf4a; }
+.cam-cut-band { position: absolute; top: 10px; height: 3px; background: var(--cut); opacity: 0.7; }
+.cam-cut-marker {
+  position: absolute; top: -2px; width: 4px; height: 15px; margin-left: -2px; border-radius: 1px;
+  background: var(--cut); box-shadow: 0 0 0 1px #0b0d10;
+}
+.cut-label { color: var(--cut) !important; }
+#cam-cut-mode { flex: 1 1 auto; min-width: 0; }
+#cam-cut-add, #cam-cut-clear { white-space: nowrap; }
 /* Key markers can be dragged along the timeline; the strip itself still lets clicks through. */
-.cam-key-marker, .speed-key-marker { pointer-events: auto; cursor: ew-resize; touch-action: none; }
-.cam-key-marker::before, .speed-key-marker::before { content: ''; position: absolute; inset: -5px; }
+.cam-key-marker, .speed-key-marker, .cam-cut-marker { pointer-events: auto; cursor: ew-resize; touch-action: none; }
+.cam-key-marker::before, .speed-key-marker::before, .cam-cut-marker::before { content: ''; position: absolute; inset: -5px; }
 .look-controls .look output { color: var(--muted); font-variant-numeric: tabular-nums; }
 .look input[type=color] { width: 44px; height: 24px; padding: 0 2px; border: 1px solid var(--border-hi); border-radius: var(--radius); background: var(--surface-2); }
 .export-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
