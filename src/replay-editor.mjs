@@ -36,6 +36,10 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   let handheld = 0;
   let dragging = false;
   let lookDelta = [0, 0];
+  // Undo history of the take edit. Slider drags on one control within a moment merge into one step.
+  const history = [];
+  const future = [];
+  let lastChange = { tag: '', at: 0 };
 
   const mode = () => cameraSelect.value;
   const usesEditorCamera = () => mode() === 'free' || mode() === 'path';
@@ -138,7 +142,14 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   window.addEventListener('blur', () => keysDown.clear());
   document.addEventListener('keyup', event => keysDown.delete(event.code));
   document.addEventListener('keydown', event => {
-    if (!enabled() || editable(event.target) || document.querySelector('dialog[open]') || event.ctrlKey || event.metaKey) return;
+    if (!enabled() || editable(event.target) || document.querySelector('dialog[open]')) return;
+    if ((event.ctrlKey || event.metaKey) && (event.code === 'KeyZ' || event.code === 'KeyY')) {
+      event.preventDefault();
+      if (event.code === 'KeyY' || event.shiftKey) redo();
+      else undo();
+      return;
+    }
+    if (event.ctrlKey || event.metaKey) return;
     if (MOVE_KEYS[event.code] && usesEditorCamera()) {
       // Space plays and pauses unless the camera is flying.
       if (event.code !== 'Space' || keysDown.size || dragging) {
@@ -173,6 +184,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     const t = currentTime();
     const pose = mode() === 'path' && keys.length ? sampleCameraPath(keys, t, interpolation) : (ensureFree(), free);
     const existing = keys.some(key => Math.abs(key.t - t) <= KEY_SNAP_SECONDS);
+    remember();
     keys = upsertCameraKey(keys, { ...pose, t }, KEY_SNAP_SECONDS);
     notify(existing ? `Updated the camera key at ${formatSeconds(t)}.` : `Added a camera key at ${formatSeconds(t)}.`);
     refreshKeys();
@@ -181,6 +193,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   function deleteKey(t = currentTime()) {
     const key = nearestCameraKey(keys, t);
     if (!key || Math.abs(key.t - t) > 0.1) return notify('Move the playhead onto a key to delete it.');
+    remember();
     keys = removeCameraKey(keys, key.t, 1e-4);
     refreshKeys();
     changed();
@@ -195,7 +208,9 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   $('cam-key-delete').onclick = () => deleteKey();
   $('cam-key-clear').onclick = () => {
     if (!keys.length) return;
+    remember();
     keys = [];
+    notify('Cleared the camera path. Ctrl+Z brings it back.');
     refreshKeys();
     changed();
   };
@@ -209,6 +224,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     if (end - start < 0.25) return notify('Move the playhead earlier to make room for the shot.');
     const shot = $('cam-shot').value;
     const created = cameraShotKeys(shot, playerPose, start, end, { fov: free.fov });
+    remember();
     keys = normalizeCameraKeys([...keys.filter(key => key.t < start - 1e-3 || key.t > end + 1e-3), ...created]);
     track = true;
     refreshKeys();
@@ -218,9 +234,9 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   };
   $('cam-key-prev').onclick = () => jumpKey(-1);
   $('cam-key-next').onclick = () => jumpKey(1);
-  $('cam-interp').onchange = () => { interpolation = $('cam-interp').value; changed(); };
-  $('cam-track').onchange = () => { track = $('cam-track').checked; changed(); };
-  $('cam-handheld').oninput = () => { handheld = $('cam-handheld').valueAsNumber; refreshCameraControls(); changed(); };
+  $('cam-interp').onchange = () => { remember(); interpolation = $('cam-interp').value; changed(); };
+  $('cam-track').onchange = () => { remember(); track = $('cam-track').checked; changed(); };
+  $('cam-handheld').oninput = () => { remember('handheld'); handheld = $('cam-handheld').valueAsNumber; refreshCameraControls(); changed(); };
   $('cam-fov').oninput = () => {
     if (mode() === 'path') setMode('free', { fromPath: true });
     ensureFree();
@@ -255,7 +271,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
       const detail = Object.assign(document.createElement('span'), { className: 'fine-print', textContent: `FOV ${Math.round(key.fov)}°` });
       const remove = Object.assign(document.createElement('button'), { type: 'button', className: 'icon', textContent: '×',
         title: 'Delete this key' });
-      remove.onclick = () => { keys = removeCameraKey(keys, key.t, 1e-4); refreshKeys(); changed(); };
+      remove.onclick = () => { remember(); keys = removeCameraKey(keys, key.t, 1e-4); refreshKeys(); changed(); };
       item.append(jump, detail, remove);
       return item;
     }));
@@ -294,18 +310,21 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
       min: field.min, max: field.max, step: field.step, value: field.value, disabled: true });
     const output = document.createElement('output');
     label.append(Object.assign(document.createElement('span'), { textContent: field.label }), input, output);
-    input.oninput = () => updateLook({ [name]: input.valueAsNumber, preset: 'custom' });
+    input.oninput = () => updateLook({ [name]: input.valueAsNumber, preset: 'custom' }, `look-${name}`);
     input.ondblclick = () => updateLook({ [name]: field.value, preset: 'custom' });
     sliders.set(name, { input, output, field });
     return label;
   }));
-  presetSelect.onchange = () => setLook(lookForPreset(presetSelect.value));
-  $('look-reset').onclick = () => setLook(lookForPreset('default'));
-  $('look-fogColor').oninput = () => updateLook({ fogColor: $('look-fogColor').value, preset: 'custom' });
-  $('look-sunColor').oninput = () => updateLook({ sunColor: $('look-sunColor').value, preset: 'custom' });
+  presetSelect.onchange = () => { remember(); setLook(lookForPreset(presetSelect.value)); };
+  $('look-reset').onclick = () => { remember(); setLook(lookForPreset('default')); };
+  $('look-fogColor').oninput = () => updateLook({ fogColor: $('look-fogColor').value, preset: 'custom' }, 'fogColor');
+  $('look-sunColor').oninput = () => updateLook({ sunColor: $('look-sunColor').value, preset: 'custom' }, 'sunColor');
   $('look-letterbox').onchange = () => updateLook({ letterbox: Number($('look-letterbox').value), preset: 'custom' });
 
-  function updateLook(values) { setLook({ ...look, ...values }); }
+  function updateLook(values, tag) {
+    remember(tag);
+    setLook({ ...look, ...values });
+  }
   function setLook(next, { persist = true } = {}) {
     look = normalizeLook(next);
     view()?.setLook?.(look);
@@ -326,8 +345,40 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     $('look-letterbox').value = String(look.letterbox);
   }
 
+  // ── Undo ──
+  const editState = () => ({ keys, interpolation, track, handheld, look });
+  function remember(tag = '') {
+    const now = performance.now();
+    const merge = tag && tag === lastChange.tag && now - lastChange.at < 1200;
+    lastChange = { tag, at: now };
+    if (merge) return;
+    history.push(editState());
+    if (history.length > 100) history.shift();
+    future.length = 0;
+  }
+  function restore(state) {
+    ({ keys, interpolation, track, handheld } = state);
+    lastChange = { tag: '', at: 0 };
+    setLook(state.look);
+    refreshKeys();
+    changed();
+  }
+  function undo() {
+    if (!history.length) return notify('Nothing to undo.');
+    future.push(editState());
+    restore(history.pop());
+    notify('Undone.');
+  }
+  function redo() {
+    if (!future.length) return notify('Nothing to redo.');
+    history.push(editState());
+    restore(future.pop());
+    notify('Redone.');
+  }
+
   // ── Take edit ──
   function loadTake(edit, fallbackLook) {
+    history.length = future.length = 0;
     const parsed = normalizeTakeEdit(edit);
     keys = parsed?.cameraKeys ?? [];
     interpolation = parsed?.interpolation ?? 'smooth';

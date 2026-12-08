@@ -44,6 +44,28 @@ try {
   results.pathMode = await evaluate(`document.getElementById('camera').value`);
   await shot('04-camera-path');
 
+  // Clear the path, then undo and redo it.
+  const keyCount = () => evaluate(`document.getElementById('cam-key-count').textContent`);
+  await evaluate(`document.getElementById('cam-key-clear').click(), true`);
+  results.afterClear = await keyCount();
+  await tap('KeyZ', 0, { ctrlKey: true });
+  results.afterUndo = await keyCount();
+  await tap('KeyZ', 0, { ctrlKey: true, shiftKey: true });
+  results.afterRedo = await keyCount();
+  await tap('KeyZ', 0, { ctrlKey: true });
+
+  // A ready-made orbit from the playhead, with the speed counter and key overlay over the view.
+  await setValue('seek', 0.5, 'input');
+  await setValue('cam-shot', 'orbit');
+  await evaluate(`document.getElementById('cam-shot-add').click(), true`);
+  results.orbitKeys = await keyCount();
+  await evaluate(`(() => { for (const id of ['video-speedo', 'video-keys']) { const box = document.getElementById(id); box.checked = true; box.dispatchEvent(new Event('change')); } return true; })()`);
+  await setValue('seek', 1.5, 'input');
+  await sleep(800);
+  results.hudVisible = await evaluate(`!document.getElementById('review-hud').hidden`);
+  await shot('04b-orbit-hud');
+  await tap('KeyZ', 0, { ctrlKey: true });
+
   // Night look with the aim-at-player control, then fog and the cinematic grade.
   await setValue('look-preset', 'night');
   await evaluate(`(() => { const c = document.getElementById('cam-track'); c.checked = true; c.dispatchEvent(new Event('change')); return true; })()`);
@@ -96,6 +118,23 @@ try {
     await waitFor(`/Saved|canceled|Error|failed|exceeds|No video/i.test(document.getElementById('status').textContent) && document.getElementById('progress-box').hidden`, 600_000, 'render');
     results.renderMs = Date.now() - renderStarted;
     results.renderStatus = await evaluate(`document.getElementById('status').textContent`);
+    // One second around the take's first shot, so the render carries game sound.
+    const recorded = JSON.parse(await fs.readFile(takePath, 'utf8'));
+    const shotTick = recorded.frames.findIndex(frame => frame.shot);
+    if (shotTick > 0) {
+      const at = shotTick / recorded.tickRate;
+      await setValue('video-aspect', '16:9');
+      await setValue('video-speed', '1');
+      await evaluate(`(() => {
+        const seek = document.getElementById('seek');
+        seek.value = '${at + 0.6}'; seek.dispatchEvent(new Event('input')); document.getElementById('mark-out').click();
+        seek.value = '${Math.max(0, at - 0.4)}'; seek.dispatchEvent(new Event('input')); document.getElementById('mark-in').click();
+        return true;
+      })()`);
+      await evaluate(`document.getElementById('video').click(), true`);
+      await waitFor(`/Saved|canceled|Error|failed|exceeds|No video/i.test(document.getElementById('status').textContent) && document.getElementById('progress-box').hidden`, 600_000, 'sound render');
+      results.soundRenderStatus = await evaluate(`document.getElementById('status').textContent`);
+    }
     const videos = (await fs.readdir(saveDir)).filter(name => /\.(mp4|webm)$/.test(name));
     results.videos = await Promise.all(videos.map(async name => ({ name, bytes: (await fs.stat(path.join(saveDir, name))).size })));
   }

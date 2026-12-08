@@ -72,9 +72,13 @@ export async function launchApp(outDir) {
     const image = await send('Page.captureScreenshot', { format: 'png' });
     await fs.writeFile(path.join(outDir, `${name}.png`), Buffer.from(image.data, 'base64'));
   };
-  const key = (code, type = 'keydown') =>
-    evaluate(`document.dispatchEvent(new KeyboardEvent('${type}', { code: '${code}', key: '${code}', bubbles: true })), true`);
-  const tap = async (code, holdMs = 0) => { await key(code); if (holdMs) await sleep(holdMs); await key(code, 'keyup'); };
+  const key = (code, type = 'keydown', modifiers = {}) =>
+    evaluate(`document.dispatchEvent(new KeyboardEvent('${type}', { code: '${code}', key: '${code}', bubbles: true, cancelable: true, ...${JSON.stringify(modifiers)} })), true`);
+  const tap = async (code, holdMs = 0, modifiers = {}) => {
+    await key(code, 'keydown', modifiers);
+    if (holdMs) await sleep(holdMs);
+    await key(code, 'keyup', modifiers);
+  };
   const setValue = (id, value, event = 'change') =>
     evaluate(`(() => { const el = document.getElementById(${JSON.stringify(id)}); el.value = ${JSON.stringify(String(value))}; el.dispatchEvent(new Event('${event}')); return true; })()`);
   const drag = (dx, dy, steps = 10) => evaluate(`(() => {
