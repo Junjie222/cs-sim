@@ -3,7 +3,7 @@ import {
   normalizeCameraKeys, removeCameraKey, sampleCameraPath, stepFreeCamera, upsertCameraKey,
 } from './editor-camera.mjs';
 import { DEFAULT_LOOK, LOOK_FIELDS, LOOK_PRESETS, lookForPreset, normalizeLook } from './editor-look.mjs';
-import { createTimeMap, removeSpeedKey, SPEED_RAMP_CHOICES, speedAt, upsertSpeedKey } from './speed-ramp.mjs';
+import { applySpeedRamp, createTimeMap, removeSpeedKey, SPEED_RAMP_CHOICES, SPEED_RAMPS, speedAt, upsertSpeedKey } from './speed-ramp.mjs';
 import { normalizeTakeEdit } from './take-edit.mjs';
 
 export { normalizeTakeEdit };
@@ -251,6 +251,18 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     changed();
   }
   $('speed-key-add').onclick = addSpeedKey;
+  // Ready-made ramps sit around the playhead: scrub to the flick or kill, then add one.
+  $('speed-ramp-shot').replaceChildren(...Object.entries(SPEED_RAMPS).map(([value, ramp]) =>
+    Object.assign(document.createElement('option'), { value, textContent: ramp.name })));
+  $('speed-ramp-add').onclick = () => {
+    const ramp = $('speed-ramp-shot').value;
+    if (!SPEED_RAMPS[ramp]) return;
+    remember();
+    speedKeys = applySpeedRamp(speedKeys, ramp, currentTime(), duration());
+    notify(`${SPEED_RAMPS[ramp].name} at ${formatSeconds(currentTime())}. Edit or remove its keys below.`);
+    refreshKeys();
+    changed();
+  };
   $('speed-key-clear').onclick = () => {
     if (!speedKeys.length) return;
     remember();
@@ -338,7 +350,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   function refreshEnabled() {
     const on = enabled();
     for (const id of ['cam-fov', 'cam-speed', 'cam-handheld', 'cam-track', 'cam-key-add', 'cam-interp', 'cam-shot', 'cam-shot-add',
-      'look-preset', 'look-reset', 'look-fogColor', 'look-sunColor', 'look-ambientColor', 'look-letterbox', 'speed-key-value', 'speed-key-add']) $(id).disabled = !on;
+      'look-preset', 'look-reset', 'look-fogColor', 'look-sunColor', 'look-ambientColor', 'look-letterbox', 'speed-key-value', 'speed-key-add', 'speed-ramp-shot', 'speed-ramp-add']) $(id).disabled = !on;
     for (const id of ['cam-key-delete', 'cam-key-clear', 'cam-key-prev', 'cam-key-next']) $(id).disabled = !on || !keys.length;
     $('speed-key-clear').disabled = !on || !speedKeys.length;
     for (const input of $('look-controls').querySelectorAll('input')) input.disabled = !on;

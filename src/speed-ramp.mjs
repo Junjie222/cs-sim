@@ -30,6 +30,28 @@ export function upsertSpeedKey(keys, key, snap = SNAP_SECONDS) {
   return normalizeSpeedKeys([...keys.filter(row => Math.abs(row.t - key.t) > snap), key]);
 }
 
+// Ready-made ramps around a moment (a flick, a kill): offsets in seconds from it and the speed there.
+export const SPEED_RAMPS = Object.freeze({
+  slowmo: { name: 'Slow-mo moment', keys: [[-0.35, 1], [0, 0.25], [0.6, 0.25], [1, 1]] },
+  velocity: { name: 'Velocity', keys: [[-0.8, 1], [-0.3, 2], [0, 0.2], [0.45, 0.25], [0.85, 2], [1.25, 1]] },
+  freeze: { name: 'Near freeze', keys: [[-0.25, 1], [0, 0.1], [0.4, 0.1], [0.7, 1]] },
+  slowend: { name: 'Slow to the end', keys: [[0, 1], [0.8, 0.25]] },
+});
+
+/**
+ * Speed keys with the ramp `ramp` placed around take time `t`, replacing the keys it spans. Keys that
+ * would fall outside [0, duration] are dropped.
+ */
+export function applySpeedRamp(keys, ramp, t, duration = Infinity) {
+  const shape = SPEED_RAMPS[ramp];
+  if (!shape || !Number.isFinite(t)) return normalizeSpeedKeys(keys);
+  const placed = shape.keys.map(([offset, speed]) => ({ t: t + offset, speed }));
+  const from = placed[0].t - 1e-3;
+  const to = placed.at(-1).t + 1e-3;
+  const kept = normalizeSpeedKeys(keys).filter(key => key.t < from || key.t > to);
+  return normalizeSpeedKeys([...kept, ...placed.filter(key => key.t >= 0 && key.t <= duration)]);
+}
+
 export function removeSpeedKey(keys, t, snap = SNAP_SECONDS) {
   return keys.filter(row => Math.abs(row.t - t) > snap);
 }

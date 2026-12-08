@@ -68,6 +68,13 @@ try {
   await tap('KeyK', 0, { shiftKey: true });
   results.speedKeys = await evaluate(`document.getElementById('speed-key-count').textContent`);
   results.speedMarkers = await evaluate(`document.querySelectorAll('.speed-key-marker').length`);
+  // A ready-made velocity ramp around 2.5 s joins the manual one (six keys from 1.7 s), then undo removes it.
+  await setValue('seek', 2.5, 'input');
+  await setValue('speed-ramp-shot', 'velocity');
+  await evaluate(`document.getElementById('speed-ramp-add').click(), true`);
+  results.velocityKeys = await evaluate(`document.getElementById('speed-key-count').textContent`);
+  await tap('KeyZ', 0, { ctrlKey: true });
+  results.afterVelocityUndo = await evaluate(`document.getElementById('speed-key-count').textContent`);
 
   // A ready-made orbit from the playhead, with the speed counter and key overlay over the view.
   await setValue('seek', 0.5, 'input');

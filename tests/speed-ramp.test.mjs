@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createTimeMap, normalizeSpeedKeys, removeSpeedKey, speedAt, upsertSpeedKey } from '../src/speed-ramp.mjs';
+import { applySpeedRamp, createTimeMap, normalizeSpeedKeys, removeSpeedKey, SPEED_RAMPS, speedAt, upsertSpeedKey } from '../src/speed-ramp.mjs';
 import { exportCueTimes } from '../src/take-audio.mjs';
 import { normalizeTakeEdit } from '../src/take-edit.mjs';
 
@@ -63,4 +63,23 @@ test('speed keys travel with the take edit', () => {
   const edit = normalizeTakeEdit({ speedKeys: [{ t: 3, speed: 1 }, { t: 1, speed: 0.25 }, { t: 'x', speed: 2 }] });
   assert.deepEqual(edit.speedKeys, [{ t: 1, speed: 0.25 }, { t: 3, speed: 1 }]);
   assert.deepEqual(normalizeTakeEdit({}).speedKeys, []);
+});
+
+test('a ready-made ramp sits around the playhead and replaces the keys it spans', () => {
+  const before = [{ t: 0.5, speed: 2 }, { t: 3, speed: 0.5 }, { t: 9, speed: 1 }];
+  const keys = applySpeedRamp(before, 'slowmo', 3, 20);
+  assert.deepEqual(keys.map(key => key.t), [0.5, 2.65, 3, 3.6, 4, 9]);
+  assert.equal(speedAt(keys, 3.3), 0.25);
+  assert.equal(speedAt(keys, 4), 1);
+  // Every ready-made ramp slows the moment itself.
+  for (const ramp of Object.keys(SPEED_RAMPS)) assert.ok(speedAt(applySpeedRamp([], ramp, 5, 20), 5) <= 1, ramp);
+  assert.ok(speedAt(applySpeedRamp([], 'velocity', 5, 20), 4.7) > 1.5, 'velocity speeds up into the hit');
+});
+
+test('a ramp near the start or end of the take keeps only the keys inside it', () => {
+  const early = applySpeedRamp([], 'velocity', 0.1, 20);
+  assert.deepEqual(early.map(key => Math.round(key.t * 100) / 100), [0.1, 0.55, 0.95, 1.35]);
+  assert.equal(early[0].speed, 0.2);
+  assert.ok(applySpeedRamp([], 'slowmo', 19.5, 20).every(key => key.t <= 20));
+  assert.deepEqual(applySpeedRamp([{ t: 1, speed: 2 }], 'nope', 3), [{ t: 1, speed: 2 }]);
 });
