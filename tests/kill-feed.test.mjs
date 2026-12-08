@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { killFeedLayout } from '../src/clip-hud.mjs';
-import { csBotName, KILL_FEED_LIMIT, KILL_FEED_SECONDS, killFeedAt, takeKills } from '../src/kill-feed.mjs';
+import { csBotName, KILL_FEED_LIMIT, KILL_FEED_SECONDS, killFeedAt, killWindow, takeKills } from '../src/kill-feed.mjs';
 
 const bot = hp => [0, 0, 0, 0, 0, hp, false];
 
@@ -45,4 +45,14 @@ test('CS victims get Counter-Strike bot names', () => {
   assert.equal(csBotName(0), 'BOT Albert');
   assert.equal(csBotName(10), 'BOT Albert');
   assert.notEqual(csBotName(1), csBotName(0));
+});
+
+test('the kill window wraps every kill with room either side', () => {
+  const kills = [{ t: 23.6 }, { t: 25.23 }, { t: 24 }];
+  assert.deepEqual(killWindow(kills, 30), { start: 23.6 - 2, end: 25.23 + 1.2 });
+  // It stays inside the take.
+  assert.deepEqual(killWindow([{ t: 1 }], 1.5), { start: 0, end: 1.5 });
+  assert.deepEqual(killWindow([{ t: 5 }], 10, { before: 1, after: 0.5 }), { start: 4, end: 5.5 });
+  assert.equal(killWindow([], 10), null);
+  assert.equal(killWindow([{ t: 1 }], 0), null);
 });

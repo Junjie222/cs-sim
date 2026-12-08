@@ -12,6 +12,17 @@ export const csBotName = index => `BOT ${CS_BOT_NAMES[((index % CS_BOT_NAMES.len
 const killsByTake = new WeakMap();
 
 /** [{ t, bot, weapon, headshot, practice }] in take order. Bots already down when the take starts are not kills. */
+/**
+ * In and out marks around every kill in `kills`: `before` seconds ahead of the first, `after` past
+ * the last, inside [0, duration]. Null without kills.
+ */
+export function killWindow(kills, duration, { before = 2, after = 1.2 } = {}) {
+  if (!kills?.length || !(duration > 0)) return null;
+  const first = Math.min(...kills.map(kill => kill.t));
+  const last = Math.max(...kills.map(kill => kill.t));
+  return { start: Math.max(0, first - before), end: Math.min(duration, last + after) };
+}
+
 export function takeKills(replay) {
   if (!replay?.frames) return [];
   let kills = killsByTake.get(replay);

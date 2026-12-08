@@ -296,11 +296,11 @@
           <select id="rate" aria-label="Playback speed" disabled><option value="0.1">0.1x</option><option value="0.25">0.25x</option><option value="0.5">0.5x</option><option value="1" selected>1x</option><option value="2">2x</option></select>
           <button id="loop" type="button" aria-pressed="false" title="Loop the marked range (L)" disabled>Loop</button>
           <label class="look transport-blur" for="review-motion-blur"><span>Motion blur</span><input id="review-motion-blur" type="range" min="0" max="1.5" step="0.05" value="0" disabled><output id="review-motion-blur-val">Off</output></label>
-          <div class="trim"><button id="mark-in" type="button" title="Mark in (I)" disabled>Mark in</button><button id="mark-out" type="button" title="Mark out (O)" disabled>Mark out</button><button id="trim-reset" type="button" disabled>Reset</button></div>
+          <div class="trim"><button id="mark-in" type="button" title="Mark in (I)" disabled>Mark in</button><button id="mark-out" type="button" title="Mark out (O)" disabled>Mark out</button><button id="trim-kills" type="button" title="Mark in 2 s before the first kill and out just after the last (M)" disabled>Mark kills</button><button id="trim-reset" type="button" disabled>Reset</button></div>
           <button id="live" type="button" disabled>Back to sandbox</button>
         </div>
         <p id="trim-label" class="fine-print">Record a take, or load one, to scrub and export it.</p>
-        <p class="fine-print editor-keys">Space play · ←/→ step a tick (Shift: 1 s) · Home/End jump to in/out · [/] previous/next highlight or kill · I/O mark · L loop · 1–6 cameras · K camera key · Shift+K speed key · Ctrl+Z / Ctrl+Shift+Z undo / redo</p>
+        <p class="fine-print editor-keys">Space play · ←/→ step (Shift: 1 s) · Home/End in/out · [/] highlights and kills · I/O mark · M mark kills · L loop · 1–6 cameras · K camera key · Shift+K speed key · Ctrl+Z / Ctrl+Shift+Z undo / redo</p>
       </div>
     </section>
 

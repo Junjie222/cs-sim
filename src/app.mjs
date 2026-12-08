@@ -21,7 +21,7 @@ import { blendOffsets, createFrameBlender, fadeAudio, fadeLevel, FADE_CHOICES, n
 import { EXPORT_PRESET_FIELDS, EXPORT_PRESETS, matchExportPreset } from './export-presets.mjs';
 import { cuesBetween, exportCueTimes, mixTakeAudio, takeSoundCues } from './take-audio.mjs';
 import { CAPTION_PLACES, CAPTION_TIMES, captionAlpha, drawClipHud, keyBits, normalizeCaption } from './clip-hud.mjs';
-import { csBotName, killFeedAt, takeKills } from './kill-feed.mjs';
+import { csBotName, killFeedAt, killWindow, takeKills } from './kill-feed.mjs';
 import { describeMusic, GAME_VOLUMES, mixClipAudio, MUSIC_MAX_SECONDS, MUSIC_VOLUMES, musicPreviewRate, normalizeMusicOffset,
   normalizeVolume, peakBetween } from './clip-music.mjs';
 import { createReplayEditor } from './replay-editor.mjs';
@@ -1846,6 +1846,7 @@ function refresh() {
   $('discard-rec').disabled = busy;
   for (const id of ['seek', 'play', 'camera', 'rate', 'mark-in', 'mark-out', 'live', 'save', 'director', 'loop', 'video-still',
     'video', 'review-save', 'review-director', 'review-take', 'resume-take', 'review-motion-blur', 'review-bot-esp']) $(id).disabled = !available;
+  $('trim-kills').disabled = !available || !takeKills(replay).length;
   replayEditor?.refreshEnabled();
   refreshVideoSummary();
   $('review-menu').disabled = $('return-menu').disabled = busy;
@@ -3781,6 +3782,7 @@ document.addEventListener('keydown', event => {
     End: () => seekReview(trimOut),
     KeyI: () => $('mark-in').click(),
     KeyO: () => $('mark-out').click(),
+    KeyM: () => $('trim-kills').click(),
     KeyL: () => $('loop').click(),
     BracketLeft: () => jumpToEvent(-1),
     BracketRight: () => jumpToEvent(1),
@@ -3803,6 +3805,17 @@ $('mark-out').onclick = () => {
   trimOut = Math.max(time, trimIn + 1 / replay.tickRate);
   motionBlurCut = true;
   updateTimeline();
+};
+// One click to a frag clip: the marks wrap every kill in the take, and the playhead waits at the in mark.
+$('trim-kills').onclick = () => {
+  if (!replay) return;
+  const kills = takeKills(replay);
+  const span = killWindow(kills, replayDuration(replay));
+  if (!span) return tell('No kills in this take.');
+  trimIn = span.start;
+  trimOut = span.end;
+  seekReview(trimIn);
+  tell(`Marked ${clock(trimIn)} to ${clock(trimOut)} around ${kills.length} ${kills.length === 1 ? 'kill' : 'kills'}. Space plays it.`);
 };
 $('trim-reset').onclick = () => {
   if (!replay) return;
