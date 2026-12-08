@@ -322,6 +322,10 @@
           <button id="cam-key-next" type="button" title="Next key (.)" disabled>Key ›</button>
           <select id="cam-interp" aria-label="Path interpolation" disabled><option value="smooth">Smooth</option><option value="ease">Ease each key</option><option value="linear">Linear</option></select>
         </div>
+        <div class="row" title="Builds a camera path around the player from the playhead to the out mark (or the next 4 seconds), replacing keys in that range">
+          <select id="cam-shot" aria-label="Ready-made shot" disabled></select>
+          <button id="cam-shot-add" type="button" disabled>Create shot</button>
+        </div>
         <ol id="cam-key-list" class="cam-key-list"></ol>
       </details>
       <details class="exports editor-section" id="editor-look" open>

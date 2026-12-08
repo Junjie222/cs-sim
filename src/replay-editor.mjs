@@ -1,6 +1,6 @@
 import {
-  adjustCameraFov, createFreeCamera, handheldOffset, lookAtAngles, nearestCameraKey,
-  removeCameraKey, sampleCameraPath, stepFreeCamera, upsertCameraKey,
+  adjustCameraFov, CAMERA_SHOTS, cameraShotKeys, createFreeCamera, handheldOffset, lookAtAngles, nearestCameraKey,
+  normalizeCameraKeys, removeCameraKey, sampleCameraPath, stepFreeCamera, upsertCameraKey,
 } from './editor-camera.mjs';
 import { DEFAULT_LOOK, LOOK_FIELDS, LOOK_PRESETS, lookForPreset, normalizeLook } from './editor-look.mjs';
 import { normalizeTakeEdit } from './take-edit.mjs';
@@ -25,7 +25,7 @@ const formatSeconds = seconds => {
  * Owns the replay editor's camera (free cam, keyed path, tracking and handheld) and the look panel.
  * The app supplies the clock and the view; the editor answers which camera to draw each frame.
  */
-export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTime, seek, duration, playerPose, view, changed, notify, saveLook }) {
+export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTime, seek, duration, outMark, playerPose, view, changed, notify, saveLook }) {
   const keysDown = new Set();
   let free = createFreeCamera({ fov: 90 });
   let freeReady = false;
@@ -199,6 +199,23 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     refreshKeys();
     changed();
   };
+  // Ready-made shots replace the keys between the playhead and the out mark (or the next four seconds).
+  $('cam-shot').replaceChildren(...Object.entries(CAMERA_SHOTS).map(([value, label]) =>
+    Object.assign(document.createElement('option'), { value, textContent: label })));
+  $('cam-shot-add').onclick = () => {
+    const start = currentTime();
+    const out = outMark();
+    const end = out - start >= 0.5 ? out : Math.min(duration(), start + 4);
+    if (end - start < 0.25) return notify('Move the playhead earlier to make room for the shot.');
+    const shot = $('cam-shot').value;
+    const created = cameraShotKeys(shot, playerPose, start, end, { fov: free.fov });
+    keys = normalizeCameraKeys([...keys.filter(key => key.t < start - 1e-3 || key.t > end + 1e-3), ...created]);
+    track = true;
+    refreshKeys();
+    setMode('path');
+    changed();
+    notify(`${CAMERA_SHOTS[shot]} from ${formatSeconds(start)} to ${formatSeconds(end)}. Adjust any key, or press Clear to start over.`);
+  };
   $('cam-key-prev').onclick = () => jumpKey(-1);
   $('cam-key-next').onclick = () => jumpKey(1);
   $('cam-interp').onchange = () => { interpolation = $('cam-interp').value; changed(); };
@@ -259,7 +276,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
 
   function refreshEnabled() {
     const on = enabled();
-    for (const id of ['cam-fov', 'cam-speed', 'cam-handheld', 'cam-track', 'cam-key-add', 'cam-interp',
+    for (const id of ['cam-fov', 'cam-speed', 'cam-handheld', 'cam-track', 'cam-key-add', 'cam-interp', 'cam-shot', 'cam-shot-add',
       'look-preset', 'look-reset', 'look-fogColor', 'look-sunColor', 'look-letterbox']) $(id).disabled = !on;
     for (const id of ['cam-key-delete', 'cam-key-clear', 'cam-key-prev', 'cam-key-next']) $(id).disabled = !on || !keys.length;
     for (const input of $('look-controls').querySelectorAll('input')) input.disabled = !on;

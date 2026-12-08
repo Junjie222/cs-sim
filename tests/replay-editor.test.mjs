@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
 import {
-  adjustCameraFov, cameraForward, createFreeCamera, handheldOffset, lookAtAngles, normalizeCameraKeys,
+  adjustCameraFov, CAMERA_SHOTS, cameraForward, cameraShotKeys, createFreeCamera, handheldOffset, lookAtAngles, normalizeCameraKeys,
   removeCameraKey, sampleCameraPath, stepFreeCamera, upsertCameraKey,
 } from '../src/editor-camera.mjs';
 import {
@@ -175,4 +175,31 @@ test('video sizes keep even sides for every aspect and bitrates stay in range', 
   assert.ok(standard < max);
   assert.ok(videoBitrate(3840, 2160, 240, 'max') <= 180_000_000);
   assert.ok(videoBitrate(320, 240, 24, 'standard') >= 4_000_000);
+});
+
+test('ready-made shots span the range and keep the player in frame', () => {
+  // A player running along +X at 5 m/s.
+  const player = t => ({ x: 5 * t, y: 0, z: 0, eyeY: 1.6, yaw: -Math.PI / 2, vx: 5, vz: 0 });
+  for (const shot of Object.keys(CAMERA_SHOTS)) {
+    const keys = cameraShotKeys(shot, player, 1, 3, { fov: 75 });
+    assert.ok(keys.length >= 3, shot);
+    assert.equal(keys[0].t, 1, shot);
+    assert.equal(keys.at(-1).t, 3, shot);
+    for (const key of keys) {
+      const aim = player(key.t);
+      const to = { x: aim.x - key.x, y: aim.eyeY - 0.45 - key.y, z: aim.z - key.z };
+      const length = Math.hypot(to.x, to.y, to.z);
+      const forward = cameraForward(key.yaw, key.pitch);
+      assert.ok((forward.x * to.x + forward.y * to.y + forward.z * to.z) / length > 0.999, `${shot} key at ${key.t} looks at the player`);
+      assert.equal(key.fov, 75);
+    }
+  }
+  // The orbit starts behind the runner and the push-in ends closer than it starts.
+  const orbit = cameraShotKeys('orbit', player, 0, 2);
+  assert.ok(orbit[0].x < player(0).x - 3);
+  const push = cameraShotKeys('pushin', player, 0, 2);
+  const distance = key => Math.hypot(key.x - player(key.t).x, key.z - player(key.t).z);
+  assert.ok(distance(push[0]) > distance(push.at(-1)) * 3);
+  assert.deepEqual(cameraShotKeys('orbit', player, 2, 2), []);
+  assert.deepEqual(cameraShotKeys('unknown', player, 0, 2), []);
 });

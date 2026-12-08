@@ -3664,6 +3664,8 @@ replayEditor = createReplayEditor({
   currentTime: () => time,
   seek: seekReview,
   duration: () => replay ? replayDuration(replay) : 0,
+  outMark: () => trimOut,
+  playerPose: seconds => sampleReplay(replay, seconds),
   view: () => map && viewFor(map),
   changed: () => { needsDraw = true; motionBlurCut = true; },
   notify: tell,

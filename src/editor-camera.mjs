@@ -193,3 +193,62 @@ export function adjustCameraFov(camera, steps) {
   camera.fov = clamp(camera.fov * 1.06 ** steps, FREE_CAMERA_FOV.min, FREE_CAMERA_FOV.max);
   return camera.fov;
 }
+
+export const CAMERA_SHOTS = Object.freeze({
+  orbit: 'Orbit',
+  side: 'Side track',
+  flyby: 'Fly-by',
+  pushin: 'Push-in',
+});
+
+/**
+ * Camera keys for a ready-made shot of the player between `start` and `end` (seconds). `samplePlayer(t)`
+ * returns the player's pose ({ x, y, z, eyeY, yaw, vx, vz }). Each key looks at the player, so the
+ * shot also works with "Aim at the player" switched off.
+ */
+export function cameraShotKeys(shot, samplePlayer, start, end, { fov = FREE_CAMERA_FOV.initial } = {}) {
+  if (!CAMERA_SHOTS[shot] || !(end > start)) return [];
+  const target = t => {
+    const pose = samplePlayer(t);
+    return { x: pose.x, y: (pose.eyeY ?? pose.y + 1.6) - 0.45, z: pose.z };
+  };
+  // The direction of travel at the start (the view direction when standing still), flattened.
+  const first = samplePlayer(start);
+  const heading = Math.hypot(first.vx ?? 0, first.vz ?? 0) > 1 ? Math.atan2(-(first.vx ?? 0), -(first.vz ?? 0)) : first.yaw ?? 0;
+  const ahead = { x: -Math.sin(heading), z: -Math.cos(heading) };
+  const right = { x: Math.cos(heading), z: -Math.sin(heading) };
+  const key = (t, place) => {
+    const aim = target(t);
+    const position = place(aim);
+    return { t, ...position, ...lookAtAngles(position, aim), roll: 0, fov };
+  };
+  const span = end - start;
+  const times = count => Array.from({ length: count + 1 }, (_, i) => start + span * i / count);
+  let keys;
+  if (shot === 'orbit') {
+    // One turn around the player, starting behind them.
+    const count = Math.max(8, Math.min(24, Math.round(span * 3)));
+    keys = times(count).map((t, i) => {
+      const angle = heading + Math.PI * 2 * i / count;
+      return key(t, aim => ({ x: aim.x + Math.sin(angle) * 3.2, y: aim.y + 0.9, z: aim.z + Math.cos(angle) * 3.2 }));
+    });
+  } else if (shot === 'side') {
+    keys = times(Math.max(2, Math.min(24, Math.round(span * 2)))).map(t =>
+      key(t, aim => ({ x: aim.x + right.x * 3, y: aim.y + 0.35, z: aim.z + right.z * 3 })));
+  } else if (shot === 'flyby') {
+    const [a, b, c] = times(2);
+    keys = [
+      key(a, aim => ({ x: aim.x + ahead.x * 6 + right.x * 1.5, y: aim.y + 0.6, z: aim.z + ahead.z * 6 + right.z * 1.5 })),
+      key(b, aim => ({ x: aim.x + right.x * 2.2, y: aim.y + 0.3, z: aim.z + right.z * 2.2 })),
+      key(c, aim => ({ x: aim.x - ahead.x * 6 + right.x * 1.5, y: aim.y + 0.9, z: aim.z - ahead.z * 6 + right.z * 1.5 })),
+    ];
+  } else {
+    const [a, b, c] = times(2);
+    keys = [
+      key(a, aim => ({ x: aim.x - ahead.x * 8, y: aim.y + 1.8, z: aim.z - ahead.z * 8 })),
+      key(b, aim => ({ x: aim.x - ahead.x * 4, y: aim.y + 0.9, z: aim.z - ahead.z * 4 })),
+      key(c, aim => ({ x: aim.x - ahead.x * 1.8, y: aim.y + 0.35, z: aim.z - ahead.z * 1.8 })),
+    ];
+  }
+  return normalizeCameraKeys(keys);
+}
