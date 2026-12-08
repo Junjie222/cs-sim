@@ -451,15 +451,11 @@ export function bakeLighting(material, { shadowLift = 0 } = {}) {
       .replace('#include <lights_fragment_begin>', `#ifdef USE_LIGHTMAP
           float bakedSun = texture2D( lightMap, vLightMapUv ).a;
           #if __VERSION__ >= 300
-            vec2 lmTexel = 0.65 / max( vec2( textureSize( lightMap, 0 ) ), vec2( 1.0 ) );
-            float bakedSunSmooth = (
-              bakedSun * 4.0 +
-              texture2D( lightMap, vLightMapUv + vec2( lmTexel.x, 0.0 ) ).a +
-              texture2D( lightMap, vLightMapUv - vec2( lmTexel.x, 0.0 ) ).a +
-              texture2D( lightMap, vLightMapUv + vec2( 0.0, lmTexel.y ) ).a +
-              texture2D( lightMap, vLightMapUv - vec2( 0.0, lmTexel.y ) ).a
-            ) * 0.125;
-            bakedSun = mix( bakedSun, bakedSunSmooth, 0.7 );
+            // The atlas keeps the shadows of ladders, rails, steps and other thin props at one-texel width, which
+            // shows as dark ghost silhouettes on the wall behind them. A wide mip blur lets a shadow that covers
+            // only part of the neighbourhood fade out while building-sized shadows stay dark, with a soft edge.
+            float bakedWide = 0.5 * textureLod( lightMap, vLightMapUv, 2.0 ).a + 0.5 * textureLod( lightMap, vLightMapUv, 3.0 ).a;
+            bakedSun = smoothstep( 0.30, 0.82, mix( bakedSun, bakedWide, 0.85 ) );
           #endif
         #else
           float bakedSun = 1.0;
@@ -1555,7 +1551,8 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
       }
       const baked = definition?.external && irradiance && node.geometry.hasAttribute('uv1') && !node.isSkinnedMesh
       if (baked) node.material = Array.isArray(node.material) ? node.material.map(bakeMaterial) : bakeMaterial(node.material)
-      node.castShadow = castShadows
+      // Ladder rungs are too thin for either shadow map; they only leave ghost bars on the wall behind them.
+      node.castShadow = castShadows && !(definition?.external && /ladder/i.test(node.name))
       // The atlas carries the sun's shadow for the static world, which is all the static shadow map holds.
       node.receiveShadow = !baked
       if (havenMaterials) {
