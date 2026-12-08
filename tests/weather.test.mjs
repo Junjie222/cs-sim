@@ -46,7 +46,8 @@ test('weather shows, thins and lights its drops from the look', () => {
   const [rain, snow] = systems;
   assert.equal(rain.visible, true);
   assert.equal(snow.visible, false);
-  assert.equal(rain.geometry.drawRange.count, RAIN_DROPS * 2);
+  assert.equal(rain.geometry.drawRange.count, RAIN_DROPS * 6);
+  assert.equal(rain.material.uniforms.lineWidth.value, 1.6);
   assert.equal(rain.material.uniforms.time.value, 2.5);
   assert.deepEqual(rain.material.uniforms.boxCenter.value.toArray(), [4, 2, -3]);
   const daylight = rain.material.uniforms.color.value.r;

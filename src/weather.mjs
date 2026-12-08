@@ -87,14 +87,27 @@ const SHARED_VERTEX = `
   }
 `;
 
+// Each streak is a quad from its head to its tail, widened on screen so it stays visible at any resolution.
 const RAIN_VERTEX = `${SHARED_VERTEX}
   uniform float streak;
+  uniform vec2 resolution;
+  uniform float lineWidth;
   attribute float tail;
+  attribute float side;
   void main() {
     vec3 head = dropPosition(0.0);
     fade = openSky(head);
-    vec3 world = head - velocity * streak * tail;
-    gl_Position = fade > 0.0 ? projectionMatrix * viewMatrix * vec4(world, 1.0) : vec4(2.0, 2.0, 2.0, 1.0);
+    vec4 headClip = projectionMatrix * viewMatrix * vec4(head, 1.0);
+    vec4 tailClip = projectionMatrix * viewMatrix * vec4(head - velocity * streak, 1.0);
+    if (fade <= 0.0 || headClip.w <= 0.05 || tailClip.w <= 0.05) {
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      return;
+    }
+    vec2 along = (tailClip.xy / tailClip.w - headClip.xy / headClip.w) * resolution;
+    vec2 across = length(along) > 1e-4 ? normalize(vec2(-along.y, along.x)) : vec2(1.0, 0.0);
+    vec4 clip = mix(headClip, tailClip, tail);
+    clip.xy += across * side * lineWidth / resolution * clip.w;
+    gl_Position = clip;
     fade *= 1.0 - 0.75 * tail;
   }
 `;
@@ -181,22 +194,32 @@ export function createWeather(scene) {
 
   const rainGeometry = new THREE.BufferGeometry();
   {
+    // Four corners per drop: head and tail, on either side of the streak.
     const drops = seeds(RAIN_DROPS, 1);
-    const seed = new Float32Array(RAIN_DROPS * 8);
-    const tail = new Float32Array(RAIN_DROPS * 2);
+    const seed = new Float32Array(RAIN_DROPS * 16);
+    const tail = new Float32Array(RAIN_DROPS * 4);
+    const side = new Float32Array(RAIN_DROPS * 4);
+    const index = new Uint32Array(RAIN_DROPS * 6);
     for (let drop = 0; drop < RAIN_DROPS; drop++) {
-      for (const end of [0, 1]) {
-        seed.set(drops.subarray(drop * 4, drop * 4 + 4), (drop * 2 + end) * 4);
-        tail[drop * 2 + end] = end;
+      for (let corner = 0; corner < 4; corner++) {
+        const vertex = drop * 4 + corner;
+        seed.set(drops.subarray(drop * 4, drop * 4 + 4), vertex * 4);
+        tail[vertex] = corner >> 1;
+        side[vertex] = corner & 1 ? 1 : -1;
       }
+      const base = drop * 4;
+      index.set([base, base + 1, base + 2, base + 2, base + 1, base + 3], drop * 6);
     }
     rainGeometry.setAttribute('seed', new THREE.BufferAttribute(seed, 4));
     rainGeometry.setAttribute('tail', new THREE.BufferAttribute(tail, 1));
+    rainGeometry.setAttribute('side', new THREE.BufferAttribute(side, 1));
+    rainGeometry.setIndex(new THREE.BufferAttribute(index, 1));
     // The shader places every drop; positions only satisfy three.js.
-    rainGeometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(RAIN_DROPS * 6), 3));
+    rainGeometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(RAIN_DROPS * 12), 3));
   }
-  const rain = new THREE.LineSegments(rainGeometry, weatherMaterial(RAIN_VERTEX, RAIN_FRAGMENT, RAIN_BOX, RAIN_VELOCITY, roof,
-    { streak: { value: RAIN_STREAK_SECONDS } }));
+  const rain = new THREE.Mesh(rainGeometry, weatherMaterial(RAIN_VERTEX, RAIN_FRAGMENT, RAIN_BOX, RAIN_VELOCITY, roof,
+    { streak: { value: RAIN_STREAK_SECONDS }, resolution: { value: new THREE.Vector2(1920, 1080) }, lineWidth: { value: 1.6 } }));
+  rain.material.side = THREE.DoubleSide;
 
   const snowGeometry = new THREE.BufferGeometry();
   snowGeometry.setAttribute('seed', new THREE.BufferAttribute(seeds(SNOW_FLAKES, 2), 4));
@@ -251,15 +274,20 @@ export function createWeather(scene) {
       if (renderer.isWebGLRenderer && !roofCovers(roof.center, camera.position)) drawRoof(renderer, camera.position);
       const light = sceneLight(look);
       const seconds = Number.isFinite(time) ? time : 0;
+      const width = renderer.domElement?.width ?? 1920;
+      const height = renderer.domElement?.height ?? 1080;
       if (rain.visible) {
-        rain.geometry.setDrawRange(0, dropCount(rainAmount, RAIN_DROPS) * 2);
+        rain.geometry.setDrawRange(0, dropCount(rainAmount, RAIN_DROPS) * 6);
+        rain.material.uniforms.resolution.value.set(width, height);
+        // About 1.6 pixels across at 1080p, wider at higher resolutions so 4K rain reads the same.
+        rain.material.uniforms.lineWidth.value = Math.max(1, 1.6 * height / 1080);
         rain.material.uniforms.boxCenter.value.copy(camera.position);
         rain.material.uniforms.time.value = seconds;
-        rain.material.uniforms.color.value.setRGB(0.66, 0.7, 0.76).multiplyScalar(light);
-        rain.material.uniforms.opacity.value = 0.22 + 0.2 * rainAmount;
+        // Drops catch the sky and read brighter than the walls behind them, as rain does on camera.
+        rain.material.uniforms.color.value.setRGB(0.74, 0.79, 0.86).multiplyScalar(1.7 * light);
+        rain.material.uniforms.opacity.value = 0.26 + 0.24 * rainAmount;
       }
       if (snow.visible) {
-        const height = renderer.domElement?.height ?? 1080;
         snow.geometry.setDrawRange(0, dropCount(snowAmount, SNOW_FLAKES));
         snow.material.uniforms.boxCenter.value.copy(camera.position);
         snow.material.uniforms.time.value = seconds;
