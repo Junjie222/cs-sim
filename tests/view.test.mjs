@@ -162,15 +162,47 @@ test('a recorded second Operator zoom magnifies the base camera by five', () => 
   assert.ok(Math.abs(Math.tan(31 * Math.PI / 180) / Math.tan(fovs[0] * Math.PI / 360) - 5) < 1e-10);
 });
 
-test('AWP uses the CS2 40 and 10 degree scope fields of view', () => {
+test('AWP uses the CS2 40 and 10 degree scope fields of view and CS:GO scope shader with movement blur', () => {
   const world = new THREE.Scene();
   const fovs = [];
-  const spy = { ...renderer, render(scene, camera) { if (scene === world) fovs.push(camera.fov); } };
+  let scopeUniforms;
+  const spy = { ...renderer, render(scene, camera) {
+    if (scene === world) fovs.push(camera.fov);
+    if (scene.name === 'OperatorScope') scopeUniforms = { ...scene.children[0].material.uniforms };
+  } };
   const view = createView(world, map);
-  view.draw(spy, { ...pose, weapon: AWP_SLOT, scopeLevel: 1, scoped: true }, 'pov', 0);
-  view.draw(spy, { ...pose, weapon: AWP_SLOT, scopeLevel: 2, scoped: true }, 'pov', 0);
+  view.draw(spy, { ...pose, weapon: AWP_SLOT, scopeLevel: 1, scoped: true, grounded: true, vx: 0, vz: 0 }, 'pov', 0);
+  assert.equal(scopeUniforms.csgo.value, 1);
+  assert.equal(scopeUniforms.blur.value, 0);
+  view.draw(spy, { ...pose, weapon: AWP_SLOT, scopeLevel: 2, scoped: true, grounded: true, vx: 4.2, vz: 0 }, 'pov', 0);
+  assert.equal(scopeUniforms.csgo.value, 1);
+  assert.ok(scopeUniforms.blur.value > 0.9, 'moving while scoped with AWP blurs the CS:GO scope lines');
   assert.ok(Math.abs(fovs[0] - sourceVerticalFov(40)) < 1e-10);
   assert.ok(Math.abs(fovs[1] - sourceVerticalFov(10)) < 1e-10);
+});
+
+test('surface impacts create persistent normal-aligned bullet holes, sparks, and dust/blood puffs', () => {
+  const world = new THREE.Scene();
+  const view = createView(world, map);
+  view.draw(renderer, {
+    ...pose,
+    impacts: [
+      { pos: [0, 1.5, -6], normal: [0, 0, 1], kind: 'wall', age: 0.04 },
+      { pos: [0, 1.5, -7], normal: [0, 0, -1], kind: 'exit', age: 0.04 },
+      { pos: [0, 1.7, -9], normal: [0, 0, 1], kind: 'headshot', age: 0.04 },
+    ],
+  }, 'pov', 1);
+  assert.equal(world.getObjectByName('ShotBulletHoles').count, 2);
+  assert.ok(world.getObjectByName('ShotSparks').count > 10);
+  assert.equal(world.getObjectByName('ShotPuffs').count, 9);
+  // Bullet holes persist long after sparks and dust have dissipated.
+  view.draw(renderer, {
+    ...pose,
+    impacts: [{ pos: [0, 1.5, -6], normal: [0, 0, 1], kind: 'wall', age: 12 }],
+  }, 'pov', 13);
+  assert.equal(world.getObjectByName('ShotBulletHoles').count, 1);
+  assert.equal(world.getObjectByName('ShotSparks').visible, false);
+  assert.equal(world.getObjectByName('ShotPuffs').visible, false);
 });
 
 function localWeapon(name) {

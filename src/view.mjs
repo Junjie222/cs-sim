@@ -36,10 +36,124 @@ const equipSettleSeconds = 0.085;
 const actionSettleSeconds = 0.08;
 const fireEntrySeconds = 0.016;
 const maxVisibleTracers = 16;
+const maxBulletHoles = 128;
+const maxImpactSparks = 192;
+const maxImpactPuffs = 96;
 const fallbackInspectSeconds = 1.15;
 const muzzleFlashSeconds = 0.048;
 const suppressedWeapons = new Set(['Ghost', 'Phantom', 'Spectre']);
 let muzzleFlareTexture;
+let bulletHoleTex;
+let impactPuffTex;
+let contactShadowTex;
+
+// Upgrade Three.js r187's 5-tap PCF shadow disk to a smooth 16-tap rotated Vogel disk so shadows are crisp and free of dither noise.
+const FIVE_TAP_PCF = `shadow = (
+					texture( shadowMap, vec3( shadowCoord.xy + vogelDiskSample( 0, 5, phi ) * radius, shadowCoord.z ) ) +
+					texture( shadowMap, vec3( shadowCoord.xy + vogelDiskSample( 1, 5, phi ) * radius, shadowCoord.z ) ) +
+					texture( shadowMap, vec3( shadowCoord.xy + vogelDiskSample( 2, 5, phi ) * radius, shadowCoord.z ) ) +
+					texture( shadowMap, vec3( shadowCoord.xy + vogelDiskSample( 3, 5, phi ) * radius, shadowCoord.z ) ) +
+					texture( shadowMap, vec3( shadowCoord.xy + vogelDiskSample( 4, 5, phi ) * radius, shadowCoord.z ) )
+				) * 0.2;`;
+const SIXTEEN_TAP_PCF = `shadow = 0.0;
+				for ( int i = 0; i < 16; i ++ ) {
+					shadow += texture( shadowMap, vec3( shadowCoord.xy + vogelDiskSample( i, 16, phi ) * radius, shadowCoord.z ) );
+				}
+				shadow *= 0.0625;`;
+if (THREE.ShaderChunk?.shadowmap_pars_fragment?.includes(FIVE_TAP_PCF)) {
+  THREE.ShaderChunk.shadowmap_pars_fragment = THREE.ShaderChunk.shadowmap_pars_fragment.replace(FIVE_TAP_PCF, SIXTEEN_TAP_PCF);
+}
+
+function getBulletHoleTexture() {
+  if (bulletHoleTex) return bulletHoleTex;
+  const size = 64;
+  const rgba = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const u = (2 * x + 1) / size - 1;
+      const v = (2 * y + 1) / size - 1;
+      const r = Math.hypot(u, v);
+      const a = Math.atan2(v, u);
+      const jag = 0.14 * Math.sin(a * 5 + 0.7) + 0.09 * Math.cos(a * 9 - 1.2) + 0.06 * Math.sin(a * 13 + 2.4);
+      const rn = r + jag * Math.min(1, r * 1.6);
+      const cracks = Math.pow(Math.max(0, Math.cos(a * 6 + 0.4)), 14) * Math.max(0, 1 - r * 1.15) * (r > 0.22 ? 1 : 0)
+        + Math.pow(Math.max(0, Math.sin(a * 5 - 0.8)), 16) * Math.max(0, 1 - r * 1.25) * (r > 0.24 ? 1 : 0);
+      let lum = 110;
+      let alpha = 0;
+      if (rn < 0.26) {
+        // Deep charcoal bullet crater core
+        lum = Math.round(10 + (rn / 0.26) * 18);
+        alpha = 1;
+      } else if (rn < 0.44) {
+        // Jagged chipped concrete / scorched inner rim
+        const t = (rn - 0.26) / 0.18;
+        lum = Math.round(40 + t * 125 + Math.sin(a * 11) * 18);
+        alpha = 0.94 - t * 0.22;
+      } else if (rn < 0.82) {
+        // Soft dust/scorch halo + radial micro-cracks
+        const t = (rn - 0.44) / 0.38;
+        lum = Math.round(135 - t * 65 - cracks * 95);
+        alpha = Math.max((1 - t) ** 2 * 0.48, cracks * 0.68);
+      }
+      const i = (y * size + x) * 4;
+      const clamped = Math.max(0, Math.min(255, lum));
+      rgba[i] = clamped;
+      rgba[i + 1] = Math.max(0, Math.min(255, Math.round(clamped * 0.96)));
+      rgba[i + 2] = Math.max(0, Math.min(255, Math.round(clamped * 0.90)));
+      rgba[i + 3] = Math.max(0, Math.min(255, Math.round(alpha * 255)));
+    }
+  }
+  bulletHoleTex = new THREE.DataTexture(rgba, size, size);
+  bulletHoleTex.colorSpace = THREE.SRGBColorSpace;
+  bulletHoleTex.magFilter = bulletHoleTex.minFilter = THREE.LinearFilter;
+  bulletHoleTex.needsUpdate = true;
+  return bulletHoleTex;
+}
+
+function getImpactPuffTexture() {
+  if (impactPuffTex) return impactPuffTex;
+  const size = 64;
+  const rgba = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const u = (2 * x + 1) / size - 1;
+      const v = (2 * y + 1) / size - 1;
+      const r = Math.hypot(u, v);
+      const a = Math.atan2(v, u);
+      const wobble = 1 + 0.16 * Math.sin(a * 3 + 0.5) + 0.10 * Math.cos(a * 5 - 0.9);
+      const d = Math.min(1, r / wobble);
+      const puff = Math.pow(Math.max(0, 1 - d * d), 1.9);
+      const i = (y * size + x) * 4;
+      rgba[i] = rgba[i + 1] = rgba[i + 2] = 255;
+      rgba[i + 3] = Math.round(puff * 225);
+    }
+  }
+  impactPuffTex = new THREE.DataTexture(rgba, size, size);
+  impactPuffTex.magFilter = impactPuffTex.minFilter = THREE.LinearFilter;
+  impactPuffTex.needsUpdate = true;
+  return impactPuffTex;
+}
+
+function getContactShadowTexture() {
+  if (contactShadowTex) return contactShadowTex;
+  const size = 64;
+  const rgba = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const u = (2 * x + 1) / size - 1;
+      const v = (2 * y + 1) / size - 1;
+      const r = Math.min(1, Math.hypot(u, v));
+      const a = Math.pow(Math.max(0, 1 - r * r), 2.2) * 0.42;
+      const i = (y * size + x) * 4;
+      rgba[i] = rgba[i + 1] = rgba[i + 2] = 0;
+      rgba[i + 3] = Math.round(a * 255);
+    }
+  }
+  contactShadowTex = new THREE.DataTexture(rgba, size, size);
+  contactShadowTex.magFilter = contactShadowTex.minFilter = THREE.LinearFilter;
+  contactShadowTex.needsUpdate = true;
+  return contactShadowTex;
+}
 
 function muzzleFlare() {
   if (!muzzleFlareTexture) {
@@ -568,12 +682,48 @@ function setBox(box, { x, y, z, w, h, d }) {
 }
 
 function createShotEffects(scene) {
-  const glow = new THREE.MeshBasicMaterial({ toneMapped: false });
+  const glow = new THREE.MeshBasicMaterial({ toneMapped: false, transparent: true, opacity: 0.72, blending: THREE.AdditiveBlending, depthWrite: false });
   const beams = new THREE.InstancedMesh(new THREE.CylinderGeometry(1, 1, 1, 5, 1, true), glow, maxVisibleTracers);
-  const impacts = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1), glow, maxVisibleTracers);
+  const flashMat = new THREE.MeshBasicMaterial({
+    map: muzzleFlare().material.map,
+    toneMapped: false,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const impacts = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), flashMat, maxVisibleTracers);
+  const holeMat = new THREE.MeshBasicMaterial({
+    map: getBulletHoleTexture(),
+    transparent: true,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+    side: THREE.DoubleSide,
+  });
+  const holes = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), holeMat, maxBulletHoles);
+  const sparkMat = new THREE.MeshBasicMaterial({
+    toneMapped: false,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const sparks = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), sparkMat, maxImpactSparks);
+  const puffMat = new THREE.MeshBasicMaterial({
+    map: getImpactPuffTexture(),
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const puffs = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), puffMat, maxImpactPuffs);
+
   beams.name = 'ShotTracers';
   impacts.name = 'ShotImpacts';
-  const meshes = [beams, impacts];
+  holes.name = 'ShotBulletHoles';
+  sparks.name = 'ShotSparks';
+  puffs.name = 'ShotPuffs';
+  const meshes = [beams, impacts, holes, sparks, puffs];
   for (const mesh of meshes) {
     mesh.visible = false;
     mesh.frustumCulled = false;
@@ -584,51 +734,214 @@ function createShotEffects(scene) {
   const start = new THREE.Vector3();
   const end = new THREE.Vector3();
   const travel = new THREE.Vector3();
+  const normalVec = new THREE.Vector3();
+  const tangent = new THREE.Vector3();
+  const bitangent = new THREE.Vector3();
+  const dirVec = new THREE.Vector3();
+  const zAxis = new THREE.Vector3(0, 0, 1);
+  const spinQuat = new THREE.Quaternion();
   const color = new THREE.Color();
   const tracerColor = new THREE.Color(0xffe1b1);
-  const impactColor = new THREE.Color(0xe7c9a4);
-  const headshotSparkColor = new THREE.Color(0xff4c3b);
+  const wallFlashColor = new THREE.Color(0xffcf88);
+  const headshotFlashColor = new THREE.Color(0xfff1cc);
+  const bloodFlashColor = new THREE.Color(0x8c1016);
+  const holeEntryColor = new THREE.Color(0xd8d2c8);
+  const holeExitColor = new THREE.Color(0xb8afa2);
+  const sparkHot = new THREE.Color(0xffd27a);
+  const sparkCool = new THREE.Color(0xff6b24);
+  const dinkSpark = new THREE.Color(0xfff3c4);
+  const bloodDrop = new THREE.Color(0x9e1118);
+  const dustColor = new THREE.Color(0xc9c2b6);
+  const bloodMistColor = new THREE.Color(0x7a0b12);
 
-  return function update(tracers) {
-    if (!tracers?.length && !beams.visible && !impacts.visible) return;
+  const hash = n => {
+    const s = Math.sin(n * 127.1 + 311.7) * 43758.5453123;
+    return s - Math.floor(s);
+  };
+
+  function makeBasis(n) {
+    if (Math.abs(n.y) < 0.92) tangent.set(0, 1, 0).cross(n).normalize();
+    else tangent.set(1, 0, 0).cross(n).normalize();
+    bitangent.crossVectors(n, tangent).normalize();
+  }
+
+  let lastHoleCount = 0;
+  let lastHoleStamp = '';
+  return function update(tracers, surfaceImpacts, camera) {
+    const hasTracers = Boolean(tracers?.length);
+    const hasImpacts = Boolean(surfaceImpacts?.length);
+    if (!hasTracers && !hasImpacts && meshes.every(m => !m.visible)) return false;
+
     let beamCount = 0;
     let impactCount = 0;
-    if (tracers) {
-      for (const { start: from, end: to, age, impact, headshot } of tracers) {
+    let holeCount = 0;
+    let sparkCount = 0;
+    let puffCount = 0;
+    const camQuat = camera?.quaternion ?? spinQuat.identity();
+
+    if (hasTracers) {
+      for (const { start: from, end: to, age, impact, headshot, hit } of tracers) {
         if (age < 0 || age >= TRACER_SECONDS || beamCount === maxVisibleTracers) continue;
         start.fromArray(from);
         end.fromArray(to);
         const distance = travel.subVectors(end, start).length();
         const remaining = 1 - age / TRACER_SECONDS;
-        const length = Math.min(distance, 4);
+        const length = Math.min(distance, 14);
         if (length > 0.01) {
           travel.divideScalar(distance);
           transform.position.copy(start).addScaledVector(travel, length * 0.5);
           transform.quaternion.setFromUnitVectors(THREE.Object3D.DEFAULT_UP, travel);
-          const radius = 0.0055 * remaining ** 2;
+          const radius = 0.0028 * remaining ** 1.8;
           transform.scale.set(radius, length, radius);
           transform.updateMatrix();
           beams.setMatrixAt(beamCount, transform.matrix);
-          beams.setColorAt(beamCount++, color.copy(tracerColor).multiplyScalar(remaining ** 2));
+          beams.setColorAt(beamCount++, color.copy(tracerColor).multiplyScalar(remaining ** 1.8 * 0.85));
         }
         if ((impact || headshot) && impactCount < maxVisibleTracers) {
           transform.position.copy(end);
-          transform.quaternion.identity();
-          transform.scale.setScalar((headshot ? 0.085 : 0.024) * remaining);
+          transform.quaternion.copy(camQuat);
+          const flashLife = Math.max(0, 1 - age / 0.065);
+          const size = (headshot ? 0.16 : hit ? 0.08 : 0.14) * (0.35 + 0.65 * flashLife) * remaining;
+          transform.scale.set(size, size, 1);
           transform.updateMatrix();
           impacts.setMatrixAt(impactCount, transform.matrix);
-          impacts.setColorAt(impactCount++, color.copy(headshot ? headshotSparkColor : impactColor).multiplyScalar(headshot ? Math.min(1.6, remaining * 1.6) : remaining));
+          const base = headshot ? headshotFlashColor : hit ? bloodFlashColor : wallFlashColor;
+          impacts.setColorAt(impactCount++, color.copy(base).multiplyScalar(0.35 + flashLife * 1.4));
         }
       }
     }
+
+    // Build surface bullet holes, directional sparks, debris chips, dust puffs, and blood mist!
+    const events = hasImpacts
+      ? surfaceImpacts
+      : hasTracers
+        ? tracers.filter(t => (t.impact || t.headshot) && t.age >= 0 && t.age < TRACER_SECONDS).map(t => {
+            const dx = t.start[0] - t.end[0], dy = t.start[1] - t.end[1], dz = t.start[2] - t.end[2];
+            const len = Math.max(1e-5, Math.hypot(dx, dy, dz));
+            return { pos: t.end, normal: t.normal ?? [dx / len, dy / len, dz / len], kind: t.headshot ? 'headshot' : t.hit ? 'flesh' : 'wall', age: t.age };
+          })
+        : [];
+
+    for (let idx = 0; idx < events.length; idx += 1) {
+      const ev = events[idx];
+      const age = ev.age;
+      if (age < 0 || !ev.pos) continue;
+      const isFlesh = ev.kind === 'flesh' || ev.kind === 'headshot';
+      const isHeadshot = ev.kind === 'headshot';
+      const isExit = ev.kind === 'exit';
+      const seed = ev.pos[0] * 17.3 + ev.pos[1] * 31.7 + ev.pos[2] * 47.1 + idx * 3.1;
+
+      if (ev.normal) normalVec.fromArray(ev.normal);
+      else normalVec.set(0, 1, 0);
+      if (normalVec.lengthSq() < 1e-6) normalVec.set(0, 1, 0);
+      else normalVec.normalize();
+
+      // 1. Persistent normal-aligned bullet hole crater on walls/floors/exits (up to 45s)
+      if (!isFlesh && age < 45 && holeCount < maxBulletHoles) {
+        const fade = age > 38 ? Math.max(0, 1 - (age - 38) / 7) : 1;
+        const offset = 0.0045 + (holeCount % 8) * 0.00035;
+        transform.position.set(
+          ev.pos[0] + normalVec.x * offset,
+          ev.pos[1] + normalVec.y * offset,
+          ev.pos[2] + normalVec.z * offset,
+        );
+        transform.quaternion.setFromUnitVectors(zAxis, normalVec);
+        spinQuat.setFromAxisAngle(zAxis, hash(seed) * Math.PI * 2);
+        transform.quaternion.multiply(spinQuat);
+        const holeSize = (isExit ? 0.115 : 0.088) * (0.85 + hash(seed + 1.9) * 0.32);
+        transform.scale.set(holeSize, holeSize, 1);
+        transform.updateMatrix();
+        holes.setMatrixAt(holeCount, transform.matrix);
+        holes.setColorAt(holeCount++, color.copy(isExit ? holeExitColor : holeEntryColor).multiplyScalar(fade));
+      }
+
+      // 2. Directional sparks / concrete chips / headshot dink / blood droplets (0..0.28s)
+      const sparkDuration = isFlesh ? 0.24 : 0.26;
+      if (age < sparkDuration && sparkCount < maxImpactSparks) {
+        makeBasis(normalVec);
+        const count = isHeadshot ? 8 : isFlesh ? 5 : 7;
+        for (let s = 0; s < count && sparkCount < maxImpactSparks; s += 1) {
+          const hs = seed + s * 11.37;
+          const phi = hash(hs) * Math.PI * 2;
+          const spread = (isHeadshot ? 0.85 : 0.62) * (0.25 + hash(hs + 1.1) * 0.75);
+          const speed = (isFlesh ? 2.2 : 3.8) + hash(hs + 2.3) * (isHeadshot ? 4.8 : 4.2);
+          dirVec.copy(normalVec)
+            .addScaledVector(tangent, Math.cos(phi) * spread)
+            .addScaledVector(bitangent, Math.sin(phi) * spread)
+            .normalize();
+          const t = age;
+          const life = 1 - t / sparkDuration;
+          const px = ev.pos[0] + dirVec.x * speed * t;
+          const py = ev.pos[1] + dirVec.y * speed * t - 4.9 * t * t;
+          const pz = ev.pos[2] + dirVec.z * speed * t;
+          const vx = dirVec.x * speed;
+          const vy = dirVec.y * speed - 9.8 * t;
+          const vz = dirVec.z * speed;
+          const vLen = Math.max(0.01, Math.hypot(vx, vy, vz));
+          travel.set(vx / vLen, vy / vLen, vz / vLen);
+          transform.position.set(px, py, pz);
+          transform.quaternion.setFromUnitVectors(THREE.Object3D.DEFAULT_UP, travel);
+          const streak = Math.max(0.012, vLen * 0.016 * life);
+          const thick = (isFlesh ? 0.0085 : 0.0055) * (0.4 + 0.6 * life);
+          transform.scale.set(thick, streak, thick);
+          transform.updateMatrix();
+          sparks.setMatrixAt(sparkCount, transform.matrix);
+          if (isHeadshot && s < 4) {
+            color.copy(dinkSpark).multiplyScalar(1.35 * life);
+          } else if (isFlesh) {
+            color.copy(bloodDrop).multiplyScalar(0.95 * life);
+          } else {
+            color.copy(sparkHot).lerp(sparkCool, 1 - life).multiplyScalar(1.25 * life);
+          }
+          sparks.setColorAt(sparkCount++, color);
+        }
+      }
+
+      // 3. Expanding dusty concrete smoke clouds / blood mist puffs (0..0.55s)
+      const puffDuration = isFlesh ? 0.36 : 0.56;
+      if (age < puffDuration && puffCount < maxImpactPuffs) {
+        makeBasis(normalVec);
+        const count = isFlesh ? 3 : 3;
+        for (let p = 0; p < count && puffCount < maxImpactPuffs; p += 1) {
+          const hp = seed + p * 23.17;
+          const t = age / puffDuration;
+          const fade = Math.pow(1 - t, 1.45) * (isFlesh ? 0.85 : 0.58);
+          const drift = 0.04 + t * (isFlesh ? 0.28 : 0.38) * (0.65 + hash(hp) * 0.6);
+          const angle = hash(hp + 1.5) * Math.PI * 2;
+          const lat = (0.02 + t * 0.14) * hash(hp + 2.7);
+          transform.position.set(
+            ev.pos[0] + normalVec.x * drift + (tangent.x * Math.cos(angle) + bitangent.x * Math.sin(angle)) * lat,
+            ev.pos[1] + normalVec.y * drift + (tangent.y * Math.cos(angle) + bitangent.y * Math.sin(angle)) * lat + (isFlesh ? -0.05 * t : 0.14 * t),
+            ev.pos[2] + normalVec.z * drift + (tangent.z * Math.cos(angle) + bitangent.z * Math.sin(angle)) * lat,
+          );
+          transform.quaternion.copy(camQuat);
+          const size = (isHeadshot ? 0.14 : 0.08) + t * (isFlesh ? 0.24 : 0.34) * (0.7 + hash(hp + 3.9) * 0.5);
+          transform.scale.set(size, size, 1);
+          transform.updateMatrix();
+          puffs.setMatrixAt(puffCount, transform.matrix);
+          puffs.setColorAt(puffCount++, color.copy(isFlesh ? bloodMistColor : dustColor).multiplyScalar(fade));
+        }
+      }
+    }
+
     beams.count = beamCount;
     impacts.count = impactCount;
+    holes.count = holeCount;
+    sparks.count = sparkCount;
+    puffs.count = puffCount;
     for (const mesh of meshes) {
       mesh.visible = mesh.count > 0;
       if (!mesh.visible) continue;
       mesh.instanceMatrix.needsUpdate = true;
-      mesh.instanceColor.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     }
+    const lastEv = hasImpacts ? surfaceImpacts[surfaceImpacts.length - 1] : null;
+    const holeStamp = lastEv?.pos ? `${holeCount}:${lastEv.pos[0].toFixed(2)},${lastEv.pos[1].toFixed(2)},${lastEv.pos[2].toFixed(2)}` : `${holeCount}`;
+    const changed = beamCount > 0 || impactCount > 0 || sparkCount > 0 || puffCount > 0 ||
+      holeCount !== lastHoleCount || holeStamp !== lastHoleStamp;
+    lastHoleCount = holeCount;
+    lastHoleStamp = holeStamp;
+    return changed;
   };
 }
 
@@ -701,15 +1014,30 @@ function createScopeView() {
   scene.name = 'OperatorScope';
   const camera = new THREE.Camera();
   const material = new THREE.ShaderMaterial({
-    uniforms: { aspect: { value: 1 }, steady: { value: 0 } }, transparent: true, depthTest: false, depthWrite: false,
+    uniforms: { aspect: { value: 1 }, steady: { value: 0 }, csgo: { value: 0 }, blur: { value: 0 } },
+    transparent: true, depthTest: false, depthWrite: false,
     vertexShader: 'varying vec2 screenUv; void main() { screenUv = uv; gl_Position = vec4(position.xy, 0., 1.); }',
-    fragmentShader: `uniform float aspect, steady;
+    fragmentShader: `uniform float aspect, steady, csgo, blur;
       varying vec2 screenUv;
       void main() {
         vec2 p = (screenUv - 0.5) * vec2(aspect, 1.0);
         float radius = length(p);
-        float aperture = smoothstep(0.421, 0.426, radius);
         vec2 stroke = abs(p);
+        if (csgo > 0.5) {
+          // Authentic CS:GO AWP / sniper scope: full-height black aperture, subtle lens edge vignette,
+          // and razor-thin solid black edge-to-edge intersecting crosshairs with dynamic movement blur.
+          float aperture = smoothstep(0.488, 0.497, radius);
+          float rimVignette = smoothstep(0.35, 0.492, radius) * 0.48;
+          float blurWidth = mix(0.00075, 0.0085, clamp(blur, 0.0, 1.0));
+          float coreWidth = mix(0.00055, 0.0022, clamp(blur, 0.0, 1.0));
+          float lineX = 1.0 - smoothstep(coreWidth, coreWidth + blurWidth, stroke.x);
+          float lineY = 1.0 - smoothstep(coreWidth, coreWidth + blurWidth, stroke.y);
+          float lineAlpha = max(lineX, lineY) * mix(0.98, 0.58, clamp(blur, 0.0, 1.0));
+          float alpha = clamp(max(aperture, max(rimVignette, lineAlpha)), 0.0, 1.0);
+          gl_FragColor = vec4(0.0, 0.0, 0.0, alpha);
+          return;
+        }
+        float aperture = smoothstep(0.421, 0.426, radius);
         float reticle = (1.0 - smoothstep(0.00062, 0.00125, min(stroke.x, stroke.y))) *
           smoothstep(0.003, 0.0045, max(stroke.x, stroke.y));
         float center = 1.0 - smoothstep(0.0011, 0.00245, radius);
@@ -721,9 +1049,11 @@ function createScopeView() {
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
   mesh.frustumCulled = false;
   scene.add(mesh);
-  function draw(renderer, aspect, steady) {
+  function draw(renderer, aspect, steady, { csgo = false, blur = 0 } = {}) {
     material.uniforms.aspect.value = aspect;
     material.uniforms.steady.value = Number(steady);
+    material.uniforms.csgo.value = csgo ? 1 : 0;
+    material.uniforms.blur.value = blur;
     const { autoClear } = renderer;
     renderer.autoClear = false;
     try { renderer.render(scene, camera); } finally { renderer.autoClear = autoClear; }
@@ -795,7 +1125,16 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
   let shadowRenderInfo;
   const playerModel = actorModel(0xa1ad76);
   const bots = Array.from({ length: 9 }, (_, index) => actorModel(index < 4 ? 0x578785 : 0xb26352, { botGlow: true }));
-  scene.add(playerModel, ...bots);
+  const contactShadows = new THREE.InstancedMesh(
+    new THREE.PlaneGeometry(1.05, 1.05).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ map: getContactShadowTexture(), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1 }),
+    11,
+  );
+  contactShadows.name = 'ActorContactShadows';
+  contactShadows.frustumCulled = false;
+  contactShadows.visible = false;
+  const shadowTransform = new THREE.Object3D();
+  scene.add(playerModel, ...bots, contactShadows);
   let teammateModel;
   const blockers = map.nearbySolids ? null : map.solids.map(solid => setBox(new THREE.Box3(), solid));
   const scratchBox = new THREE.Box3();
@@ -1003,7 +1342,26 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       model.position.x -= 0.05 * inspect;
       poseWeapon(model, pose, time);
     }
-    updateShotEffects(pose.tracers);
+    let shadowCount = 0;
+    if (playerModel.visible && !dead) {
+      shadowTransform.position.set(x, y + 0.015, z);
+      shadowTransform.scale.set(1, 1, 1);
+      shadowTransform.updateMatrix();
+      contactShadows.setMatrixAt(shadowCount++, shadowTransform.matrix);
+    }
+    for (const [index, model] of bots.entries()) {
+      const row = pose.bots?.[index];
+      if (!model.visible || !row || row[5] <= 0) continue;
+      shadowTransform.position.set(row[0], row[1] + 0.015, row[2]);
+      shadowTransform.scale.set(1, 1, 1);
+      shadowTransform.updateMatrix();
+      contactShadows.setMatrixAt(shadowCount++, shadowTransform.matrix);
+    }
+    contactShadows.count = shadowCount;
+    contactShadows.visible = shadowCount > 0;
+    if (contactShadows.visible) contactShadows.instanceMatrix.needsUpdate = true;
+    const effectsActive = updateShotEffects(pose.tracers, pose.impacts, camera);
+    if (effectsActive) stillView?.invalidate();
     const grenades = pose.thrownGrenades ?? [];
     for (const [grenade, model] of grenadeModels) {
       if (grenades.includes(grenade)) continue;
@@ -1053,7 +1411,13 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
         stillView.draw(renderer, scene, camera, stillWorld);
       } else renderer.render(scene, camera);
     }
-    if (scopeLevel) scopeView.draw(renderer, camera.aspect, pose.weapon === OPERATOR_SLOT || operatorSteady(pose));
+    if (scopeLevel) {
+      const csgoScope = counterStrike || pose.weapon === AWP_SLOT;
+      const moveBlur = csgoScope
+        ? THREE.MathUtils.clamp((pose.grounded === false ? 0.72 : 0) + speed / 4.2, 0, 1)
+        : 0;
+      scopeView.draw(renderer, camera.aspect, pose.weapon === OPERATOR_SLOT || operatorSteady(pose), { csgo: csgoScope, blur: moveBlur });
+    }
     if (!held) {
       if (showBotEsp) (botEsp ??= createBotEsp()).draw(renderer, camera, pose);
       return;
@@ -1144,7 +1508,8 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     }
     for (const material of materials) {
       for (const value of Object.values(material)) {
-        if (value?.isTexture && value !== muzzleFlareTexture) textures.add(value);
+        if (value?.isTexture && value !== muzzleFlareTexture && value !== bulletHoleTex &&
+            value !== impactPuffTex && value !== contactShadowTex) textures.add(value);
       }
       material.dispose();
     }

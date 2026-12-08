@@ -129,3 +129,20 @@ test('Desktop and Classic apply their own Counter-Strike framing values', () => 
   assert.equal(VIEWMODEL_PRESETS['cs-classic'].fov, 68);
   assert.deepEqual(metersToCsgoOffset(VIEWMODEL_PRESETS['cs-classic'].offset), [2.5, 0, -1.5]);
 });
+
+test('ladders ease viewmodel height smoothly without popping on attach or strafe changes', () => {
+  const state = createViewmodelState();
+  const run = { grounded: true, vx: MOVEMENT.runSpeed, vy: 0, vz: 0 };
+  for (let i = 0; i < 64; i++) stepViewmodelState(state, run, 0, 0, 1 / 128);
+  const before = viewmodelMotion({ ...run, ...state }, 0, false).y;
+  // Grabbing a ladder while running eases lowerBlend smoothly instead of jumping 2cm in one tick.
+  stepViewmodelState(state, { grounded: false, ladder: {}, vx: 0, vy: 5.08, vz: 0 }, 0, 0, 1 / 128);
+  const afterOneTick = viewmodelMotion({ grounded: false, ladder: {}, vx: 0, vy: 5.08, vz: 0, ...state }, 0, false).y;
+  assert.ok(Math.abs(afterOneTick - before) < 0.004, `Expected smooth ladder attach, got jump ${Math.abs(afterOneTick - before)}`);
+  // Once settled on the ladder, sudden lateral strafe velocity changes keep the viewmodel rock-steady.
+  for (let i = 0; i < 128; i++) stepViewmodelState(state, { grounded: false, ladder: {}, vx: 0, vy: 5.08, vz: 0 }, 0, 0, 1 / 128);
+  const steadyClimb = viewmodelMotion({ grounded: false, ladder: {}, vx: 0, vy: 5.08, vz: 0, ...state }, 0, false).y;
+  stepViewmodelState(state, { grounded: false, ladder: {}, vx: 5.08, vy: 5.08, vz: 0 }, 0, 0, 1 / 128);
+  const strafeClimb = viewmodelMotion({ grounded: false, ladder: {}, vx: 5.08, vy: 5.08, vz: 0, ...state }, 0, false).y;
+  assert.equal(strafeClimb, steadyClimb);
+});

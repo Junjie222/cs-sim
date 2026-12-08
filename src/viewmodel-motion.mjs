@@ -78,6 +78,7 @@ export function createViewmodelState() {
     sway: [0, 0],
     swayTarget: [0, 0],
     bobBlend: 0,
+    lowerBlend: 0,
     bobPhase: 0,
     airY: 0,
     airVelocity: 0,
@@ -90,6 +91,7 @@ export function resetViewmodelState(state, grounded = true) {
   state.sway[0] = state.sway[1] = 0;
   state.swayTarget[0] = state.swayTarget[1] = 0;
   state.bobBlend = 0;
+  state.lowerBlend = 0;
   state.bobPhase = 0;
   state.airY = 0;
   state.airVelocity = 0;
@@ -131,14 +133,21 @@ export function stepViewmodelState(state, player, yawDelta, pitchDelta, seconds,
 
 export function stepViewmodelTravel(state, player, seconds) {
   const grounded = Boolean(player?.grounded);
+  const onTraversal = Boolean(player?.ladder || player?.ascender);
   const travel = clamp(Math.hypot(player?.vx ?? 0, player?.vz ?? 0) / runSpeed, 0, 1.15);
-  const targetBob = grounded ? travel : 0;
+  const targetBob = grounded && !onTraversal ? travel : 0;
   const bobFollow = 1 - Math.exp(-seconds / 0.095);
   state.bobBlend += (targetBob - state.bobBlend) * bobFollow;
   if (state.bobBlend < 1e-4) state.bobBlend = 0;
 
+  // Smoothly damp speed-based weapon lowering and hold it calm on ladders so grabbing/strafing never pops the viewmodel.
+  const targetLower = onTraversal ? 0 : travel;
+  const lowerFollow = 1 - Math.exp(-seconds / 0.085);
+  state.lowerBlend += (targetLower - state.lowerBlend) * lowerFollow;
+  if (state.lowerBlend < 1e-4) state.lowerBlend = 0;
+
   // Ground collision has already zeroed vy by the time this pose is sampled.
-  if (player?.teleport || player?.noclipOrigin || player?.ladder || player?.ascender) {
+  if (player?.teleport || player?.noclipOrigin || onTraversal) {
     state.fallSpeed = 0;
   } else if (!grounded) {
     if (state.wasGrounded && player?.vy > 0) {
@@ -173,6 +182,9 @@ export function viewmodelMotion(pose, time, cyclicBob = true) {
   const speed = Number.isFinite(pose.bobBlend)
     ? clamp(pose.bobBlend, 0, 1.15)
     : pose.grounded ? travel : 0;
+  const lowerTravel = Number.isFinite(pose.lowerBlend)
+    ? clamp(pose.lowerBlend, 0, 1.15)
+    : pose.ladder ? 0 : travel;
   const phase = Number.isFinite(pose.bobPhase)
     ? pose.bobPhase
     : time * 2 * Math.PI / clamp(cycle, 0.1, 2.0);
@@ -181,8 +193,8 @@ export function viewmodelMotion(pose, time, cyclicBob = true) {
 
   const latWave = cyclicBob ? Math.sin(phase) * speed * lateral : 0;
   const vertWave = cyclicBob ? (0.5 - 0.5 * Math.cos(2 * phase)) * speed * vertical : 0;
-  // Footstep bob decays in air. The forward-speed offset should keep holding the weapon down.
-  const lower = lowerAmt / 21 * 0.021 * travel;
+  // Footstep bob decays in air. The smoothed forward-speed offset holds steady without snapping on ladders.
+  const lower = lowerAmt / 21 * 0.021 * lowerTravel;
 
   return {
     x: latWave * 0.010 - yaw * scale * 0.015,

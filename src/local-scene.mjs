@@ -432,26 +432,44 @@ const BAKED_SUN = 'getDirectionalLightInfo( directionalLight, directLight );'
 
 // CS2 lights a lightmapped surface with albedo * (baked sky and bounce light + sun * N.L * baked sun shadow).
 // The baked light replaces ambient and hemisphere light, and the sun is darkened by the shadow the atlas keeps
-// in alpha.
-// userData.bakedTint colors the baked light, so a look can turn it to moonlight without touching the sun.
-export function bakeLighting(material) {
+// in alpha (gently filtered in texel space to eliminate staircase shadow edges).
+// userData.bakedTint colors the baked light, and userData.bakedShadowLift lifts deep shade without washing out
+// sunlit concrete or interiors.
+export function bakeLighting(material, { shadowLift = 0 } = {}) {
   const prepare = material.onBeforeCompile
   const key = material.customProgramCacheKey()
   const tint = new THREE.Color(1, 1, 1)
+  const liftUniform = { value: shadowLift }
   material.userData.bakedTint = tint
+  material.userData.bakedShadowLift = liftUniform
   material.customProgramCacheKey = () => `${key}:baked-lighting`
   material.onBeforeCompile = function(shader, renderer) {
     prepare.call(this, shader, renderer)
     shader.uniforms.bakedTint = { value: tint }
-    shader.fragmentShader = `uniform vec3 bakedTint;\n${shader.fragmentShader}`
+    shader.uniforms.bakedShadowLift = liftUniform
+    shader.fragmentShader = `uniform vec3 bakedTint;\nuniform float bakedShadowLift;\n${shader.fragmentShader}`
       .replace('#include <lights_fragment_begin>', `#ifdef USE_LIGHTMAP
           float bakedSun = texture2D( lightMap, vLightMapUv ).a;
+          #if __VERSION__ >= 300
+            vec2 lmTexel = 0.65 / max( vec2( textureSize( lightMap, 0 ) ), vec2( 1.0 ) );
+            float bakedSunSmooth = (
+              bakedSun * 4.0 +
+              texture2D( lightMap, vLightMapUv + vec2( lmTexel.x, 0.0 ) ).a +
+              texture2D( lightMap, vLightMapUv - vec2( lmTexel.x, 0.0 ) ).a +
+              texture2D( lightMap, vLightMapUv + vec2( 0.0, lmTexel.y ) ).a +
+              texture2D( lightMap, vLightMapUv - vec2( 0.0, lmTexel.y ) ).a
+            ) * 0.125;
+            bakedSun = mix( bakedSun, bakedSunSmooth, 0.7 );
+          #endif
         #else
           float bakedSun = 1.0;
         #endif
         ${THREE.ShaderChunk.lights_fragment_begin.replace(BAKED_SUN, `${BAKED_SUN}\n\t\tdirectLight.color *= bakedSun;`)}`)
       .replace('#include <lights_fragment_maps>',
-        THREE.ShaderChunk.lights_fragment_maps.replace('irradiance += lightMapIrradiance;', 'irradiance = lightMapIrradiance * bakedTint;'))
+        THREE.ShaderChunk.lights_fragment_maps.replace(
+          'irradiance += lightMapIrradiance;',
+          'irradiance = lightMapIrradiance * bakedTint;\n\t\tif ( bakedShadowLift > 0.0 ) { float lmLum = max( max( irradiance.r, irradiance.g ), irradiance.b ); irradiance *= 1.0 + bakedShadowLift / ( lmLum + 0.16 ); }',
+        ))
   }
   material.needsUpdate = true
   return material
@@ -739,10 +757,11 @@ const MAP_LIGHTING = Object.freeze({
   'local-sunset': { hemiSky: '#ffe2c2', hemiGround: '#7a5d52', hemiIntensity: 1.64, sunIntensity: 2.05 },
   'local-mirage': { hemiSky: '#fff5e6', hemiGround: '#d8b894', hemiIntensity: 1.85, sunIntensity: 4.1,
     zenith: '#579af0', horizon: '#d3e9fb', hazeStart: 25, hazeEnd: 126 },
-  // CS2's Nuke bake keeps its shade at about an eighth of the sunlit level; bakedScale lifts the shade toward
-  // CS:GO's bright, readable Nuke without blowing out the sunlit concrete.
-  'local-nuke': { hemiSky: '#e5efff', hemiGround: '#91a0a9', hemiIntensity: 1.15, sunIntensity: 2.1, bakedScale: 2.5,
-    zenith: '#4f79a3', horizon: '#bccddd', hazeStart: 35, hazeEnd: 182 },
+  // Dark-only bakedShadowLift opens Nuke's shadowed alleys without washing out sunlit concrete or interiors,
+  // paired with crisp daylight contrast and pushed-back haze so the yard stays vibrant like CS:GO's Nuke.
+  'local-nuke': { hemiSky: '#dceeff', hemiGround: '#5d6b78', hemiIntensity: 1.25, sunIntensity: 2.35,
+    bakedScale: 1.18, bakedShadowLift: 0.28, daylightGrade: { contrast: 0.65, saturation: 1.18, gain: 1.08, gamma: 0.94 },
+    zenith: '#3979cf', horizon: '#b4d3ee', hazeStart: 115, hazeEnd: 460 },
   'local-dust2': { hemiSky: '#fff3e0', hemiGround: '#cdb089', hemiIntensity: 1.3, sunIntensity: 2.6,
     zenith: '#4f8fd4', horizon: '#d8e6f1', hazeStart: 45, hazeEnd: 240 },
   'local-inferno': { hemiSky: '#fff1dc', hemiGround: '#b4977a', hemiIntensity: 1.25, sunIntensity: 2.4,
@@ -1203,14 +1222,15 @@ function addLocalLights(scene, point, hasAuthoredLights, staticShadows, sun, map
   if (sun) key.position.addScaledVector(sun.toLight, 45)
   else key.position.add(new THREE.Vector3(-25, 36, 12))
   key.castShadow = true
-  key.shadow.mapSize.set(2048, 2048)
+  key.shadow.mapSize.set(4096, 4096)
   Object.assign(key.shadow.camera, { left: -45, right: 45, top: 45, bottom: -45, near: 1, far: 115 })
-  key.shadow.normalBias = 0.04
-  key.shadow.bias = -0.00025
+  key.shadow.normalBias = 0.025
+  key.shadow.bias = -0.00014
+  key.shadow.radius = 2.5
   if (staticShadows) {
     key.shadow.autoUpdate = false
     key.shadow.needsUpdate = true
-    key.shadow.intensity = 0.82
+    key.shadow.intensity = 0.84
   }
   scene.add(key, key.target)
 }
@@ -1259,7 +1279,7 @@ function addImportedAtmosphere(scene, { zenith, horizon, hazeStart, hazeEnd }, s
   scene.add(sky)
 }
 
-function configureImportedSun(scene, light, model, meshes) {
+function configureImportedSun(scene, light, model, meshes, map) {
   const bounds = new THREE.Box3()
   const meshBounds = new THREE.Box3()
   model.updateWorldMatrix(true, true)
@@ -1269,6 +1289,23 @@ function configureImportedSun(scene, light, model, meshes) {
     bounds.union(meshBounds.copy(mesh.geometry.boundingBox).applyMatrix4(mesh.matrixWorld))
   }
   if (bounds.isEmpty()) return
+
+  // Keep distant outer cityscape / vista meshes from stretching the shadow frustum across hundreds of metres.
+  const size = bounds.getSize(new THREE.Vector3())
+  const playSpawns = map?.matchSpawns?.flat() ?? []
+  if ((size.x > 240 || size.z > 240) && playSpawns.length >= 2) {
+    const playBounds = new THREE.Box3()
+    const pts = [map.spawn, ...(map.checkpoints ?? []), ...playSpawns]
+    for (const p of pts) {
+      if (p && Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z)) {
+        playBounds.expandByPoint(new THREE.Vector3(p.x, p.y, p.z))
+      }
+    }
+    if (!playBounds.isEmpty()) {
+      playBounds.expandByVector(new THREE.Vector3(72, 42, 72))
+      bounds.intersect(playBounds)
+    }
+  }
 
   const target = bounds.getCenter(new THREE.Vector3())
   const toLight = light.getWorldPosition(new THREE.Vector3()).sub(light.target.getWorldPosition(new THREE.Vector3()))
@@ -1281,11 +1318,12 @@ function configureImportedSun(scene, light, model, meshes) {
   light.position.copy(target).addScaledVector(toLight.normalize(), bounds.getSize(new THREE.Vector3()).length() / 2 + 4)
   light.castShadow = true
   const shadow = light.shadow
-  shadow.mapSize.set(2048, 2048)
+  shadow.mapSize.set(4096, 4096)
   shadow.autoUpdate = false
   shadow.needsUpdate = true
-  shadow.normalBias = 0.075
-  shadow.bias = -0.0002
+  shadow.normalBias = 0.03
+  shadow.bias = -0.00012
+  shadow.radius = 2.5
   scene.updateMatrixWorld(true)
   shadow.updateMatrices(light)
   bounds.applyMatrix4(shadow.camera.matrixWorldInverse)
@@ -1340,6 +1378,38 @@ function gradeMirageScenery(scene, model) {
           float negative = -min(min(chroma.r, chroma.g), chroma.b);
           float saturation = min(mirageSaturation, min((1.0 - contrastLuminance) / max(0.0001, positive), contrastLuminance / max(0.0001, negative)));
           gl_FragColor.rgb = contrastLuminance + saturation * chroma;
+        #endif
+      `)
+    }
+  }
+}
+
+function gradeDaylightScenery(scene, model, { contrast = 0.65, saturation = 1.18, gain = 1.08, gamma = 0.94, keySuffix = 'cs-daylight' } = {}) {
+  const materials = new Set()
+  model.traverse(node => {
+    if (node.isMesh) for (const material of [node.material].flat()) materials.add(material)
+  })
+  const cStr = contrast.toFixed(4)
+  const sStr = saturation.toFixed(4)
+  const gStr = gain.toFixed(4)
+  const gamStr = gamma.toFixed(4)
+  for (const material of materials) {
+    if (!material.toneMapped || !(material.isMeshStandardMaterial || material.isMeshBasicMaterial)) continue
+    const compile = material.onBeforeCompile
+    const key = material.customProgramCacheKey()
+    material.customProgramCacheKey = () => `${key}:${keySuffix}`
+    material.onBeforeCompile = function(shader, renderer) {
+      compile.call(this, shader, renderer)
+      shader.fragmentShader = shader.fragmentShader.replace('#include <tonemapping_fragment>', `
+        #ifdef TONE_MAPPING
+          vec3 daylight = pow(max(NeutralToneMapping(max(gl_FragColor.rgb, vec3(0.0)) * ${gStr}), vec3(0.0)), vec3(${gamStr}));
+          float luminance = dot(daylight, vec3(0.2126, 0.7152, 0.0722));
+          vec3 chroma = daylight - luminance;
+          float contrastLuminance = clamp(luminance + ${cStr} * luminance * (1.0 - luminance) * (luminance - 0.50), 0.0, 1.0);
+          float positive = max(max(chroma.r, chroma.g), chroma.b);
+          float negative = -min(min(chroma.r, chroma.g), chroma.b);
+          float sat = min(${sStr}, min((1.0 - contrastLuminance) / max(0.0001, positive), contrastLuminance / max(0.0001, negative)));
+          gl_FragColor.rgb = contrastLuminance + sat * chroma;
         #endif
       `)
     }
@@ -1437,12 +1507,13 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
   // Lightmapped surfaces get their own copy of each material: one without atlas coordinates would sample the
   // atlas corner.
   const bakedMaterials = new Map()
+  const shadowLift = MAP_LIGHTING[map.id]?.bakedShadowLift ?? 0
   const bakeMaterial = material => {
     if (!material.isMeshStandardMaterial) return material
     if (!bakedMaterials.has(material)) {
       const baked = material.clone()
       baked.lightMap = irradiance
-      bakeLighting(baked)
+      bakeLighting(baked, { shadowLift })
       bakedMaterials.set(material, baked)
     }
     return bakedMaterials.get(material)
@@ -1506,12 +1577,13 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
       mesh.castShadow = definition.external ? materials.every(castsImportedShadow)
         : materials.every(material => !material.transparent && !(material.transmission > 0))
     }
-    if (importedSun) configureImportedSun(scene, importedSun, model, havenMeshes)
+    if (importedSun) configureImportedSun(scene, importedSun, model, havenMeshes, map)
     bakeStaticSkins(model)
     compactSharedGeometry(model)
     batchStaticMap(model, { multiDraw, materialGroups })
     scene.userData.geometrySources = releaseGeometryAfterUpload(model)
     if (map.id === 'local-mirage') gradeMirageScenery(scene, model)
+    else if (MAP_LIGHTING[map.id]?.daylightGrade) gradeDaylightScenery(scene, model, MAP_LIGHTING[map.id].daylightGrade)
     if (multiDraw && materialGroups) {
       const configured = new WeakSet()
       scene.onBeforeRender = renderer => {

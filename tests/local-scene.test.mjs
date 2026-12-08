@@ -176,7 +176,7 @@ test('external map daylight keeps the imported direction and covers static geome
     assert.equal(sun.castShadow, true)
     assert.equal(sun.shadow.autoUpdate, false)
     assert.equal(sun.shadow.needsUpdate, true)
-    assert.deepEqual(sun.shadow.mapSize.toArray(), [2048, 2048])
+    assert.deepEqual(sun.shadow.mapSize.toArray(), [4096, 4096])
     assert.equal(ground.castShadow, true)
     assert.equal(overlay.castShadow, false)
     assert.equal(grate.castShadow, true)
@@ -210,8 +210,8 @@ test('CS map daylight adds a texture-free sky and distance haze with distinct ma
   assert.notEqual(palettes.get('mirage'), palettes.get('nuke'))
 })
 
-test('Mirage preserves highlight color in its scenery shader without grading other maps or the renderer', () => {
-  for (const id of ['mirage', 'nuke']) {
+test('Mirage preserves highlight color in its scenery shader without sharing Mirage uniforms with other maps', () => {
+  for (const id of ['mirage', 'dust2']) {
     const model = new Group();
     const material = new MeshStandardMaterial();
     model.add(new Mesh(new BoxGeometry(4, 1, 4), material));
