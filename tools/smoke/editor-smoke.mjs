@@ -172,6 +172,31 @@ try {
       results.soundRenderStatus = await evaluate(`document.getElementById('status').textContent`);
       results.blendSummary = await evaluate(`document.getElementById('video-summary').textContent`);
     }
+    // The burned-in overlays across the take's first kill: caption, crosshair and kill feed in first person.
+    const take = JSON.parse(await fs.readFile(takePath, 'utf8'));
+    const killTick = take.frames.findIndex((frame, index) => index > 0 &&
+      frame.bots?.some((bot, b) => bot[5] === 0 && take.frames[index - 1].bots?.[b]?.[5] > 0));
+    if (killTick > 0) {
+      const at = killTick / take.tickRate;
+      await setValue('camera', 'pov');
+      await setValue('video-resolution', '720');
+      await setValue('video-blend', '1');
+      await setValue('video-fade-in', '0');
+      await setValue('video-fade-out', '0');
+      await evaluate(`(() => {
+        const caption = document.getElementById('video-caption');
+        caption.value = 'smoke caption'; caption.dispatchEvent(new Event('input')); caption.dispatchEvent(new Event('change'));
+        for (const id of ['video-crosshair', 'video-killfeed']) { const box = document.getElementById(id); box.checked = true; box.dispatchEvent(new Event('change')); }
+        const seek = document.getElementById('seek');
+        seek.value = '${at + 1}'; seek.dispatchEvent(new Event('input')); document.getElementById('mark-out').click();
+        seek.value = '${Math.max(0, at - 0.25)}'; seek.dispatchEvent(new Event('input')); document.getElementById('mark-in').click();
+        return true;
+      })()`);
+      results.overlaySummary = await evaluate(`document.getElementById('video-summary').textContent`);
+      await evaluate(`document.getElementById('video').click(), true`);
+      await waitFor(`/Saved|canceled|Error|failed|exceeds|No video/i.test(document.getElementById('status').textContent) && document.getElementById('progress-box').hidden`, 600_000, 'overlay render');
+      results.overlayRenderStatus = await evaluate(`document.getElementById('status').textContent`);
+    }
     const videos = (await fs.readdir(saveDir)).filter(name => /\.(mp4|webm)$/.test(name));
     results.videos = await Promise.all(videos.map(async name => ({ name, bytes: (await fs.stat(path.join(saveDir, name))).size })));
   }
