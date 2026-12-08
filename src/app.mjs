@@ -21,6 +21,7 @@ import { blendOffsets, createFrameBlender, fadeAudio, fadeLevel, FADE_CHOICES, n
 import { EXPORT_PRESET_FIELDS, EXPORT_PRESETS, matchExportPreset } from './export-presets.mjs';
 import { cuesBetween, exportCueTimes, mixTakeAudio, takeSoundCues } from './take-audio.mjs';
 import { CAPTION_PLACES, CAPTION_TIMES, captionAlpha, drawClipHud, keyBits, normalizeCaption } from './clip-hud.mjs';
+import { csBotName, killFeedAt, takeKills } from './kill-feed.mjs';
 import { createReplayEditor } from './replay-editor.mjs';
 import { DEFAULT_LOOK, normalizeLook } from './editor-look.mjs';
 import { createReplayKnifeCache } from './replay-knife.mjs';
@@ -330,6 +331,7 @@ $('video-speedo').checked = stored.videoSpeedo === true;
 $('cam-path-show').checked = stored.cameraPathShow !== false;
 $('video-keys').checked = stored.videoKeys === true;
 $('video-crosshair').checked = stored.videoCrosshair === true;
+$('video-killfeed').checked = stored.videoKillFeed === true;
 $('video-audio').checked = stored.videoAudio !== false;
 $('video-hide-viewmodel').checked = stored.videoHideViewmodel === true;
 let editorLook = normalizeLook(stored.editorLook ?? DEFAULT_LOOK);
@@ -609,6 +611,7 @@ function settingsSnapshot() {
     cameraPathShow: $('cam-path-show').checked,
     videoKeys: $('video-keys').checked,
     videoCrosshair: $('video-crosshair').checked,
+    videoKillFeed: $('video-killfeed').checked,
     videoAudio: $('video-audio').checked,
     videoHideViewmodel: $('video-hide-viewmodel').checked,
     editorLook,
@@ -2882,7 +2885,7 @@ $('cs-mouse-smoothing').onchange = saveSettings;
 $('raw-mouse').onchange = saveSettings;
 $('left-hand').onchange = () => { needsDraw = true; saveSettings(); refresh(); };
 for (const id of ['video-fps', 'rate', 'director-export-camera', 'video-resolution', 'video-aspect', 'video-quality',
-  'video-speed', 'video-speedo', 'video-keys', 'video-crosshair', 'video-hide-viewmodel', 'video-audio', 'video-blend', 'video-shutter',
+  'video-speed', 'video-speedo', 'video-keys', 'video-crosshair', 'video-killfeed', 'video-hide-viewmodel', 'video-audio', 'video-blend', 'video-shutter',
   'video-fade-in', 'video-fade-out', 'video-caption-place', 'video-caption-time']) {
   $(id).onchange = () => { needsDraw = true; saveSettings(); refreshVideoSummary(); };
 }
@@ -3857,6 +3860,7 @@ function exportSettings() {
   const fade = id => FADE_CHOICES.includes(Number($(id).value)) ? Number($(id).value) : 0;
   return { fps, speed, width, height, quality: $('video-quality').value, speedo: $('video-speedo').checked,
     keys: $('video-keys').checked, audio: $('video-audio').checked, crosshair: $('video-crosshair').checked,
+    killFeed: $('video-killfeed').checked,
     blend: normalizeBlend(Number($('video-blend').value), Number($('video-shutter').value)),
     fadeIn: fade('video-fade-in'), fadeOut: fade('video-fade-out'),
     caption: {
@@ -3922,7 +3926,7 @@ function refreshReviewOverlays(pose) {
   if (!guide.hidden) guide.style.width = `${(100 * aspect / stageAspect).toFixed(2)}%`;
   const hud = $('review-hud');
   const state = clipHudState(pose, settings, previewClipTime(settings));
-  hud.hidden = state.speed === null && state.keys === null && !state.crosshair && !state.caption;
+  hud.hidden = state.speed === null && state.keys === null && !state.crosshair && !state.killFeed && !state.caption;
   if (hud.hidden) return;
   // The HUD covers the exported framing, at the same proportions the render uses.
   const cssHeight = stage.clientHeight;
@@ -3931,7 +3935,8 @@ function refreshReviewOverlays(pose) {
   const w = Math.max(1, Math.round(cssWidth * ratio));
   const h = Math.max(1, Math.round(cssHeight * ratio));
   const caption = state.caption && `${state.caption.text}:${state.caption.place}:${state.caption.alpha.toFixed(2)}`;
-  const key = `${w}x${h}:${state.speed}:${state.keys}:${caption}:${state.crosshair ? JSON.stringify(state.crosshair) : ''}`;
+  const key = `${w}x${h}:${state.speed}:${state.keys}:${caption}:${state.crosshair ? JSON.stringify(state.crosshair) : ''}:` +
+    (state.killFeed ? JSON.stringify(state.killFeed) : '');
   if (key === lastHudState) return;
   lastHudState = key;
   hud.width = w;
@@ -3956,6 +3961,19 @@ function previewClipTime(settings) {
   return { seconds: map.outputTimeAt(Math.min(trimOut, Math.max(trimIn, time))), duration: map.duration };
 }
 
+// The take's kill feed at take time `t`. Victims are CS bots on the CS maps and named like the live feed
+// elsewhere. Null when it is empty.
+function clipKillFeed(t) {
+  const killer = $('fake-player-name').value.trim() || 'Player';
+  const counterStrike = isCounterStrikeMap(map);
+  const entries = killFeedAt(takeKills(replay), t).map(kill => ({
+    killer, weapon: weaponBaseName(kill.weapon),
+    victim: counterStrike ? csBotName(kill.bot) : victimDisplayName(kill.bot, kill.practice),
+    headshot: kill.headshot, alpha: Math.round(kill.alpha * 100) / 100,
+  }));
+  return entries.length ? entries : null;
+}
+
 function speedUnits(pose) { return Math.round(Math.hypot(pose.vx ?? 0, pose.vz ?? 0) * SOURCE_UNITS_PER_METER); }
 
 const takesWithKeys = new WeakMap();
@@ -3968,7 +3986,7 @@ let hudFont;
 // What the clip HUD shows for a pose: the speed counter, the key overlay (takes recorded before keys were saved
 // have none), the crosshair in first person and the caption. `clipTime` ({ seconds, duration } into the rendered
 // clip) times a start or end caption; without it the caption shows in full. `mode` is the camera mode drawn.
-function clipHudState(pose, { speedo, keys, crosshair, caption }, clipTime = null, mode = elements.camera.value) {
+function clipHudState(pose, { speedo, keys, crosshair, killFeed, caption }, clipTime = null, mode = elements.camera.value) {
   hudFont ??= getComputedStyle($('ind-speed')).fontFamily || 'Verdana';
   const alpha = caption?.text ? clipTime ? captionAlpha(clipTime.seconds, clipTime.duration, caption.timing) : 1 : 0;
   // Like the live crosshair: hidden while scoped and after death.
@@ -3977,6 +3995,7 @@ function clipHudState(pose, { speedo, keys, crosshair, caption }, clipTime = nul
     speed: speedo ? speedUnits(pose) : null,
     keys: keys && replay && takeHasKeys(replay) ? pose.keys ?? 0 : null,
     crosshair: aiming ? crosshairConfig : null,
+    killFeed: killFeed && replay ? clipKillFeed(pose.replayTime ?? time) : null,
     caption: alpha > 0 ? { text: caption.text, place: caption.place, alpha } : null,
     font: hudFont,
   };
@@ -3987,7 +4006,7 @@ function exportPose(replayTime, frameIndex, playbackMotionBlur) {
     agentCode: replay.agentCode ?? selectedAgentCode, mapProps: [], ...sampleReplay(replay, replayTime),
     viewmodelFov: Number($('viewmodel-fov').value), viewmodelOffset, viewmodelMotion, leftHand: $('left-hand').checked,
     botEsp: $('review-bot-esp').checked, motionBlur: playbackMotionBlur, motionBlurReset: frameIndex === 0,
-    hideViewmodel: $('video-hide-viewmodel').checked,
+    hideViewmodel: $('video-hide-viewmodel').checked, replayTime,
   };
   const choice = replayEditor.cameraFor(replayTime, pose);
   pose.cameraOverride = choice.override;
@@ -4016,7 +4035,7 @@ function videoStreamFactory(name, onOpened) {
 elements.video.onclick = async () => {
   const settings = exportSettings();
   const { fps, speed, width, height, quality, blend, fadeIn, fadeOut } = settings;
-  const hud = settings.speedo || settings.keys || settings.crosshair || Boolean(settings.caption.text);
+  const hud = settings.speedo || settings.keys || settings.crosshair || settings.killFeed || Boolean(settings.caption.text);
   const fading = fadeIn > 0 || fadeOut > 0;
   const timeMap = replayEditor.timeMap(trimIn, trimOut, speed);
   const duration = timeMap.duration;
