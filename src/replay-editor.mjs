@@ -3,7 +3,7 @@ import {
   normalizeCameraKeys, removeCameraKey, sampleCameraPath, stepFreeCamera, upsertCameraKey,
 } from './editor-camera.mjs';
 import { DEFAULT_LOOK, LOOK_FIELDS, LOOK_PRESETS, lookForPreset, normalizeLook } from './editor-look.mjs';
-import { applySpeedRamp, createTimeMap, normalizeSpeedKeys, removeSpeedKey, SPEED_RAMP_CHOICES, SPEED_RAMPS, speedAt, upsertSpeedKey } from './speed-ramp.mjs';
+import { applySpeedRamp, applySpeedRampAt, createTimeMap, normalizeSpeedKeys, removeSpeedKey, SPEED_RAMP_CHOICES, SPEED_RAMPS, speedAt, upsertSpeedKey } from './speed-ramp.mjs';
 import { normalizeTakeEdit } from './take-edit.mjs';
 import { CUT_MODES, cutModeAt, cutSpans, normalizeCameraCuts, removeCameraCut, upsertCameraCut } from './camera-cuts.mjs';
 
@@ -28,7 +28,7 @@ const formatSeconds = seconds => {
  * The app supplies the clock and the view; the editor answers which camera to draw each frame.
  */
 export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTime, seek, duration, outMark, playerPose, clearance, view, changed, notify,
-  saveLook }) {
+  saveLook, killTimes = () => [] }) {
   const keysDown = new Set();
   let free = createFreeCamera({ fov: 90 });
   let freeReady = false;
@@ -291,6 +291,18 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     refreshKeys();
     changed();
   };
+  // The same ramp on every kill in the take, for a frag clip in one click.
+  $('speed-ramp-kills').onclick = () => {
+    const ramp = $('speed-ramp-shot').value;
+    const times = killTimes();
+    if (!SPEED_RAMPS[ramp] || !times.length) return;
+    remember();
+    speedKeys = applySpeedRampAt(speedKeys, ramp, times, duration());
+    const which = times.length === 1 ? 'the kill' : times.length === 2 ? 'both kills' : `all ${times.length} kills`;
+    notify(`${SPEED_RAMPS[ramp].name} on ${which}. Ctrl+Z takes it back.`);
+    refreshKeys();
+    changed();
+  };
   $('speed-key-clear').onclick = () => {
     if (!speedKeys.length) return;
     remember();
@@ -446,6 +458,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     $('cam-cut-mode').disabled = $('cam-cut-add').disabled = !on;
     $('cam-cut-clear').disabled = !on || !cuts.length;
     $('speed-key-clear').disabled = !on || !speedKeys.length;
+    $('speed-ramp-kills').disabled = !on || !killTimes().length;
     for (const input of $('look-controls').querySelectorAll('input')) input.disabled = !on;
   }
 

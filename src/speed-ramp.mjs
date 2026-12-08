@@ -52,6 +52,12 @@ export function applySpeedRamp(keys, ramp, t, duration = Infinity) {
   return normalizeSpeedKeys([...kept, ...placed.filter(key => key.t >= 0 && key.t <= duration)]);
 }
 
+/** The ramp placed at each of `times` in turn (every kill, say); where two overlap, the later one wins the overlap. */
+export function applySpeedRampAt(keys, ramp, times, duration = Infinity) {
+  return [...times].filter(Number.isFinite).sort((a, b) => a - b)
+    .reduce((result, t) => applySpeedRamp(result, ramp, t, duration), normalizeSpeedKeys(keys));
+}
+
 export function removeSpeedKey(keys, t, snap = SNAP_SECONDS) {
   return keys.filter(row => Math.abs(row.t - t) > snap);
 }

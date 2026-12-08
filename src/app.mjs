@@ -3827,6 +3827,7 @@ replayEditor = createReplayEditor({
   changed: () => { needsDraw = true; motionBlurCut = true; takeEditRevision++; noteTakeEdit(); refreshVideoSummary(); },
   notify: tell,
   saveLook: look => { editorLook = look; saveSettings(); },
+  killTimes: () => replay ? takeKills(replay).map(kill => kill.t) : [],
 });
 
 function refreshLoopButton() {

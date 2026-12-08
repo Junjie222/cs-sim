@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { applySpeedRamp, createTimeMap, normalizeSpeedKeys, removeSpeedKey, SPEED_RAMPS, speedAt, upsertSpeedKey } from '../src/speed-ramp.mjs';
+import { applySpeedRamp, applySpeedRampAt, createTimeMap, normalizeSpeedKeys, removeSpeedKey, SPEED_RAMPS, speedAt, upsertSpeedKey } from '../src/speed-ramp.mjs';
 import { exportCueTimes } from '../src/take-audio.mjs';
 import { normalizeTakeEdit } from '../src/take-edit.mjs';
 
@@ -82,4 +82,18 @@ test('a ramp near the start or end of the take keeps only the keys inside it', (
   assert.equal(early[0].speed, 0.2);
   assert.ok(applySpeedRamp([], 'slowmo', 19.5, 20).every(key => key.t <= 20));
   assert.deepEqual(applySpeedRamp([{ t: 1, speed: 2 }], 'nope', 3), [{ t: 1, speed: 2 }]);
+});
+
+test('a ramp at every kill slows each one and keeps the keys away from them', () => {
+  const kept = { t: 15, speed: 2 };
+  const keys = applySpeedRampAt([kept, { t: 3.2, speed: 3 }], 'slowmo', [8, 3, Number.NaN], 20);
+  assert.ok(speedAt(keys, 3) <= 0.25 && speedAt(keys, 8) <= 0.25, 'both kills are slowed');
+  assert.ok(keys.some(key => key.t === kept.t && key.speed === kept.speed), 'keys outside the ramps stay');
+  assert.ok(!keys.some(key => key.speed === 3), 'a key inside a ramp is replaced');
+  assert.ok(speedAt(keys, 5.5) === 1, 'back to full speed between kills');
+  // Kills close together: the later ramp wins the overlap, and both moments are still slow.
+  const close = applySpeedRampAt([], 'velocity', [10, 11.4], 20);
+  assert.ok(speedAt(close, 10) <= 0.25 && speedAt(close, 11.4) <= 0.25);
+  assert.deepEqual(close, normalizeSpeedKeys(close), 'the result is sorted and valid');
+  assert.deepEqual(applySpeedRampAt([kept], 'slowmo', [], 20), [kept]);
 });
