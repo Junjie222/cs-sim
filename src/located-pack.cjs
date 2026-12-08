@@ -519,7 +519,7 @@ async function readPreparedMapLayers(root, scene, map = maps[0], suppliedManifes
   const fog = manifest.layers?.fog;
   const sun = manifest.layers?.sun?.sun;
   const sky = manifest.layers?.sky_dome;
-  const [colors, skyAssets, fogAsset, emissive, sunAsset, siteAssets, traversal, props, armory, armoryAudio, teams, lightmap] = await Promise.all([
+  const [colors, skyAssets, fogAsset, emissive, sunAsset, siteAssets, traversal, props, armory, armoryAudio, teams, lightmap, panorama] = await Promise.all([
     readColourLayer(read, manifest.layers?.colour, sceneHash).catch(() => []),
     readSkyLayer(read, sky, isHaven).catch(() => []),
     readPinnedLayer(read, fog, isHaven ? fogFile : /^source-fog\/[A-Za-z0-9_.-]+\.json$/).catch(() => []),
@@ -534,6 +534,7 @@ async function readPreparedMapLayers(root, scene, map = maps[0], suppliedManifes
     map.external ? readMapArmoryAudio(read, manifest.armoryAudio) : [],
     map.external ? readMapTeamModels(read, manifest.teamModels) : [],
     map.external && loadLightmap ? readLightmapLayer(read, manifest.layers).catch(() => []) : [],
+    map.external ? readSkyPanoramaLayer(read, manifest.layers).catch(() => []) : [],
   ]);
   const siteFile = siteAssets[0];
   if (siteFile) {
@@ -541,7 +542,7 @@ async function readPreparedMapLayers(root, scene, map = maps[0], suppliedManifes
       if (parseLocalJson(siteFile).scene !== sceneHash) siteAssets.length = 0;
     } catch { siteAssets.length = 0; }
   }
-  return [...colors, ...skyAssets, ...fogAsset, ...emissive, ...sunAsset, ...siteAssets, ...traversal, ...props, ...armory, ...armoryAudio, ...teams, ...lightmap];
+  return [...colors, ...skyAssets, ...fogAsset, ...emissive, ...sunAsset, ...siteAssets, ...traversal, ...props, ...armory, ...armoryAudio, ...teams, ...lightmap, ...panorama];
 }
 
 const mapAudioActions = ['fire', 'secondary', 'equip', 'reload', 'hit', 'zoomIn', 'zoomOut'];
@@ -654,6 +655,11 @@ async function readSourceTraversal(documents, map, scenePath, sceneHash) {
 // The baked-lighting atlas. Older packs' irradiance layer never lined up with the exported UVs and is not read.
 function readLightmapLayer(read, layers) {
   return readPinnedLayer(read, layers?.baked_lighting, 'source-lighting/baked-irradiance.png', 48 * megabyte);
+}
+
+// The CS2 sky panorama from bake-sky.py.
+function readSkyPanoramaLayer(read, layers) {
+  return readPinnedLayer(read, layers?.sky_panorama, 'source-sky/sky-panorama.png', 8 * megabyte);
 }
 
 async function readPinnedLayer(read, layer, fileName, limit = 32 * 1024) {

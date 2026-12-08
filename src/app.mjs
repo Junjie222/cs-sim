@@ -1,4 +1,4 @@
-import { BAKED_LIGHTING_FILE, MAX_LOCAL_SCENE_GLB_BYTES, MAX_LOCAL_SCENE_TEXT_BYTES } from './local-scene.mjs';
+import { BAKED_LIGHTING_FILE, MAX_LOCAL_SCENE_GLB_BYTES, MAX_LOCAL_SCENE_TEXT_BYTES, SKY_PANORAMA_FILE } from './local-scene.mjs';
 import { openLocalLibrary } from './local-library.mjs';
 import { createNativeWeaponLighting, disposeLocalWeapon, loadLocalWeapon } from './local-weapon.mjs';
 import { prepareLocalMap } from './map-load.mjs';
@@ -4571,7 +4571,8 @@ function preparedLayers(files, model) {
   const traversalFile = layer('source-traversal', '.json');
   const propFiles = files.filter(file => file.webkitRelativePath.startsWith(`${prefix}source-props/`));
   const lightmapFile = files.find(file => file.webkitRelativePath === `${prefix}source-lighting/${BAKED_LIGHTING_FILE}`);
-  return { sceneSha256: model.sceneSha256, terrainBase, colourFiles, skyModel, skyTexture, skyParts, fogFile, emissiveManifest, emissiveMasks, sunFile, sitesFile, traversalFile, propFiles, lightmapFile };
+  const skyPanoramaFile = files.find(file => file.webkitRelativePath === `${prefix}source-sky/${SKY_PANORAMA_FILE}`);
+  return { sceneSha256: model.sceneSha256, terrainBase, colourFiles, skyModel, skyTexture, skyParts, fogFile, emissiveManifest, emissiveMasks, sunFile, sitesFile, traversalFile, propFiles, lightmapFile, skyPanoramaFile };
 }
 
 // Keep a playable native loadout ready; read each additional model only when it is needed.

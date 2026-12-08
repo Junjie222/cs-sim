@@ -370,6 +370,60 @@ export function loadHavenTerrainTexture(blob) {
   return loadPreparedHavenPng(blob, 'Stone_M1_RoughStoneTiles_DF', 4096)
 }
 
+export const SKY_PANORAMA_FILE = 'sky-panorama.png'
+
+// The sky panorama from bake-sky.py: column u faces Source azimuth -360u (from +x towards +y) and the top row is
+// the zenith. The sphere's own UVs run the other way round from -X, so the texture is mirrored and shifted a
+// quarter turn onto them.
+export async function loadMapSkyPanorama(blob, code) {
+  if (!(blob instanceof Blob) || blob.name !== SKY_PANORAMA_FILE) return undefined
+  const texture = await loadPreparedHavenPng(blob, `${code} sky`, 2048, THREE.SRGBColorSpace, 8 * 1024 ** 2)
+  texture.wrapS = THREE.RepeatWrapping
+  texture.wrapT = THREE.ClampToEdgeWrapping
+  texture.repeat.set(-1, -1)
+  texture.offset.set(0.25, 1)
+  texture.generateMipmaps = true
+  texture.minFilter = THREE.LinearMipmapLinearFilter
+  texture.userData.horizon = skyHorizonColor(texture.image)
+  return texture
+}
+
+// The average colour just above the horizon, for fog and the background behind the sky.
+function skyHorizonColor(image) {
+  if (typeof OffscreenCanvas !== 'function' || !image) return undefined
+  try {
+    const canvas = new OffscreenCanvas(64, 32)
+    const context = canvas.getContext('2d', { willReadFrequently: true })
+    context.drawImage(image, 0, 0, 64, 32)
+    const { data } = context.getImageData(0, 14, 64, 2)
+    const sum = [0, 0, 0]
+    for (let index = 0; index < data.length; index += 4) for (let channel = 0; channel < 3; channel++) sum[channel] += data[index + channel]
+    const count = data.length / 4
+    return new THREE.Color().setRGB(sum[0] / count / 255, sum[1] / count / 255, sum[2] / count / 255, THREE.SRGBColorSpace)
+  } catch {
+    return undefined
+  }
+}
+
+// A camera-centred sphere drawn at the far plane behind the world. Its name and material colour let the editor's
+// looks dim and fog it like the gradient sky.
+export function createSkyPanorama(texture) {
+  const material = new THREE.MeshBasicMaterial({ map: texture, side: THREE.BackSide, depthWrite: false, fog: false,
+    toneMapped: false })
+  material.customProgramCacheKey = () => 'cs-sky-panorama'
+  material.onBeforeCompile = shader => {
+    shader.vertexShader = shader.vertexShader.replace('#include <project_vertex>', `
+      vec4 mvPosition = vec4( mat3( viewMatrix ) * transformed, 1.0 );
+      gl_Position = projectionMatrix * mvPosition;
+      gl_Position.z = gl_Position.w;`)
+  }
+  const sky = new THREE.Mesh(new THREE.SphereGeometry(1, 64, 32), material)
+  sky.name = 'Daylight sky'
+  sky.frustumCulled = false
+  sky.renderOrder = 1000
+  return sky
+}
+
 export const BAKED_LIGHTING_FILE = 'baked-irradiance.png'
 // bake-lightmap.py stores irradiance / (sun brightness * BAKED_LIGHT_RANGE).
 export const BAKED_LIGHT_RANGE = 2
@@ -1155,10 +1209,15 @@ function addLocalLights(scene, point, hasAuthoredLights, staticShadows, sun, map
   scene.add(key, key.target)
 }
 
-function addImportedAtmosphere(scene, { zenith, horizon, hazeStart, hazeEnd }, sun) {
-  const horizonColor = new THREE.Color(horizon)
+function addImportedAtmosphere(scene, { zenith, horizon, hazeStart, hazeEnd }, sun, panorama) {
+  // Distant geometry fades into the panorama's own horizon when the map has one.
+  const horizonColor = panorama?.userData?.horizon?.isColor ? panorama.userData.horizon.clone() : new THREE.Color(horizon ?? '#cfdce8')
   scene.background = horizonColor
-  scene.fog ??= new THREE.Fog(horizonColor, hazeStart, hazeEnd)
+  if (Number.isFinite(hazeStart) && Number.isFinite(hazeEnd)) scene.fog ??= new THREE.Fog(horizonColor, hazeStart, hazeEnd)
+  if (panorama?.isTexture) {
+    scene.add(createSkyPanorama(panorama))
+    return
+  }
   const sunDirection = sun ? sun.getWorldPosition(new THREE.Vector3()).sub(sun.target.getWorldPosition(new THREE.Vector3()))
     : new THREE.Vector3(-25, 36, 12)
   const sky = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), new THREE.ShaderMaterial({
@@ -1361,7 +1420,7 @@ export function shadeCsSurface(material) {
   return shaded
 }
 
-export function createLocalWorldFromModel(map, model, { castShadows = true, terrainBase, sourceColors, multiDraw, materialGroups, sky, fog, emissive, sun, irradiance } = {}) {
+export function createLocalWorldFromModel(map, model, { castShadows = true, terrainBase, sourceColors, multiDraw, materialGroups, sky, fog, emissive, sun, irradiance, skyPanorama } = {}) {
   const scene = new THREE.Scene()
   scene.background = new THREE.Color(map.palette.sky)
   const definition = prepared.maps.find(row => row.id === map.id)
@@ -1457,6 +1516,8 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
   addLocalLights(scene, map.spawn, hasAuthoredLights, staticEnvironment, staticEnvironment && sun, map.id, importedSun?.castShadow)
   scene.add(model)
   const atmosphere = MAP_LIGHTING[map.id]
-  if (definition?.external && !sky && atmosphere?.horizon) addImportedAtmosphere(scene, atmosphere, importedSun)
+  if (definition?.external && !sky && (atmosphere?.horizon || skyPanorama?.isTexture)) {
+    addImportedAtmosphere(scene, atmosphere ?? {}, importedSun, skyPanorama)
+  }
   return scene
 }

@@ -4,9 +4,9 @@ usage: python replace-cs-scene.py <pack dir> <prepared dir>
 
 For hand-built packs such as de_mirage, whose manifest carries layers install-cs-map.py does not write (collision,
 entities, breakable props). <prepared dir> holds scene.glb from pack-cs-map.py --keep-lightmap-uv and, optionally,
-baked-irradiance.png from bake-lightmap.py. Every layer file that pins the old scene hash (sites, traversal, props) is
-re-pinned to the new one, the stale irradiance layer is dropped, and the previous manifest and scene are kept beside
-the new ones as *.before-baked-lighting.
+baked-irradiance.png from bake-lightmap.py and sky-panorama.png from bake-sky.py. Every layer file that pins the old
+scene hash (sites, traversal, props) is re-pinned to the new one, the stale irradiance layer is dropped, and the
+previous manifest and scene are kept beside the new ones as *.before-baked-lighting.
 """
 import hashlib
 import json
@@ -66,6 +66,9 @@ manifest['layers'].pop('irradiance', None)
 baked = prepared / 'baked-irradiance.png'
 if baked.exists():
     manifest['layers']['baked_lighting'] = place('source-lighting/baked-irradiance.png', baked)
+panorama = prepared / 'sky-panorama.png'
+if panorama.exists():
+    manifest['layers']['sky_panorama'] = place('source-sky/sky-panorama.png', panorama)
 staging = pack / 'map-manifest.json.staging'
 staging.write_text(json.dumps(manifest, indent=2), encoding='utf-8')
 os.replace(staging, manifest_path)

@@ -2,9 +2,10 @@
 
 usage: python install-cs-map.py <prepared-dir> <entities.vents> <maps-root> <codename> <display name> <source vpk>
 
-<prepared-dir> holds scene.glb from pack-cs-map.py (and traversal.json from derive-ladders.mjs, once derived, and
-baked-irradiance.png from bake-lightmap.py when the scene keeps its lightmap coordinates). The CS2 armory, weapon audio and
-team models are shared with the installed de_mirage pack through hard links, so they cost no extra space.
+<prepared-dir> holds scene.glb from pack-cs-map.py and, when present, traversal.json from derive-ladders.mjs,
+baked-irradiance.png from bake-lightmap.py (for a scene that keeps its lightmap coordinates) and sky-panorama.png
+from bake-sky.py. The CS2 armory, weapon audio and team models are shared with the installed de_mirage pack through
+hard links, so they cost no extra space.
 """
 import hashlib
 import json
@@ -92,6 +93,10 @@ if traversal.exists():
 baked = prepared / 'baked-irradiance.png'
 if baked.exists():
     layers['baked_lighting'] = place('source-lighting/baked-irradiance.png', baked)
+# The sky panorama from bake-sky.py.
+panorama = prepared / 'sky-panorama.png'
+if panorama.exists():
+    layers['sky_panorama'] = place('source-sky/sky-panorama.png', panorama)
 
 # Shared CS2 armory, audio and team rigs.
 shared = {}

@@ -32,7 +32,7 @@ async function put(root, relativePath, data = relativePath) {
   await writeFile(filename, data);
 }
 
-test('Mirage transfers only verified weapons, first-person rigs, team models and baked lighting', async t => {
+test('Mirage transfers only verified weapons, first-person rigs, team models, baked lighting and its sky', async t => {
   const { documents } = await fixture(t);
   const root = path.join(documents, 'Valorant-Source', 'maps', 'de_mirage');
   const hash = data => createHash('sha256').update(data).digest('hex');
@@ -44,10 +44,12 @@ test('Mirage transfers only verified weapons, first-person rigs, team models and
   await put(root, 'source-teams/ct.glb', 'changed ct rig');
   await put(root, 'source-lighting/irradiance.png', 'old lightmap');
   await put(root, 'source-lighting/baked-irradiance.png', 'lightmap');
+  await put(root, 'source-sky/sky-panorama.png', 'sky');
   await put(root, 'map-manifest.json', JSON.stringify({schema: 'mvm-map-pack-1', name: 'Mirage', codename: 'de_mirage',
     scene: {file: 'scene.glb', sha256: hash('map')},
     layers: {irradiance: {file: 'source-lighting/irradiance.png', sha256: hash('old lightmap')},
-      baked_lighting: {file: 'source-lighting/baked-irradiance.png', sha256: hash('lightmap')}},
+      baked_lighting: {file: 'source-lighting/baked-irradiance.png', sha256: hash('lightmap')},
+      sky_panorama: {file: 'source-sky/sky-panorama.png', sha256: hash('sky')}},
     teamModels: {
       t: {file: 'source-teams/t.glb', sha256: hash('t rig')},
       ct: {file: 'source-teams/ct.glb', sha256: hash('ct rig')},
@@ -62,6 +64,7 @@ test('Mirage transfers only verified weapons, first-person rigs, team models and
   assert.deepEqual(records.flatMap(record => record.weaponPovSlot == null ? [] : [record.weaponPovSlot]), [0]);
   assert.deepEqual(records.flatMap(record => record.teamModel ? [record.teamModel] : []), ['t']);
   assert.ok(records.some(record => record.relativePath.endsWith('/source-lighting/baked-irradiance.png')));
+  assert.ok(records.some(record => record.relativePath.endsWith('/source-sky/sky-panorama.png')));
   // The older irradiance layer never lined up with the exported UVs and is not transferred.
   assert.ok(!records.some(record => record.relativePath.endsWith('/source-lighting/irradiance.png')));
 });

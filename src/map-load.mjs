@@ -1,6 +1,6 @@
 import {
   createLocalWorldFromModel, loadEmbeddedGlb, loadHavenEmissive, loadHavenFog, loadHavenSky,
-  loadHavenSourceColors, loadHavenSun, loadHavenTerrainTexture, loadMapIrradiance, loadMapLocations,
+  loadHavenSourceColors, loadHavenSun, loadHavenTerrainTexture, loadMapIrradiance, loadMapLocations, loadMapSkyPanorama,
   MAX_LOCAL_SCENE_GLB_BYTES, parseLocalScene,
 } from './local-scene.mjs';
 import { COLLISION_CACHE_VERSION, deriveMeshCollision, resolveTeamSpawns, restoreMeshCollision } from './mesh-collision.mjs';
@@ -11,7 +11,7 @@ import { mapTextureBudget } from './map-textures.mjs';
 
 export async function prepareLocalMap(definition, manifest, model, {
   sceneSha256, terrainBase: terrainImage, colourFiles, skyModel, skyTexture, skyParts,
-  fogFile, emissiveManifest, emissiveMasks, sunFile, sitesFile, traversalFile, propFiles, lightmapFile,
+  fogFile, emissiveManifest, emissiveMasks, sunFile, sitesFile, traversalFile, propFiles, lightmapFile, skyPanoramaFile,
 }, multiDraw, { collisionCache, performance = false } = {}) {
   if (model.size > MAX_LOCAL_SCENE_GLB_BYTES) throw new Error('The map GLB must fit within 448 MiB.');
   const authored = manifest ? parseLocalScene(manifest) : null;
@@ -23,7 +23,8 @@ export async function prepareLocalMap(definition, manifest, model, {
     : model.arrayBuffer().then(bytes => loadEmbeddedGlb(bytes, { textureBudget, releaseAfterUpload: true }));
   if (definition.external && Object.getOwnPropertyDescriptor(model, 'rawBytes')?.writable) model.rawBytes = undefined;
   const [
-    { scene: geometry }, terrainBase, sourceColors, sky, fog, emissive, sun, { sites, checkpoints, teams }, traversal, irradiance, cachedCollision,
+    { scene: geometry }, terrainBase, sourceColors, sky, fog, emissive, sun, { sites, checkpoints, teams }, traversal, irradiance, skyPanorama,
+    cachedCollision,
   ] = await Promise.all([
     geometryPromise,
     terrainImage ? loadHavenTerrainTexture(terrainImage).catch(() => undefined) : undefined,
@@ -35,6 +36,7 @@ export async function prepareLocalMap(definition, manifest, model, {
     loadMapLocations(sitesFile, sceneSha256).catch(() => ({})),
     loadMapTraversal(traversalFile, definition.code, sceneSha256).catch(() => undefined),
     loadMapIrradiance(lightmapFile, definition.code).catch(() => undefined),
+    loadMapSkyPanorama(skyPanoramaFile, definition.code).catch(() => undefined),
     !authored && sceneSha256 && collisionCache ? collisionCache.get(definition.id).catch(() => null) : null,
   ]);
 
@@ -71,7 +73,7 @@ export async function prepareLocalMap(definition, manifest, model, {
   if (teamSpawns) course.teamSpawns = teamSpawns;
   if (traversal) course.traversal = traversal;
   const scene = createLocalWorldFromModel(course, geometry, { castShadows: Boolean(authored),
-    terrainBase, sourceColors, multiDraw, sky, fog, emissive, sun, irradiance });
+    terrainBase, sourceColors, multiDraw, sky, fog, emissive, sun, irradiance, skyPanorama });
   attachMapProps(course, scene, props);
   return { course, scene };
 }

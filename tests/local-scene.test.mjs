@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { BoxGeometry, DirectionalLight, Group, Mesh, MeshStandardMaterial, Texture, Vector3 } from 'three'
+import { BoxGeometry, Color, DirectionalLight, Group, Mesh, MeshStandardMaterial, Texture, Vector3 } from 'three'
 import { BAKED_LIGHT_RANGE, createLocalWorld, createLocalWorldFromModel, flattenUnmappedMetal, loadHavenFog, loadHavenSky, loadHavenSourceColors, loadHavenSun, loadHavenTerrainTexture, loadMapLocations, loadMapSites, parseLocalScene, setMirageColorGrade, shadeCsSurface, shadeCsWater, validateLocalGlb } from '../src/local-scene.mjs'
 
 const floor = { x: 0, y: -1, z: 0, w: 20, h: 2, d: 20 }
@@ -115,6 +115,31 @@ test('lightmapped surfaces take baked sky light and the baked sun shadow; probe-
   assert.match(shader.fragmentShader, /irradiance = lightMapIrradiance;/)
   assert.doesNotMatch(shader.fragmentShader, /irradiance \+= lightMapIrradiance;/)
   assert.match(baked.material.customProgramCacheKey(), /:baked-lighting(:|$)/)
+})
+
+test('a CS map with a sky panorama draws it behind the world and fogs toward its horizon', () => {
+  const model = new Group()
+  model.add(new Mesh(new BoxGeometry(), new MeshStandardMaterial()))
+  const panorama = new Texture()
+  panorama.userData.horizon = new Color(0.8, 0.7, 0.6)
+  const world = createLocalWorldFromModel(parseLocalScene(scene({ id: 'dust2' })), model, { skyPanorama: panorama })
+  const skies = world.children.filter(node => node.name === 'Daylight sky')
+  assert.equal(skies.length, 1, 'the panorama replaces the gradient dome')
+  assert.equal(skies[0].material.map, panorama)
+  assert.equal(skies[0].material.fog, false)
+  assert.equal(skies[0].frustumCulled, false)
+  // The editor's looks tint sky meshes through their material colour.
+  assert.equal(skies[0].material.color.isColor, true)
+  assert.ok(world.fog.color.equals(panorama.userData.horizon))
+  const shader = { vertexShader: '#include <project_vertex>' }
+  skies[0].material.onBeforeCompile(shader)
+  assert.match(shader.vertexShader, /gl_Position\.z = gl_Position\.w;/)
+
+  const plain = new Group()
+  plain.add(new Mesh(new BoxGeometry(), new MeshStandardMaterial()))
+  const gradient = createLocalWorldFromModel(parseLocalScene(scene({ id: 'dust2' })), plain)
+  const dome = gradient.children.find(node => node.name === 'Daylight sky')
+  assert.ok(dome.material.uniforms.horizonColor, 'without a panorama the gradient dome stays')
 })
 
 test('external map daylight keeps the imported direction and covers static geometry beyond spawn', () => {

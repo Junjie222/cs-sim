@@ -4,7 +4,8 @@
 #   tools/cs2/build-cs-maps.sh <work dir> <codename:Name> [<codename:Name> ...]
 # The work dir holds depot-downloader/, source2viewer-cli/, mirage-steam/game/csgo (the depot files)
 # and pak01-full-index.txt (index-vpk.py output). Map packs install under Documents\cs-sim\maps.
-# Each map is packed with its lightmap coordinates and gets a baked-lighting layer (bake-lightmap.py).
+# Each map is packed with its lightmap coordinates and gets a baked-lighting layer (bake-lightmap.py) and its sky
+# panorama (bake-sky.py).
 set -uo pipefail
 REPO="$(pwd)"
 WORK="$(cd "$1" && pwd)"; shift
@@ -63,6 +64,11 @@ for entry in "$@"; do
   py -3 "$REPO/tools/cs2/bake-lightmap.py" "$GAME/maps/$code.vpk" "$code" "$entities" "$prepared/baked-irradiance.png" \
     --s2v "$S2V" --work "$WORK/$code-lightmaps" > "$WORK/$code-bake.log" 2>&1 || log "$code: bake failed, installing without baked lighting"
   rm -rf "$WORK/$code-lightmaps"
+  log "$code: bake sky"
+  rm -f "$prepared/sky-panorama.png"
+  py -3 "$REPO/tools/cs2/bake-sky.py" "$GAME" "$GAME/maps/$code.vpk" "$entities" "$prepared/sky-panorama.png" \
+    --s2v "$S2V" --work "$WORK/$code-sky" > "$WORK/$code-sky.log" 2>&1 || log "$code: no sky panorama ($(tail -1 "$WORK/$code-sky.log"))"
+  rm -rf "$WORK/$code-sky"
   log "$code: pack"
   py -3 "$REPO/tools/cs2/pack-cs-map.py" "$out/maps/$code/world.glb" "$prepared/scene.glb" --entities "$entities" --keep-lightmap-uv \
     > "$WORK/$code-pack.log" 2>&1 || { log "$code: pack failed"; continue; }
