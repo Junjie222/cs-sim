@@ -21,7 +21,7 @@ import { blendOffsets, createFrameBlender, fadeAudio, fadeLevel, FADE_CHOICES, n
 import { EXPORT_PRESET_FIELDS, EXPORT_PRESETS, matchExportPreset } from './export-presets.mjs';
 import { cuesBetween, exportCueTimes, mixTakeAudio, takeSoundCues } from './take-audio.mjs';
 import { CAPTION_PLACES, CAPTION_TIMES, captionAlpha, drawClipHud, keyBits, normalizeCaption } from './clip-hud.mjs';
-import { csBotName, killFeedAt, killWindow, takeKills } from './kill-feed.mjs';
+import { csBotName, killClips, killFeedAt, killWindow, takeKills } from './kill-feed.mjs';
 import { describeMusic, GAME_VOLUMES, mixClipAudio, MUSIC_MAX_SECONDS, MUSIC_VOLUMES, musicPreviewRate, normalizeMusicOffset,
   normalizeVolume, peakBetween } from './clip-music.mjs';
 import { createReplayEditor } from './replay-editor.mjs';
@@ -1867,7 +1867,7 @@ function refresh() {
   $('discard-rec').disabled = busy;
   for (const id of ['seek', 'play', 'camera', 'rate', 'mark-in', 'mark-out', 'live', 'save', 'director', 'loop', 'video-still',
     'video', 'review-save', 'review-director', 'review-take', 'resume-take', 'review-motion-blur', 'review-bot-esp']) $(id).disabled = !available;
-  $('trim-kills').disabled = !available || !takeKills(replay).length;
+  $('trim-kills').disabled = $('video-kills').disabled = !available || !takeKills(replay).length;
   replayEditor?.refreshEnabled();
   refreshVideoSummary();
   $('review-menu').disabled = $('return-menu').disabled = busy;
@@ -4152,10 +4152,10 @@ function clipSoundTrack(game, duration, { start, volume, gameVolume }) {
 }
 
 // The take's weapon sounds for [trimIn, trimOut] on the export's time map, or null when there are none.
-async function exportAudio(timeMap, duration) {
+async function exportAudio(timeMap, duration, start = trimIn, end = trimOut) {
   const cues = soundCuesFor(replay);
   await sfx.loadCueClips(cues, cueWeapon);
-  const placed = exportCueTimes(cues, trimIn, trimOut, timeMap);
+  const placed = exportCueTimes(cues, start, end, timeMap);
   return placed.length ? mixTakeAudio(placed, duration, cue => sfx.clipForCue(cue, cueWeapon(cue.slot))) : null;
 }
 
@@ -4296,13 +4296,13 @@ function exportPose(replayTime, frameIndex, playbackMotionBlur) {
 }
 
 // Opens the destination first, then streams encoded data into it, so long and 4K renders never sit in memory.
-function videoStreamFactory(name, onOpened) {
+function videoStreamFactory(name, onOpened, quick = $('video-quick-save').checked) {
   if (!window.studio?.openVideoStream) return undefined;
   return extension => {
     let token;
     return new WritableStream({
       async start() {
-        const opened = await window.studio.openVideoStream({ name, extension, quick: $('video-quick-save').checked });
+        const opened = await window.studio.openVideoStream({ name, extension, quick });
         if (!opened) throw new DOMException('Save canceled.', 'AbortError');
         token = opened.token;
         onOpened(opened);
@@ -4314,31 +4314,21 @@ function videoStreamFactory(name, onOpened) {
   };
 }
 
-elements.video.onclick = async () => {
-  const settings = exportSettings();
+// Renders take time [start, end] with the export settings to one video file. Progress goes to `onProgress`
+// (0 to 1, with the seconds left); a cancel through `signal` throws.
+async function renderClip(settings, start, end, { name, quick, signal, onProgress }) {
   const { fps, speed, width, height, quality, blend, fadeIn, fadeOut } = settings;
   const hud = settings.speedo || settings.keys || settings.crosshair || settings.killFeed || Boolean(settings.caption.text);
   const fading = fadeIn > 0 || fadeOut > 0;
-  const timeMap = replayEditor.timeMap(trimIn, trimOut, speed);
+  const timeMap = replayEditor.timeMap(start, end, speed);
   const duration = timeMap.duration;
-  playing = false;
-  musicPlayer.pause();
-  busy = true;
-  videoJob = new AbortController();
-  const { signal } = videoJob;
-  $('progress-box').hidden = false;
-  elements.progress.value = 0;
-  $('progress-eta').textContent = '';
-  elements.cancel.disabled = false;
-  tell(`Rendering ${width}×${height} at ${fps} fps…`);
-  refresh();
   let opened;
   let blender;
   const onOpened = details => { opened = details; };
-  const stream = videoStreamFactory(takeName('video'), onOpened);
+  const stream = videoStreamFactory(name, onOpened, quick);
   try {
     await ensureDirectorPlayerModels(replay);
-    const gameSound = settings.audio ? await exportAudio(timeMap, duration).catch(error => {
+    const gameSound = settings.audio ? await exportAudio(timeMap, duration, start, end).catch(error => {
       console.warn('Game sound could not be mixed', error);
       return null;
     }) : null;
@@ -4365,7 +4355,7 @@ elements.video.onclick = async () => {
         let framePose;
         let frameMode;
         for (const offset of offsets) {
-          const replayTime = Math.min(trimOut, timeMap.replayTimeAt(Math.min(duration, seconds + offset)));
+          const replayTime = Math.min(end, timeMap.replayTimeAt(Math.min(duration, seconds + offset)));
           const { pose, mode } = exportPose(replayTime, frameIndex++, playbackMotionBlur);
           const knife = knifeForPlayback(pose);
           if (knife) {
@@ -4391,32 +4381,91 @@ elements.video.onclick = async () => {
         }
       },
       onProgress(fraction) {
-        elements.progress.value = fraction;
         const elapsed = (performance.now() - started) / 1000;
-        if (fraction > 0.02 && fraction < 1) $('progress-eta').textContent = `${Math.round(fraction * 100)}% · ${clock(elapsed / fraction - elapsed)} left`;
+        onProgress?.(fraction, fraction > 0.02 && fraction < 1 ? elapsed / fraction - elapsed : null);
       },
     });
-    elements.cancel.disabled = true;
     const silent = audio && !result.audioCodec ? ' This runtime cannot encode audio, so the video has no sound.' : '';
-    if (result.streamed) {
-      tell(`Saved ${onOpened.saved ?? opened?.filename ?? 'the video'}.${silent}`);
-      if (onOpened.saved) showRevealButton();
-    }
-    else {
-      await saveFile(result.extension, result.bytes, 'video');
-      if (silent) tell(silent.trim());
-    }
+    if (result.streamed) return { saved: onOpened.saved ?? opened?.filename ?? null, streamed: true, silent };
+    return { result, streamed: false, silent };
+  } finally {
+    blender?.dispose();
+  }
+}
+
+// Shared setup and teardown for renders: pauses playback, shows the progress bar and arms Cancel.
+async function runRenderJob(job) {
+  playing = false;
+  musicPlayer.pause();
+  busy = true;
+  videoJob = new AbortController();
+  const { signal } = videoJob;
+  $('progress-box').hidden = false;
+  elements.progress.value = 0;
+  $('progress-eta').textContent = '';
+  elements.cancel.disabled = false;
+  refresh();
+  try {
+    await job(signal);
   } catch (error) {
     tell(signal.aborted ? 'Render canceled.' : error?.name === 'AbortError' ? 'Save canceled.' : error.message);
   } finally {
-    blender?.dispose();
     resized = true;
     videoJob = null;
     $('progress-box').hidden = true;
     busy = false;
     refresh();
   }
-};
+}
+
+elements.video.onclick = () => runRenderJob(async signal => {
+  const settings = exportSettings();
+  tell(`Rendering ${settings.width}×${settings.height} at ${settings.fps} fps…`);
+  const clip = await renderClip(settings, trimIn, trimOut, {
+    name: takeName('video'), quick: $('video-quick-save').checked, signal,
+    onProgress(fraction, left) {
+      elements.progress.value = fraction;
+      if (left !== null) $('progress-eta').textContent = `${Math.round(fraction * 100)}% · ${clock(left)} left`;
+    },
+  });
+  elements.cancel.disabled = true;
+  if (clip.streamed) {
+    tell(`Saved ${clip.saved ?? 'the video'}.${clip.silent}`);
+    if (clip.saved) showRevealButton();
+  } else {
+    await saveFile(clip.result.extension, clip.result.bytes, 'video');
+    if (clip.silent) tell(clip.silent.trim());
+  }
+});
+
+// One video per kill (kills close together share one), from 2 s before to just after, straight to Videos › cs-sim so a batch never stops on a Save dialog. Cancel stops the batch; finished clips stay saved.
+elements['video-kills'].onclick = () => runRenderJob(async signal => {
+  const clips = killClips(takeKills(replay), replayDuration(replay));
+  if (!clips.length) return tell('This take has no kills to render.');
+  const settings = exportSettings();
+  const saved = [];
+  let silent = '';
+  const batchStarted = performance.now();
+  for (const [index, { start, end, kills }] of clips.entries()) {
+    const label = `Clip ${index + 1} of ${clips.length}${kills.length > 1 ? ` (${kills.length} kills)` : ''}`;
+    tell(`Rendering ${label.toLowerCase()} at ${settings.width}×${settings.height}…`);
+    const clip = await renderClip(settings, start, end, {
+      name: takeName(`kill-${index + 1}`), quick: true, signal,
+      onProgress(fraction) {
+        const overall = (index + fraction) / clips.length;
+        elements.progress.value = overall;
+        const elapsed = (performance.now() - batchStarted) / 1000;
+        if (overall > 0.02 && overall < 1) $('progress-eta').textContent = `${label} · ${clock(elapsed / overall - elapsed)} left`;
+      },
+    });
+    if (clip.streamed) saved.push(clip.saved);
+    else await saveFile(clip.result.extension, clip.result.bytes, `kill-${index + 1}`);
+    silent ||= clip.silent;
+  }
+  elements.cancel.disabled = true;
+  tell(`Saved ${clips.length} kill ${clips.length === 1 ? 'clip' : 'clips'} to Videos › cs-sim.${silent}`);
+  if (saved.length) showRevealButton();
+});
 
 $('video-still').onclick = async () => {
   if (!replay || busy) return;

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { killFeedLayout } from '../src/clip-hud.mjs';
-import { csBotName, KILL_FEED_LIMIT, KILL_FEED_SECONDS, killFeedAt, killWindow, takeKills } from '../src/kill-feed.mjs';
+import { csBotName, KILL_FEED_LIMIT, KILL_FEED_SECONDS, killClips, killFeedAt, killWindow, takeKills } from '../src/kill-feed.mjs';
 
 const bot = hp => [0, 0, 0, 0, 0, hp, false];
 
@@ -55,4 +55,20 @@ test('the kill window wraps every kill with room either side', () => {
   assert.deepEqual(killWindow([{ t: 5 }], 10, { before: 1, after: 0.5 }), { start: 4, end: 5.5 });
   assert.equal(killWindow([], 10), null);
   assert.equal(killWindow([{ t: 1 }], 0), null);
+});
+
+test('kill clips give each kill its own clip and merge kills close enough to share one', () => {
+  const kill = t => ({ t, bot: 0, weapon: 7, headshot: false });
+  const clips = killClips([kill(25.23), kill(3), kill(23.6), kill(40)], 41);
+  assert.deepEqual(clips.map(({ start, end, kills }) => [start, end, kills.map(k => k.t)]), [
+    [1, 4.2, [3]],
+    [23.6 - 2, 25.23 + 1.2, [23.6, 25.23]],
+    [38, 41, [40]],
+  ]);
+  assert.deepEqual(killClips([kill(0.5)], 10)[0].start, 0, 'clips stay inside the take');
+  assert.equal(killClips([kill(5), kill(8.1)], 20).length, 1, 'kills within before + after share a clip');
+  assert.equal(killClips([kill(5), kill(8.3)], 20).length, 2, 'kills further apart stay separate');
+  assert.equal(killClips([kill(5), kill(8.3)], 20, { before: 2, after: 1.4 }).length, 1);
+  assert.deepEqual(killClips([], 10), []);
+  assert.deepEqual(killClips([kill(1)], 0), []);
 });

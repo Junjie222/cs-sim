@@ -23,6 +23,23 @@ export function killWindow(kills, duration, { before = 2, after = 1.2 } = {}) {
   return { start: Math.max(0, first - before), end: Math.min(duration, last + after) };
 }
 
+/**
+ * The take's kills as clips, `before` seconds ahead of a kill to `after` past it: kills whose clips would overlap
+ * share one (a double or triple kill). Each is `{ start, end, kills }`, in time order.
+ */
+export function killClips(kills, duration, { before = 2, after = 1.2 } = {}) {
+  if (!kills?.length || !(duration > 0)) return [];
+  const clips = [];
+  for (const kill of [...kills].sort((a, b) => a.t - b.t)) {
+    const last = clips.at(-1);
+    if (last && kill.t - before <= last.end) {
+      last.end = Math.min(duration, Math.max(last.end, kill.t + after));
+      last.kills.push(kill);
+    } else clips.push({ start: Math.max(0, kill.t - before), end: Math.min(duration, kill.t + after), kills: [kill] });
+  }
+  return clips;
+}
+
 export function takeKills(replay) {
   if (!replay?.frames) return [];
   let kills = killsByTake.get(replay);
