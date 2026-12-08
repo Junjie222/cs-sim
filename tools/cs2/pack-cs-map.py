@@ -41,28 +41,55 @@ bin_start = 20 + json_size + 8
 binary = memoryview(payload)[bin_start:]
 folder = args.source.parent
 
-# 0. Entities a competitive round never shows: func_brush entities that start disabled (Wingman and
-# Retakes blockers) and rotating doors, which open on use, are exported closed and would wall off routes.
+# 0. Entities a competitive round never shows: func_brush / func_nav_blocker / func_clip_vphysics / prop_dynamic
+# entities that start disabled (Wingman 2v2 barriers, Retakes blockers, and inactive prop variants) and rotating
+# doors, which open on use, are exported closed and would wall off routes.
 removed_nodes = 0
 if args.entities:
+    import math
     import re
     text = args.entities.read_text(encoding='utf-8', errors='replace')
     hidden_models = set()
+    hidden_instances = []
     for block in re.split(r'\n====\d+====\n', text):
         classname = re.search(r'^classname\s+"([^"]+)"', block, re.M)
         model = re.search(r'^model\s+resource_name:"([^"]+)"', block, re.M)
         if not classname or not model:
             continue
         disabled = re.search(r'^StartDisabled\s+true', block, re.M)
-        if (classname[1] in ('func_brush', 'func_nav_blocker') and disabled) or classname[1] == 'prop_door_rotating':
-            hidden_models.add(Path(model[1]).stem.lower())
+        stem = Path(model[1]).stem.lower()
+        if (classname[1] in ('func_brush', 'func_nav_blocker', 'func_clip_vphysics') and disabled) or classname[1] == 'prop_door_rotating':
+            hidden_models.add(stem)
+        elif classname[1] in ('prop_dynamic', 'prop_dynamic_override') and disabled:
+            origin = re.search(r'^origin\s+\[([^\]]+)\]', block, re.M)
+            if origin:
+                sx, sy, sz = (float(v) for v in origin[1].split(','))
+                hidden_instances.append((stem, (sy * 0.0254, sz * 0.0254, sx * 0.0254)))
+    unmatched = list(range(len(hidden_instances)))
+    removed_props = 0
     for node in doc['nodes']:
         stem = node.get('name', '').split('.', 1)[0].lower()
         if stem in hidden_models:
             node.pop('mesh', None)
             node.pop('children', None)
             removed_nodes += 1
-    print(f'hid {removed_nodes} nodes of {len(hidden_models)} disabled brushes and doors: {sorted(hidden_models)}')
+            continue
+        if unmatched:
+            pos = node.get('translation')
+            if pos is None and 'matrix' in node:
+                pos = node['matrix'][12:15]
+            if pos is not None:
+                for idx in unmatched:
+                    dstem, dpos = hidden_instances[idx]
+                    if stem == dstem and math.dist(pos, dpos) <= 0.05:
+                        node.pop('mesh', None)
+                        node.pop('children', None)
+                        removed_nodes += 1
+                        removed_props += 1
+                        unmatched.remove(idx)
+                        break
+    print(f'hid {removed_nodes} nodes ({removed_props}/{len(hidden_instances)} disabled props, '
+          f'{len(hidden_models)} disabled brush/door models): {sorted(hidden_models)}')
 
 # 1. Drop tangents.
 for mesh in doc['meshes']:
