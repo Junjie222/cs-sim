@@ -429,6 +429,8 @@ const matchSidearm = savedSlot(stored.matchSidearm, 1);
 let lastWeaponSlot = 1;
 let replay = null;
 let pendingTake = null;
+// Full view hides the editor's header and side panel so the viewport fills the window (F or Esc).
+let fullView = false;
 // Recent takes: the take under review is kept on disk with its edit whenever either changes (take-autosave.mjs).
 const takeAutosave = createAutosaver(async (name, text) => {
   if (!window.studio?.autosaveTake) return;
@@ -1827,7 +1829,11 @@ function refresh() {
     $('binding-status').textContent = 'Select a binding to change it.';
   }
   const screenClass = atMenu ? 'screen-menu' : reviewing ? (reviewDetails ? 'screen-review' : 'screen-handoff') : 'screen-live';
-  document.body.className = `${screenClass} hud-${hudStyle}`;
+  const inEditor = reviewing && reviewDetails;
+  document.body.className = `${screenClass} hud-${hudStyle}${inEditor && fullView ? ' full-view' : ''}`;
+  $('full-view').hidden = !inEditor;
+  $('full-view').setAttribute('aria-pressed', String(fullView));
+  $('full-view').textContent = fullView ? 'Show panels' : 'Full view';
   const dockRight = $('left-hand').checked;
   elements.pause.classList.toggle('dock-right', dockRight);
   elements.buy.classList.toggle('dock-right', dockRight);
@@ -1945,6 +1951,7 @@ function refresh() {
 
 function openReplay(take, { saved = false } = {}) {
   void closeTakeAutosave();
+  fullView = false;
   replayKnives.clear();
   replayHands = undefined;
   if (!reviewing && !atMenu && map && player) {
@@ -3839,6 +3846,13 @@ function jumpToEvent(direction) {
   else seekReview(target / replay.tickRate);
 }
 
+function setFullView(next) {
+  fullView = next;
+  needsDraw = true;
+  refresh();
+}
+$('full-view').onclick = () => setFullView(!fullView);
+
 // Transport shortcuts for the replay editor. The editor's own camera keys are handled in replay-editor.mjs.
 document.addEventListener('keydown', event => {
   if (!reviewing || !reviewDetails || !replay || busy || videoJob || event.defaultPrevented || event.ctrlKey || event.metaKey ||
@@ -3855,6 +3869,8 @@ document.addEventListener('keydown', event => {
     KeyO: () => $('mark-out').click(),
     KeyM: () => $('trim-kills').click(),
     KeyL: () => $('loop').click(),
+    KeyF: () => setFullView(!fullView),
+    ...(fullView && { Escape: () => setFullView(false) }),
     BracketLeft: () => jumpToEvent(-1),
     BracketRight: () => jumpToEvent(1),
   }[event.code];

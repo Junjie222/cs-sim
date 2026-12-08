@@ -1109,6 +1109,12 @@ body:not(.screen-menu) .lobby,
   font: 600 13px var(--font-display);
 }
 .stage-bar span:first-child { color: #fff; }
+.stage-bar-end { display: flex; align-items: center; gap: 10px; }
+.stage-toggle { min-height: 20px; padding: 0 8px; font: 600 12px var(--font-ui); }
+/* Full view: the shot fills the window; the timeline and transport stay. */
+.screen-review.full-view { grid-template-rows: minmax(0, 1fr); }
+.screen-review.full-view .topbar, .screen-review.full-view .inspector { display: none; }
+.screen-review.full-view .workspace { grid-template-columns: minmax(0, 1fr); }
 .take { padding: 10px 14px 12px; background: var(--surface); border-top: 1px solid var(--border); }
 .take-head, .transport { display: flex; align-items: center; gap: 8px; }
 .take-head { justify-content: space-between; }

@@ -137,7 +137,7 @@
   <!-- Stage + Replay Workspace -->
   <main class="workspace">
     <section class="stage-column" aria-label="Viewport">
-      <div class="stage-bar"><span id="stage-map"></span><span id="stage-mode">Practice</span></div>
+      <div class="stage-bar"><span id="stage-map"></span><span class="stage-bar-end"><span id="stage-mode">Practice</span><button id="full-view" class="stage-toggle" type="button" aria-pressed="false" title="Full view (F): hide the panels so the shot fills the window. F or Esc brings them back." hidden>Full view</button></span></div>
       <div id="stage" class="stage">
         <canvas id="arena" aria-label="First-person sandbox"></canvas>
         <div id="frame-guide" class="frame-guide" aria-hidden="true" hidden></div>
@@ -300,7 +300,7 @@
           <button id="live" type="button" disabled>Back to sandbox</button>
         </div>
         <p id="trim-label" class="fine-print">Record a take, or load one, to scrub and export it.</p>
-        <p class="fine-print editor-keys">Space play · ←/→ step (Shift: 1 s) · Home/End in/out · [/] highlights and kills · I/O mark · M mark kills · L loop · 1–6 cameras · K camera key · Shift+K speed key · Ctrl+Z / Ctrl+Shift+Z undo / redo</p>
+        <p class="fine-print editor-keys">Space play · ←/→ step (Shift: 1 s) · Home/End in/out · [/] highlights and kills · I/O mark · M mark kills · L loop · F full view · 1–6 cameras · K camera key · Shift+K speed key · Ctrl+Z / Ctrl+Shift+Z undo / redo</p>
       </div>
     </section>
 
