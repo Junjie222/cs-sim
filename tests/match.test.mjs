@@ -1177,3 +1177,43 @@ test('bots turn smoothly at human speed and respect human reaction windows witho
   }
   assert.equal(firedEarly, false, 'bot should wait a human reaction window before firing on sight');
 });
+
+test('aim assist supports full-screen FOV up to 90 degrees and optional wallbang aimbot', () => {
+  // 1. Wide 65-degree off-axis enemy is ignored at 25 deg FOV, but locked cleanly at 90 deg full-screen FOV.
+  const openMatch = createMatch(arena(), { includeAllies: false });
+  for (let i = 1; i < openMatch.bots.length; i += 1) {
+    openMatch.bots[i].alive = false;
+    openMatch.bots[i].health = 0;
+  }
+  openMatch.bots[0].x = 8;
+  openMatch.bots[0].z = 5.3; // ~65 deg off forward -Z from player at (0,0,9)
+  const narrow = findAimAssistTarget(openMatch, player, { enabled: true, fov: 25, target: 'head', strength: 1 });
+  assert.equal(narrow, null);
+  const fullScreen = findAimAssistTarget(openMatch, player, { enabled: true, fov: 90, target: 'head', strength: 1 });
+  assert.equal(fullScreen?.bot, openMatch.bots[0]);
+  assert.equal(fullScreen?.throughWall, false);
+
+  // 2. Wallbang aimbot: enemy behind wall is skipped when wallbang=false, locked & killed when wallbang=true.
+  const wall = { x: 0, y: 1.5, z: 4, w: 12, h: 3, d: 0.35 };
+  const wbMatch = createMatch(arena(wall), { includeAllies: false });
+  for (let i = 1; i < wbMatch.bots.length; i += 1) {
+    wbMatch.bots[i].alive = false;
+    wbMatch.bots[i].health = 0;
+  }
+  wbMatch.bots[0].x = 0;
+  wbMatch.bots[0].z = -2;
+  const offAim = { ...player, yaw: 0.45, pitch: 0.1 }; // ~26 deg off target behind wall
+  assert.equal(findAimAssistTarget(wbMatch, offAim, { enabled: true, fov: 90, wallbang: false }), null);
+  const locked = findAimAssistTarget(wbMatch, offAim, { enabled: true, fov: 90, wallbang: true, target: 'head' });
+  assert.equal(locked?.bot, wbMatch.bots[0]);
+  assert.equal(locked?.throughWall, true);
+
+  // Firing with wallbang aimbot + magnet snaps through the wall and scores a real wallbang headshot kill!
+  stepMatch(wbMatch, offAim, { weapon: 0, fire: true }, {
+    aimAssist: { enabled: true, fov: 90, strength: 1, target: 'head', magnet: true, wallbang: true },
+  });
+  assert.equal(wbMatch.shot.hit, true);
+  assert.equal(wbMatch.shot.wallbang, true);
+  assert.equal(wbMatch.shot.headshot, true);
+  assert.equal(wbMatch.bots[0].alive, false);
+});

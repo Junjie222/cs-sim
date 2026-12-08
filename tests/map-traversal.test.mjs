@@ -214,3 +214,24 @@ test('a ladder with a longer reach is caught from behind a low ledge and climbs 
   const short = createPlayer({ x: 0.84, y: 0, z: 0, yaw: Math.PI / 2 });
   assert.equal(stepLadder(short, { forward: 1 }, [{ ...ladders[0], reach: undefined }], nearby), false);
 });
+
+test('crouch-jumping onto a ladder restores full climb speed as soon as crouch is released', async () => {
+  const scene = 'c'.repeat(64);
+  const { ladders } = await loadMapTraversal(new Blob([JSON.stringify({
+    schema: 'valorant-source-traversal-1', codename: 'de_nuke', scene, portals: [],
+    ladders: [{ bottom: [0, 0, 0], top: [0, 10, 0], width: 1.2, normal: [1, 0] }],
+  })]), 'de_nuke', scene);
+  const player = createPlayer({ x: 0.38, y: 0.5, z: 0, yaw: Math.PI / 2 });
+  player.crouched = true; // simulated mid-air crouch-jump onto the ladder
+  // Releasing crouch immediately stands the player back up and climbs at full 200 u/s (not stuck at 68 u/s).
+  for (let i = 0; i < 16; i++) stepLadder(player, { forward: 1, crouch: false }, ladders, () => []);
+  assert.equal(player.crouched, false);
+  assert.ok(Math.abs(player.vy * SOURCE_UNITS_PER_METER - 200) < 1, `Expected 200 u/s, got ${player.vy * SOURCE_UNITS_PER_METER}`);
+  // Actively holding crouch slows climb to 68 u/s, and releasing returns to 200 u/s immediately.
+  stepLadder(player, { forward: 1, crouch: true }, ladders, () => []);
+  assert.equal(player.crouched, true);
+  assert.ok(Math.abs(player.vy * SOURCE_UNITS_PER_METER - 68) < 1, `Expected 68 u/s while holding crouch, got ${player.vy * SOURCE_UNITS_PER_METER}`);
+  stepLadder(player, { forward: 1, crouch: false }, ladders, () => []);
+  assert.equal(player.crouched, false);
+  assert.ok(Math.abs(player.vy * SOURCE_UNITS_PER_METER - 200) < 1);
+});

@@ -916,14 +916,19 @@ function aimBonePoint(actor, bone = 'head') {
   return [actor.x, actor.y + offsetY, actor.z];
 }
 
-function aimPointVisible(world, from, point, excludeActor = null) {
+function aimPointAccess(world, from, point, excludeActor = null, { wallbang = false, maxWalls = 6 } = {}) {
   const dx = point[0] - from[0];
   const dy = point[1] - from[1];
   const dz = point[2] - from[2];
   const dist = Math.hypot(dx, dy, dz);
-  if (dist < 1e-4) return true;
+  if (dist < 1e-4) return { ok: true, throughWall: false };
   const dir = [dx / dist, dy / dist, dz / dist];
   const margin = Math.min(0.15, dist * 0.25);
+  // Never lock or magnetize through a living allied teammate blocking the shot line.
+  for (const bot of world.bots ?? []) {
+    if (!bot.alive || bot.health <= 0 || bot === excludeActor || bot.team !== 0) continue;
+    if (intersect(from, dir, actorBounds(bot), dist - margin) < dist - margin) return { ok: false, throughWall: false };
+  }
   let wallDist;
   if (world.practice) {
     const yaw = Math.atan2(-dx, -dz);
@@ -937,21 +942,21 @@ function aimPointVisible(world, from, point, excludeActor = null) {
   } else {
     wallDist = traceWorld(world.worldIndex ?? world.world, from, dir, dist);
   }
-  if (wallDist < dist - margin) return false;
-  // Never lock or magnetize through a living allied teammate blocking the shot line.
-  for (const bot of world.bots ?? []) {
-    if (!bot.alive || bot.health <= 0 || bot === excludeActor || bot.team !== 0) continue;
-    if (intersect(from, dir, actorBounds(bot), dist - margin) < dist - margin) return false;
-  }
-  return true;
+  if (wallDist >= dist - margin) return { ok: true, throughWall: false };
+  if (!wallbang) return { ok: false, throughWall: true };
+  // Wallbang aimbot: allow locking onto enemies behind penetrable walls within the weapon's penetration budget.
+  const spans = collectWallSpans(world.map, world.world, from, dir, dist - margin);
+  return { ok: spans.length <= maxWalls, throughWall: true };
 }
 
 export function findAimAssistTarget(world, pose, options = {}, { maxRange = 95, eyeY } = {}) {
   if (!world?.bots?.length || !options?.enabled) return null;
-  const fovDeg = Number.isFinite(options.fov) ? Math.max(1, Math.min(45, options.fov)) : 12;
+  const fovDeg = Number.isFinite(options.fov) ? Math.max(1, Math.min(90, options.fov)) : 12;
   const fovRad = (fovDeg * Math.PI) / 180;
   const preferredBone = options.target === 'chest' ? 'chest' : 'head';
   const fallbackBone = preferredBone === 'chest' ? 'head' : 'chest';
+  const wallbang = Boolean(options.wallbang);
+  const profile = penetrationProfile(WEAPONS[world.weapon ?? 0]);
   const from = [pose.x, eyeY ?? pose.eyeY ?? pose.y + (pose.crouched ? 1.02 : 1.62), pose.z];
   const look = direction(pose.yaw, pose.pitch);
 
@@ -971,8 +976,10 @@ export function findAimAssistTarget(world, pose, options = {}, { maxRange = 95, 
       const dot = Math.max(-1, Math.min(1, (look[0] * dx + look[1] * dy + look[2] * dz) / dist));
       const angle = Math.acos(dot);
       if (angle > fovRad) continue;
-      if (!aimPointVisible(world, from, point, bot)) continue;
-      const score = angle + (attempt === 1 ? 0.015 : 0) + dist * 0.0004;
+      const access = aimPointAccess(world, from, point, bot, { wallbang, maxWalls: profile.maxWalls });
+      if (!access.ok) continue;
+      // Prefer direct-sightline targets slightly over enemies behind walls at similar crosshair angle.
+      const score = angle + (attempt === 1 ? 0.015 : 0) + (access.throughWall ? 0.12 : 0) + dist * 0.0004;
       if (score < bestScore) {
         bestScore = score;
         best = {
@@ -982,6 +989,7 @@ export function findAimAssistTarget(world, pose, options = {}, { maxRange = 95, 
           distance: dist,
           angle,
           fovRad,
+          throughWall: access.throughWall,
           targetYaw: Math.atan2(-dx, -dz),
           targetPitch: Math.max(-1.53, Math.min(1.53, Math.atan2(dy, Math.hypot(dx, dz)))),
         };
@@ -1023,7 +1031,8 @@ export function applyAimAssist(world, pose, options = {}, dt = TICK, eyeY) {
   let stepYaw = dYaw * blend;
   let stepPitch = dPitch * blend;
 
-  const maxStep = (0.7 + strength * 3.8) * dt;
+  const wideBoost = (Number.isFinite(options.fov) && options.fov > 25) ? 1 + ((Math.min(90, options.fov) - 25) / 65) * 1.4 : 1;
+  const maxStep = (0.7 + strength * 3.8 * wideBoost) * dt;
   const stepMag = Math.hypot(stepYaw, stepPitch);
   if (stepMag > maxStep) {
     const scale = maxStep / stepMag;

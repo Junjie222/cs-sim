@@ -468,7 +468,7 @@ export function bakeLighting(material, { shadowLift = 0 } = {}) {
       .replace('#include <lights_fragment_maps>',
         THREE.ShaderChunk.lights_fragment_maps.replace(
           'irradiance += lightMapIrradiance;',
-          'irradiance = lightMapIrradiance * bakedTint;\n\t\tif ( bakedShadowLift > 0.0 ) { float lmLum = max( max( irradiance.r, irradiance.g ), irradiance.b ); irradiance *= 1.0 + bakedShadowLift / ( lmLum + 0.16 ); }',
+          'irradiance = lightMapIrradiance * bakedTint;\n\t\tif ( bakedShadowLift > 0.0 ) { float lmLum = max( max( irradiance.r, irradiance.g ), irradiance.b ); float darkMask = exp( -lmLum * 1.6 ); irradiance += bakedTint * ( bakedShadowLift * 1.35 * darkMask ); irradiance *= 1.0 + ( bakedShadowLift * 0.35 ) / ( lmLum + 0.45 ); }',
         ))
   }
   material.needsUpdate = true
@@ -755,33 +755,34 @@ const MAP_LIGHTING = Object.freeze({
   'local-pearl': { hemiSky: '#c7e3fa', hemiGround: '#5d6878', hemiIntensity: 1.65, sunIntensity: 1.95 },
   'local-split': { hemiSky: '#eef5ff', hemiGround: '#686d78', hemiIntensity: 1.72, sunIntensity: 2.08 },
   'local-sunset': { hemiSky: '#ffe2c2', hemiGround: '#7a5d52', hemiIntensity: 1.64, sunIntensity: 2.05 },
-  'local-mirage': { hemiSky: '#fff5e6', hemiGround: '#d8b894', hemiIntensity: 1.85, sunIntensity: 4.1,
+  'local-mirage': { hemiSky: '#fff6ea', hemiGround: '#d8be9e', hemiIntensity: 2.05, sunIntensity: 4.1,
+    bakedShadowLift: 0.22,
     zenith: '#579af0', horizon: '#d3e9fb', hazeStart: 75, hazeEnd: 320 },
-  // Dark-only bakedShadowLift opens Nuke's shadowed alleys without washing out sunlit concrete or interiors,
-  // paired with crisp daylight contrast and pushed-back haze so the yard stays vibrant like CS:GO's Nuke.
-  'local-nuke': { hemiSky: '#dceeff', hemiGround: '#5d6b78', hemiIntensity: 1.25, sunIntensity: 2.35,
-    bakedScale: 1.18, bakedShadowLift: 0.28, daylightGrade: { contrast: 0.65, saturation: 1.18, gain: 1.08, gamma: 0.94 },
+  // Dark-only ambient bounce floor lifts baked prop silhouettes (ladders, steps, boxes) and alley shadows
+  // without washing out sunlit walls, paired with neutral perceptual grading and bright prop hemisphere fill.
+  'local-nuke': { hemiSky: '#e8f3ff', hemiGround: '#9aaaba', hemiIntensity: 2.0, sunIntensity: 2.35,
+    bakedScale: 1.12, bakedShadowLift: 0.36, daylightGrade: { contrast: 0.14, saturation: 1.08, gain: 1.06 },
     zenith: '#3979cf', horizon: '#b4d3ee', hazeStart: 115, hazeEnd: 460 },
-  'local-dust2': { hemiSky: '#fff3e0', hemiGround: '#cdb089', hemiIntensity: 1.35, sunIntensity: 2.8,
-    bakedScale: 1.12, bakedShadowLift: 0.16,
+  'local-dust2': { hemiSky: '#fff5e6', hemiGround: '#d6be9c', hemiIntensity: 1.95, sunIntensity: 2.8,
+    bakedScale: 1.10, bakedShadowLift: 0.24,
     zenith: '#4f8fd4', horizon: '#d8e6f1', hazeStart: 105, hazeEnd: 420 },
-  'local-inferno': { hemiSky: '#fff1dc', hemiGround: '#b4977a', hemiIntensity: 1.3, sunIntensity: 2.6,
-    bakedScale: 1.15, bakedShadowLift: 0.22, daylightGrade: { contrast: 0.6, saturation: 1.16, gain: 1.08, gamma: 0.94 },
+  'local-inferno': { hemiSky: '#fff3e2', hemiGround: '#c9b096', hemiIntensity: 1.95, sunIntensity: 2.6,
+    bakedScale: 1.12, bakedShadowLift: 0.34, daylightGrade: { contrast: 0.12, saturation: 1.08, gain: 1.08 },
     zenith: '#5492d2', horizon: '#d8e4ef', hazeStart: 100, hazeEnd: 400 },
-  'local-ancient': { hemiSky: '#eef6e8', hemiGround: '#6f7a5a', hemiIntensity: 1.3, sunIntensity: 2.35,
-    bakedScale: 1.18, bakedShadowLift: 0.24, daylightGrade: { contrast: 0.58, saturation: 1.15, gain: 1.08, gamma: 0.94 },
+  'local-ancient': { hemiSky: '#f0f7ea', hemiGround: '#98a484', hemiIntensity: 1.9, sunIntensity: 2.35,
+    bakedScale: 1.14, bakedShadowLift: 0.34, daylightGrade: { contrast: 0.12, saturation: 1.08, gain: 1.08 },
     zenith: '#5e8fb6', horizon: '#c8d8d2', hazeStart: 90, hazeEnd: 360 },
-  'local-anubis': { hemiSky: '#fff4e2', hemiGround: '#c6ac86', hemiIntensity: 1.35, sunIntensity: 2.75,
-    bakedScale: 1.14, bakedShadowLift: 0.18, daylightGrade: { contrast: 0.6, saturation: 1.16, gain: 1.07, gamma: 0.94 },
+  'local-anubis': { hemiSky: '#fff5e6', hemiGround: '#d2bc9a', hemiIntensity: 1.95, sunIntensity: 2.75,
+    bakedScale: 1.10, bakedShadowLift: 0.26, daylightGrade: { contrast: 0.12, saturation: 1.08, gain: 1.06 },
     zenith: '#4b8ed6', horizon: '#d6e7f4', hazeStart: 105, hazeEnd: 420 },
-  'local-overpass': { hemiSky: '#eef4fa', hemiGround: '#7d8a86', hemiIntensity: 1.3, sunIntensity: 2.35,
-    bakedScale: 1.16, bakedShadowLift: 0.24, daylightGrade: { contrast: 0.6, saturation: 1.16, gain: 1.08, gamma: 0.94 },
+  'local-overpass': { hemiSky: '#f0f6fc', hemiGround: '#9ea8a4', hemiIntensity: 1.95, sunIntensity: 2.35,
+    bakedScale: 1.12, bakedShadowLift: 0.32, daylightGrade: { contrast: 0.12, saturation: 1.08, gain: 1.08 },
     zenith: '#6298cc', horizon: '#cfe0eb', hazeStart: 105, hazeEnd: 420 },
-  'local-vertigo': { hemiSky: '#eef4ff', hemiGround: '#8a96a8', hemiIntensity: 1.3, sunIntensity: 2.5,
-    bakedScale: 1.12, bakedShadowLift: 0.2, daylightGrade: { contrast: 0.58, saturation: 1.14, gain: 1.06, gamma: 0.95 },
+  'local-vertigo': { hemiSky: '#f0f6ff', hemiGround: '#aab6c6', hemiIntensity: 1.95, sunIntensity: 2.5,
+    bakedScale: 1.08, bakedShadowLift: 0.26, daylightGrade: { contrast: 0.12, saturation: 1.06, gain: 1.04 },
     zenith: '#4e88d0', horizon: '#c7ddf2', hazeStart: 120, hazeEnd: 480 },
-  'local-train': { hemiSky: '#e9eff6', hemiGround: '#7f8790', hemiIntensity: 1.25, sunIntensity: 1.9,
-    bakedShadowLift: 0.26, daylightGrade: { contrast: 0.58, saturation: 1.15, gain: 1.16, gamma: 0.93 },
+  'local-train': { hemiSky: '#eef4fa', hemiGround: '#9ca4ae', hemiIntensity: 1.95, sunIntensity: 1.9,
+    bakedShadowLift: 0.36, daylightGrade: { contrast: 0.12, saturation: 1.08, gain: 1.14 },
     zenith: '#7a9cbd', horizon: '#cdd7e0', hazeStart: 100, hazeEnd: 400 },
 })
 
@@ -1331,6 +1332,8 @@ function configureImportedSun(scene, light, model, meshes, map) {
   shadow.normalBias = 0.03
   shadow.bias = -0.00012
   shadow.radius = 2.5
+  // Keep indoor / shaded dynamic props (ladders, steps, crates, railings) softly shadowed instead of pitch black.
+  shadow.intensity = 0.55
   scene.updateMatrixWorld(true)
   shadow.updateMatrices(light)
   bounds.applyMatrix4(shadow.camera.matrixWorldInverse)
@@ -1377,21 +1380,22 @@ function gradeMirageScenery(scene, model) {
       shader.fragmentShader = 'uniform float mirageContrast;\nuniform float mirageSaturation;\n' +
         shader.fragmentShader.replace('#include <tonemapping_fragment>', `
         #ifdef TONE_MAPPING
-          vec3 daylight = pow(max(NeutralToneMapping(max(gl_FragColor.rgb, vec3(0.0)) * 1.2), vec3(0.0)), vec3(0.89));
-          float luminance = dot(daylight, vec3(0.2126, 0.7152, 0.0722));
-          vec3 chroma = daylight - luminance;
-          float contrastLuminance = clamp(luminance + mirageContrast * luminance * (1.0 - luminance) * (luminance - 0.56), 0.0, 1.0);
+          vec3 daylight = NeutralToneMapping(max(gl_FragColor.rgb, vec3(0.0)) * 1.14);
+          vec3 srgb = pow(max(daylight, vec3(0.0)), vec3(1.0 / 2.2));
+          float luminance = dot(srgb, vec3(0.2126, 0.7152, 0.0722));
+          vec3 chroma = srgb - luminance;
+          float contrastLuminance = clamp(luminance + (mirageContrast * 0.24) * luminance * (1.0 - luminance) * (luminance - 0.45), 0.0, 1.0);
           float positive = max(max(chroma.r, chroma.g), chroma.b);
           float negative = -min(min(chroma.r, chroma.g), chroma.b);
           float saturation = min(mirageSaturation, min((1.0 - contrastLuminance) / max(0.0001, positive), contrastLuminance / max(0.0001, negative)));
-          gl_FragColor.rgb = contrastLuminance + saturation * chroma;
+          gl_FragColor.rgb = pow(clamp(contrastLuminance + saturation * chroma, 0.0, 1.0), vec3(2.2));
         #endif
       `)
     }
   }
 }
 
-function gradeDaylightScenery(scene, model, { contrast = 0.65, saturation = 1.18, gain = 1.08, gamma = 0.94, keySuffix = 'cs-daylight' } = {}) {
+function gradeDaylightScenery(scene, model, { contrast = 0.14, saturation = 1.08, gain = 1.06, keySuffix = 'cs-daylight' } = {}) {
   const materials = new Set()
   model.traverse(node => {
     if (node.isMesh) for (const material of [node.material].flat()) materials.add(material)
@@ -1399,7 +1403,6 @@ function gradeDaylightScenery(scene, model, { contrast = 0.65, saturation = 1.18
   const cStr = contrast.toFixed(4)
   const sStr = saturation.toFixed(4)
   const gStr = gain.toFixed(4)
-  const gamStr = gamma.toFixed(4)
   for (const material of materials) {
     if (!material.toneMapped || !(material.isMeshStandardMaterial || material.isMeshBasicMaterial)) continue
     const compile = material.onBeforeCompile
@@ -1409,14 +1412,15 @@ function gradeDaylightScenery(scene, model, { contrast = 0.65, saturation = 1.18
       compile.call(this, shader, renderer)
       shader.fragmentShader = shader.fragmentShader.replace('#include <tonemapping_fragment>', `
         #ifdef TONE_MAPPING
-          vec3 daylight = pow(max(NeutralToneMapping(max(gl_FragColor.rgb, vec3(0.0)) * ${gStr}), vec3(0.0)), vec3(${gamStr}));
-          float luminance = dot(daylight, vec3(0.2126, 0.7152, 0.0722));
-          vec3 chroma = daylight - luminance;
-          float contrastLuminance = clamp(luminance + ${cStr} * luminance * (1.0 - luminance) * (luminance - 0.50), 0.0, 1.0);
+          vec3 daylight = NeutralToneMapping(max(gl_FragColor.rgb, vec3(0.0)) * ${gStr});
+          vec3 srgb = pow(max(daylight, vec3(0.0)), vec3(1.0 / 2.2));
+          float luminance = dot(srgb, vec3(0.2126, 0.7152, 0.0722));
+          vec3 chroma = srgb - luminance;
+          float contrastLuminance = clamp(luminance + ${cStr} * luminance * (1.0 - luminance) * (luminance - 0.44), 0.0, 1.0);
           float positive = max(max(chroma.r, chroma.g), chroma.b);
           float negative = -min(min(chroma.r, chroma.g), chroma.b);
           float sat = min(${sStr}, min((1.0 - contrastLuminance) / max(0.0001, positive), contrastLuminance / max(0.0001, negative)));
-          gl_FragColor.rgb = contrastLuminance + sat * chroma;
+          gl_FragColor.rgb = pow(clamp(contrastLuminance + sat * chroma, 0.0, 1.0), vec3(2.2));
         #endif
       `)
     }

@@ -143,7 +143,7 @@ function getContactShadowTexture() {
       const u = (2 * x + 1) / size - 1;
       const v = (2 * y + 1) / size - 1;
       const r = Math.min(1, Math.hypot(u, v));
-      const a = Math.pow(Math.max(0, 1 - r * r), 2.2) * 0.42;
+      const a = Math.pow(Math.max(0, 1 - r * r), 2.2) * 0.26;
       const i = (y * size + x) * 4;
       rgba[i] = rgba[i + 1] = rgba[i + 2] = 0;
       rgba[i + 3] = Math.round(a * 255);

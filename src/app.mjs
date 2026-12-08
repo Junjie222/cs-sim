@@ -160,6 +160,7 @@ const USER_DEFAULT_SETTINGS = Object.freeze({
   aimAssistFov: 12,
   aimAssistTarget: 'head',
   aimAssistMagnet: true,
+  aimAssistWallbang: false,
 });
 
 // Director cosmetic/armory state
@@ -238,9 +239,10 @@ let crosshairConfig = { ...CROSSHAIR_PRESETS['val-pro'], ...(stored.crosshair ??
 const aimAssistConfig = {
   enabled: stored.aimAssist ?? USER_DEFAULT_SETTINGS.aimAssist,
   strength: Number.isFinite(stored.aimAssistStrength) ? Math.max(0, Math.min(1, stored.aimAssistStrength)) : USER_DEFAULT_SETTINGS.aimAssistStrength,
-  fov: Number.isFinite(stored.aimAssistFov) ? Math.max(2, Math.min(25, stored.aimAssistFov)) : USER_DEFAULT_SETTINGS.aimAssistFov,
+  fov: Number.isFinite(stored.aimAssistFov) ? Math.max(2, Math.min(90, stored.aimAssistFov)) : USER_DEFAULT_SETTINGS.aimAssistFov,
   target: stored.aimAssistTarget === 'chest' ? 'chest' : USER_DEFAULT_SETTINGS.aimAssistTarget,
   magnet: stored.aimAssistMagnet ?? USER_DEFAULT_SETTINGS.aimAssistMagnet,
+  wallbang: Boolean(stored.aimAssistWallbang ?? USER_DEFAULT_SETTINGS.aimAssistWallbang),
 };
 let csAimAssist = stored.csAimAssist === true;
 selectedAgentCode = typeof stored.agentCode === 'string' ? stored.agentCode : USER_DEFAULT_SETTINGS.agentCode;
@@ -674,6 +676,7 @@ function settingsSnapshot() {
     aimAssistFov: aimAssistConfig.fov,
     aimAssistTarget: aimAssistConfig.target,
     aimAssistMagnet: aimAssistConfig.magnet,
+    aimAssistWallbang: Boolean(aimAssistConfig.wallbang),
   };
 }
 
@@ -800,9 +803,10 @@ function syncAimAssistControls() {
   $('aim-assist-strength').value = String(aimAssistConfig.strength);
   $('aim-assist-strength-val').textContent = `${Math.round(aimAssistConfig.strength * 100)}%`;
   $('aim-assist-fov').value = String(aimAssistConfig.fov);
-  $('aim-assist-fov-val').textContent = `${Math.round(aimAssistConfig.fov)}°`;
+  $('aim-assist-fov-val').textContent = aimAssistConfig.fov >= 90 ? 'Full (90°)' : `${Math.round(aimAssistConfig.fov)}°`;
   $('aim-assist-target').value = aimAssistConfig.target;
   $('aim-assist-magnet').checked = Boolean(aimAssistConfig.magnet);
+  $('aim-assist-wallbang').checked = Boolean(aimAssistConfig.wallbang);
   const activePreset = matchingAimAssistPreset(current);
   for (const btn of document.querySelectorAll('[data-aim-preset]')) {
     btn.setAttribute('aria-pressed', String(btn.dataset.aimPreset === activePreset));
@@ -2404,7 +2408,7 @@ function advance(yawDelta = 0) {
     const movement = calculatedRun?.movement ?? practiceMovement();
     const climbing = canMove && !planned && (player.ascender
       ? stepAscender(player, forwardInput, jump, map.nearbySolids)
-      : stepLadder(player, { forward: forwardInput, strafe: strafeInput, jump, walk: pressed('walk'),
+      : stepLadder(player, { forward: forwardInput, strafe: strafeInput, jump, walk: pressed('walk'), crouch: pressed('crouch'),
         ladderScale: resolvePhysics(movement.physics).ladderScale }, map.traversal?.ladders, map.nearbySolids));
     const moveInput = planned ?? {
       forward: forwardInput, strafe: strafeInput, yaw: player.yaw, pitch: player.pitch,
@@ -3031,7 +3035,7 @@ $('aim-assist-strength').oninput = () => {
   saveSettings();
 };
 $('aim-assist-fov').oninput = () => {
-  aimAssistConfig.fov = Math.max(2, Math.min(25, $('aim-assist-fov').valueAsNumber));
+  aimAssistConfig.fov = Math.max(2, Math.min(90, $('aim-assist-fov').valueAsNumber));
   syncAimAssistControls();
   saveSettings();
 };
@@ -3042,6 +3046,11 @@ $('aim-assist-target').onchange = () => {
 };
 $('aim-assist-magnet').onchange = () => {
   aimAssistConfig.magnet = $('aim-assist-magnet').checked;
+  syncAimAssistControls();
+  saveSettings();
+};
+$('aim-assist-wallbang').onchange = () => {
+  aimAssistConfig.wallbang = $('aim-assist-wallbang').checked;
   syncAimAssistControls();
   saveSettings();
 };
