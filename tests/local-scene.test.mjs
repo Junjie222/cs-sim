@@ -108,6 +108,15 @@ test('lightmapped surfaces take baked sky light and the baked sun shadow; probe-
   assert.equal(dynamic.material.lightMap, null)
   assert.equal(dynamic.receiveShadow, true)
 
+  // A sun exported without brightness takes the map's own, so the atlas is not scaled to black.
+  const dark = new Group()
+  const unlitSun = new DirectionalLight(0xffffff, 0)
+  const surface = new Mesh(geometry, new MeshStandardMaterial())
+  dark.add(unlitSun, surface)
+  createLocalWorldFromModel(parseLocalScene(scene({ id: 'train' })), dark, { irradiance })
+  assert.equal(unlitSun.intensity, 1.9)
+  assert.equal(surface.material.lightMapIntensity, 1.9 * BAKED_LIGHT_RANGE)
+
   const shader = { uniforms: {}, vertexShader: '', fragmentShader: '#include <lights_fragment_begin>\n#include <lights_fragment_maps>' }
   baked.material.onBeforeCompile(shader)
   assert.match(shader.fragmentShader, /float bakedSun = texture2D\( lightMap, vLightMapUv \)\.a;/)

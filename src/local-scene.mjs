@@ -1453,7 +1453,10 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
     if (node.isLight) {
       hasAuthoredLights = true
       if (definition?.external) {
-        node.intensity = Math.min(node.intensity, MAP_LIGHTING[map.id]?.sunIntensity ?? 1.25)
+        // Some maps export their sun with no brightness (Train's light_environment has none), which would leave
+        // the sun and the baked atlas, scaled by it, black; those take the map's own sun.
+        const sunCap = MAP_LIGHTING[map.id]?.sunIntensity ?? 1.25
+        node.intensity = node.isDirectionalLight && !(node.intensity > 0) ? sunCap : Math.min(node.intensity, sunCap)
         if (node.isDirectionalLight) importedSun ??= node
       }
     }
