@@ -4,9 +4,12 @@
 #   tools/cs2/build-cs-maps.sh <work dir> <codename:Name> [<codename:Name> ...]
 # The work dir holds depot-downloader/, source2viewer-cli/, mirage-steam/game/csgo (the depot files)
 # and pak01-full-index.txt (index-vpk.py output). Map packs install under Documents\cs-sim\maps.
+# Each map is packed with its lightmap coordinates and gets a baked-lighting layer (bake-lightmap.py).
 set -uo pipefail
-WORK="$1"; shift
 REPO="$(pwd)"
+WORK="$(cd "$1" && pwd)"; shift
+# Source 2 Viewer writes stray textures and exceptions.txt to its working directory.
+cd "$WORK" || exit 1
 S2V="$WORK/source2viewer-cli/Source2Viewer-CLI.exe"
 DD="$WORK/depot-downloader/DepotDownloader.exe"
 GAME="$WORK/mirage-steam/game/csgo"
@@ -55,9 +58,14 @@ for entry in "$@"; do
     "$DD" -app 730 -depot 2347770 -filelist "$WORK/$code-deps.txt" -dir "$WORK/mirage-steam" > "$WORK/$code-deps-steam.log" 2>&1
   done
   if [ ! -s "$out/maps/$code/world.glb" ]; then log "$code: export failed"; continue; fi
+  log "$code: bake lighting"
+  rm -f "$prepared/baked-irradiance.png"
+  py -3 "$REPO/tools/cs2/bake-lightmap.py" "$GAME/maps/$code.vpk" "$code" "$entities" "$prepared/baked-irradiance.png" \
+    --s2v "$S2V" --work "$WORK/$code-lightmaps" > "$WORK/$code-bake.log" 2>&1 || log "$code: bake failed, installing without baked lighting"
+  rm -rf "$WORK/$code-lightmaps"
   log "$code: pack"
-  py -3 "$REPO/tools/cs2/pack-cs-map.py" "$out/maps/$code/world.glb" "$prepared/scene.glb" --entities "$entities" > "$WORK/$code-pack.log" 2>&1 \
-    || { log "$code: pack failed"; continue; }
+  py -3 "$REPO/tools/cs2/pack-cs-map.py" "$out/maps/$code/world.glb" "$prepared/scene.glb" --entities "$entities" --keep-lightmap-uv \
+    > "$WORK/$code-pack.log" 2>&1 || { log "$code: pack failed"; continue; }
   log "$code: install"
   py -3 "$REPO/tools/cs2/install-cs-map.py" "$prepared" "$entities" "$MAPS_ROOT" "$code" "$name" "$GAME/maps/$code.vpk" > "$WORK/$code-install.log" 2>&1 \
     || { log "$code: install failed"; continue; }
