@@ -8,6 +8,8 @@ usage: python pack-cs-map.py <export world.glb> <output scene.glb> [--entities d
   surfaces' baked-lighting atlas coordinates; props lit by light probes carry other values there. Also
   stores normals as normalized 8-bit vectors (KHR_mesh_quantization), which cuts large maps by ~25%.
 - Stores indices as 16-bit values wherever a primitive has fewer than 65536 vertices.
+- Drops exporter-specific attributes (_TEXCOORD_4 vertex paint, _COLOR_0) the app does not read; the paint stays
+  only on two-layer csgo_lightmappedgeneric blends.
 - Embeds every exported texture. Opaque colour maps become JPEG; normal, occlusion and other data maps
   are downscaled to 1024 and re-encoded. If the scene is still too large, colour maps step down to 2048,
   then 1024 and finally 512, and data maps to 512, 256 and 128.
@@ -186,6 +188,24 @@ for mesh in doc['meshes']:
 if extra:
     binary = memoryview(bytes(binary) + bytes(extra))
 print(f'dropped unsampled UV sets: {sorted(dropped_sets)}')
+
+
+# 1c2. Exporter-specific attributes the app does not read. Only two-layer csgo_lightmappedgeneric blends
+# (F_LAYERS) use the vertex paint in _TEXCOORD_4; on csgo_environment(_blend) maps it is dead weight.
+def paints_layers(primitive):
+    material = doc['materials'][primitive['material']] if 'material' in primitive else {}
+    vmat = (material.get('extras') or {}).get('vmat') or {}
+    return vmat.get('ShaderName') == 'csgo_lightmappedgeneric.vfx' and (vmat.get('IntParams') or {}).get('F_LAYERS') == 1
+
+
+dropped_custom = set()
+for mesh in doc['meshes']:
+    for primitive in mesh['primitives']:
+        for name in list(primitive['attributes']):
+            if name.startswith('_') and not (name == '_TEXCOORD_4' and paints_layers(primitive)):
+                primitive['attributes'].pop(name)
+                dropped_custom.add(name)
+print(f'dropped unread exporter attributes: {sorted(dropped_custom)}')
 if args.keep_lightmap_uv:
     kept = sum(1 for mesh in doc['meshes'] for primitive in mesh['primitives']
                if primitive['attributes'].get('TEXCOORD_1') in set(v for v in lightmap_uvs.values() if v is not None))

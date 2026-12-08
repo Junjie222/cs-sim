@@ -1350,7 +1350,8 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
   const sunIntensity = importedSun?.intensity ?? MAP_LIGHTING[map.id]?.sunIntensity ?? 2.1
   for (const baked of bakedMaterials.values()) baked.lightMapIntensity = sunIntensity * BAKED_LIGHT_RANGE
   if (havenMaterials) applyHavenMaterials(havenMaterials, terrainBase, sourceColors, emissive, map.id)
-  if (map.id === 'local-mirage' && havenMaterials) restoreMirageMaterialLayers(havenMeshes, havenMaterials)
+  // Two-layer csgo_lightmappedgeneric blends paint their second layer in where its texture is in the scene.
+  if (definition?.external && havenMaterials) restoreMirageMaterialLayers(havenMeshes, havenMaterials)
   // Older Director environments identify their static placements on nodes, while
   // newer exports also carry the original material paths.
   const staticEnvironment = preparedMap && (definition.external || (!hasAuthoredLights && (hasSourcePlacements ||

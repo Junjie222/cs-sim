@@ -65,7 +65,7 @@ test('Mirage leaves unsupported blend materials and texture transforms alone', (
   }
 })
 
-test('Mirage keeps its restored shader when the world batches painted meshes', () => {
+test('CS maps keep their restored two-layer shader when the world batches painted meshes', () => {
   const palette = { sky: 0x87acf3 }
   const spawn = { x: 0, y: 0, z: 0 }
   for (const id of ['local-mirage', 'local-nuke']) {
@@ -77,6 +77,6 @@ test('Mirage keeps its restored shader when the world batches painted meshes', (
     const batch = model.children.find(mesh => mesh.isBatchedMesh)
     assert.equal(batch?.material, material)
     assert.ok(batch.geometry.hasAttribute('_texcoord_4'))
-    assert.equal(Boolean(material.mirageLayerMap), id === 'local-mirage')
+    assert.ok(material.mirageLayerMap)
   }
 })
