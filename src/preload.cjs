@@ -1,6 +1,7 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webFrame } = require('electron');
 
 contextBridge.exposeInMainWorld('studio', {
+  setEditorZoom: factor => { if (Number.isFinite(factor) && factor >= 0.5 && factor <= 2) webFrame.setZoomFactor(factor); },
   loadSettings: legacy => ipcRenderer.sendSync('profile-settings', 'load', legacy),
   saveSettings: changes => ipcRenderer.sendSync('profile-settings', 'save', changes),
   saveSessionLoadouts: loadouts => ipcRenderer.invoke('save-session-loadouts', loadouts),

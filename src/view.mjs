@@ -1464,7 +1464,8 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       camera.position.copy(origin).addScaledVector(direction, distance);
       camera.lookAt(x, y + (1.12 - 0.85 * fall) * (1 - (pose.stanceBlend ?? Number(Boolean(crouched))) * 0.32), z);
     }
-    playerModel.visible = mode !== 'pov';
+    // A free camera that starts at the player's eyes would sit inside the head, so the model steps aside until it flies off.
+    playerModel.visible = mode !== 'pov' && !(override && camera.position.distanceTo(origin) < 0.5);
     const team = pose.team === 'ct' ? 'ct' : 't';
     const opposingTeam = team === 'ct' ? 't' : 'ct';
     if (playerModel.visible) {

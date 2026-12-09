@@ -118,8 +118,26 @@ try {
   const home = await evaluate(`Number(document.getElementById('seek').value)`);
   await tap('ArrowRight');
   results.tickStep = await evaluate(`Number(document.getElementById('seek').value)`) - home;
-  await tap('KeyL');
-  results.loop = await evaluate(`document.getElementById('loop').getAttribute('aria-pressed')`);
+  // N plays and pauses like Space.
+  const playLabel = `document.getElementById('play').getAttribute('aria-pressed') ?? document.getElementById('play').textContent`;
+  const idle = await evaluate(playLabel);
+  await tap('KeyN');
+  await sleep(300);
+  results.nPlays = (await evaluate(playLabel)) !== idle;
+  await tap('KeyN');
+  await sleep(300);
+  results.nPauses = (await evaluate(playLabel)) === idle;
+  results.tabs = await evaluate(`[...document.querySelectorAll('.ed-tabs [role=tab]')].map(tab => tab.textContent.trim())`);
+  results.topButtons = await evaluate(`['play-cine', 'cam-toggle'].map(id => { const b = document.getElementById(id); return b && !b.disabled; })`);
+  // A middle click keys the camera at the playhead and hands over to the free cam.
+  const keysBefore = await evaluate(`document.getElementById('cam-key-count').textContent`);
+  await evaluate(`(() => {
+    const stage = document.getElementById('stage');
+    stage.dispatchEvent(new PointerEvent('pointerdown', { button: 1, bubbles: true, cancelable: true }));
+    return true;
+  })()`);
+  await sleep(300);
+  results.middleClick = [keysBefore, await evaluate(`document.getElementById('cam-key-count').textContent`)];
 
   // Save the take with its edit.
   await evaluate(`document.getElementById('review-save').click(), true`);

@@ -23,10 +23,10 @@ import { renderVideo, sizedVideoBitrate, videoSize, VIDEO_SIZE_TARGETS, VIDEO_SP
 import { blendOffsets, createFrameBlender, fadeAudio, fadeLevel, FADE_CHOICES, normalizeBlend } from './export-effects.mjs';
 import { EXPORT_PRESET_FIELDS, EXPORT_PRESETS, matchExportPreset } from './export-presets.mjs';
 import { cuesBetween, exportCueTimes, mixTakeAudio, takeSoundCues } from './take-audio.mjs';
-import { CAPTION_PLACES, CAPTION_TIMES, captionAlpha, drawClipHud, keyBits, normalizeCaption } from './clip-hud.mjs';
+import { captionAlpha, drawClipHud, keyBits } from './clip-hud.mjs';
 import { csBotName, killClips, killFeedAt, killWindow, takeKills } from './kill-feed.mjs';
-import { describeMusic, GAME_VOLUMES, mixClipAudio, MUSIC_MAX_SECONDS, MUSIC_VOLUMES, musicPreviewRate, normalizeMusicOffset,
-  normalizeVolume, peakBetween } from './clip-music.mjs';
+import { keymap } from './editor-keys.mjs';
+import { createEditorSettings } from './editor-settings.mjs';
 import { createReplayEditor } from './replay-editor.mjs';
 import { createEditorShell } from './editor-shell.mjs';
 import { autosaveName, createAutosaver, parseAutosaveName } from './take-autosave.mjs';
@@ -328,14 +328,10 @@ for (const [id, value] of [['video-fps', stored.videoFps],
   ['camera', stored.reviewCamera], ['rate', stored.reviewRate], ['video-resolution', stored.videoResolution],
   ['video-aspect', stored.videoAspect], ['video-quality', stored.videoQuality], ['video-speed', stored.videoSpeed],
   ['video-blend', stored.videoBlend], ['video-shutter', stored.videoShutter], ['video-fade-in', stored.videoFadeIn],
-  ['video-fade-out', stored.videoFadeOut], ['video-caption-place', stored.videoCaptionPlace],
-  ['video-caption-time', stored.videoCaptionTime], ['video-music-volume', stored.videoMusicVolume],
-  ['video-game-volume', stored.videoGameVolume]]) {
+  ['video-fade-out', stored.videoFadeOut]]) {
   if ([...$(id).options].some(option => option.value === value)) $(id).value = value;
 }
 if ($('camera').value === 'path') $('camera').value = 'pov';
-$('video-caption').value = normalizeCaption(stored.videoCaption);
-$('video-music-start').value = String(normalizeMusicOffset(stored.videoMusicStart));
 $('video-speedo').checked = stored.videoSpeedo === true;
 $('cam-path-show').checked = stored.cameraPathShow !== false;
 $('video-keys').checked = stored.videoKeys === true;
@@ -347,7 +343,6 @@ $('video-hide-viewmodel').checked = stored.videoHideViewmodel === true;
 let editorLook = normalizeLook(stored.editorLook ?? DEFAULT_LOOK);
 let replayEditor;
 let editorShell;
-let loopPlayback = stored.reviewLoop === true;
 // Movement keys held this tick, recorded into takes for the key overlay.
 let tickKeys = 0;
 const appliedLooks = new WeakMap();
@@ -486,14 +481,6 @@ let inspectRequested = false;
 let weapon;
 let binding = null;
 let videoJob = null;
-// The song under rendered clips (session only): decoded at 48 kHz for the render, with an <audio>
-// element that plays it in step with the preview.
-const MUSIC_SAMPLE_RATE = 48000;
-let clipMusic = null;
-// What the timeline waveform was last drawn for.
-let musicWave = { key: '', ramp: null };
-const musicPlayer = new Audio();
-musicPlayer.preload = 'auto';
 let busy = false;
 let restoringLibrary = true;
 let startupError = '';
@@ -646,12 +633,6 @@ function settingsSnapshot() {
     videoShutter: $('video-shutter').value,
     videoFadeIn: $('video-fade-in').value,
     videoFadeOut: $('video-fade-out').value,
-    videoCaption: normalizeCaption($('video-caption').value),
-    videoCaptionPlace: $('video-caption-place').value,
-    videoCaptionTime: $('video-caption-time').value,
-    videoMusicStart: normalizeMusicOffset($('video-music-start').value),
-    videoMusicVolume: $('video-music-volume').value,
-    videoGameVolume: $('video-game-volume').value,
     videoSpeedo: $('video-speedo').checked,
     cameraPathShow: $('cam-path-show').checked,
     videoKeys: $('video-keys').checked,
@@ -661,7 +642,6 @@ function settingsSnapshot() {
     videoAudio: $('video-audio').checked,
     videoHideViewmodel: $('video-hide-viewmodel').checked,
     editorLook,
-    reviewLoop: loopPlayback,
     reviewCamera: elements.camera.value,
     reviewRate: elements.rate.value,
     leftHand: $('left-hand').checked,
@@ -1894,10 +1874,10 @@ function refresh() {
   $('discard-rec').hidden = !recorder || reviewing || atMenu;
   $('discard-rec').disabled = busy;
   $('return-menu').textContent = recorder ? 'End game (save rec)' : 'End game';
-  for (const id of ['seek', 'play', 'camera', 'rate', 'mark-in', 'mark-out', 'live', 'save', 'loop', 'video-still',
+  for (const id of ['seek', 'play', 'camera', 'rate', 'mark-in', 'mark-out', 'live', 'save', 'video-still',
     'ed-to-in', 'ed-to-out', 'ed-step-back', 'ed-step-fwd',
     'video', 'review-save', 'review-take', 'resume-take', 'review-motion-blur', 'review-bot-esp']) $(id).disabled = !available;
-  $('trim-kills').disabled = $('video-kills').disabled = !available || !takeKills(replay).length;
+  $('trim-kills').disabled = !available || !takeKills(replay).length;
   replayEditor?.refreshEnabled();
   refreshVideoSummary();
   $('review-menu').disabled = $('return-menu').disabled = busy;
@@ -3026,29 +3006,10 @@ $('raw-mouse').onchange = saveSettings;
 $('left-hand').onchange = () => { needsDraw = true; saveSettings(); refresh(); };
 for (const id of ['video-fps', 'rate', 'video-resolution', 'video-aspect', 'video-quality',
   'video-speed', 'video-speedo', 'video-keys', 'video-crosshair', 'video-killfeed', 'video-quick-save', 'video-hide-viewmodel', 'video-audio', 'video-blend', 'video-shutter',
-  'video-fade-in', 'video-fade-out', 'video-caption-place', 'video-caption-time', 'video-music-volume', 'video-game-volume']) {
+  'video-fade-in', 'video-fade-out']) {
   $(id).onchange = () => { needsDraw = true; saveSettings(); refreshVideoSummary(); };
 }
-$('video-music-start').oninput = () => refreshMusicWave();
-$('video-music-start').onchange = () => {
-  $('video-music-start').value = String(normalizeMusicOffset($('video-music-start').value));
-  saveSettings();
-  refreshMusicWave();
-};
-new ResizeObserver(() => refreshMusicWave()).observe($('trim-track'));
-$('video-music-pick').onclick = () => $('video-music-file').click();
-$('video-music-file').onchange = () => {
-  const file = $('video-music-file').files[0];
-  $('video-music-file').value = '';
-  if (file) loadClipMusic(file);
-};
-$('video-music-clear').onclick = () => {
-  setClipMusic(null);
-  tell('Removed the music.');
-};
 $('cam-path-show').onchange = () => { needsDraw = true; saveSettings(); };
-$('video-caption').oninput = () => { needsDraw = true; refreshVideoSummary(); };
-$('video-caption').onchange = () => { $('video-caption').value = normalizeCaption($('video-caption').value); saveSettings(); };
 // Aim Assist controls
 for (const btn of document.querySelectorAll('[data-aim-preset]')) {
   btn.onclick = () => applyAimAssistPreset(btn.dataset.aimPreset);
@@ -3883,29 +3844,6 @@ replayEditor = createReplayEditor({
   killTimes: () => replay ? takeKills(replay).map(kill => kill.t) : [],
 });
 
-function refreshLoopButton() {
-  $('loop').setAttribute('aria-pressed', String(loopPlayback));
-  $('loop').classList.toggle('active', loopPlayback);
-}
-refreshLoopButton();
-$('loop').onclick = () => { loopPlayback = !loopPlayback; refreshLoopButton(); saveSettings(); };
-
-// Seeks to the previous or next highlight (bhop, jumpbug, edgebug and the other timeline markers).
-function jumpToEvent(direction) {
-  const tick = Math.round(time * replay.tickRate);
-  const ticks = [...new Set([...replay.events.map(event => event.tick),
-    ...takeKills(replay).map(kill => Math.round(kill.t * replay.tickRate))])].sort((a, b) => a - b);
-  const target = direction > 0 ? ticks.find(t => t > tick) : ticks.findLast(t => t < tick);
-  if (target === undefined) tell(direction > 0 ? 'No later highlight in this take.' : 'No earlier highlight in this take.');
-  else seekReview(target / replay.tickRate);
-}
-
-function setFullView(next) {
-  fullView = next;
-  needsDraw = true;
-  refresh();
-}
-$('full-view').onclick = () => setFullView(!fullView);
 // The transport's buttons do what Home, End and the arrow keys do.
 $('ed-to-in').onclick = () => seekReview(trimIn);
 $('ed-to-out').onclick = () => seekReview(trimOut);
@@ -3914,6 +3852,18 @@ $('ed-step-fwd').onclick = event => { if (replay) seekReview(time + (event.shift
 editorShell = createEditorShell({ $, editor: replayEditor, seek: seekReview, jumpToEvent: direction => { if (replay) jumpToEvent(direction); },
   redraw: () => { resized = true; needsDraw = true; } });
 
+// Play Cine plays the film's camera (the cuts, else the camera path) from the in mark.
+function playCine() {
+  if (!replay || !replayEditor || busy || videoJob) return;
+  if (!replayEditor.cineReady) return tell('Key the camera at two moments (K, or a middle click) or add a cut, and Play Cine plays them.');
+  replayEditor.setMode(replayEditor.cameraCuts.length ? 'cuts' : 'path');
+  seekReview(trimIn);
+  if (!playing) elements.play.click();
+}
+$('play-cine').onclick = playCine;
+$('cam-toggle').onclick = () => { replayEditor.toggleFilmCamera(); needsDraw = true; refresh(); };
+createEditorSettings({ $, keymap });
+
 // Transport shortcuts for the replay editor. The editor's own camera keys are handled in replay-editor.mjs.
 document.addEventListener('keydown', event => {
   if (!reviewing || !reviewDetails || !replay || busy || videoJob || event.defaultPrevented || event.ctrlKey || event.metaKey ||
@@ -3921,20 +3871,20 @@ document.addEventListener('keydown', event => {
       event.target.type !== 'range' && event.target.type !== 'checkbox')) return;
   const tick = 1 / replay.tickRate;
   const handled = {
-    Space: () => elements.play.click(),
-    ArrowLeft: () => seekReview(time - (event.shiftKey ? 1 : tick)),
-    ArrowRight: () => seekReview(time + (event.shiftKey ? 1 : tick)),
-    Home: () => seekReview(trimIn),
-    End: () => seekReview(trimOut),
-    KeyI: () => $('mark-in').click(),
-    KeyO: () => $('mark-out').click(),
-    KeyM: () => $('trim-kills').click(),
-    KeyL: () => $('loop').click(),
-    KeyF: () => setFullView(!fullView),
-    ...(fullView && { Escape: () => setFullView(false) }),
-    BracketLeft: () => jumpToEvent(-1),
-    BracketRight: () => jumpToEvent(1),
-  }[event.code];
+    play: () => elements.play.click(),
+    playCine: () => playCine(),
+    stepBack: () => seekReview(time - (event.shiftKey ? 1 : tick)),
+    stepForward: () => seekReview(time + (event.shiftKey ? 1 : tick)),
+    toIn: () => seekReview(trimIn),
+    toOut: () => seekReview(trimOut),
+    markIn: () => $('mark-in').click(),
+    markOut: () => $('mark-out').click(),
+    markKills: () => $('trim-kills').click(),
+    fullView: () => setFullView(!fullView),
+    ...(fullView && { escape: () => setFullView(false) }),
+    highlightPrev: () => jumpToEvent(-1),
+    highlightNext: () => jumpToEvent(1),
+  }[keymap.actionFor(event) ?? (event.code === 'Escape' ? 'escape' : '')];
   if (!handled) return;
   event.preventDefault();
   if (event.target?.tagName === 'BUTTON') event.target.blur();
@@ -4052,84 +4002,9 @@ function exportSettings() {
   return { fps, speed, width, height, quality: $('video-quality').value, speedo: $('video-speedo').checked,
     keys: $('video-keys').checked, audio: $('video-audio').checked, crosshair: $('video-crosshair').checked,
     killFeed: $('video-killfeed').checked,
-    music: { start: normalizeMusicOffset($('video-music-start').value), volume: normalizeVolume($('video-music-volume').value, MUSIC_VOLUMES),
-      gameVolume: normalizeVolume($('video-game-volume').value, GAME_VOLUMES) },
     blend: normalizeBlend(Number($('video-blend').value), Number($('video-shutter').value)),
     fadeIn: fade('video-fade-in'), fadeOut: fade('video-fade-out'),
-    caption: {
-      text: normalizeCaption($('video-caption').value),
-      place: Object.hasOwn(CAPTION_PLACES, $('video-caption-place').value) ? $('video-caption-place').value : 'lower-left',
-      timing: Object.hasOwn(CAPTION_TIMES, $('video-caption-time').value) ? $('video-caption-time').value : 'clip',
-    } };
-}
-
-function setClipMusic(music) {
-  musicPlayer.pause();
-  if (clipMusic) URL.revokeObjectURL(clipMusic.url);
-  clipMusic = music;
-  if (music) musicPlayer.src = music.url;
-  else {
-    musicPlayer.removeAttribute('src');
-    musicPlayer.load();
-  }
-  $('video-music-name').value = music?.name ?? 'None';
-  $('video-music-name').title = music ? describeMusic(music.name, music.duration) : '';
-  $('video-music-clear').hidden = !music;
-  refreshVideoSummary();
-}
-
-async function loadClipMusic(file) {
-  tell(`Loading ${file.name}…`);
-  try {
-    const decoded = await new OfflineAudioContext(2, 1, MUSIC_SAMPLE_RATE).decodeAudioData(await file.arrayBuffer());
-    const length = Math.min(decoded.length, Math.round(MUSIC_MAX_SECONDS * MUSIC_SAMPLE_RATE));
-    if (!(length > 0)) throw new Error('The file has no sound.');
-    const channels = Array.from({ length: Math.min(2, decoded.numberOfChannels) }, (_, index) => {
-      const data = decoded.getChannelData(index);
-      return length < data.length ? data.slice(0, length) : data;
-    });
-    setClipMusic({ name: file.name, duration: length / MUSIC_SAMPLE_RATE, channels, url: URL.createObjectURL(file) });
-    tell(`${file.name} plays under the video. Play the preview to hear where it lands.`);
-  } catch (error) {
-    console.warn('Music could not be loaded', error);
-    tell(`${file.name} could not be read as audio. Try an MP3, WAV, OGG, FLAC or M4A file.`);
-  }
-}
-
-// Draws the song on the timeline between the marks, where it will play in the video (speed ramps and
-// slow motion squeeze or stretch it), so a drop can be lined up with a kill by eye.
-function refreshMusicWave() {
-  const canvas = $('music-wave');
-  const duration = replay ? replayDuration(replay) : 0;
-  const show = Boolean(clipMusic && reviewing && duration > 0 && replayEditor && trimOut > trimIn);
-  canvas.hidden = !show;
-  if (!show) {
-    musicWave.key = '';
-    return;
-  }
-  const ratio = window.devicePixelRatio || 1;
-  const width = Math.max(1, Math.round(canvas.clientWidth * ratio));
-  const height = Math.max(1, Math.round(canvas.clientHeight * ratio));
-  const settings = exportSettings();
-  const key = [width, height, clipMusic.url, settings.music.start, settings.speed, trimIn, trimOut, duration].join(':');
-  if (key === musicWave.key && musicWave.ramp === replayEditor.speedKeys) return;
-  musicWave = { key, ramp: replayEditor.speedKeys };
-  canvas.width = width;
-  canvas.height = height;
-  const context = canvas.getContext('2d');
-  context.clearRect(0, 0, width, height);
-  context.fillStyle = 'rgba(236, 240, 245, 0.42)';
-  const map = clipTimeMap(settings.speed);
-  const songAt = t => settings.music.start + map.outputTimeAt(Math.min(trimOut, Math.max(trimIn, t)));
-  const middle = height / 2;
-  for (let column = 0; column < width; column++) {
-    const from = duration * column / width;
-    const to = duration * (column + 1) / width;
-    if (to <= trimIn || from >= trimOut) continue;
-    const peak = peakBetween(clipMusic.channels, MUSIC_SAMPLE_RATE, songAt(from), songAt(to));
-    const reach = Math.max(ratio * 0.5, peak * (middle - ratio));
-    context.fillRect(column, middle - reach, 1, reach * 2);
-  }
+    caption: { text: '', place: 'lower-left', timing: 'clip' } };
 }
 
 // The clip's own clock at take time `t`, on the export's time map for `speed`.
@@ -4140,40 +4015,6 @@ function clipTimeMap(speed) {
     previewTimeMap = { start: trimIn, end: trimOut, speed, ramp, map: replayEditor.timeMap(trimIn, trimOut, speed) };
   }
   return previewTimeMap.map;
-}
-
-// Keeps the song in step with preview playback, and quiet otherwise. Runs every frame.
-function syncClipMusic() {
-  if (!clipMusic) return;
-  const settings = reviewing && playing && !busy && !videoJob && replayEditor ? exportSettings() : null;
-  const pace = settings && musicPreviewRate(Number(elements.rate.value), settings.speed);
-  const target = pace ? settings.music.start + clipTimeMap(settings.speed).outputTimeAt(Math.min(trimOut, Math.max(trimIn, time))) : 0;
-  if (!pace || target >= clipMusic.duration) {
-    if (!musicPlayer.paused) musicPlayer.pause();
-    return;
-  }
-  musicPlayer.volume = Math.min(1, settings.music.volume);
-  if (musicPlayer.playbackRate !== pace) musicPlayer.playbackRate = pace;
-  if (musicPlayer.paused) {
-    musicPlayer.currentTime = target;
-    musicPlayer.play().catch(() => {});
-  } else if (!musicPlayer.seeking && musicPlayer.readyState >= 3 && Math.abs(musicPlayer.currentTime - target) > 0.2) {
-    musicPlayer.currentTime = target;
-  }
-}
-
-// The video's sound track: game sound at its volume with the song under it, or null for silence.
-function clipSoundTrack(game, duration, { start, volume, gameVolume }) {
-  if (!clipMusic && gameVolume === 1) return game;
-  const sampleRate = game?.sampleRate ?? MUSIC_SAMPLE_RATE;
-  const length = Math.max(1, Math.round(duration * sampleRate));
-  const mixed = mixClipAudio({ length, sampleRate, offset: start, musicVolume: volume, gameVolume,
-    game: game && Array.from({ length: game.numberOfChannels }, (_, index) => game.getChannelData(index)),
-    music: sampleRate === MUSIC_SAMPLE_RATE ? clipMusic?.channels : null });
-  if (!mixed) return null;
-  const track = new AudioBuffer({ length, numberOfChannels: 2, sampleRate });
-  mixed.forEach((data, channel) => track.copyToChannel(data, channel));
-  return track;
 }
 
 // The take's weapon sounds for [trimIn, trimOut] on the export's time map, or null when there are none.
@@ -4203,7 +4044,6 @@ $('video-preset').onchange = () => {
 
 function refreshVideoSummary() {
   refreshExportPreset();
-  refreshMusicWave();
   const summary = $('video-summary');
   if (!summary) return;
   if (!replay || !reviewing) {
@@ -4218,14 +4058,12 @@ function refreshVideoSummary() {
   $('video-shutter').disabled = blend.samples === 1;
   const blended = blend.samples > 1 ? ` · ${blend.samples}× frame blending` : '';
   const faded = fadeIn || fadeOut ? ' · fade' : '';
-  const captioned = exportSettings().caption.text ? ' · caption' : '';
-  const scored = clipMusic ? ' · music' : '';
   // Size-capped renders say whether the marked range fits; a long one needs a shorter range or a bigger cap.
   const cap = VIDEO_SIZE_TARGETS[$('video-quality').value];
   const megabytes = cap / 1e6;
-  const sized = !cap ? '' : sizedVideoBitrate(cap, seconds, { audio: exportSettings().audio || Boolean(clipMusic), width, height, fps }).fits
+  const sized = !cap ? '' : sizedVideoBitrate(cap, seconds, { audio: exportSettings().audio, width, height, fps }).fits
     ? ` · under ${megabytes} MB` : ` · too long for ${megabytes} MB: mark a shorter range`;
-  summary.textContent = `${width}×${height} · ${fps} fps · ${clock(seconds)} · ${Math.ceil(seconds * fps).toLocaleString()} frames${ramp}${blended}${faded}${captioned}${scored}${sized}`;
+  summary.textContent = `${width}×${height} · ${fps} fps · ${clock(seconds)} · ${Math.ceil(seconds * fps).toLocaleString()} frames${ramp}${blended}${faded}${sized}`;
 }
 
 // Shows the render's framing over the viewport (vertical and square renders crop the sides) and the speed counter.
@@ -4362,7 +4200,7 @@ async function renderClip(settings, start, end, { name, quick, signal, onProgres
       console.warn('Game sound could not be mixed', error);
       return null;
     }) : null;
-    const audio = fadeAudio(clipSoundTrack(gameSound, duration, settings.music), fadeIn, fadeOut);
+    const audio = fadeAudio(gameSound, fadeIn, fadeOut);
     signal.throwIfAborted();
     // Video already pauses the regular frame loop. Reuse its context so the
     // map and armory never need a second set of GPU buffers during an export.
@@ -4426,7 +4264,6 @@ async function renderClip(settings, start, end, { name, quick, signal, onProgres
 // Shared setup and teardown for renders: pauses playback, shows the progress bar and arms Cancel.
 async function runRenderJob(job) {
   playing = false;
-  musicPlayer.pause();
   busy = true;
   videoJob = new AbortController();
   const { signal } = videoJob;
@@ -4466,35 +4303,6 @@ elements.video.onclick = () => runRenderJob(async signal => {
     await saveFile(clip.result.extension, clip.result.bytes, 'video');
     if (clip.silent) tell(clip.silent.trim());
   }
-});
-
-// One video per kill (kills close together share one), from 2 s before to just after, straight to Videos › cs-sim so a batch never stops on a Save dialog. Cancel stops the batch; finished clips stay saved.
-elements['video-kills'].onclick = () => runRenderJob(async signal => {
-  const clips = killClips(takeKills(replay), replayDuration(replay));
-  if (!clips.length) return tell('This take has no kills to render.');
-  const settings = exportSettings();
-  const saved = [];
-  let silent = '';
-  const batchStarted = performance.now();
-  for (const [index, { start, end, kills }] of clips.entries()) {
-    const label = `Clip ${index + 1} of ${clips.length}${kills.length > 1 ? ` (${kills.length} kills)` : ''}`;
-    tell(`Rendering ${label.toLowerCase()} at ${settings.width}×${settings.height}…`);
-    const clip = await renderClip(settings, start, end, {
-      name: takeName(`kill-${index + 1}`), quick: true, signal,
-      onProgress(fraction) {
-        const overall = (index + fraction) / clips.length;
-        elements.progress.value = overall;
-        const elapsed = (performance.now() - batchStarted) / 1000;
-        if (overall > 0.02 && overall < 1) $('progress-eta').textContent = `${label} · ${clock(elapsed / overall - elapsed)} left`;
-      },
-    });
-    if (clip.streamed) saved.push(clip.saved);
-    else await saveFile(clip.result.extension, clip.result.bytes, `kill-${index + 1}`);
-    silent ||= clip.silent;
-  }
-  elements.cancel.disabled = true;
-  tell(`Saved ${clips.length} kill ${clips.length === 1 ? 'clip' : 'clips'} to Videos › cs-sim.${silent}`);
-  if (saved.length) showRevealButton();
 });
 
 $('video-still').onclick = async () => {
@@ -5462,15 +5270,9 @@ function frame(now) {
     if (candidateKnife?.ready && !candidateKnife.asset && !candidateKnife.error) return;
     for (const cue of cuesBetween(soundCuesFor(replay), time, candidate)) sfx.playCue(cue, cueWeapon(cue.slot));
     time = candidate;
-    if (time >= trimOut) {
-      if (loopPlayback) {
-        time = trimIn;
-        motionBlurCut = true;
-      } else playing = false;
-    }
+    if (time >= trimOut) playing = false;
     if (!playing || now - lastHudUpdate >= 50) updateTimeline();
   }
-  syncClipMusic();
   const camera = reviewing ? elements.camera.value : 'pov';
   if (reviewing && reviewDetails && replayEditor.step(elapsed)) needsDraw = true;
   const renderTime = running ? simulated + accumulator : simulated;

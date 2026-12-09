@@ -6,20 +6,20 @@ import { DEFAULT_LOOK, LOOK_FIELDS, LOOK_PRESETS, lookForPreset, normalizeLook }
 import { applySpeedRamp, applySpeedRampAt, createTimeMap, normalizeSpeedKeys, removeSpeedKey, SPEED_RAMP_CHOICES, SPEED_RAMPS, speedAt, upsertSpeedKey } from './speed-ramp.mjs';
 import { normalizeTakeEdit } from './take-edit.mjs';
 import { CUT_MODES, cutModeAt, cutSpans, normalizeCameraCuts, removeCameraCut, upsertCameraCut } from './camera-cuts.mjs';
+import { keymap, MOVE_AXES } from './editor-keys.mjs';
 
 export { normalizeTakeEdit };
 
-const MOVE_KEYS = {
-  KeyW: ['forward', 1], KeyS: ['forward', -1], KeyD: ['right', 1], KeyA: ['right', -1],
-  KeyE: ['up', 1], KeyQ: ['up', -1], Space: ['up', 1], KeyC: ['roll', 1], KeyZ: ['roll', -1],
-};
-const CAMERA_HOTKEYS = { Digit1: 'pov', Digit2: 'follow', Digit3: 'wide', Digit4: 'free', Digit5: 'path', Digit6: 'cuts' };
+// Which camera each camera key picks; the keys themselves are the player's (editor-keys.mjs).
+const CAMERA_ACTIONS = { cameraPov: 'pov', cameraFollow: 'follow', cameraWide: 'wide', cameraFree: 'free', cameraPath: 'path', cameraCuts: 'cuts' };
 const LOOK_SENSITIVITY = 0.0032;
 const LOOK_GROUPS = {
   sun: 'Light', ambient: 'Light', sky: 'Light', exposure: 'Light', fog: 'Weather', rain: 'Weather', snow: 'Weather',
   saturation: 'Colour', contrast: 'Colour', temperature: 'Colour', tint: 'Colour', vignette: 'Lens', grain: 'Lens',
   sharpen: 'Lens', bloom: 'Lens', chromatic: 'Lens', dof: 'Focus', focus: 'Focus',
 };
+// Light and weather belong to the World page; the rest of the sliders to Look.
+const WORLD_GROUPS = new Set(['Light', 'Weather']);
 const KEY_SNAP_SECONDS = 1 / 64;
 
 const editable = target => target && (/^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName) || target.isContentEditable);
@@ -54,12 +54,16 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   const mode = () => cameraSelect.value;
   const usesEditorCamera = () => mode() === 'free' || mode() === 'path';
 
-  function ensureFree() {
-    if (freeReady) return;
+  // Seeds the free camera at the camera that was last drawn: the first person view at the playhead's frame, or whichever
+  // camera you were looking through.
+  function seedFree() {
     const state = view()?.cameraState?.();
-    if (state) free = createFreeCamera({ ...state, roll: 0, fov: Math.round(state.fov) });
+    if (state) free = { ...createFreeCamera({ ...state, roll: 0, fov: Math.round(state.fov) }), speed: free.speed };
     freeReady = true;
     refreshCameraControls();
+  }
+  function ensureFree() {
+    if (!freeReady) seedFree();
   }
 
   function setMode(next, { fromPath = false } = {}) {
@@ -69,7 +73,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
         const pose = sampleCameraPath(keys, currentTime(), interpolation);
         free = { ...free, ...pose };
         freeReady = true;
-      } else ensureFree();
+      } else seedFree();
     }
     cameraSelect.value = next;
     cameraSelect.dispatchEvent(new Event('change'));
@@ -101,8 +105,9 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     }
     const input = { forward: 0, right: 0, up: 0, roll: 0, fast: keysDown.has('ShiftLeft') || keysDown.has('ShiftRight'),
       slow: keysDown.has('AltLeft') || keysDown.has('AltRight'), lookX: lookDelta[0], lookY: lookDelta[1] };
+    const moves = keymap.moveKeys();
     for (const code of keysDown) {
-      const binding = MOVE_KEYS[code];
+      const binding = moves[code] ?? (code === 'Space' ? ['up', 1] : null);
       if (binding) input[binding[0]] += binding[1];
     }
     lookDelta = [0, 0];
@@ -116,7 +121,16 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     return moved;
   }
 
+  // A middle click keys the camera at the playhead, from first person too: the free cam starts there.
+  stage.addEventListener('mousedown', event => { if (event.button === 1 && enabled()) event.preventDefault(); });
+  stage.addEventListener('auxclick', event => { if (event.button === 1 && enabled()) event.preventDefault(); });
   stage.addEventListener('pointerdown', event => {
+    if (enabled() && event.button === 1) {
+      event.preventDefault();
+      if (!usesEditorCamera()) setMode('free');
+      addKey();
+      return;
+    }
     if (!enabled() || event.button !== 2) return;
     if (!usesEditorCamera()) setMode('free');
     dragging = true;
@@ -161,35 +175,53 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
       return;
     }
     if (event.ctrlKey || event.metaKey) return;
-    if (MOVE_KEYS[event.code] && usesEditorCamera()) {
-      // Space plays and pauses unless the camera is flying.
-      if (event.code !== 'Space' || keysDown.size || dragging) {
-        keysDown.add(event.code);
-        event.preventDefault();
-        return;
-      }
+    const action = keymap.actionFor(event);
+    const flying = action && MOVE_AXES[action] && usesEditorCamera();
+    // Space plays and pauses unless the camera is flying, when it rises.
+    const spaceUp = event.code === 'Space' && usesEditorCamera() && (keysDown.size || dragging);
+    if (flying || spaceUp) {
+      keysDown.add(event.code);
+      event.preventDefault();
+      return;
     }
-    if (event.repeat) return;
-    if (CAMERA_HOTKEYS[event.code]) {
+    if (event.repeat || !action) return;
+    if (CAMERA_ACTIONS[action]) {
       event.preventDefault();
-      setMode(CAMERA_HOTKEYS[event.code]);
-    } else if (event.code === 'KeyK') {
+      setMode(CAMERA_ACTIONS[action]);
+    } else if (action === 'addKey') {
       event.preventDefault();
-      if (event.shiftKey) addSpeedKey();
-      else addKey();
-    } else if (event.code === 'Delete') {
+      addKey();
+    } else if (action === 'addSpeedKey') {
+      event.preventDefault();
+      addSpeedKey();
+    } else if (action === 'deleteKey') {
       event.preventDefault();
       deleteKey();
-    } else if (event.code === 'Comma' || event.code === 'Period') {
+    } else if (action === 'keyPrev' || action === 'keyNext') {
       event.preventDefault();
-      jumpKey(event.code === 'Comma' ? -1 : 1);
-    } else if (event.code === 'KeyR' && usesEditorCamera()) {
+      jumpKey(action === 'keyPrev' ? -1 : 1);
+    } else if (action === 'filmCamera') {
+      event.preventDefault();
+      toggleFilmCamera();
+    } else if (action === 'rollLevel' && usesEditorCamera()) {
       event.preventDefault();
       free.roll = 0;
       refreshCameraControls();
       changed();
     }
   });
+
+  // The Camera button: look through the film's camera (the path, or the cuts), or fly your own. Your own starts
+  // where the film's camera was at the playhead.
+  function filmCamera() { return mode() === 'path' || mode() === 'cuts'; }
+  function toggleFilmCamera() {
+    if (filmCamera()) return setMode('free', { fromPath: mode() === 'path' });
+    if (keys.length > 1) return setMode('path');
+    if (cuts.length) return setMode('cuts');
+    notify('Key the camera with K (or a middle click) at two moments, and the film\u2019s camera flies between them.');
+  }
+  // Play Cine needs a camera path of two keys or a cut to play.
+  function cineReady() { return keys.length > 1 || cuts.length > 0; }
 
   // ── Keys ──
   function addKey() {
@@ -464,7 +496,10 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     $('cam-cut-clear').disabled = !on || !cuts.length;
     $('speed-key-clear').disabled = !on || !speedKeys.length;
     $('speed-ramp-kills').disabled = !on || !killTimes().length;
-    for (const input of $('look-controls').querySelectorAll('input')) input.disabled = !on;
+    for (const host of ['look-controls', 'world-controls']) for (const input of $(host).querySelectorAll('input')) input.disabled = !on;
+    $('play-cine').disabled = !on || !cineReady();
+    $('cam-toggle').disabled = !on;
+    $('cam-toggle').setAttribute('aria-pressed', String(filmCamera()));
   }
 
   // ── Look ──
@@ -473,9 +508,12 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     Object.assign(document.createElement('option'), { value: id, textContent: preset.name })),
   Object.assign(document.createElement('option'), { value: 'custom', textContent: 'Custom', hidden: true }));
   const sliders = new Map();
-  // The sliders sit in groups on the Look page; a header goes before the first slider of each group.
+  // The sliders sit in groups; a header goes before the first slider of each group. Light and weather go on the World
+  // page, the rest on the Look page.
+  const lookRows = [];
+  const worldRows = [];
   let lookGroup = '';
-  $('look-controls').replaceChildren(...Object.entries(LOOK_FIELDS).flatMap(([name, field]) => {
+  for (const [name, field] of Object.entries(LOOK_FIELDS)) {
     const label = Object.assign(document.createElement('label'), { className: 'look', htmlFor: `look-${name}` });
     const input = Object.assign(document.createElement('input'), { type: 'range', id: `look-${name}`,
       min: field.min, max: field.max, step: field.step, value: field.value, disabled: true });
@@ -485,12 +523,17 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     input.ondblclick = () => updateLook({ [name]: field.value, preset: 'custom' });
     sliders.set(name, { input, output, field });
     const group = LOOK_GROUPS[name] ?? 'More';
-    if (group === lookGroup) return [label];
-    lookGroup = group;
-    const header = Object.assign(document.createElement('div'), { className: 'ed-sec-head look-group' });
-    header.append(Object.assign(document.createElement('span'), { textContent: group }));
-    return [header, label];
-  }));
+    const rows = WORLD_GROUPS.has(group) ? worldRows : lookRows;
+    if (group !== lookGroup) {
+      lookGroup = group;
+      const header = Object.assign(document.createElement('div'), { className: 'ed-sec-head look-group' });
+      header.append(Object.assign(document.createElement('span'), { textContent: group }));
+      rows.push(header);
+    }
+    rows.push(label);
+  }
+  $('look-controls').replaceChildren(...lookRows);
+  $('world-controls').replaceChildren(...worldRows);
   presetSelect.onchange = () => { remember(); setLook(lookForPreset(presetSelect.value)); };
   $('look-reset').onclick = () => { remember(); setLook(lookForPreset('default')); };
   $('look-fogColor').oninput = () => updateLook({ fogColor: $('look-fogColor').value, preset: 'custom' }, 'fogColor');
@@ -600,6 +643,9 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     timeMap: (start, end, base = 1) => createTimeMap(speedKeys, start, end, base),
     applyLookTo(target) { target?.setLook?.(look); },
     setMode,
+    toggleFilmCamera,
+    get filmCamera() { return filmCamera(); },
+    get cineReady() { return cineReady(); },
     resetFreeCamera() { freeReady = false; },
   };
 }

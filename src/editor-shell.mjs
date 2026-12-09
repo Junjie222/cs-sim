@@ -25,7 +25,7 @@ const SEGMENT_LABELS = {
   'look-letterbox': { 0: 'Off', 1.85: '1.85', 2: '2', 2.39: '2.39' },
 };
 const CAMERA_NAMES = { pov: 'First person', follow: 'Follow', wide: 'Wide', free: 'Free cam', path: 'Camera path', cuts: 'Cuts' };
-const TABS = ['camera', 'speed', 'look', 'export'];
+const TABS = ['camera', 'look', 'world', 'export'];
 
 /**
  * Wires the editor's frame. `editor` is the replay editor (undo, redo, setMode), `seek` moves the playhead and
@@ -59,7 +59,7 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, redraw = () =>
     const aspect = aspectValue($('video-aspect').value);
     const width = window.innerWidth;
     const height = window.innerHeight;
-    const lanes = $('music-wave').hidden ? 5 : 6;
+    const lanes = 5;
     const key = `${width}x${height}|${aspect}|${panels.outliner}${panels.properties}${panels.timeline}|${fullView}|${drawerOpen}|${lanes}`;
     if (key === layoutKey) return;
     layoutKey = key;
