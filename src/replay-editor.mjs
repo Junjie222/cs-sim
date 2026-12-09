@@ -15,6 +15,11 @@ const MOVE_KEYS = {
 };
 const CAMERA_HOTKEYS = { Digit1: 'pov', Digit2: 'follow', Digit3: 'wide', Digit4: 'free', Digit5: 'path', Digit6: 'cuts' };
 const LOOK_SENSITIVITY = 0.0032;
+const LOOK_GROUPS = {
+  sun: 'Light', ambient: 'Light', sky: 'Light', exposure: 'Light', fog: 'Weather', rain: 'Weather', snow: 'Weather',
+  saturation: 'Colour', contrast: 'Colour', temperature: 'Colour', tint: 'Colour', vignette: 'Lens', grain: 'Lens',
+  sharpen: 'Lens', bloom: 'Lens', chromatic: 'Lens', dof: 'Focus', focus: 'Focus',
+};
 const KEY_SNAP_SECONDS = 1 / 64;
 
 const editable = target => target && (/^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName) || target.isContentEditable);
@@ -468,7 +473,9 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     Object.assign(document.createElement('option'), { value: id, textContent: preset.name })),
   Object.assign(document.createElement('option'), { value: 'custom', textContent: 'Custom', hidden: true }));
   const sliders = new Map();
-  $('look-controls').replaceChildren(...Object.entries(LOOK_FIELDS).map(([name, field]) => {
+  // The sliders sit in groups on the Look page; a header goes before the first slider of each group.
+  let lookGroup = '';
+  $('look-controls').replaceChildren(...Object.entries(LOOK_FIELDS).flatMap(([name, field]) => {
     const label = Object.assign(document.createElement('label'), { className: 'look', htmlFor: `look-${name}` });
     const input = Object.assign(document.createElement('input'), { type: 'range', id: `look-${name}`,
       min: field.min, max: field.max, step: field.step, value: field.value, disabled: true });
@@ -477,7 +484,12 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     input.oninput = () => updateLook({ [name]: input.valueAsNumber, preset: 'custom' }, `look-${name}`);
     input.ondblclick = () => updateLook({ [name]: field.value, preset: 'custom' });
     sliders.set(name, { input, output, field });
-    return label;
+    const group = LOOK_GROUPS[name] ?? 'More';
+    if (group === lookGroup) return [label];
+    lookGroup = group;
+    const header = Object.assign(document.createElement('div'), { className: 'ed-sec-head look-group' });
+    header.append(Object.assign(document.createElement('span'), { textContent: group }));
+    return [header, label];
   }));
   presetSelect.onchange = () => { remember(); setLook(lookForPreset(presetSelect.value)); };
   $('look-reset').onclick = () => { remember(); setLook(lookForPreset('default')); };
@@ -500,8 +512,9 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   function refreshLook() {
     for (const [name, { input, output, field }] of sliders) {
       input.value = String(look[name]);
-      const neutral = look[name] === field.value;
-      output.textContent = field.unit === 'm' ? (look[name] ? `${look[name]} m` : 'Auto') : neutral ? '—'
+      // Every field prints its value; one still at its default is dimmed.
+      output.classList.toggle('is-default', look[name] === field.value);
+      output.textContent = field.unit === 'm' ? (look[name] ? `${look[name]} m` : 'Auto')
         : field.min < 0 ? `${look[name] > 0 ? '+' : ''}${Math.round(look[name] * 100)}` : `${Math.round(look[name] * 100)}%`;
     }
     presetSelect.value = look.preset;
@@ -567,7 +580,10 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   function hasEdit() { return keys.length > 0 || speedKeys.length > 0 || cuts.length > 0 || look.preset !== 'default' || track || handheld > 0; }
 
   return {
-    cameraFor, step, loadTake, snapshot, hasEdit, refreshEnabled, refreshKeys, refreshCameraControls,
+    cameraFor, step, loadTake, snapshot, hasEdit, refreshEnabled, refreshKeys, refreshCameraControls, undo, redo,
+    /** Whether there is an edit to undo or redo. */
+    get canUndo() { return history.length > 0; },
+    get canRedo() { return future.length > 0; },
     get look() { return look; },
     /** The current speed keys. Edits replace the array, so a changed ramp is a different object. */
     get speedKeys() { return speedKeys; },

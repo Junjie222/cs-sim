@@ -25,6 +25,7 @@ import { csBotName, killClips, killFeedAt, killWindow, takeKills } from './kill-
 import { describeMusic, GAME_VOLUMES, mixClipAudio, MUSIC_MAX_SECONDS, MUSIC_VOLUMES, musicPreviewRate, normalizeMusicOffset,
   normalizeVolume, peakBetween } from './clip-music.mjs';
 import { createReplayEditor } from './replay-editor.mjs';
+import { createEditorShell } from './editor-shell.mjs';
 import { autosaveName, createAutosaver, parseAutosaveName } from './take-autosave.mjs';
 import { clearDistance } from './editor-camera.mjs';
 import { DEFAULT_LOOK, normalizeLook } from './editor-look.mjs';
@@ -342,6 +343,7 @@ $('video-audio').checked = stored.videoAudio !== false;
 $('video-hide-viewmodel').checked = stored.videoHideViewmodel === true;
 let editorLook = normalizeLook(stored.editorLook ?? DEFAULT_LOOK);
 let replayEditor;
+let editorShell;
 let loopPlayback = stored.reviewLoop === true;
 // Movement keys held this tick, recorded into takes for the key overlay.
 let tickKeys = 0;
@@ -1505,9 +1507,15 @@ function markerLimit(events) {
 function updateTimeline() {
   noteTakeEdit();
   const duration = replay ? replayDuration(replay) : 0;
-  elements.clock.textContent = `${clock(time)} / ${clock(duration)}`;
+  // The timecode: the playhead in one well, the take's length in the other.
+  const [clockNow, , clockTotal] = elements.clock.children;
+  if (clockNow && clockTotal) {
+    clockNow.textContent = clock(time);
+    clockTotal.textContent = clock(duration);
+  } else elements.clock.textContent = `${clock(time)} / ${clock(duration)}`;
   elements.seek.value = Math.min(time, duration);
-  elements.play.textContent = playing ? 'Ⅱ Pause' : '▶ Play';
+  elements.play.classList.toggle('is-playing', playing);
+  elements.play.setAttribute('aria-label', playing ? 'Pause' : 'Play');
   const hasTake = reviewing && duration > 0;
   const inPct = hasTake ? Math.max(0, Math.min(100, (trimIn / duration) * 100)) : 0;
   const outPct = hasTake ? Math.max(inPct, Math.min(100, (trimOut / duration) * 100)) : 100;
@@ -1531,9 +1539,13 @@ function updateTimeline() {
   outHandle.title = hasTake ? `Mark Out: ${clock(trimOut)} (drag to adjust)` : 'Mark Out';
   $('trim-reset').disabled = !trimmed || busy;
   refreshVideoSummary();
-  $('trim-label').textContent = hasTake
-    ? `In ${clock(trimIn)} → Out ${clock(trimOut)} (${clock(Math.max(0, trimOut - trimIn))} selected)`
-    : 'Record or open a take to scrub and export it.';
+  const trimLabel = hasTake ? `In ${clock(trimIn)} → Out ${clock(trimOut)}` : 'Record or open a take to scrub and export it.';
+  const trimSelected = hasTake ? ` (${clock(Math.max(0, trimOut - trimIn))} selected)` : '';
+  if ($('trim-label').textContent !== trimLabel + trimSelected) {
+    $('trim-label').replaceChildren(trimLabel, ...(trimSelected
+      ? [Object.assign(document.createElement('span'), { className: 'ed-selected', textContent: trimSelected })] : []));
+  }
+  editorShell?.update({ time, duration, trimIn, trimOut, playing, hasTake });
 }
 
 let lobbyGame = standardMaps.find(row => row.id === preferredMapId)?.external ? 'cs2' : 'valorant';
@@ -1832,7 +1844,7 @@ function refresh() {
   document.body.className = `${screenClass} hud-${hudStyle}${inEditor && fullView ? ' full-view' : ''}`;
   $('full-view').hidden = !inEditor;
   $('full-view').setAttribute('aria-pressed', String(fullView));
-  $('full-view').textContent = fullView ? 'Show panels' : 'Full view';
+  $('full-view').setAttribute('aria-label', fullView ? 'Show panels' : 'Full view');
   const dockRight = $('left-hand').checked;
   elements.pause.classList.toggle('dock-right', dockRight);
   elements.buy.classList.toggle('dock-right', dockRight);
@@ -1866,6 +1878,7 @@ function refresh() {
   $('discard-rec').disabled = busy;
   $('return-menu').textContent = recorder ? 'End game (save rec)' : 'End game';
   for (const id of ['seek', 'play', 'camera', 'rate', 'mark-in', 'mark-out', 'live', 'save', 'loop', 'video-still',
+    'ed-to-in', 'ed-to-out', 'ed-step-back', 'ed-step-fwd',
     'video', 'review-save', 'review-take', 'resume-take', 'review-motion-blur', 'review-bot-esp']) $(id).disabled = !available;
   $('trim-kills').disabled = $('video-kills').disabled = !available || !takeKills(replay).length;
   replayEditor?.refreshEnabled();
@@ -2034,6 +2047,13 @@ function openReplay(take, { saved = false } = {}) {
       (kill.headshot ? ' · headshot' : '');
     return mark;
   }));
+  // The outliner lists the same highlights and kills, in time order.
+  editorShell?.setHighlights([
+    ...markerLimit(replay.events).filter(event => event.type !== 'jump').map(event =>
+      ({ t: event.tick / replay.tickRate, type: event.type, label: eventNames[event.type] })),
+    ...kills.map(kill => ({ t: kill.t, type: kill.headshot ? 'kill headshot' : 'kill',
+      label: `${counterStrike ? csBotName(kill.bot) : victimDisplayName(kill.bot, kill.practice)} · ${weaponBaseName(kill.weapon)}` })),
+  ].sort((a, b) => a.t - b.t));
   replayEditor.refreshKeys();
   takeAutosaveName = autosaveName(take, takeLength);
   takeAutosaveQuick = `${takeEditRevision}|${trimIn}|${trimOut}`;
@@ -2099,6 +2119,7 @@ function returnToSandbox() {
   overlay = 'settings';
   replay = null;
   elements.markers.replaceChildren();
+  editorShell?.setHighlights([]);
   time = 0;
   if (liveReturnSnapshot?.map && liveReturnSnapshot.player) {
     const saved = liveReturnSnapshot;
@@ -3868,6 +3889,13 @@ function setFullView(next) {
   refresh();
 }
 $('full-view').onclick = () => setFullView(!fullView);
+// The transport's buttons do what Home, End and the arrow keys do.
+$('ed-to-in').onclick = () => seekReview(trimIn);
+$('ed-to-out').onclick = () => seekReview(trimOut);
+$('ed-step-back').onclick = event => { if (replay) seekReview(time - (event.shiftKey ? 1 : 1 / replay.tickRate)); };
+$('ed-step-fwd').onclick = event => { if (replay) seekReview(time + (event.shiftKey ? 1 : 1 / replay.tickRate)); };
+editorShell = createEditorShell({ $, editor: replayEditor, seek: seekReview, jumpToEvent: direction => { if (replay) jumpToEvent(direction); },
+  redraw: () => { resized = true; needsDraw = true; } });
 
 // Transport shortcuts for the replay editor. The editor's own camera keys are handled in replay-editor.mjs.
 document.addEventListener('keydown', event => {
