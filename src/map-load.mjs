@@ -8,10 +8,18 @@ import { loadMapTraversal } from './map-traversal.mjs';
 import { attachMapProps, prepareMapProps } from './map-props.mjs';
 import { MAP_SITES } from './match.mjs';
 import { mapTextureBudget } from './map-textures.mjs';
+import { CS_ENVIRONMENT_FILE, CS_ENVIRONMENT_MAX_BYTES, validateEnvironment } from './cs-environment.mjs';
+
+// The CS2 environment layer (write-environment.mjs). Maps without one keep their hand-tuned lighting.
+export async function loadMapEnvironment(file, code) {
+  if (!(file instanceof Blob) || file.name !== CS_ENVIRONMENT_FILE || file.size > CS_ENVIRONMENT_MAX_BYTES) return undefined;
+  return validateEnvironment(JSON.parse(await file.text()), code);
+}
 
 export async function prepareLocalMap(definition, manifest, model, {
   sceneSha256, terrainBase: terrainImage, colourFiles, skyModel, skyTexture, skyParts,
   fogFile, emissiveManifest, emissiveMasks, sunFile, sitesFile, traversalFile, propFiles, lightmapFile, skyPanoramaFile,
+  environmentFile,
 }, multiDraw, { collisionCache, performance = false } = {}) {
   if (model.size > MAX_LOCAL_SCENE_GLB_BYTES) throw new Error('The map GLB must fit within 448 MiB.');
   const authored = manifest ? parseLocalScene(manifest) : null;
@@ -24,7 +32,7 @@ export async function prepareLocalMap(definition, manifest, model, {
   if (definition.external && Object.getOwnPropertyDescriptor(model, 'rawBytes')?.writable) model.rawBytes = undefined;
   const [
     { scene: geometry }, terrainBase, sourceColors, sky, fog, emissive, sun, { sites, checkpoints, teams }, traversal, irradiance, skyPanorama,
-    cachedCollision,
+    environment, cachedCollision,
   ] = await Promise.all([
     geometryPromise,
     terrainImage ? loadHavenTerrainTexture(terrainImage).catch(() => undefined) : undefined,
@@ -37,6 +45,7 @@ export async function prepareLocalMap(definition, manifest, model, {
     loadMapTraversal(traversalFile, definition.code, sceneSha256).catch(() => undefined),
     loadMapIrradiance(lightmapFile, definition.code).catch(() => undefined),
     loadMapSkyPanorama(skyPanoramaFile, definition.code).catch(() => undefined),
+    definition.external ? loadMapEnvironment(environmentFile, definition.code).catch(() => undefined) : undefined,
     !authored && sceneSha256 && collisionCache ? collisionCache.get(definition.id).catch(() => null) : null,
   ]);
 
@@ -73,7 +82,7 @@ export async function prepareLocalMap(definition, manifest, model, {
   if (teamSpawns) course.teamSpawns = teamSpawns;
   if (traversal) course.traversal = traversal;
   const scene = createLocalWorldFromModel(course, geometry, { castShadows: Boolean(authored),
-    terrainBase, sourceColors, multiDraw, sky, fog, emissive, sun, irradiance, skyPanorama });
+    terrainBase, sourceColors, multiDraw, sky, fog, emissive, sun, irradiance, skyPanorama, environment });
   attachMapProps(course, scene, props);
   return { course, scene };
 }

@@ -6,6 +6,9 @@ import { restoreMirageMaterialLayers } from './mirage-materials.mjs'
 import { sortOpaqueDraws } from './static-map-materials.mjs'
 import { boundedImageLoader, decodePreparedMapBitmap } from './map-textures.mjs'
 import prepared from './prepared-catalog.cjs'
+import { authoredExposure, bakedAmbientHemisphere, bakedBrightness, environmentLut, environmentSun, environmentTonemap,
+  hemisphereFromAmbient, skyAmbient, tonemapUniforms } from './cs-environment.mjs'
+import { createLutTexture, patchCsDebugViews } from './cs-look.mjs'
 
 export const MAX_LOCAL_SCENE_TEXT_BYTES = 1024 ** 2
 export const MAX_LOCAL_SCENE_GLB_BYTES = 448 * 1024 ** 2
@@ -435,26 +438,33 @@ const BAKED_SUN = 'getDirectionalLightInfo( directionalLight, directLight );'
 // in alpha (gently filtered in texel space to eliminate staircase shadow edges).
 // userData.bakedTint colors the baked light, and userData.bakedShadowLift lifts deep shade without washing out
 // sunlit concrete or interiors.
-export function bakeLighting(material, { shadowLift = 0 } = {}) {
+export function bakeLighting(material, { shadowLift = 0, shadowIsOcclusion = false } = {}) {
   const prepare = material.onBeforeCompile
   const key = material.customProgramCacheKey()
   const tint = new THREE.Color(1, 1, 1)
   const liftUniform = { value: shadowLift }
   material.userData.bakedTint = tint
   material.userData.bakedShadowLift = liftUniform
-  material.customProgramCacheKey = () => `${key}:baked-lighting`
+  material.customProgramCacheKey = () => `${key}:baked-lighting${shadowIsOcclusion ? ':occlusion' : ''}`
   material.onBeforeCompile = function(shader, renderer) {
     prepare.call(this, shader, renderer)
     shader.uniforms.bakedTint = { value: tint }
     shader.uniforms.bakedShadowLift = liftUniform
-    shader.fragmentShader = `uniform vec3 bakedTint;\nuniform float bakedShadowLift;\n${shader.fragmentShader}`
+    shader.fragmentShader = `#define CS_BAKED_SUN\n${shadowIsOcclusion ? '#define CS_BAKED_SHADOW_OCCLUSION\n' : ''}uniform vec3 bakedTint;\nuniform float bakedShadowLift;\n${shader.fragmentShader}`
       .replace('#include <lights_fragment_begin>', `#ifdef USE_LIGHTMAP
           float bakedSun = texture2D( lightMap, vLightMapUv ).a;
+          #ifdef CS_BAKED_SHADOW_OCCLUSION
+            // direct_light_shadows stores how much of the sun is blocked (VRF: 1 - dot(shadows, mask)).
+            #define CS_BAKED_VISIBILITY( value ) ( 1.0 - ( value ) )
+          #else
+            #define CS_BAKED_VISIBILITY( value ) ( value )
+          #endif
+          bakedSun = CS_BAKED_VISIBILITY( bakedSun );
           #if __VERSION__ >= 300
             // The atlas keeps the shadows of ladders, rails, steps and other thin props at one-texel width, which
             // shows as dark ghost silhouettes on the wall behind them. A wide mip blur lets a shadow that covers
             // only part of the neighbourhood fade out while building-sized shadows stay dark, with a soft edge.
-            float bakedWide = 0.5 * textureLod( lightMap, vLightMapUv, 2.0 ).a + 0.5 * textureLod( lightMap, vLightMapUv, 3.0 ).a;
+            float bakedWide = CS_BAKED_VISIBILITY( 0.5 * textureLod( lightMap, vLightMapUv, 2.0 ).a + 0.5 * textureLod( lightMap, vLightMapUv, 3.0 ).a );
             bakedSun = smoothstep( 0.30, 0.82, mix( bakedSun, bakedWide, 0.85 ) );
           #endif
         #else
@@ -1214,10 +1224,17 @@ export async function loadHavenSun(file, code = 'Triad') {
   }
 }
 
-function addLocalLights(scene, point, hasAuthoredLights, staticShadows, sun, mapId, usesMapAmbient) {
+function addLocalLights(scene, point, hasAuthoredLights, staticShadows, sun, mapId, usesMapAmbient, csLighting) {
   const lighting = MAP_LIGHTING[mapId] ?? { hemiSky: '#eff5ff', hemiGround: '#606474', hemiIntensity: 1.75, sunIntensity: 2.1 }
-  scene.add(new THREE.HemisphereLight(lighting.hemiSky, lighting.hemiGround,
-    hasAuthoredLights && !usesMapAmbient ? 0.55 : lighting.hemiIntensity))
+  if (csLighting?.hemisphere) {
+    // The light_environment sky ambient (CS2 units: diffuse = albedo * L, so three's Lambert needs pi).
+    const { sky, ground } = csLighting.hemisphere
+    scene.add(new THREE.HemisphereLight(new THREE.Color().setRGB(...sky, THREE.LinearSRGBColorSpace),
+      new THREE.Color().setRGB(...ground, THREE.LinearSRGBColorSpace), Math.PI))
+  } else {
+    scene.add(new THREE.HemisphereLight(lighting.hemiSky, lighting.hemiGround,
+      hasAuthoredLights && !usesMapAmbient ? 0.55 : lighting.hemiIntensity))
+  }
   if (hasAuthoredLights) return
 
   const key = new THREE.DirectionalLight(sun?.color ?? '#fff2db', lighting.sunIntensity)
@@ -1503,24 +1520,54 @@ export function shadeCsSurface(material) {
   return shaded
 }
 
-export function createLocalWorldFromModel(map, model, { castShadows = true, terrainBase, sourceColors, multiDraw, materialGroups, sky, fog, emissive, sun, irradiance, skyPanorama } = {}) {
+// A CS map with an environment layer is lit and exposed in CS2's own units: the sun is pi * linear(color) *
+// brightness (three's Lambert divides by pi, CS2's does not), the atlas is restored with the brightness it was baked
+// against, props take the light_environment sky ambient, and the frame goes through the map's tone curve, exposure and
+// colour-correction LUT. It replaces the hand-tuned sun cap, baked scale and shadow lift and the per-map grades.
+export function csEnvironmentLighting(environment) {
+  const sun = environmentSun(environment)
+  if (!sun) return undefined
+  // CS2 lights props from light probe volumes; until those are read they take the bake's own shade, or,
+  // without that measurement, the sky ambient with a neutral ground bounce where the map leaves skyambientbounce black
+  // (Dust II authors 151 and Vertigo 126).
+  const ambient = skyAmbient(environment, { fallbackBounce: [140, 140, 140] })
+  const hemisphere = bakedAmbientHemisphere(environment, BAKED_LIGHT_RANGE) ?? (ambient && hemisphereFromAmbient(ambient))
+  const tonemap = environmentTonemap(environment)
+  const decode = text => Uint8Array.from(atob(text), char => char.charCodeAt(0))
+  return {
+    sun,
+    sunIntensity: Math.PI * sun.brightness,
+    lightMapIntensity: Math.PI * bakedBrightness(environment) * BAKED_LIGHT_RANGE,
+    hemisphere,
+    tonemap,
+    exposure: authoredExposure(environment) * 2 ** tonemap.exposureBias,
+    curve: tonemapUniforms(tonemap),
+    lut: environmentLut(environment, decode),
+  }
+}
+
+export function createLocalWorldFromModel(map, model, { castShadows = true, terrainBase, sourceColors, multiDraw, materialGroups, sky, fog, emissive, sun, irradiance, skyPanorama, environment } = {}) {
   const scene = new THREE.Scene()
   scene.background = new THREE.Color(map.palette.sky)
   const definition = prepared.maps.find(row => row.id === map.id)
   const preparedMap = Boolean(definition)
+  const csLighting = definition?.external && environment ? csEnvironmentLighting(environment) : undefined
   if (sky && preparedMap) scene.add(sky)
   const havenMaterials = preparedMap ? new Set() : null
   const havenMeshes = havenMaterials ? [] : null
   // Lightmapped surfaces get their own copy of each material: one without atlas coordinates would sample the
   // atlas corner.
   const bakedMaterials = new Map()
-  const shadowLift = MAP_LIGHTING[map.id]?.bakedShadowLift ?? 0
+  const shadowLift = csLighting ? 0 : MAP_LIGHTING[map.id]?.bakedShadowLift ?? 0
+  // The atlas's red channel holds the sun's occlusion (1 = shadowed), as CS2 reads it; an override is kept for A/B checks.
+  const shadowConvention = globalThis.strafeCsBakedShadow ?? 'occlusion'
+  const shadowIsOcclusion = Boolean(csLighting) && shadowConvention === 'occlusion'
   const bakeMaterial = material => {
     if (!material.isMeshStandardMaterial) return material
     if (!bakedMaterials.has(material)) {
       const baked = material.clone()
       baked.lightMap = irradiance
-      bakeLighting(baked, { shadowLift })
+      bakeLighting(baked, { shadowLift, shadowIsOcclusion })
       bakedMaterials.set(material, baked)
     }
     return bakedMaterials.get(material)
@@ -1532,7 +1579,11 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
   model.traverse(node => {
     if (node.isLight) {
       hasAuthoredLights = true
-      if (definition?.external) {
+      if (csLighting && node.isDirectionalLight) {
+        node.color.setRGB(...csLighting.sun.color, THREE.LinearSRGBColorSpace)
+        node.intensity = csLighting.sunIntensity
+        importedSun ??= node
+      } else if (definition?.external) {
         // Some maps export their sun with no brightness (Train's light_environment has none), which would leave
         // the sun and the baked atlas, scaled by it, black; those take the map's own sun.
         const sunCap = MAP_LIGHTING[map.id]?.sunIntensity ?? 1.25
@@ -1566,7 +1617,9 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
   // The atlas stores sky and bounce light relative to the map's sun brightness.
   const sunIntensity = importedSun?.intensity ?? MAP_LIGHTING[map.id]?.sunIntensity ?? 2.1
   const bakedScale = MAP_LIGHTING[map.id]?.bakedScale ?? 1
-  for (const baked of bakedMaterials.values()) baked.lightMapIntensity = sunIntensity * BAKED_LIGHT_RANGE * bakedScale
+  for (const baked of bakedMaterials.values()) {
+    baked.lightMapIntensity = csLighting ? csLighting.lightMapIntensity : sunIntensity * BAKED_LIGHT_RANGE * bakedScale
+  }
   if (havenMaterials) applyHavenMaterials(havenMaterials, terrainBase, sourceColors, emissive, map.id)
   // Two-layer csgo_lightmappedgeneric blends paint their second layer in where its texture is in the scene.
   if (definition?.external && havenMaterials) restoreMirageMaterialLayers(havenMeshes, havenMaterials)
@@ -1587,12 +1640,17 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
       mesh.castShadow = definition.external ? materials.every(castsImportedShadow) && !/ladder/i.test(mesh.name)
         : materials.every(material => !material.transparent && !(material.transmission > 0))
     }
-    if (importedSun) configureImportedSun(scene, importedSun, model, havenMeshes, map)
+    // Train's light_environment has no brightness: CS2 lights it from the bake alone.
+    if (importedSun && importedSun.intensity > 0) configureImportedSun(scene, importedSun, model, havenMeshes, map)
     bakeStaticSkins(model)
     compactSharedGeometry(model)
     batchStaticMap(model, { multiDraw, materialGroups })
     scene.userData.geometrySources = releaseGeometryAfterUpload(model)
-    if (map.id === 'local-mirage') gradeMirageScenery(scene, model)
+    if (csLighting) {
+      model.traverse(node => {
+        if (node.isMesh) for (const material of [node.material].flat()) patchCsDebugViews(material)
+      })
+    } else if (map.id === 'local-mirage') gradeMirageScenery(scene, model)
     else if (MAP_LIGHTING[map.id]?.daylightGrade) gradeDaylightScenery(scene, model, MAP_LIGHTING[map.id].daylightGrade)
     if (multiDraw && materialGroups) {
       const configured = new WeakSet()
@@ -1605,7 +1663,11 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
     }
     scene.userData.staticScenery = true
   }
-  addLocalLights(scene, map.spawn, hasAuthoredLights, staticEnvironment, staticEnvironment && sun, map.id, importedSun?.castShadow)
+  addLocalLights(scene, map.spawn, hasAuthoredLights, staticEnvironment, staticEnvironment && sun, map.id, importedSun?.castShadow,
+    csLighting)
+  if (csLighting) {
+    scene.userData.csToneMapping = { exposure: csLighting.exposure, curve: csLighting.curve, lut: createLutTexture(csLighting.lut) }
+  }
   scene.add(model)
   const atmosphere = MAP_LIGHTING[map.id]
   if (definition?.external && !sky && (atmosphere?.horizon || skyPanorama?.isTexture)) {

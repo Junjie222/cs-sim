@@ -428,7 +428,7 @@ async function readPreparedMapLayers(root, scene, map = maps[0], suppliedManifes
   const fog = manifest.layers?.fog;
   const sun = manifest.layers?.sun?.sun;
   const sky = manifest.layers?.sky_dome;
-  const [colors, skyAssets, fogAsset, emissive, sunAsset, siteAssets, traversal, props, armory, armoryAudio, teams, lightmap, panorama] = await Promise.all([
+  const [colors, skyAssets, fogAsset, emissive, sunAsset, siteAssets, traversal, props, armory, armoryAudio, teams, lightmap, panorama, environment] = await Promise.all([
     readColourLayer(read, manifest.layers?.colour, sceneHash).catch(() => []),
     readSkyLayer(read, sky, isHaven).catch(() => []),
     readPinnedLayer(read, fog, isHaven ? fogFile : /^source-fog\/[A-Za-z0-9_.-]+\.json$/).catch(() => []),
@@ -444,6 +444,7 @@ async function readPreparedMapLayers(root, scene, map = maps[0], suppliedManifes
     map.external ? readMapTeamModels(read, manifest.teamModels) : [],
     map.external && loadLightmap ? readLightmapLayer(read, manifest.layers).catch(() => []) : [],
     map.external ? readSkyPanoramaLayer(read, manifest.layers).catch(() => []) : [],
+    map.external ? readEnvironmentLayer(read, manifest.layers).catch(() => []) : [],
   ]);
   const siteFile = siteAssets[0];
   if (siteFile) {
@@ -451,7 +452,7 @@ async function readPreparedMapLayers(root, scene, map = maps[0], suppliedManifes
       if (parseLocalJson(siteFile).scene !== sceneHash) siteAssets.length = 0;
     } catch { siteAssets.length = 0; }
   }
-  return [...colors, ...skyAssets, ...fogAsset, ...emissive, ...sunAsset, ...siteAssets, ...traversal, ...props, ...armory, ...armoryAudio, ...teams, ...lightmap, ...panorama];
+  return [...colors, ...skyAssets, ...fogAsset, ...emissive, ...sunAsset, ...siteAssets, ...traversal, ...props, ...armory, ...armoryAudio, ...teams, ...lightmap, ...panorama, ...environment];
 }
 
 const mapAudioActions = ['fire', 'secondary', 'equip', 'reload', 'hit', 'zoomIn', 'zoomOut'];
@@ -569,6 +570,15 @@ function readLightmapLayer(read, layers) {
 // The CS2 sky panorama from bake-sky.py.
 function readSkyPanoramaLayer(read, layers) {
   return readPinnedLayer(read, layers?.sky_panorama, 'source-sky/sky-panorama.png', 8 * megabyte);
+}
+
+// The CS2 environment layer from write-environment.mjs (light_environment, sky, fog, exposure, tone curve and LUT).
+// Packs installed before it existed carry it as an extra file outside their manifest; the renderer checks its schema
+// and codename.
+const environmentFile = 'source-environment/environment.json';
+function readEnvironmentLayer(read, layers) {
+  if (layers?.source_environment) return readPinnedLayer(read, layers.source_environment, environmentFile, megabyte);
+  return read(environmentFile, megabyte).then(file => [file]);
 }
 
 async function readPinnedLayer(read, layer, fileName, limit = 32 * 1024) {

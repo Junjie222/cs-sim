@@ -4,6 +4,7 @@ import { directorArmBone, directorHandsAnchor } from './director-clips.mjs';
 import { applyTeamRimTint, setBotGlowActive } from './director-players.mjs';
 import { mountCosmeticPart } from './cosmetic-components.mjs';
 import { setMirageColorGrade } from './local-scene.mjs';
+import { createLutPass, setCsDebugView, useSceneToneMapping } from './cs-look.mjs';
 import { CROUCH_HEIGHT, SOURCE_UNITS_PER_METER, STAND_HEIGHT } from './movement.mjs';
 import { BOT_FALL_SECONDS, botAgentCodeForSlot, AWP_SLOT, DEAGLE_SLOT, FIREFLY_SLOT, KESTREL_SLOT, OPERATOR_SLOT, P250_SLOT, operatorSteady, usesScope, weaponEquipSeconds, WEAPONS } from './match.mjs';
 import { TRACER_SECONDS } from './replay.mjs';
@@ -1347,6 +1348,8 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
   let depthOfField;
   let botEsp;
   let gradePass;
+  let lutPass;
+  const csLut = scene.userData.csToneMapping?.lut;
   let look = DEFAULT_LOOK;
   const lastCamera = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, fov: 90 };
   const cameraEuler = new THREE.Euler(0, 0, 0, 'YXZ');
@@ -1399,12 +1402,15 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
   // { x, y, z, yaw, pitch, roll, fov } with fov as a Source (4:3 horizontal) field of view.
   function draw(renderer, pose, mode, time, thumbnailSize) {
     const baseExposure = renderer.toneMappingExposure;
-    renderer.toneMappingExposure = baseExposure * (thumbnailSize ? 1 : look.exposure);
+    // CS maps with an environment layer use the map's CS2 curve and authored exposure; the rest keep ACES.
+    const sceneExposure = useSceneToneMapping(renderer, scene) ?? baseExposure;
+    renderer.toneMappingExposure = sceneExposure * (thumbnailSize ? 1 : look.exposure);
     try {
       drawScene(renderer, pose, mode, time, thumbnailSize);
     } finally {
       renderer.toneMappingExposure = baseExposure;
     }
+    if (csLut && !thumbnailSize) (lutPass ??= createLutPass(csLut)).render(renderer);
     cameraEuler.setFromQuaternion(camera.quaternion, 'YXZ');
     Object.assign(lastCamera, { x: camera.position.x, y: camera.position.y, z: camera.position.z,
       yaw: cameraEuler.y, pitch: cameraEuler.x, roll: cameraEuler.z,
@@ -1743,6 +1749,8 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     motionBlur?.dispose();
     depthOfField?.dispose();
     gradePass?.dispose();
+    lutPass?.dispose();
+    csLut?.dispose();
     botEsp?.dispose();
     scopeView.dispose();
     const geometries = new Set();
@@ -1780,6 +1788,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
   // Compiles map shaders on the driver's parallel path and uploads map textures a few at a time,
   // so the first drawn frame doesn't stall on hundreds of uploads. Stops early when cancelled.
   async function prewarm(renderer, { budgetMs = 6, uploadTextures = true, cancelled = () => false } = {}) {
+    useSceneToneMapping(renderer, scene)
     await renderer.compileAsync(scene, camera)
     if (cancelled()) return false
     if (!uploadTextures) return true
@@ -1884,6 +1893,10 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     textureSourcesReleased: () => mapTextureSourcesReleased(scene) || Boolean(scene.userData.geometrySources?.released),
     setMirageColorGrade(contrast, saturation) {
       if (setMirageColorGrade(scene, contrast, saturation)) stillView?.invalidate();
+    },
+    /** CS map debug render mode (cs-look.mjs CS_DEBUG_VIEWS): lightmap shadow, irradiance, roughness, metalness, normals. */
+    setCsDebugView(mode) {
+      if (setCsDebugView(mode)) stillView?.invalidate();
     },
     /** Applies an editor look (see editor-look.mjs) to this map's lighting, fog and final grade. */
     setLook(next) {

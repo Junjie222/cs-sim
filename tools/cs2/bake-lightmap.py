@@ -9,7 +9,11 @@ itself is applied at runtime. The output is a 4096 RGBA PNG on the same atlas th
 
 - RGB: irradiance divided by the light_environment brightness and by RANGE, sRGB encoded, so the app restores it as
   lightMapIntensity = sun intensity * RANGE and the sky-to-sun balance stays the map's own.
-- A: the sun's baked shadow (1 lit, 0 shadowed).
+- A: the red channel of direct_light_shadows, copied as it is.
+
+It also prints diagnostics for the CS2 shading port: the lightmap version of world.vwrld_c, the native size of each
+atlas (CS2 filters the baked shadow with a cubic B-spline only when the atlas is wider than 4096), and the shadow
+mask's statistics on chart texels and gutter texels (irradiance 0), which show which way round the mask is.
 """
 import argparse
 import os
@@ -48,6 +52,19 @@ def decode(name):
     return found[0] if found else None
 
 
+def world_lightmap_version():
+    """m_nLightmapVersionNumber / m_nLightmapGameVersionNumber / m_vLightmapUvScale of the map's world.vwrld_c."""
+    entry = f'maps/{args.code}/world.vwrld_c'
+    result = subprocess.run([str(args.s2v), '-i', str(args.vpk.resolve()), '-f', entry, '-b', 'DATA'], cwd=work,
+                            capture_output=True, text=True, errors='replace', check=False)
+    found = {}
+    for key in ('m_nLightmapVersionNumber', 'm_nLightmapGameVersionNumber', 'm_vLightmapUvScale'):
+        values = re.findall(rf'{key}\s*=\s*(\[[^\]]*\]|[-\d.]+)', result.stdout)
+        if values:
+            found[key] = values[-1]
+    return found
+
+
 def sun_brightness():
     text = args.entities.read_text(encoding='utf-8', errors='replace')
     for block in re.split(r'\n====\d+====\n', text):
@@ -67,6 +84,7 @@ def srgb(linear):
     return np.where(linear <= 0.0031308, linear * 12.92, 1.055 * np.power(linear, 1 / 2.4) - 0.055)
 
 
+print(f'world lightmap version: {world_lightmap_version()}')
 irradiance_path = decode('irradiance')
 if irradiance_path is None:
     sys.exit(f'{args.code} has no irradiance lightmap')
@@ -74,6 +92,8 @@ irradiance = cv2.imread(str(irradiance_path), cv2.IMREAD_UNCHANGED)
 if irradiance is None or irradiance.ndim != 3:
     sys.exit(f'could not read {irradiance_path}')
 size = min(SIZE, irradiance.shape[0], irradiance.shape[1])
+print(f'irradiance atlas {irradiance.shape[1]}x{irradiance.shape[0]} ({irradiance_path.suffix}), output {size}x{size}')
+gutter = irradiance[..., :3].max(axis=-1) <= 0
 rgb = cv2.resize(irradiance[..., 2::-1].astype(np.float32), (size, size), interpolation=cv2.INTER_AREA)
 del irradiance
 if irradiance_path.suffix.lower() != '.exr':
@@ -86,7 +106,16 @@ del rgb
 
 shadows_path = decode('direct_light_shadows')
 if shadows_path is not None:
-    shadows = np.asarray(Image.open(shadows_path).convert('RGBA'))[..., 0]
+    channels = np.asarray(Image.open(shadows_path).convert('RGBA'))
+    shadows = channels[..., 0]
+    print(f'direct_light_shadows atlas {channels.shape[1]}x{channels.shape[0]}, channel means '
+          f'{[round(float(channels[..., c].mean()) / 255, 4) for c in range(4)]}')
+    mask = cv2.resize(gutter.astype(np.uint8), (shadows.shape[1], shadows.shape[0]), interpolation=cv2.INTER_NEAREST).astype(bool)
+    for name, texels in (('chart', shadows[~mask]), ('gutter', shadows[mask])):
+        if texels.size:
+            print(f'shadow R on {name} texels: mean {texels.mean() / 255:.4f}, '
+                  f'{(texels >= 250).mean():.4f} at 1, {(texels <= 5).mean():.4f} at 0')
+    del channels, mask
     alpha = cv2.resize(shadows, (size, size), interpolation=cv2.INTER_AREA)
     del shadows
 else:
