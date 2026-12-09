@@ -69,6 +69,42 @@ test('Mirage transfers only verified weapons, first-person rigs, team models, ba
   assert.ok(!records.some(record => record.relativePath.endsWith('/source-lighting/irradiance.png')));
 });
 
+test('CS maps leave the old baked-lighting atlas unread when the CS2-fidelity layers and environment can replace it', async t => {
+  const { documents } = await fixture(t);
+  const root = path.join(documents, 'Valorant-Source', 'maps', 'de_nuke');
+  const hash = data => createHash('sha256').update(data).digest('hex');
+  await put(root, 'scene.glb', 'map');
+  await put(root, 'source-lighting/baked-irradiance.png', 'lightmap');
+  await put(root, 'source-baked-lighting/baked-sun-shadow.png', 'shadow');
+  await put(root, 'source-baked-lighting/baked-irradiance-rgbm.png', 'rgbm');
+  await put(root, 'map-manifest.json', JSON.stringify({schema: 'mvm-map-pack-1', name: 'Nuke', codename: 'de_nuke',
+    scene: {file: 'scene.glb', sha256: hash('map')},
+    layers: {baked_lighting: {file: 'source-lighting/baked-irradiance.png', sha256: hash('lightmap')}}}));
+  const descriptor = shadowSha => JSON.stringify({schema: 'strafe-cs-baked-lighting-1', codename: 'de_nuke', scene: hash('map'),
+    shadow: {file: 'source-baked-lighting/baked-sun-shadow.png', sha256: shadowSha, width: 8192, channel: 0, convention: 'occlusion'},
+    irradiance: {file: 'source-baked-lighting/baked-irradiance-rgbm.png', sha256: hash('rgbm'), width: 4096, encoding: 'rgbm', range: 16}});
+  await put(root, 'source-baked-lighting/baked-lighting.json', descriptor(hash('shadow')));
+  const names = records => records.map(record => record.relativePath.split('/').slice(-2).join('/'));
+  const atlas = 'source-lighting/baked-irradiance.png';
+
+  // No environment layer: the renderer falls back to the atlas, so it is read.
+  assert.ok(names(await readDirectorMap(documents, 'local-nuke', { armorySlots: [] })).includes(atlas));
+
+  await put(root, 'source-environment/environment.json', JSON.stringify({schema: 'strafe-cs-environment-1', codename: 'de_nuke'}));
+  const layered = names(await readDirectorMap(documents, 'local-nuke', { armorySlots: [] }));
+  assert.ok(layered.includes('source-baked-lighting/baked-sun-shadow.png'));
+  assert.ok(layered.includes('source-baked-lighting/baked-irradiance-rgbm.png'));
+  assert.ok(!layered.includes(atlas));
+  // The A/B switch asks for the atlas explicitly.
+  assert.ok(names(await readDirectorMap(documents, 'local-nuke', { armorySlots: [], lightmap: 'atlas' })).includes(atlas));
+
+  // A layer that fails its hash leaves the set incomplete, so the atlas is read again.
+  await put(root, 'source-baked-lighting/baked-lighting.json', descriptor(hash('other shadow')));
+  const broken = names(await readDirectorMap(documents, 'local-nuke', { armorySlots: [] }));
+  assert.ok(!broken.includes('source-baked-lighting/baked-sun-shadow.png'));
+  assert.ok(broken.includes(atlas));
+});
+
 test('Mirage defers armory slots that are not requested and reads them later on their own', async t => {
   const { documents } = await fixture(t);
   const root = path.join(documents, 'Valorant-Source', 'maps', 'de_mirage');

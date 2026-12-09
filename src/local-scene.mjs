@@ -4,7 +4,7 @@ import { PLAYER_RADIUS, STAND_HEIGHT } from './movement.mjs'
 import { bakeStaticSkins, batchStaticMap, compactSharedGeometry, releaseGeometryAfterUpload } from './static-map.mjs'
 import { restoreMirageMaterialLayers } from './mirage-materials.mjs'
 import { sortOpaqueDraws } from './static-map-materials.mjs'
-import { boundedImageLoader, decodePreparedMapBitmap } from './map-textures.mjs'
+import { boundedImageLoader, decodePreparedMapBitmap, disposePreparedMapBitmap } from './map-textures.mjs'
 import prepared from './prepared-catalog.cjs'
 import { authoredExposure, bakedAmbientHemisphere, bakedBrightness, CS_BAKED_LIGHTING_LIMITS, CS_IRRADIANCE_RGBM_FILE,
   CS_SUN_SHADOW_FILE, sunShadowFilter, environmentLut, environmentSun, environmentTonemap,
@@ -442,36 +442,61 @@ export const CS_SUN_SHADOW_TAP_SHIFT = { value: -1 }
 
 // The baked sun shadow of the CS2-fidelity layer, ported from VRF (MIT) lighting.slang SampleLightmapShadows and
 // SampleLightmapShadowsBicubic: four bilinear taps at LOD 0 weighted as a cubic B-spline when CS2's atlas is wider than
-// 4096 (CS_SUN_SHADOW_BICUBIC), else one tap. Triangles with collapsed lightmap coordinates keep the single tap.
+// 4096 (CS_SUN_SHADOW_BICUBIC), else one tap.
 const SUN_SHADOW_SAMPLER = `
   uniform sampler2D csSunShadow;
   uniform float csSunShadowTapShift;
   float csSampleSunShadow( vec2 uv ) {
     #ifdef CS_SUN_SHADOW_BICUBIC
-      vec2 change = fwidth( uv );
-      if ( min( change.x, change.y ) > 0.0 ) {
-        vec2 size = vec2( textureSize( csSunShadow, 0 ) );
-        vec2 texel = uv * size - 0.5;
-        vec2 base = floor( texel );
-        vec2 f = texel - base;
-        vec2 f2 = f * f;
-        vec2 f3 = f2 * f;
-        vec2 w0 = ( -f3 + 3.0 * f2 - 3.0 * f + 1.0 ) / 6.0;
-        vec2 w1 = ( 3.0 * f3 - 6.0 * f2 + 4.0 ) / 6.0;
-        vec2 w2 = ( -3.0 * f3 + 3.0 * f2 + 3.0 * f + 1.0 ) / 6.0;
-        vec2 w3 = f3 / 6.0;
-        vec2 g0 = w0 + w1;
-        vec2 g1 = w2 + w3;
-        vec2 uv0 = ( base + w1 / g0 - 0.5 + csSunShadowTapShift ) / size;
-        vec2 uv1 = ( base + w3 / g1 + 1.5 + csSunShadowTapShift ) / size;
-        return textureLod( csSunShadow, uv0, 0.0 ).r * g0.x * g0.y +
-          textureLod( csSunShadow, vec2( uv1.x, uv0.y ), 0.0 ).r * g1.x * g0.y +
-          textureLod( csSunShadow, vec2( uv0.x, uv1.y ), 0.0 ).r * g0.x * g1.y +
-          textureLod( csSunShadow, uv1, 0.0 ).r * g1.x * g1.y;
-      }
+      vec2 size = vec2( textureSize( csSunShadow, 0 ) );
+      vec2 texel = uv * size - 0.5;
+      vec2 base = floor( texel );
+      vec2 f = texel - base;
+      vec2 f2 = f * f;
+      vec2 f3 = f2 * f;
+      vec2 w0 = ( -f3 + 3.0 * f2 - 3.0 * f + 1.0 ) / 6.0;
+      vec2 w1 = ( 3.0 * f3 - 6.0 * f2 + 4.0 ) / 6.0;
+      vec2 w2 = ( -3.0 * f3 + 3.0 * f2 + 3.0 * f + 1.0 ) / 6.0;
+      vec2 w3 = f3 / 6.0;
+      vec2 g0 = w0 + w1;
+      vec2 g1 = w2 + w3;
+      vec2 uv0 = ( base + w1 / g0 - 0.5 + csSunShadowTapShift ) / size;
+      vec2 uv1 = ( base + w3 / g1 + 1.5 + csSunShadowTapShift ) / size;
+      return textureLod( csSunShadow, uv0, 0.0 ).r * g0.x * g0.y +
+        textureLod( csSunShadow, vec2( uv1.x, uv0.y ), 0.0 ).r * g1.x * g0.y +
+        textureLod( csSunShadow, vec2( uv0.x, uv1.y ), 0.0 ).r * g0.x * g1.y +
+        textureLod( csSunShadow, uv1, 0.0 ).r * g1.x * g1.y;
+    #else
+      return textureLod( csSunShadow, uv, 0.0 ).r;
     #endif
-    return textureLod( csSunShadow, uv, 0.0 ).r;
   }
+`
+
+// CS2 gives many triangles no real lightmap chart: props, fences and window bars, and on Dust2 whole out-of-bounds roof
+// quads, have all three corners on one atlas point (on a texel corner) or on a line a few texels long. Their texels say
+// nothing about the triangle, so open roofs came out as a mosaic of lit and shadowed 2x2-pixel cells: interpolating
+// three equal coordinates still jitters by a rounding error, so a plain fwidth == 0 test flipped per pixel quad between
+// the one-tap and the (shifted) B-spline reading. Such fragments are told apart by their atlas density, the lightmap
+// area per world area across the pixel (it does not depend on the view angle), and take the sun's static whole-map
+// shadow map instead, at full strength like the bake (receiveShadow stays off on lightmapped meshes; the map and its
+// coordinates are bound in every lit program). CS_COLLAPSED_UV_PER_METRE is about half a texel per metre on CS2's
+// 8192 atlas: real charts have two or more, and the rounding jitter of a point stays below it beyond ~0.6 m.
+const COLLAPSED_SUN_SHADOW = `
+  #define CS_COLLAPSED_UV_PER_METRE 6.0e-5
+  bool csLightmapCollapsed( vec2 uv ) {
+    vec2 uvX = dFdx( uv );
+    vec2 uvY = dFdy( uv );
+    float uvArea = abs( uvX.x * uvY.y - uvX.y * uvY.x );
+    float worldArea = length( cross( dFdx( vViewPosition ), dFdy( vViewPosition ) ) );
+    return uvArea <= CS_COLLAPSED_UV_PER_METRE * CS_COLLAPSED_UV_PER_METRE * worldArea;
+  }
+  #if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0
+    float csStaticSunVisibility() {
+      DirectionalLightShadow sunShadow = directionalLightShadows[ 0 ];
+      return getShadow( directionalShadowMap[ 0 ], sunShadow.shadowMapSize, 1.0, sunShadow.shadowBias,
+        sunShadow.shadowRadius, vDirectionalShadowCoord[ 0 ] );
+    }
+  #endif
 `
 
 // CS2 lights a lightmapped surface with albedo * (baked sky and bounce light + sun * N.L * baked sun shadow).
@@ -511,18 +536,25 @@ export function bakeLighting(material, { shadowLift = 0, shadowIsOcclusion = fal
       shader.uniforms.csSunShadowTapShift = CS_SUN_SHADOW_TAP_SHIFT
     }
     if (shadowIsOcclusion) {
+      shader.fragmentShader = shader.fragmentShader.replace('#include <shadowmap_pars_fragment>',
+        `#include <shadowmap_pars_fragment>\n${COLLAPSED_SUN_SHADOW}`)
       const centroid = chunk => chunk.replace('varying vec2 vLightMapUv;', 'centroid varying vec2 vLightMapUv;')
       shader.vertexShader = shader.vertexShader.replace('#include <uv_pars_vertex>', centroid(THREE.ShaderChunk.uv_pars_vertex))
       shader.fragmentShader = shader.fragmentShader.replace('#include <uv_pars_fragment>', centroid(THREE.ShaderChunk.uv_pars_fragment))
     }
     shader.fragmentShader = `${defines}\nuniform vec3 bakedTint;\nuniform float bakedShadowLift;\n${shadowMap ? SUN_SHADOW_SAMPLER : ''}${shader.fragmentShader}`
       .replace('#include <lights_fragment_begin>', `#ifdef USE_LIGHTMAP
-          #if defined( CS_SUN_SHADOW_MAP )
-            float bakedSun = 1.0 - csSampleSunShadow( vLightMapUv );
-          #elif defined( CS_BAKED_SHADOW_OCCLUSION )
-            // direct_light_shadows stores how much of the sun is blocked (VRF: 1 - dot(shadows, mask)). This atlas was
-            // downsampled with its gutters, so it is read in one tap at full resolution.
-            float bakedSun = 1.0 - textureLod( lightMap, vLightMapUv, 0.0 ).a;
+          #if defined( CS_BAKED_SHADOW_OCCLUSION )
+            #if defined( CS_SUN_SHADOW_MAP )
+              float bakedSun = 1.0 - csSampleSunShadow( vLightMapUv );
+            #else
+              // direct_light_shadows stores how much of the sun is blocked (VRF: 1 - dot(shadows, mask)). This atlas was
+              // downsampled with its gutters, so it is read in one tap at full resolution.
+              float bakedSun = 1.0 - textureLod( lightMap, vLightMapUv, 0.0 ).a;
+            #endif
+            #if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0
+              if ( csLightmapCollapsed( vLightMapUv ) ) bakedSun = csStaticSunVisibility();
+            #endif
           #else
             float bakedSun = texture2D( lightMap, vLightMapUv ).a;
             #if __VERSION__ >= 300
@@ -570,7 +602,18 @@ export async function loadMapIrradiance(blob, code) {
   texture.generateMipmaps = true
   texture.minFilter = THREE.LinearMipmapLinearFilter
   if (rgbm) texture.userData.rgbm = true
+  closeBitmapOnUpload(texture)
   return texture
+}
+
+// The baked-lighting atlases decode to large RGBA bitmaps (an 8192 shadow is 256 MB) that nothing reads once they are on
+// the GPU, so they are closed right after the upload. Like the scene's own textures, they cannot be re-uploaded after a
+// lost context; the view reloads the map then (textureSourcesReleased).
+function closeBitmapOnUpload(texture) {
+  texture.onUpdate = () => {
+    texture.onUpdate = null
+    disposePreparedMapBitmap(texture)
+  }
 }
 
 // The CS2-fidelity sun shadow: one channel (the sun's occlusion) at the atlas's native size, uploaded as R8 with no
@@ -584,6 +627,7 @@ export async function loadMapSunShadow(blob, code) {
   texture.wrapS = texture.wrapT = THREE.ClampToEdgeWrapping
   texture.generateMipmaps = false
   texture.minFilter = texture.magFilter = THREE.LinearFilter
+  closeBitmapOnUpload(texture)
   return texture
 }
 

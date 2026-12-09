@@ -4770,7 +4770,7 @@ function ensureNativeMapWeapon(course, slot) {
 async function loadAdditionalMap(definition) {
   try {
     const files = localFiles(await window.studio.readDirectorMap(definition.id,
-      definition.external ? { armorySlots: [], lightmap: true, streamScene: Boolean(window.studio.readDirectorMapChunk) }
+      definition.external ? { armorySlots: [], lightmap: globalThis.strafeCsBakedLayers === 'off' ? 'atlas' : true, streamScene: Boolean(window.studio.readDirectorMapChunk) }
         : undefined), definition.external);
     const model = files.find(file => file.name === 'scene.glb');
     if (!model) throw new Error(`The prepared ${definition.name} scene could not be found.`);

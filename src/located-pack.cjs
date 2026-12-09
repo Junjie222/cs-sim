@@ -428,6 +428,7 @@ async function readPreparedMapLayers(root, scene, map = maps[0], suppliedManifes
   const fog = manifest.layers?.fog;
   const sun = manifest.layers?.sun?.sun;
   const sky = manifest.layers?.sky_dome;
+  const environmentLayer = map.external ? readEnvironmentLayer(read, manifest.layers).catch(() => []) : [];
   const [colors, skyAssets, fogAsset, emissive, sunAsset, siteAssets, traversal, props, armory, armoryAudio, teams, lightmap, panorama, environment] = await Promise.all([
     readColourLayer(read, manifest.layers?.colour, sceneHash).catch(() => []),
     readSkyLayer(read, sky, isHaven).catch(() => []),
@@ -442,9 +443,9 @@ async function readPreparedMapLayers(root, scene, map = maps[0], suppliedManifes
     readMapArmory(read, manifest.armory, armorySlots),
     map.external ? readMapArmoryAudio(read, manifest.armoryAudio) : [],
     map.external ? readMapTeamModels(read, manifest.teamModels) : [],
-    map.external && loadLightmap ? readLightmapLayers(read, manifest.layers, map, sceneHash) : [],
+    map.external && loadLightmap ? readLightmapLayers(read, manifest.layers, map, sceneHash, environmentLayer, loadLightmap === 'atlas') : [],
     map.external ? readSkyPanoramaLayer(read, manifest.layers).catch(() => []) : [],
-    map.external ? readEnvironmentLayer(read, manifest.layers).catch(() => []) : [],
+    environmentLayer,
   ]);
   const siteFile = siteAssets[0];
   if (siteFile) {
@@ -583,22 +584,28 @@ async function readCsBakedLighting(read, layers, map, sceneHash) {
   if (data?.schema !== 'strafe-cs-baked-lighting-1' || data.codename !== map.code || data.scene !== sceneHash) return [];
   const files = [descriptor];
   const limits = { shadow: 64 * megabyte, irradiance: 48 * megabyte };
+  let complete = data.shadow?.convention === 'occlusion' && data.irradiance?.encoding === 'rgbm';
   for (const [key, name] of Object.entries(bakedLightingFiles)) {
     const entry = data[key];
-    if (entry?.file !== `${bakedLightingDir}/${name}` || !/^[a-f0-9]{64}$/.test(entry.sha256 ?? '')) continue;
-    const file = await read(entry.file, limits[key]).catch(() => null);
+    const file = entry?.file === `${bakedLightingDir}/${name}` && /^[a-f0-9]{64}$/.test(entry.sha256 ?? '')
+      ? await read(entry.file, limits[key]).catch(() => null) : null;
     if (file && verifiedSha256(file) === entry.sha256) files.push(file);
+    else complete = false;
   }
+  files.complete = complete;
   return files;
 }
 
-async function readLightmapLayers(read, layers, map, sceneHash) {
-  // The old atlas is read as well: the renderer decodes it only when it cannot use the new layers (no environment
-  // layer, or the A/B switch globalThis.strafeCsBakedLayers = 'off').
-  const [baked, atlas] = await Promise.all([
+async function readLightmapLayers(read, layers, map, sceneHash, environmentLayer, wantAtlas = false) {
+  // The renderer decodes the old atlas only when it cannot use the new layers: one of them is missing, the map has no
+  // environment layer, or the A/B switch globalThis.strafeCsBakedLayers = 'off' (which asks for it with lightmap: 'atlas').
+  // Otherwise its 48 MB are not read at all.
+  const [baked, environment] = await Promise.all([
     readCsBakedLighting(read, layers, map, sceneHash).catch(() => []),
-    readLightmapLayer(read, layers).catch(() => []),
+    environmentLayer,
   ]);
+  const usable = baked.complete && Array.isArray(environment) && environment.some(Boolean);
+  const atlas = wantAtlas || !usable ? await readLightmapLayer(read, layers).catch(() => []) : [];
   return [...baked, ...atlas];
 }
 
