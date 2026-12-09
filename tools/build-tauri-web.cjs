@@ -12,14 +12,12 @@ const aliases = {
   'node:fs/promises': 'fs-promises.mjs', 'fs/promises': 'fs-promises.mjs',
   'node:path': 'path.mjs', path: 'path.mjs',
   'node:crypto': 'crypto.mjs', crypto: 'crypto.mjs',
-  'node:child_process': 'child-process.mjs', child_process: 'child-process.mjs',
-  'node:util': 'util.mjs', util: 'util.mjs',
 };
 
 const nodeShims = {
   name: 'node-shims',
   setup(build) {
-    build.onResolve({ filter: /^(node:)?(fs|fs\/promises|path|crypto|child_process|util)$/ }, args =>
+    build.onResolve({ filter: /^(node:)?(fs|fs\/promises|path|crypto)$/ }, args =>
       ({ path: path.join(shims, aliases[args.path]) }));
     build.onResolve({ filter: /^node:/ }, args => ({ errors: [{ text: `${args.path} has no Tauri shim` }] }));
   },

@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, symlink, truncate, writeFile } from 'node
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { directorLaunchEnvironment, directorSourceSceneManifest, findDirectorExecutable, findDirectorMapDemo, findDirectorPack, findSourceDirectorExecutable, isCounterStrikeMap, flushHashCache, inspectLocalVrfDemo, listDirectorMaps, listDirectorCosmetics, listWeaponAudio, readDirectorCosmetic, readDirectorMap, readDirectorMapArmory, readDirectorPack, readStagedMapSceneChunk, readWeaponAudioClip, useHashCache } from '../src/located-pack.cjs';
+import { findDirectorPack, flushHashCache, listDirectorMaps, listDirectorCosmetics, listWeaponAudio, readDirectorCosmetic, readDirectorMap, readDirectorMapArmory, readDirectorPack, readStagedMapSceneChunk, readWeaponAudioClip, useHashCache } from '../src/located-pack.cjs';
 
 import prepared from '../src/prepared-catalog.cjs';
 
@@ -265,20 +265,12 @@ test('finds the newest prepared Haven and reads only the expected files', async 
   }
 });
 
-test('Director launcher resolves only the known local preview executable', async t => {
-  const { documents, root } = await fixture(t);
-  await put(root, 'Director-Trial.exe');
-  await assert.rejects(findDirectorExecutable(documents));
-  await put(root, 'Director.exe');
-  assert.equal(await findDirectorExecutable(documents), path.join(root, 'Director.exe'));
-});
-
 test('loads the shared armory without requiring or reading a Haven scene', async t => {
   const { documents, root } = await fixture(t);
   for (const name of weaponPaths) await put(root, name);
   const load = () => readDirectorPack(documents, { includeHaven: false });
   assert.deepEqual((await load()).map(row => row.relativePath), weaponPaths);
-  await assert.rejects(readDirectorPack(documents), /Haven|prepared Director pack/);
+  await assert.rejects(readDirectorPack(documents), /Haven|prepared weapon pack/);
   await put(root, 'packs/haven-20261117/maps/Triad/scene.glb', 'legacy Haven');
   assert.deepEqual((await load()).map(row => row.relativePath), weaponPaths);
 });
@@ -345,14 +337,6 @@ test('discovers portable map packs without Director and verifies their scene has
     }));
   }
   assert.deepEqual(await listDirectorMaps(documents), prepared.maps.map(map => map.id));
-  assert.equal(await directorSourceSceneManifest(documents, 'local-skirmish-a', sha256), path.join(root, 'Skirmish_A', 'map-manifest.json'));
-  assert.equal(await directorSourceSceneManifest(documents, 'local-skirmish-a', '0'.repeat(64)), null);
-  const oldHash = createHash('sha256').update('earlier scene').digest('hex');
-  const previous = '.previous/Skirmish_A-987654321';
-  await put(root, previous + '/scene.glb', 'earlier scene');
-  await put(root, previous + '/map-manifest.json', JSON.stringify({ schema: 'mvm-map-pack-1', name: 'Skirmish A',
-    codename: 'Skirmish_A', scene: { file: 'scene.glb', sha256: oldHash } }));
-  assert.equal(await directorSourceSceneManifest(documents, 'local-skirmish-a', oldHash), path.join(root, previous, 'map-manifest.json'));
   const codes = new Set(prepared.maps.map(map => map.code));
   assert.equal(codes.size, 36);
   const standardCodes = new Set(['Triad', 'Duality', 'Rook', 'Jam', 'Plummet', 'Infinity',
@@ -454,49 +438,6 @@ test('boots the canonical Haven scene with installed Director weapons and ignore
   assert.equal((await readDirectorPack(documents))[0].relativePath, stock);
 });
 
-test('resolves exact replay map packages and length-prefixed level names across map modes', async t => {
-  const { documents } = await fixture(t);
-  const testHeader = async (name, data, expected) => {
-    const file = `${name}.vrf`;
-    await put(documents, file, Buffer.concat([Buffer.from(data), Buffer.alloc(70)]));
-    assert.equal((await inspectLocalVrfDemo(path.join(documents, file))).mapCode, expected);
-  };
-  await testHeader('district', '/Game/Maps/HURM/HURM_Alley/HURM_Alley', 'HURM_Alley');
-  await testHeader('skirmish', '/Game/Maps/Duel/Duel_Heady/Skirmish_E', 'Skirmish_E');
-  await testHeader('range', '/Game/Maps/PovegliaV2/RangeV2', 'RangeV2');
-  await testHeader('short', Buffer.from([5, 0, 0, 0, ...Buffer.from('Pitt'), 0]), 'Pitt');
-  await testHeader('unknown', '/Game/Maps/HURM/HURM_Alley/Incomplete', '');
-  await testHeader('unrelated', 'Names include Port or Range in other contexts', '');
-});
-
-test('Director handoff preserves configured roots and adds the launcher roots and only the verified selected scene', async t => {
-  const { documents, root } = await fixture(t);
-  const checkout = path.resolve(root, '..', '..', '..');
-  const lotus = path.join(checkout, '.local', 'lotus-native-template-20261108', 'app-root', 'packs');
-  const assets = path.join(checkout, '.local', 'lotus-replay-20261107-125127', 'data-roots-verification', 'extra-packs');
-  await Promise.all([mkdir(lotus, { recursive: true }), mkdir(assets, { recursive: true })]);
-  const local = path.join(documents, 'Valorant-Source', 'maps', 'Skirmish_A');
-  const data = Buffer.from('selected map');
-  const sha256 = createHash('sha256').update(data).digest('hex');
-  await put(local, 'scene.glb', data);
-  await put(local, 'map-manifest.json', JSON.stringify({ schema: 'mvm-map-pack-1', codename: 'Skirmish_A',
-    name: 'Skirmish A', scene: { file: 'scene.glb', sha256 } }));
-  const environment = { MVM_DATA_ROOTS: 'user-root;' + lotus, UNRELATED: 'preserved' };
-  const launch = id => directorLaunchEnvironment(documents, id, environment);
-  assert.deepEqual(await launch('local-skirmish-a'), { ...environment, MVM_DATA_ROOTS: [environment.MVM_DATA_ROOTS, assets, local].join(';') });
-  assert.deepEqual((await launch('local-pearl')).MVM_DATA_ROOTS.split(';'), ['user-root', lotus, assets]);
-  await put(local, 'scene.glb', 'changed');
-  assert.deepEqual((await launch('local-skirmish-a')).MVM_DATA_ROOTS.split(';'), ['user-root', lotus, assets]);
-  assert.equal(environment.MVM_DATA_ROOTS, 'user-root;' + lotus);
-});
-
-test('a replacement playback-data/owned.vrf cannot impersonate the bundled Pearl replay', async t => {
-  const { documents, root } = await fixture(t);
-  await put(root, 'playback-data/owned.vrf', Buffer.concat([Buffer.from('/Game/Maps/Pitt/Pitt'), Buffer.alloc(70)]));
-  assert.equal((await inspectLocalVrfDemo(path.join(root, 'playback-data', 'owned.vrf'))).mapCode, 'Pitt');
-  assert.deepEqual(await findDirectorMapDemo(documents, undefined, 'Pitt'), { found: false, mapCode: 'Pitt', availableMaps: [] });
-});
-
 test('lists and pins checkout-level Lotus and Summit map packs while retaining the legacy Plummet take ID', async t => {
   const { documents, root } = await fixture(t);
   const checkout = path.resolve(root, '..', '..', '..');
@@ -531,7 +472,7 @@ test('does not discover an incomplete pack or an outside directory link', async 
   }
   await symlink(other, path.join(root, 'source-pov', 'weapons'), process.platform === 'win32' ? 'junction' : 'dir');
   assert.equal(await findDirectorPack(documents), null);
-  await assert.rejects(readDirectorPack(documents), /complete prepared Director pack/);
+  await assert.rejects(readDirectorPack(documents), /Could not find a complete prepared weapon pack\./);
 });
 
 test('compacts the selected stock animation ranges and skips an oversized optional bank', async t => {
@@ -775,23 +716,4 @@ test('lists and reads verified Valorant and Mirage native weapon WAV audio while
   assert.equal(audioRecords.length, 1);
   assert.equal(audioRecords[0].audioSlot, 0);
   assert.equal(audioRecords[0].audioAction, 'fire');
-});
-
-test('Counter-Strike takes find Director from its install registration', async () => {
-  assert.equal(isCounterStrikeMap('local-mirage'), true);
-  assert.equal(isCounterStrikeMap('local-nuke'), true);
-  assert.equal(isCounterStrikeMap('local-haven'), false);
-  const local = await mkdtemp(path.join(os.tmpdir(), 'source-director-'));
-  try {
-    assert.equal(await findSourceDirectorExecutable(local, {}), null);
-    const exe = path.join(local, 'dist', 'Source-Director.exe');
-    await mkdir(path.dirname(exe), { recursive: true });
-    await writeFile(exe, 'MZ');
-    await mkdir(path.join(local, 'Director'), { recursive: true });
-    await writeFile(path.join(local, 'Director', 'install.json'), JSON.stringify({ executable: exe }));
-    assert.equal(await findSourceDirectorExecutable(local, {}), exe);
-    assert.equal(await findSourceDirectorExecutable(local, { SOURCE_DIRECTOR_EXE: path.join(local, 'missing.exe') }), exe);
-  } finally {
-    await rm(local, { recursive: true, force: true });
-  }
 });

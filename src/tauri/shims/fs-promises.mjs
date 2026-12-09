@@ -51,7 +51,6 @@ export async function open(path, flags = 'r') {
 }
 
 export async function stat(path, options) { return makeStats(await call('fs_stat', { path, follow: true }), options?.bigint === true) }
-export async function lstat(path, options) { return makeStats(await call('fs_stat', { path, follow: false }), options?.bigint === true) }
 export async function realpath(path) { return call('fs_realpath', { path }) }
 
 export async function readdir(path, options) {
@@ -74,14 +73,10 @@ export async function writeFile(path, data, options) {
 }
 
 export async function rename(from, to) { await call('fs_rename', { from, to }) }
-export async function link(from, to) { await call('fs_link', { from, to }) }
 export async function unlink(path) { await call('fs_unlink', { path }) }
-export async function rmdir(path) { await call('fs_rmdir', { path }) }
-export async function mkdir(path, options) { await call('fs_mkdir', { path, recursive: options?.recursive === true }) }
-export async function mkdtemp(prefix) { return call('fs_mkdtemp', { prefix }) }
 export async function rm(path, options) {
   try { await call('fs_unlink', { path }) }
   catch (error) { if (!(options?.force && error.code === 'ENOENT')) throw error }
 }
 
-export default { open, stat, lstat, realpath, readdir, readFile, writeFile, rename, link, unlink, rmdir, mkdir, mkdtemp, rm }
+export default { open, stat, realpath, readdir, readFile, writeFile, rename, unlink, rm }

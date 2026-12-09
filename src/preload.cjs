@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer, webUtils } = require('electron');
+const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('studio', {
   loadSettings: legacy => ipcRenderer.sendSync('profile-settings', 'load', legacy),
@@ -12,13 +12,11 @@ contextBridge.exposeInMainWorld('studio', {
   writeVideoStream: (token, position, data) => ipcRenderer.invoke('video-stream-write', token, position, data),
   closeVideoStream: (token, commit) => ipcRenderer.invoke('video-stream-close', token, commit),
   revealLastSave: () => ipcRenderer.invoke('reveal-last-save'),
-  pathForFile: file => webUtils.getPathForFile(file),
   readDirectorPack: (includeHaven, slots) => ipcRenderer.invoke('read-director-pack', includeHaven, slots),
   listDirectorMaps: () => ipcRenderer.invoke('list-director-maps'),
   readDirectorMap: (id, options) => ipcRenderer.invoke('read-director-map', id, options),
   readDirectorMapChunk: (token, offset) => ipcRenderer.invoke('read-director-map-chunk', token, offset),
   readDirectorMapArmory: (id, slots) => ipcRenderer.invoke('read-director-map-armory', id, slots),
-  hasDirectorScene: (id, sha256) => ipcRenderer.invoke('has-director-scene', id, sha256),
   listDirectorCosmetics: previousSignature => ipcRenderer.invoke('list-director-cosmetics', previousSignature),
   readDirectorCosmetic: key => ipcRenderer.invoke('read-director-cosmetic', key),
   readDirectorAgentHands: code => ipcRenderer.invoke('read-director-agent-hands', code),
@@ -27,11 +25,6 @@ contextBridge.exposeInMainWorld('studio', {
   readDirectorPlayerShared: () => ipcRenderer.invoke('read-director-player-shared'),
   listWeaponAudio: () => ipcRenderer.invoke('list-weapon-audio'),
   readWeaponAudioClip: relativePath => ipcRenderer.invoke('read-weapon-audio-clip', relativePath),
-  directorStatus: () => ipcRenderer.invoke('director-status'),
-  findDirectorMapDemo: mapCode => ipcRenderer.invoke('director-map-demo', mapCode),
-  inspectLocalVrfDemo: filePath => ipcRenderer.invoke('director-inspect-vrf', filePath),
-  listDirectorProjects: () => ipcRenderer.invoke('director-projects'),
-  readDirectorProject: id => ipcRenderer.invoke('read-director-project', id),
   listTakes: () => ipcRenderer.invoke('list-takes'),
   readTake: id => ipcRenderer.invoke('read-take', id),
   autosaveTake: (name, text) => ipcRenderer.invoke('autosave-take', name, text),

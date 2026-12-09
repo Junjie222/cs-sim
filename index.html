@@ -26,7 +26,6 @@
         <button id="lobby-game-cs2" type="button" class="nav-tab" data-lobby-game="cs2">CS2</button>
       </nav>
       <div class="lobby-status-right">
-        <span id="director-pill"><span id="director-pill-text">Checking Director…</span></span>
         <button id="lobby-open-take" type="button">Load take</button>
       </div>
     </header>
@@ -112,8 +111,6 @@
     <div class="take-ready-panel">
       <h1 id="take-ready-heading">Recorded take</h1>
       <p id="take-summary" class="take-meta"></p>
-      <p class="fine-print">Send the 128 Hz player motion, and the POV camera if you want it, to a Director project.</p>
-      <button id="director" class="btn-play compact" type="button" disabled>Open in Director</button>
       <div class="take-ready-actions">
         <button id="review-take" type="button" disabled>Edit and render</button>
         <button id="save" type="button" disabled>Save take</button>
@@ -364,7 +361,6 @@
       </details>
       <section class="exports">
         <h2>Export</h2>
-        <button id="review-director" class="full-width" type="button" disabled>Open in Director</button>
         <div class="row"><button id="review-save" type="button" disabled>Save take</button><button id="video" class="primary" type="button" disabled>Render video</button></div>
         <div class="row"><button id="video-kills" type="button" title="One video per kill in the take, from 2 s before to just after it (kills close together share a clip), saved to Videos › cs-sim. The export settings below apply." disabled>Render each kill</button></div>
         <div class="row"><button id="video-still" type="button" disabled>Save frame (PNG)</button><button id="video-reveal" type="button" title="Opens the folder of the last video or frame you saved" hidden>Show in folder</button></div>
@@ -812,49 +808,7 @@
     </section>
   </div>
 
-  <input id="director-file" type="file" accept=".mvmcine" hidden>
-  <input id="director-vrf-file" type="file" accept=".vrf" hidden>
   <input id="take-file" type="file" accept=".json" hidden>
   <input id="route-file" type="file" accept=".json" hidden>
-
-  <!-- Director Bridge Dialog -->
-  <dialog id="director-dialog">
-    <form id="director-form">
-      <h2>Open in Director</h2>
-      <p id="director-map-help" class="fine-print director-note">Create a new Director project for this map.</p>
-      <div class="segment-2 compact-top">
-        <button id="director-mode-new" type="button" aria-pressed="true">New project</button>
-        <button id="director-mode-existing" type="button" aria-pressed="false">Existing project</button>
-      </div>
-
-      <div id="director-new-section">
-        <label for="director-new-name">Project name</label>
-        <input type="text" id="director-new-name" maxlength="80" placeholder="Haven Take 1">
-        <p class="director-destination">Documents / Director / Projects</p>
-        <label for="director-demo-label">Recording source</label>
-        <div class="director-project-row">
-          <input type="text" id="director-demo-label" readonly placeholder="Looking for map demo…">
-          <button id="director-use-take" type="button" hidden>Use source take</button>
-          <button id="director-vrf-browse" type="button">Browse .vrf…</button>
-        </div>
-      </div>
-
-      <div id="director-existing-section" hidden>
-        <label for="director-project">Director project</label>
-        <div class="director-project-row"><select id="director-project"></select><button id="director-browse" type="button">Browse…</button></div>
-        <label for="director-actor">Target actor</label>
-        <select id="director-actor"></select>
-      </div>
-
-      <p id="director-status" role="status" class="fine-print"></p>
-
-      <div id="director-placement" hidden>
-        <label for="director-start">Start time (seconds)</label>
-        <input type="number" id="director-start" min="0" step="0.001" value="5" required>
-        <label class="check"><input id="director-export-camera" type="checkbox" checked> Export POV camera campath</label>
-      </div>
-      <div class="row"><button id="director-cancel" type="button">Cancel</button><button id="director-submit" class="primary" type="submit" disabled>Create and open</button></div>
-    </form>
-  </dialog>
 </body>
 </html>

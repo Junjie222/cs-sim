@@ -108,7 +108,7 @@ To build a camera path, scrub to a moment, frame the shot in free cam and press 
 
 ## Save takes
 
-- **Save take** writes the full versioned `.json` take, including movement, weapon events, zoom, and bot state. **Review clip** opens playback, trimming, and video export. Playback has its own **Motion blur** slider; the same value is applied when rendering the video.
+- **Save take** writes the full versioned `.json` take, including movement, weapon events, zoom, and bot state. **Load take** reopens a saved take. **Review clip** opens playback, trimming, and video export. Playback has its own **Motion blur** slider; the same value is applied when rendering the video.
 - **Render video** (see Edit clips) saves MP4 when H.264 encoding is available and WebM otherwise.
 
 ## Develop

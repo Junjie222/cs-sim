@@ -28,7 +28,6 @@
       "index.html",
       "build/renderer.js",
       "src/main.cjs",
-      "src/director-files.cjs",
       "src/cursor-guard.cjs",
       "src/preload.cjs",
       "src/settings-store.cjs",

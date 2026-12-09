@@ -1,4 +1,4 @@
-const { constants, createReadStream, readFileSync } = require('node:fs');
+const { constants, readFileSync } = require('node:fs');
 const { open, readdir, realpath, rename, stat, writeFile } = require('node:fs/promises');
 const { createHash } = require('node:crypto');
 const path = require('node:path');
@@ -322,26 +322,6 @@ async function readHavenExtras(documents, root, directory) {
   return [spawnManifest, stone].filter(Boolean);
 }
 
-async function directorSourceSceneManifest(documents, id, sha256) {
-  const map = maps.find(row => row.id === id);
-  if (!map || !/^[a-f0-9]{64}$/.test(sha256)) return null;
-  const locations = (await mapLocations(documents)).get(map.code);
-  const archived = await exactPath(path.join(documents, 'cs-sim', 'maps', '.previous')).catch(() => null);
-  if (archived) {
-    const entries = await readdir(archived, { withFileTypes: true }).catch(() => []);
-    for (const entry of entries) {
-      if (entry.isDirectory() && entry.name.startsWith(map.code + '-') && /^\d+$/.test(entry.name.slice(map.code.length + 1)))
-        locations.push({ root: archived, directory: entry.name });
-    }
-  }
-  for (const { root, directory } of locations) {
-    const pack = await findAdditionalMap(root, directory, map).catch(() => null);
-    if (pack?.manifest.scene.sha256 === sha256)
-      return path.join(path.dirname(pack.scene.filename), 'map-manifest.json');
-  }
-  return null;
-}
-
 async function findDirectorPack(documents) {
   try {
     const [root, locations] = await Promise.all([directorAssetRoot(documents), mapLocations(documents)]);
@@ -355,63 +335,6 @@ async function findDirectorPack(documents) {
     return null;
   }
   return null;
-}
-
-async function findDirectorExecutable(documents) {
-  const root = await realpath(documents);
-  const preview = path.join(root, ...directorProject, ...directorPreview);
-  return (await inspectFile(preview, 'Director.exe', 128 * megabyte)).filename;
-}
-
-// Counter-Strike takes open in Director, which records its executable in %LOCALAPPDATA%\Director\install.json on
-// every launch. SOURCE_DIRECTOR_EXE overrides it.
-function isCounterStrikeMap(mapId) {
-  return maps.some(row => row.id === mapId && row.region === 'Counter-Strike 2');
-}
-
-async function findSourceDirectorExecutable(localAppData, environment = process.env) {
-  const candidates = [];
-  if (environment.SOURCE_DIRECTOR_EXE) candidates.push(environment.SOURCE_DIRECTOR_EXE);
-  try {
-    const registration = JSON.parse(readFileSync(path.join(localAppData, 'Director', 'install.json'), 'utf8'));
-    if (typeof registration?.executable === 'string') candidates.push(registration.executable);
-  } catch { /* Not registered yet. */ }
-  for (const candidate of candidates) {
-    if (!/\.exe$/i.test(candidate)) continue;
-    const info = await stat(candidate).catch(() => null);
-    if (info?.isFile() && info.size > 0 && info.size < 512 * megabyte) return candidate;
-  }
-  return null;
-}
-
-// Include the same pinned Lotus map and agent locations as Director's preview launcher.
-const directorLauncherRoots = [
-  '.local/lotus-native-template-20261108/app-root/packs',
-  '.local/lotus-replay-20261107-125127/data-roots-verification/extra-packs',
-];
-
-async function directorLaunchEnvironment(documents, mapId, environment) {
-  const checkout = await directorCheckoutRoot(documents).catch(() => null);
-  const roots = (environment.MVM_DATA_ROOTS ?? '').split(';').filter(root => root.trim());
-  const add = root => {
-    if (!root.includes(';') && !roots.some(existing => path.resolve(existing.trim()).toLowerCase() === root.toLowerCase())) roots.push(root);
-  };
-  if (checkout) {
-    for (const folder of directorLauncherRoots) {
-      const root = await exactPath(path.join(checkout, folder)).catch(() => null);
-      if (root && (await stat(root).catch(() => null))?.isDirectory()) add(root);
-    }
-  }
-  const map = maps.find(row => row.id === mapId);
-  // Pearl always resolves through Director's built-in replay/scene pair.
-  if (map && map.code !== 'Pitt') {
-    const local = await exactPath(path.join(documents, 'cs-sim', 'maps')).catch(() => null);
-    const found = local && await findAdditionalMap(local, map.code, map).catch(() => null);
-    if (found && await hashFileStreaming(found.scene.filename, found.scene.info).catch(() => null) === found.manifest.scene.sha256) {
-      add(path.dirname(found.scene.filename));
-    }
-  }
-  return roots.length ? { ...environment, MVM_DATA_ROOTS: roots.join(';') } : environment;
 }
 
 function sameFile(expected, current) {
@@ -469,20 +392,6 @@ async function readStagedMapSceneChunk(scene, offset) {
     await readFileRange(handle, buffer, offset, changed);
     return buffer.buffer;
   });
-}
-
-async function directorCapabilities(executable) {
-  const unavailable = { actorPov: false, sourceTake: false, mapProps: false };
-  if (!executable) return unavailable;
-  try {
-    const dll = await inspectFile(path.dirname(executable), 'Director.dll', 64 * megabyte);
-    const { bytes } = await readBoundedFile(dll);
-    const metadata = Buffer.from(bytes);
-    const actorPov = metadata.includes('ActorPovAt\0') && metadata.includes('ActorAirborne\0')
-      && metadata.includes('ActorMotionTrack\0') && metadata.includes('ActorShotTracer\0');
-    const sourceTake = actorPov && metadata.includes('SourceTakeSession\0');
-    return { actorPov, sourceTake, mapProps: sourceTake && metadata.includes('RecordedMapProps\0') };
-  } catch { return unavailable; }
 }
 
 async function readBoundedFile({ filename, relativePath, info }) {
@@ -863,7 +772,7 @@ async function readDirectorArmory(documents, slots = null) {
     root = await directorAssetRoot(documents);
     required = await inspectRequiredArmory(root);
   } catch (cause) {
-    throw new Error('Could not find a complete prepared Director pack.', { cause });
+    throw new Error('Could not find a complete prepared weapon pack.', { cause });
   }
   let allowedCodes = null;
   if (Array.isArray(slots)) {
@@ -1372,135 +1281,6 @@ async function readDirectorPlayerShared(documents) {
   return { skeletonBones, clips, weapons };
 }
 
-const vrfHashCache = new Map();
-const MAX_VRF_BYTES = 256 * megabyte;
-
-async function detectVrfMapCode(filename) {
-  const handle = await open(filename, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-  try {
-    const info = await handle.stat();
-    if (!info.isFile() || info.size < 64 || info.size > MAX_VRF_BYTES) return null;
-    const len = Math.min(65536, info.size);
-    const buf = Buffer.alloc(len);
-    const { bytesRead } = await handle.read(buf, 0, len, 0);
-    const header = buf.subarray(0, bytesRead).toString('latin1');
-    const packagePath = header.match(/\/Game\/Maps\/([A-Za-z0-9_]+(?:\/[A-Za-z0-9_]+)+)/i);
-    if (packagePath) {
-      const level = packagePath[1].toLowerCase();
-      return maps.find(map => (map.levelPath ?? `${map.code}/${map.code}`).toLowerCase() === level)?.code ?? null;
-    }
-    // Some headers store the short level name as an Unreal length-prefixed ANSI FString.
-    for (const map of maps) {
-      const name = Buffer.from(`${map.code}\0`, 'ascii');
-      const prefix = Buffer.alloc(4);
-      prefix.writeUInt32LE(name.length);
-      if (buf.subarray(0, bytesRead).includes(Buffer.concat([prefix, name]))) return map.code;
-    }
-    return null;
-  } finally {
-    await handle.close();
-  }
-}
-
-async function hashFileStreaming(filename, info) {
-  const key = `${filename.toLowerCase()}|${info.size}|${info.mtimeMs}`;
-  if (vrfHashCache.has(key)) return vrfHashCache.get(key);
-  const digest = await new Promise((resolve, reject) => {
-    const hash = createHash('sha256');
-    const stream = createReadStream(filename);
-    stream.on('data', chunk => hash.update(chunk));
-    stream.on('end', () => resolve(hash.digest('hex')));
-    stream.on('error', reject);
-  });
-  vrfHashCache.set(key, digest);
-  return digest;
-}
-
-async function collectVrfCandidates(dir, maxDepth, out = []) {
-  if (maxDepth < 0) return out;
-  const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
-  for (const entry of entries) {
-    const full = path.join(dir, entry.name);
-    if (entry.isFile() && entry.name.toLowerCase().endsWith('.vrf')) {
-      out.push(full);
-    } else if (entry.isDirectory() && maxDepth > 0) {
-      await collectVrfCandidates(full, maxDepth - 1, out);
-    }
-  }
-  return out;
-}
-
-async function inspectLocalVrfDemo(filePath) {
-  if (typeof filePath !== 'string' || !filePath || filePath.length > 1024 ||
-      !path.isAbsolute(filePath) || filePath.startsWith('\\\\') ||
-      path.extname(filePath).toLowerCase() !== '.vrf') {
-    throw new Error('Choose a local Valorant .vrf replay file.');
-  }
-  const resolved = await exactPath(filePath);
-  const info = await stat(resolved);
-  if (!info.isFile() || info.size < 64 || info.size > MAX_VRF_BYTES) {
-    throw new Error('The selected .vrf replay file is empty or exceeds 256 MiB.');
-  }
-  const mapCode = await detectVrfMapCode(resolved);
-  const sha256 = await hashFileStreaming(resolved, info);
-  return { path: resolved, sha256, mapCode: mapCode ?? '', filename: path.basename(resolved) };
-}
-
-async function findDirectorMapDemo(documents, appData, mapCode) {
-  const target = typeof mapCode === 'string' ? mapCode.trim().toLowerCase() : '';
-  const roots = [];
-  const previewRoot = await directorAssetRoot(documents).catch(() => null);
-  if (previewRoot) roots.push({ dir: path.join(previewRoot, 'packs'), depth: 4, source: 'Director pack' });
-  if (typeof appData === 'string' && appData) {
-    roots.push({
-      dir: path.join(path.dirname(appData), 'Local', 'VALORANT', 'Saved', 'Demos'),
-      depth: 1,
-      source: 'VALORANT Saved Demos',
-    });
-  }
-
-  const seenPaths = new Set();
-  const available = [];
-  for (const root of roots) {
-    const files = await collectVrfCandidates(root.dir, root.depth);
-    for (const file of files) {
-      const key = path.normalize(file).toLowerCase();
-      if (seenPaths.has(key)) continue;
-      seenPaths.add(key);
-      try {
-        const resolved = await exactPath(file);
-        const info = await stat(resolved);
-        if (!info.isFile() || info.size < 64 || info.size > MAX_VRF_BYTES) continue;
-        const detected = await detectVrfMapCode(resolved);
-        if (!detected) continue;
-        if (target && detected.toLowerCase() === target) {
-          const sha256 = await hashFileStreaming(resolved, info);
-          return {
-            found: true,
-            mapCode: detected,
-            sha256,
-            path: resolved,
-            source: root.source,
-            filename: path.basename(resolved),
-          };
-        }
-        available.push({ mapCode: detected, path: resolved, source: root.source });
-      } catch {
-        // Skip unreadable or symlinked files
-      }
-    }
-  }
-  // Director ships this specific recording and uses its digest to resolve the bundled Pearl scene.
-  if (previewRoot) {
-    const bundled = await inspectLocalVrfDemo(path.join(previewRoot, 'playback-data', 'owned.vrf')).catch(() => null);
-    if (bundled?.mapCode === 'Pitt' && bundled.sha256 === 'a7d26c1ed2a01dcc16070b87085a10a76ff4de0b2a0c5be4368b7e1582ba143c') {
-      if (target === 'pitt') return { found: true, ...bundled, source: 'Director bundled replay' };
-      available.push(bundled);
-    }
-  }
-  return { found: false, mapCode, availableMaps: [...new Set(available.map(row => row.mapCode))] };
-}
-
 const validWeaponAudioClip = /^clips\/[a-z0-9_.-]+\.wav$/;
 
 async function weaponAudioRoots(documents) {
@@ -1572,13 +1352,8 @@ async function readWeaponAudioClip(documents, relativePath) {
   throw new Error(`Weapon audio clip unavailable: ${relativePath}`);
 }
 
-async function directorHasActorPov(executable) {
-  return (await directorCapabilities(executable)).actorPov;
-}
-
 module.exports = {
-  directorHasActorPov, flushHashCache, useHashCache,
-  directorCapabilities, directorLaunchEnvironment, directorSourceSceneManifest, findDirectorExecutable, findDirectorMapDemo, findDirectorPack, findSourceDirectorExecutable, inspectLocalVrfDemo, isCounterStrikeMap,
+  flushHashCache, useHashCache, findDirectorPack,
   listDirectorCosmetics, listDirectorMaps, listDirectorPlayers, listWeaponAudio,
   readDirectorAgentHands, readDirectorCosmetic, readDirectorMap, readDirectorMapArmory, readDirectorPack, readStagedMapSceneChunk,
   readDirectorPlayerAgent, readDirectorPlayerShared, readWeaponAudioClip,

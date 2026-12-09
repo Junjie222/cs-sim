@@ -3,7 +3,7 @@
 //! Errors are "CODE: message" strings so the shim can raise Node-style errors.
 
 use serde::Serialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::windows::fs::{FileExt, MetadataExt, OpenOptionsExt};
@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use tauri::ipc::{InvokeBody, Request, Response};
 use tauri::State;
 use windows_sys::Win32::Storage::FileSystem::{
-    GetFileInformationByHandle, MoveFileExW, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS,
+    GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
 };
 
@@ -24,7 +24,6 @@ const FILETIME_UNIX_EPOCH: i128 = 116_444_736_000_000_000;
 pub struct Files {
     read_roots: Vec<String>,
     write_roots: Mutex<Vec<String>>,
-    granted: Mutex<HashSet<String>>,
     handles: Mutex<HashMap<u32, Arc<File>>>,
     next: AtomicU32,
 }
@@ -89,7 +88,6 @@ impl Files {
         Files {
             read_roots,
             write_roots: Mutex::new(write_roots),
-            granted: Mutex::new(HashSet::new()),
             handles: Mutex::new(HashMap::new()),
             next: AtomicU32::new(1),
         }
@@ -103,8 +101,7 @@ impl Files {
     pub fn readable(&self, path: &str) -> Result<PathBuf, String> {
         let original = PathBuf::from(path);
         let actual = resolved(&original).map_err(|error| code(&error))?;
-        let granted = self.granted.lock().unwrap().contains(&key(&actual));
-        if granted || Self::under(&self.read_roots, &actual) || Self::under(&self.write_roots.lock().unwrap(), &actual) {
+        if Self::under(&self.read_roots, &actual) || Self::under(&self.write_roots.lock().unwrap(), &actual) {
             Ok(original)
         } else {
             Err(denied(&actual))
@@ -128,13 +125,6 @@ impl Files {
             if !roots.contains(&root) {
                 roots.push(root);
             }
-        }
-    }
-
-    /// A file the user chose in an open dialog becomes readable for the session.
-    pub fn grant_read_file(&self, file: &Path) {
-        if let Ok(path) = dunce::canonicalize(file) {
-            self.granted.lock().unwrap().insert(key(&path));
         }
     }
 
@@ -318,72 +308,7 @@ pub fn fs_rename(files: State<Files>, from: String, to: String) -> Result<(), St
     fs::rename(files.writable(&from)?, files.writable(&to)?).map_err(|error| code(&error))
 }
 
-fn wide(path: &Path) -> Vec<u16> {
-    use std::os::windows::ffi::OsStrExt;
-    path.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
-}
-
-/// Publishes a staged file without ever replacing the destination: a hard link where the
-/// volume supports it, otherwise a same-volume move that refuses an existing destination.
-#[tauri::command]
-pub fn fs_link(files: State<Files>, from: String, to: String) -> Result<(), String> {
-    let (from, to) = (files.writable(&from)?, files.writable(&to)?);
-    match fs::hard_link(&from, &to) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(code(&error)),
-        Err(link_error) => {
-            if unsafe { MoveFileExW(wide(&from).as_ptr(), wide(&to).as_ptr(), 0) } != 0 {
-                return Ok(());
-            }
-            let move_error = io::Error::last_os_error();
-            Err(code(if matches!(move_error.raw_os_error(), Some(80) | Some(183)) { &move_error } else { &link_error }))
-        }
-    }
-}
-
 #[tauri::command]
 pub fn fs_unlink(files: State<Files>, path: String) -> Result<(), String> {
     fs::remove_file(files.writable(&path)?).map_err(|error| code(&error))
-}
-
-#[tauri::command]
-pub fn fs_rmdir(files: State<Files>, path: String) -> Result<(), String> {
-    fs::remove_dir(files.writable(&path)?).map_err(|error| code(&error))
-}
-
-#[tauri::command]
-pub fn fs_mkdir(files: State<Files>, path: String, recursive: bool) -> Result<(), String> {
-    let path = PathBuf::from(&path);
-    // A recursive mkdir may create several levels; check the nearest existing ancestor.
-    let mut existing = path.as_path();
-    while !existing.exists() {
-        existing = existing.parent().ok_or("EINVAL: path has no existing parent")?;
-    }
-    files.writable(&existing.to_string_lossy())?;
-    let result = if recursive { fs::create_dir_all(&path) } else { fs::create_dir(&path) };
-    result.map_err(|error| code(&error))
-}
-
-#[tauri::command]
-pub fn fs_mkdtemp(files: State<Files>, prefix: String) -> Result<String, String> {
-    files.writable(&prefix)?;
-    let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    let alphabet = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-    for attempt in 0..64u128 {
-        let mut value = seed ^ (attempt.wrapping_mul(0x9E37_79B9_7F4A_7C15)) ^ (std::process::id() as u128) << 64;
-        let suffix: String = (0..6)
-            .map(|_| {
-                let c = alphabet[(value % alphabet.len() as u128) as usize] as char;
-                value /= alphabet.len() as u128;
-                c
-            })
-            .collect();
-        let candidate = format!("{prefix}{suffix}");
-        match fs::create_dir(&candidate) {
-            Ok(()) => return Ok(candidate),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(code(&error)),
-        }
-    }
-    Err("EEXIST: could not create a unique temporary folder".into())
 }

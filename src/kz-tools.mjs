@@ -192,9 +192,9 @@ export function stepStrafeTracker(tracker, player, input, yawDelta, events = [])
 }
 
 /**
- * Movement Route Recorder & Player (route saving + live playback into Replay/Director).
+ * Movement Route Recorder & Player (route saving + live playback into Replay).
  * Routes store full 128 Hz replay data so any saved route can be replayed live on your player OR sent
- * directly into Replay Studio / 1080p Render / Director.
+ * directly into Replay Studio / 1080p Render.
  */
 export function createRouteStore(initial = []) {
   const routes = Array.isArray(initial)

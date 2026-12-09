@@ -13,14 +13,10 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::Mutex;
 use tauri::{Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
-const DETACHED_PROCESS: u32 = 0x0000_0008;
-const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub struct Studio {
     documents: PathBuf,
-    app_data: PathBuf,
-    local_app_data: PathBuf,
     pub user_data: PathBuf,
 }
 
@@ -28,8 +24,6 @@ pub struct Studio {
 #[serde(rename_all = "camelCase")]
 struct Info {
     documents: String,
-    app_data: String,
-    local_app_data: String,
     user_data: String,
     version: String,
     pid: u32,
@@ -38,15 +32,13 @@ struct Info {
 
 #[tauri::command]
 fn studio_info(studio: State<Studio>, app: tauri::AppHandle) -> Info {
-    let env = ["SOURCE_DIRECTOR_EXE", "MVM_DATA_ROOTS", "SystemRoot"]
+    let env = ["SystemRoot"]
         .iter()
         .filter_map(|name| std::env::var(name).ok().map(|value| (name.to_string(), value)))
         .collect();
     let text = |path: &Path| path.to_string_lossy().into_owned();
     Info {
         documents: text(&studio.documents),
-        app_data: text(&studio.app_data),
-        local_app_data: text(&studio.local_app_data),
         user_data: text(&studio.user_data),
         version: app.package_info().version.to_string(),
         pid: std::process::id(),
@@ -80,59 +72,6 @@ async fn save_dialog(
         }
         path.to_string_lossy().into_owned()
     }))
-}
-
-#[tauri::command]
-async fn open_dialog(window: WebviewWindow, files: State<'_, files::Files>, filter_name: String, extension: String) -> Result<Option<String>, String> {
-    let dialog = rfd::FileDialog::new().add_filter(&filter_name, &[extension.as_str()]).set_parent(&window);
-    let chosen = tauri::async_runtime::spawn_blocking(move || dialog.pick_file()).await.map_err(|error| error.to_string())?;
-    Ok(chosen.map(|path| {
-        files.grant_read_file(&path);
-        path.to_string_lossy().into_owned()
-    }))
-}
-
-fn same_path(a: &Path, b: &Path) -> bool {
-    match (dunce::canonicalize(a), dunce::canonicalize(b)) {
-        (Ok(a), Ok(b)) => a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy()),
-        _ => false,
-    }
-}
-
-/// Only the two Director executables cs-sim hands takes to may be launched:
-/// Director.exe under Documents, and the Director that registered itself.
-#[tauri::command]
-fn spawn_director(studio: State<Studio>, executable: String, file: String, data_roots: Option<String>) -> Result<(), String> {
-    let exe = dunce::canonicalize(&executable).map_err(|error| files::code(&error))?;
-    let name = exe.file_name().map(|name| name.to_string_lossy().to_lowercase()).unwrap_or_default();
-    let documents = dunce::canonicalize(&studio.documents).unwrap_or_else(|_| studio.documents.clone());
-    let valorant = name == "director.exe"
-        && exe.to_string_lossy().to_lowercase().starts_with(&documents.to_string_lossy().to_lowercase());
-    let registered = std::fs::read_to_string(studio.local_app_data.join("Director").join("install.json"))
-        .ok()
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}')).ok())
-        .and_then(|value| value.get("executable").and_then(|value| value.as_str()).map(PathBuf::from));
-    let source = registered.as_deref().is_some_and(|path| same_path(path, &exe))
-        || std::env::var("SOURCE_DIRECTOR_EXE").ok().is_some_and(|path| same_path(Path::new(&path), &exe));
-    if !(valorant || source) || !name.ends_with(".exe") {
-        return Err("EACCES: only the Director applications can be launched".into());
-    }
-    let project = PathBuf::from(&file);
-    if !project.is_file() || project.extension().map(|ext| ext.to_string_lossy().to_lowercase()) != Some("mvmcine".into()) {
-        return Err("EINVAL: the Director project is missing".into());
-    }
-    let mut command = Command::new(&exe);
-    command
-        .arg(&project)
-        .current_dir(exe.parent().unwrap_or(Path::new(".")))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
-    if let Some(roots) = data_roots {
-        command.env("MVM_DATA_ROOTS", roots);
-    }
-    command.spawn().map(|_| ()).map_err(|error| files::code(&error))
 }
 
 /// Keeps the cursor inside the window while the game has it captured, using the same
@@ -265,15 +204,14 @@ fn main() {
             let paths = app.path();
             let documents = paths.document_dir()?;
             let app_data = paths.data_dir()?;
-            let local_app_data = paths.local_data_dir()?;
             // Electron stored the profile under %APPDATA%\valorant-source; keep using it.
             // STRAFE_USER_DATA points automated runs at a scratch profile instead.
             let user_data = std::env::var_os("STRAFE_USER_DATA").map(PathBuf::from).unwrap_or_else(|| app_data.join("valorant-source"));
             std::fs::create_dir_all(&user_data)?;
-            app.manage(files::Files::new(&[&documents, &app_data, &local_app_data], &[&documents, &user_data]));
+            app.manage(files::Files::new(&[&documents, &app_data], &[&documents, &user_data]));
             app.manage(settings::Settings::new());
             app.manage(Mutex::new(CursorGuard { helper: None, enabled: false, executable: cursor_guard_executable(app) }));
-            app.manage(Studio { documents, app_data, local_app_data, user_data });
+            app.manage(Studio { documents, user_data });
 
             let version = app.package_info().version.to_string();
             let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
@@ -303,8 +241,6 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             studio_info,
             save_dialog,
-            open_dialog,
-            spawn_director,
             cursor_capture,
             resume_from_escape,
             settings::settings_load,
@@ -320,11 +256,7 @@ fn main() {
             files::fs_close,
             files::fs_read_file,
             files::fs_rename,
-            files::fs_link,
             files::fs_unlink,
-            files::fs_rmdir,
-            files::fs_mkdir,
-            files::fs_mkdtemp,
         ])
         .run(tauri::generate_context!())
         .expect("cs-sim failed to start");

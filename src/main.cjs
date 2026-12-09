@@ -1,17 +1,14 @@
-const { app, BrowserWindow, dialog, nativeImage, net, protocol, session, shell } = require('electron');
-const { access, mkdir, open, readdir, rename, rm, writeFile } = require('node:fs/promises');
-const { createHash, randomUUID } = require('node:crypto');
-const { spawn } = require('node:child_process');
-const { once } = require('node:events');
+const { app, BrowserWindow, dialog, net, protocol, session, shell } = require('electron');
+const { access, mkdir, open, rename, rm, writeFile } = require('node:fs/promises');
+const { randomUUID } = require('node:crypto');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const {
-  directorCapabilities, directorLaunchEnvironment, flushHashCache, useHashCache, directorSourceSceneManifest, findDirectorExecutable, findDirectorMapDemo, findSourceDirectorExecutable, inspectLocalVrfDemo, isCounterStrikeMap,
+  flushHashCache, useHashCache,
   listDirectorCosmetics, listDirectorMaps, listDirectorPlayers, listWeaponAudio,
   readDirectorAgentHands, readDirectorCosmetic, readDirectorMap, readDirectorMapArmory, readDirectorPack,
   readDirectorPlayerAgent, readDirectorPlayerShared, readStagedMapSceneChunk, readWeaponAudioClip,
 } = require('./located-pack.cjs');
-const { saveDirectorPair, saveDirectorThumbnail, sidecarFor } = require('./director-files.cjs');
 const { createCursorGuard } = require('./cursor-guard.cjs');
 const { listTakeFiles, validRecentName, writeRecentTake } = require('./recent-takes.cjs');
 
@@ -40,41 +37,22 @@ async function quickSavePath(name, extension) {
 
 const formats = new Map([
   ['json', 'Movement replay'], ['mp4', 'MPEG-4 video'], ['webm', 'WebM video'],
-  ['mvmcine', 'Director project copy'],
   ['csv', 'FPS log'],
   ['png', 'PNG image'],
 ]);
+// Takes saved beside VALORANT Movie Maker projects by earlier versions stay listed in the take library.
 const directorFolder = 'VALORANT Movie Maker';
-const localProject = value => typeof value === 'string' && value.length <= 1024 && path.isAbsolute(value) &&
-  !value.startsWith('\\\\') && path.extname(value).toLowerCase() === '.mvmcine';
 
 async function readJsonText(filename, maxBytes) {
   const handle = await open(filename, 'r');
   try {
     const info = await handle.stat();
-    if (!info.isFile() || info.size === 0 || info.size > maxBytes) throw new Error('Invalid Director file size.');
+    if (!info.isFile() || info.size === 0 || info.size > maxBytes) throw new Error('Invalid file size.');
     const buffer = Buffer.alloc(info.size);
     const { bytesRead } = await handle.read(buffer);
-    if (bytesRead !== buffer.length) throw new Error('The Director file changed while reading.');
+    if (bytesRead !== buffer.length) throw new Error('The file changed while reading.');
     return buffer.toString('utf8').replace(/^\uFEFF/, '');
   } finally { await handle.close(); }
-}
-
-async function directorProjectChoices() {
-  const folder = path.join(app.getPath('documents'), directorFolder, 'Projects');
-  const recents = await readJsonText(path.join(path.dirname(app.getPath('appData')), 'Local', directorFolder, 'recent-projects.json'), 1024 ** 2)
-    .then(JSON.parse).catch(() => null);
-  const entries = await readdir(folder, { withFileTypes: true }).catch(() => []);
-  const filenames = recents?.Format === 'mvm-recent-projects-1' && Array.isArray(recents.Projects)
-    ? recents.Projects.slice(0, 12).map(row => row?.Path).filter(localProject) : [];
-  filenames.push(...entries.filter(row => row.isFile()).map(row => path.join(folder, row.name)).filter(localProject).slice(0, 36));
-  const seen = new Set();
-  return filenames.filter(filename => {
-    const key = path.normalize(filename).toLowerCase();
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
 }
 
 // Takes the editor kept automatically (see recent-takes.cjs); smoke runs have their own profile, so their own folder.
@@ -89,34 +67,6 @@ async function takeLibraryChoices() {
 }
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'sandbox', privileges: { standard: true, secure: true } }]);
-
-async function openInDirector(filePath, take) {
-  let mapId;
-  try { mapId = take ? JSON.parse(take).mapId : undefined; } catch { mapId = undefined; }
-  if (isCounterStrikeMap(mapId)) {
-    // Takes open in the Director that registered itself.
-    const executable = await findSourceDirectorExecutable(path.join(path.dirname(app.getPath('appData')), 'Local')).catch(() => null);
-    if (!executable) return 'Director was not found. Start it once (launch.bat), then try again, or open the saved copy from Director.';
-    try {
-      const child = spawn(executable, [filePath], { cwd: path.dirname(executable), detached: true, stdio: 'ignore', env: process.env });
-      await once(child, 'spawn');
-      child.unref();
-    } catch {
-      return 'Director could not start. Open the saved copy from Director.';
-    }
-    return;
-  }
-  const executable = await findDirectorExecutable(app.getPath('documents')).catch(() => null);
-  if (!executable) return 'The local Director installation was unavailable. Open the saved copy from Director.';
-  try {
-    const env = await directorLaunchEnvironment(app.getPath('documents'), mapId, process.env);
-    const child = spawn(executable, [filePath], { cwd: path.dirname(executable), detached: true, stdio: 'ignore', env });
-    await once(child, 'spawn');
-    child.unref();
-  } catch {
-    return 'Director could not start. Open the saved copy from Director.';
-  }
-}
 
 const ownsInstance = !app.isPackaged || app.requestSingleInstanceLock();
 if (!ownsInstance) app.quit();
@@ -168,7 +118,6 @@ app.whenReady().then(() => {
   // The window blocks page navigation, so a renderer-requested reload goes through here.
   ipcMain.on('reload-studio', event => { if (fromStudio(event)) event.sender.reload(); });
   ipcMain.handle('save-session-loadouts', (event, sessionLoadouts) => getSettingsStore(event).write({ sessionLoadouts }));
-  let recentProjects = [];
   let takeLibrary = [];
   ipcMain.handle('list-takes', async event => {
     if (!fromStudio(event)) throw new Error('The take library is unavailable.');
@@ -186,30 +135,8 @@ app.whenReady().then(() => {
     if (!fromStudio(event) || !entry) throw new Error('Choose an available take.');
     return { name: entry.name, text: await readJsonText(entry.path, 128 * 1024 ** 2) };
   });
-  ipcMain.handle('director-projects', async event => {
-    if (!fromStudio(event)) throw new Error('Director projects are unavailable.');
-    const choices = await directorProjectChoices();
-    const entries = [];
-    for (const basePath of choices) {
-      try {
-        const text = await readJsonText(basePath, 4 * 1024 ** 2);
-        const project = JSON.parse(text);
-        if (project?.Format !== 'mvm-cine-project-1' || !/^[a-f0-9]{64}$/.test(project.Demo?.Sha256 ?? '')) continue;
-        const name = typeof project.Name === 'string' ? project.Name.slice(0, 128).trim() : '';
-        entries.push({ basePath, name: name || path.basename(basePath, path.extname(basePath)) });
-      } catch { /* Stale projects are omitted. */ }
-    }
-    recentProjects = entries;
-    return recentProjects.map(({ name }, id) => ({ id, name }));
-  });
-  ipcMain.handle('read-director-project', async (event, id) => {
-    const basePath = Number.isInteger(id) ? recentProjects[id]?.basePath : null;
-    if (!fromStudio(event) || !basePath) throw new Error('Choose an available Director project.');
-    const text = await readJsonText(basePath, 4 * 1024 ** 2);
-    return { basePath, text };
-  });
   ipcMain.handle('read-director-pack', async (event, includeHaven, slots) => {
-    if (!fromStudio(event) || readingDirectorPack) throw new Error('Prepared Director files are unavailable.');
+    if (!fromStudio(event) || readingDirectorPack) throw new Error('Prepared files are unavailable.');
     readingDirectorPack = true;
     try {
       const options = includeHaven && typeof includeHaven === 'object'
@@ -220,7 +147,7 @@ app.whenReady().then(() => {
     finally { readingDirectorPack = false; }
   });
   ipcMain.handle('list-director-maps', event => {
-    if (!fromStudio(event)) throw new Error('Prepared Director maps are unavailable.');
+    if (!fromStudio(event)) throw new Error('Prepared maps are unavailable.');
     return listDirectorMaps(app.getPath('documents'));
   });
   useHashCache(path.join(app.getPath('userData'), 'pack-hashes.json'));
@@ -235,7 +162,7 @@ app.whenReady().then(() => {
   });
   const slotList = slots => Array.isArray(slots) && slots.length <= 64 && slots.every(Number.isInteger) ? slots : null;
   ipcMain.handle('read-director-map', async (event, id, options) => {
-    if (!fromStudio(event)) throw new Error('Prepared Director maps are unavailable.');
+    if (!fromStudio(event)) throw new Error('Prepared maps are unavailable.');
     const armorySlots = slotList(options?.armorySlots);
     const stageScene = options?.streamScene === true ? scene => {
       const token = randomUUID();
@@ -265,31 +192,31 @@ app.whenReady().then(() => {
     }
   });
   ipcMain.handle('read-director-map-armory', async (event, id, slots) => {
-    if (!fromStudio(event) || !slotList(slots)) throw new Error('Prepared Director weapons are unavailable.');
+    if (!fromStudio(event) || !slotList(slots)) throw new Error('Prepared weapons are unavailable.');
     return queueMapRead(() => readDirectorMapArmory(app.getPath('documents'), id, slots));
   });
   ipcMain.handle('list-director-cosmetics', (event, previousSignature) => {
-    if (!fromStudio(event)) throw new Error('Prepared Director cosmetics are unavailable.');
+    if (!fromStudio(event)) throw new Error('Prepared cosmetics are unavailable.');
     return listDirectorCosmetics(app.getPath('documents'), previousSignature);
   });
   ipcMain.handle('read-director-cosmetic', async (event, key) => {
-    if (!fromStudio(event)) throw new Error('Prepared Director cosmetics are unavailable.');
+    if (!fromStudio(event)) throw new Error('Prepared cosmetics are unavailable.');
     return readDirectorCosmetic(app.getPath('documents'), key);
   });
   ipcMain.handle('read-director-agent-hands', async (event, code) => {
-    if (!fromStudio(event)) throw new Error('Prepared Director agent hands are unavailable.');
+    if (!fromStudio(event)) throw new Error('Prepared agent hands are unavailable.');
     return readDirectorAgentHands(app.getPath('documents'), code);
   });
   ipcMain.handle('list-director-players', event => {
-    if (!fromStudio(event)) throw new Error('Prepared Director player models are unavailable.');
+    if (!fromStudio(event)) throw new Error('Prepared player models are unavailable.');
     return listDirectorPlayers(app.getPath('documents'));
   });
   ipcMain.handle('read-director-player-agent', async (event, code) => {
-    if (!fromStudio(event)) throw new Error('Prepared Director player model is unavailable.');
+    if (!fromStudio(event)) throw new Error('Prepared player model is unavailable.');
     return readDirectorPlayerAgent(app.getPath('documents'), code);
   });
   ipcMain.handle('read-director-player-shared', event => {
-    if (!fromStudio(event)) throw new Error('Prepared Director shared player data is unavailable.');
+    if (!fromStudio(event)) throw new Error('Prepared shared player data is unavailable.');
     return readDirectorPlayerShared(app.getPath('documents'));
   });
   ipcMain.handle('list-weapon-audio', event => {
@@ -300,42 +227,6 @@ app.whenReady().then(() => {
     if (!fromStudio(event)) throw new Error('Native weapon audio is unavailable.');
     return readWeaponAudioClip(app.getPath('documents'), relativePath);
   });
-  ipcMain.handle('director-status', async event => {
-    if (!fromStudio(event)) return { installed: false, projectCount: 0 };
-    const [exe, choices] = await Promise.all([
-      findDirectorExecutable(app.getPath('documents')).catch(() => null),
-      directorProjectChoices().catch(() => []),
-    ]);
-    return { installed: Boolean(exe), ...await directorCapabilities(exe), projectCount: choices.length };
-  });
-  ipcMain.handle('director-map-demo', async (event, mapCode) => {
-    if (!fromStudio(event)) throw new Error('Director demos are unavailable.');
-    return findDirectorMapDemo(app.getPath('documents'), app.getPath('appData'), mapCode);
-  });
-  ipcMain.handle('has-director-scene', async (event, id, sha256) => {
-    if (!fromStudio(event)) throw new Error('Prepared Director maps are unavailable.');
-    return Boolean(await directorSourceSceneManifest(app.getPath('documents'), id, sha256));
-  });
-  ipcMain.handle('director-inspect-vrf', async (event, filePath) => {
-    if (!fromStudio(event)) throw new Error('Director demos are unavailable.');
-    return inspectLocalVrfDemo(filePath);
-  });
-  const windowsReserved = new Set([
-    'CON', 'PRN', 'AUX', 'NUL',
-    'COM1', 'COM2', 'COM3', 'COM4', 'COM5', 'COM6', 'COM7', 'COM8', 'COM9',
-    'LPT1', 'LPT2', 'LPT3', 'LPT4', 'LPT5', 'LPT6', 'LPT7', 'LPT8', 'LPT9',
-  ]);
-  function sanitizeProjectFileStem(raw) {
-    const cleaned = String(raw ?? '')
-      .replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .replace(/\.+$/, '')
-      .slice(0, 80)
-      .trim();
-    if (!cleaned || windowsReserved.has(cleaned.split('.')[0].trim().toUpperCase())) return null;
-    return cleaned;
-  }
   let saving = false;
   // The last file this session saved, for Show in folder. Only paths the app wrote itself are revealed.
   let lastSavedPath;
@@ -348,74 +239,33 @@ app.whenReady().then(() => {
     if (event.senderFrame !== event.sender.mainFrame || event.senderFrame.url !== entry || saving) {
       throw new Error('Save is unavailable.');
     }
-    const { extension, name, data, basePath, openDirector, createNewProject } = exportFile;
+    const { extension, name, data } = exportFile;
     const label = formats.get(extension);
-    const bytes = (extension === 'json' || extension === 'mvmcine' || extension === 'csv') && typeof data === 'string' ? Buffer.from(data)
+    const bytes = (extension === 'json' || extension === 'csv') && typeof data === 'string' ? Buffer.from(data)
       : (extension === 'mp4' || extension === 'webm' || extension === 'png') && data instanceof ArrayBuffer ? Buffer.from(data) : null;
-    const forDirector = extension === 'mvmcine';
-    const isNewDirector = forDirector && createNewProject === true;
-    const projectStem = isNewDirector ? sanitizeProjectFileStem(name) : null;
-    const validName = isNewDirector ? Boolean(projectStem) : (typeof name === 'string' && /^[a-z0-9-]{1,115}$/.test(name));
+    const validName = typeof name === 'string' && /^[a-z0-9-]{1,115}$/.test(name);
     if (!label || !validName || !bytes?.length || bytes.length > 550 * 1024 ** 2) {
       throw new Error('Invalid export data.');
-    }
-    if (openDirector === true && !forDirector) throw new Error('Only Director projects can be opened in Director.');
-    if (openDirector === true && (typeof exportFile.take !== 'string' || !exportFile.take.length ||
-        Buffer.byteLength(exportFile.take) > 128 * 1024 ** 2)) throw new Error('The movement take could not be saved for handoff.');
-    if (forDirector && !isNewDirector && (typeof basePath !== 'string' || !path.isAbsolute(basePath) || path.extname(basePath).toLowerCase() !== '.mvmcine')) {
-      throw new Error('Choose a saved Director project first.');
     }
 
     saving = true;
     let temporary;
     try {
       let filePath;
-      if (isNewDirector) {
-        const projectsFolder = path.join(app.getPath('documents'), directorFolder, 'Projects');
-        await mkdir(projectsFolder, { recursive: true });
-        filePath = path.join(projectsFolder, projectStem + '.mvmcine');
-      } else if (extension === 'png' && exportFile.quick === true) {
+      if (extension === 'png' && exportFile.quick === true) {
         filePath = await quickSavePath(name, extension);
       } else {
-        const result = forDirector && openDirector === true
-          ? { canceled: false, filePath: path.join(path.dirname(basePath), `${name}.${extension}`) }
-          : await showSaveDialog(BrowserWindow.fromWebContents(event.sender), {
-            title: `Save ${label.toLowerCase()}`,
-            defaultPath: forDirector ? path.join(path.dirname(basePath), `${name}.${extension}`) : `${name}.${extension}`,
-            filters: [{ name: label, extensions: [extension] }],
-            properties: ['showOverwriteConfirmation'],
-          });
+        const result = await showSaveDialog(BrowserWindow.fromWebContents(event.sender), {
+          title: `Save ${label.toLowerCase()}`,
+          defaultPath: `${name}.${extension}`,
+          filters: [{ name: label, extensions: [extension] }],
+          properties: ['showOverwriteConfirmation'],
+        });
         if (result.canceled) return null;
         filePath = result.filePath;
         if (path.extname(filePath).toLowerCase() !== `.${extension}`) {
           throw new Error(`Use the .${extension} extension for this export.`);
         }
-        if (forDirector && (path.dirname(filePath).toLowerCase() !== path.dirname(basePath).toLowerCase() || filePath.toLowerCase() === basePath.toLowerCase())) {
-          throw new Error('Save the copy beside the original project under a new name.');
-        }
-      }
-      if (forDirector && (openDirector === true || isNewDirector)) {
-        const project = isNewDirector ? JSON.parse(data) : null;
-        const binding = project?.Demo?.SourceTake;
-        if (binding) {
-          if (typeof exportFile.take !== 'string' || createHash('sha256').update(exportFile.take).digest('hex') !== project.Demo.Sha256)
-            throw new Error('The captured take no longer matches the Director project.');
-          const manifest = await directorSourceSceneManifest(app.getPath('documents'), binding.MapId, binding.SceneSha256);
-          if (manifest) binding.ManifestHint = manifest;
-        }
-        filePath = await saveDirectorPair(filePath, openDirector === true || binding ? exportFile.take : null, candidate => {
-          if (!binding) return bytes;
-          project.Demo.PathHint = sidecarFor(candidate);
-          const output = Buffer.from(JSON.stringify(project, null, 2));
-          if (output.length > 4 * 1024 ** 2) throw new Error('The Director project exceeds 4 MiB. Trim the take and try again.');
-          return output;
-        }, isNewDirector);
-        if (isNewDirector) {
-          try {
-            await saveDirectorThumbnail(filePath, exportFile.thumbnail, (pixels, size) => nativeImage.createFromBitmap(pixels, size).toPNG());
-          } catch (error) { console.warn('Could not write the project thumbnail.', error); }
-        }
-        return { filename: path.basename(filePath), filePath, launchError: await openInDirector(filePath, exportFile.take) };
       }
       temporary = path.join(path.dirname(filePath), `.cs-sim-${randomUUID()}.tmp`);
       await writeFile(temporary, bytes, { flag: 'wx' });

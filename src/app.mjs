@@ -29,8 +29,6 @@ import { autosaveName, createAutosaver, parseAutosaveName } from './take-autosav
 import { clearDistance } from './editor-camera.mjs';
 import { DEFAULT_LOOK, normalizeLook } from './editor-look.mjs';
 import { createReplayKnifeCache } from './replay-knife.mjs';
-import { buildDirectorProject, createStandaloneDirectorProject, forStockDirector, inspectDirectorProject } from './director.mjs';
-import { captureThumbnail, thumbnailTime } from './project-thumbnail.mjs';
 import { createViewmodelState, CS2_VIEWMODEL_FOV, CS2_VIEWMODEL_X, csgoOffsetToMeters, DEFAULT_VIEWMODEL_MOTION, isCounterStrikeMap, metersToCsgoOffset, readCustomViewmodel, resetViewmodelState, stepViewmodelState, VIEWMODEL_PRESETS } from './viewmodel-motion.mjs';
 import {
   clearCheckpoints, createCheckpointStack, createRoutePlayback, createRouteStore, createStrafeTracker,
@@ -90,7 +88,6 @@ const checkpointsByMap = new Map();
 const routePlayback = createRoutePlayback();
 const eventNames = { jump: 'Jump', bhop: 'Bunny Hop', jumpbug: 'Jumpbug', edgebug: 'Edgebug', edgejump: 'Edgejump' };
 const HUD_STYLES = ['csgo', 'indicators', 'valorant', 'clean'];
-const WEAPON_SLOT_CODES = Object.fromEntries(Object.entries(prepared.weaponCodeToSlot).map(([code, slot]) => [slot, code]));
 const MAX_TICKS_PER_FRAME = 4;
 const PHYSICS_REVISION = 2;
 const HUD_REVISION = 1;
@@ -357,7 +354,6 @@ function soundCuesFor(take) {
   return cues;
 }
 const cueWeapon = slot => weaponFor(map, slot);
-$('director-export-camera').checked = stored.directorExportCamera ?? true;
 $('hud-style').value = hudStyle;
 $('lobby-hud-style').value = hudStyle;
 $('lobby-mode').value = lobbyMode;
@@ -495,10 +491,6 @@ let deathAt = Infinity;
 let inspectAt = -Infinity;
 let inspectQueuedUntil = -Infinity;
 let recoil = createRecoil();
-let directorBase = null;
-let directorMode = 'new';
-let directorDemoInfo = null;
-let directorSourceScene = null;
 let liveReturnSnapshot = null;
 let resized = true;
 let needsDraw = true;
@@ -653,7 +645,6 @@ function settingsSnapshot() {
     reviewLoop: loopPlayback,
     reviewCamera: elements.camera.value,
     reviewRate: elements.rate.value,
-    directorExportCamera: $('director-export-camera').checked,
     leftHand: $('left-hand').checked,
     sfxEnabled: $('sfx-enabled').checked,
     sfxVolume: Number($('sfx-volume').value),
@@ -1874,8 +1865,8 @@ function refresh() {
   $('discard-rec').hidden = !recorder || reviewing || atMenu;
   $('discard-rec').disabled = busy;
   $('return-menu').textContent = recorder ? 'End game (save rec)' : 'End game';
-  for (const id of ['seek', 'play', 'camera', 'rate', 'mark-in', 'mark-out', 'live', 'save', 'director', 'loop', 'video-still',
-    'video', 'review-save', 'review-director', 'review-take', 'resume-take', 'review-motion-blur', 'review-bot-esp']) $(id).disabled = !available;
+  for (const id of ['seek', 'play', 'camera', 'rate', 'mark-in', 'mark-out', 'live', 'save', 'loop', 'video-still',
+    'video', 'review-save', 'review-take', 'resume-take', 'review-motion-blur', 'review-bot-esp']) $(id).disabled = !available;
   $('trim-kills').disabled = $('video-kills').disabled = !available || !takeKills(replay).length;
   replayEditor?.refreshEnabled();
   refreshVideoSummary();
@@ -2050,7 +2041,7 @@ function openReplay(take, { saved = false } = {}) {
   // A new recording is kept at once; a take opened from a file only once it is edited.
   if (!saved) scheduleTakeAutosave();
   refresh();
-  elements.director.focus();
+  elements['review-take'].focus();
 }
 
 // The marks as the saved edit stores them: only those moved off the take's ends.
@@ -2995,7 +2986,7 @@ $('mouse-smoothing').onchange = saveSettings;
 $('cs-mouse-smoothing').onchange = saveSettings;
 $('raw-mouse').onchange = saveSettings;
 $('left-hand').onchange = () => { needsDraw = true; saveSettings(); refresh(); };
-for (const id of ['video-fps', 'rate', 'director-export-camera', 'video-resolution', 'video-aspect', 'video-quality',
+for (const id of ['video-fps', 'rate', 'video-resolution', 'video-aspect', 'video-quality',
   'video-speed', 'video-speedo', 'video-keys', 'video-crosshair', 'video-killfeed', 'video-quick-save', 'video-hide-viewmodel', 'video-audio', 'video-blend', 'video-shutter',
   'video-fade-in', 'video-fade-out', 'video-caption-place', 'video-caption-time', 'video-music-volume', 'video-game-volume']) {
   $(id).onchange = () => { needsDraw = true; saveSettings(); refreshVideoSummary(); };
@@ -3990,45 +3981,9 @@ function takeWithEdit() {
   return { ...replay, edit: replayEditor.snapshot(trim) };
 }
 
-function directorThumbnail(viewmodel) {
-  if (!reviewing || replay.mapId !== map.id) return;
-  const view = viewFor(map);
-  const poseAt = seconds => {
-    const pose = {
-      mapProps: [], agentCode: replay.agentCode ?? selectedAgentCode, ...sampleReplay(replay, seconds),
-      ...viewmodel, reducedDistance: $('reduced-distance').checked,
-    };
-    const knife = knifeForPlayback(pose);
-    if (knife && !knife.asset) return;
-    if (knife) pose.weaponAsset = knife.asset;
-    return pose;
-  };
-  try {
-    const seconds = thumbnailTime(replay, trimIn, trimOut, reviewDetails ? time : undefined);
-    const pose = poseAt(seconds);
-    if (!pose) return;
-    try {
-      return captureThumbnail(renderer, size => view.draw(renderer, pose, 'pov', seconds, size));
-    } finally {
-      needsDraw = true;
-      if (reviewDetails) {
-        const restored = poseAt(time);
-        if (restored) {
-          // The same camera the frame loop would pick, including free cam, paths and cuts.
-          const choice = replayEditor.cameraFor(time, restored);
-          restored.cameraOverride = choice.override;
-          view.draw(renderer, restored, choice.mode, time);
-        }
-      }
-    }
-  } catch (error) {
-    console.warn('Could not capture the project thumbnail.', error);
-  }
-}
-
-async function saveFile(extension, data, suffix, basePath) {
+async function saveFile(extension, data, suffix) {
   const quick = extension === 'png' && $('video-quick-save').checked;
-  const saved = await window.studio.save({ extension, data, name: takeName(suffix), basePath, quick });
+  const saved = await window.studio.save({ extension, data, name: takeName(suffix), quick });
   tell(saved ? `Saved ${saved}.` : 'Save canceled.');
   if (saved) showRevealButton();
 }
@@ -4525,349 +4480,6 @@ $('video-still').onclick = async () => {
   }
 };
 elements.cancel.onclick = () => videoJob?.abort();
-
-// ── Director Bridge Dialog (New Standalone Project per Map + Optional Existing Project) ──
-const directorDialog = $('director-dialog');
-const directorProject = $('director-project');
-const directorStatus = $('director-status');
-let directorSelection = 0;
-let browsedProject;
-
-function currentMapDefinition() {
-  return prepared.maps.find(row => row.id === map?.id) ?? haven;
-}
-
-function defaultDirectorProjectName() {
-  const def = currentMapDefinition();
-  const now = new Date();
-  const two = value => String(value).padStart(2, '0');
-  const date = [now.getFullYear(), two(now.getMonth() + 1), two(now.getDate())].join('-');
-  const time = [now.getHours(), now.getMinutes(), now.getSeconds()].map(two).join('-');
-  return `${def.name} Movement ${date} ${time}`;
-}
-
-function syncDirectorDialogMode() {
-  $('director-use-take').hidden = !directorSourceScene || Boolean(directorDemoInfo?.sourceScene);
-  const isNew = directorMode === 'new';
-  $('director-mode-new').setAttribute('aria-pressed', String(isNew));
-  $('director-mode-existing').setAttribute('aria-pressed', String(!isNew));
-  $('director-new-section').hidden = !isNew;
-  $('director-existing-section').hidden = isNew;
-  $('director-submit').textContent = isNew ? 'Create and open' : 'Save a copy and open';
-  if (isNew) {
-    const ready = Boolean(directorDemoInfo?.sourceScene || (directorDemoInfo?.sha256 && directorDemoInfo?.path));
-    $('director-placement').hidden = !ready;
-    $('director-submit').disabled = !ready;
-  } else {
-    const ready = Boolean(directorBase);
-    $('director-placement').hidden = !ready;
-    $('director-submit').disabled = !ready;
-  }
-}
-
-function setDirectorProject(base, request) {
-  if (request !== directorSelection || !directorDialog.open) return;
-  try {
-    const info = inspectDirectorProject(base.text);
-    directorBase = base;
-    const actorSelect = $('director-actor');
-    const options = [
-      ...info.actors.map(actor => new Option(actor.name, actor.id)),
-      new Option('+ Create new movement actor (auto-anchored)', '__new__'),
-    ];
-    actorSelect.replaceChildren(...options);
-    actorSelect.value = info.actors.length ? info.actors[0].id : '__new__';
-    $('director-start').value = info.playheadMs / 1000;
-    if (directorMode === 'existing') {
-      directorStatus.textContent = info.actors.length
-        ? `${info.name} · ${info.actors.length} actor(s), ${info.shots} shot(s) ready.`
-        : `${info.name} has no actors yet — a fresh world-attached actor will be added automatically.`;
-    }
-    syncDirectorDialogMode();
-  } catch (error) { directorStatus.textContent = error.message; }
-}
-
-function clearDirectorProject() {
-  directorBase = null;
-  if (directorMode === 'existing') {
-    $('director-placement').hidden = true;
-    $('director-submit').disabled = true;
-    directorStatus.textContent = '';
-  }
-  return ++directorSelection;
-}
-
-async function loadDirectorMapDemo(request) {
-  const def = currentMapDefinition();
-  directorDemoInfo = null;
-  directorSourceScene = null;
-  $('director-demo-label').value = '';
-  $('director-demo-label').placeholder = `Searching for ${def.name} (.vrf) demo…`;
-  directorStatus.textContent = `Matching ${def.name} replay demo for Director…`;
-  syncDirectorDialogMode();
-  try {
-    const sceneSha256 = replay?.sceneSha256 ?? map.sceneSha256;
-    const [info, capabilities, matchingScene] = await Promise.all([window.studio.findDirectorMapDemo(def.code), window.studio.directorStatus(),
-      sceneSha256 && sceneSha256 !== map.sceneSha256 ? window.studio.hasDirectorScene(map.id, sceneSha256) : Boolean(sceneSha256)]);
-    if (request !== directorSelection || !directorDialog.open) return;
-    const recordedProps = Boolean(replay?.mapProps?.length);
-    if (capabilities.sourceTake && matchingScene && replay?.mapId === map.id && (!recordedProps || capabilities.mapProps)) {
-      directorSourceScene = { MapId: map.id, MapCode: def.code, SceneSha256: sceneSha256 };
-    }
-    if (recordedProps && !directorSourceScene) {
-      $('director-demo-label').placeholder = 'Recorded map objects require a compatible Director and matching map pack';
-      directorStatus.textContent = 'Install the Director map-prop integration and the original map pack to open this recording.';
-    } else if (directorSourceScene && (recordedProps || sceneSha256 !== map.sceneSha256)) {
-      selectDirectorTake();
-    } else if (info?.found && info.sha256 && info.path) {
-      directorDemoInfo = info;
-      $('director-demo-label').value = `${def.name} · ${info.filename} (${info.source})`;
-      $('director-start').value = '5';
-      directorStatus.textContent = `Ready to create a brand-new ${def.name} project in the projects folder.`;
-    } else if (directorSourceScene) {
-      selectDirectorTake();
-    } else {
-      $('director-demo-label').value = '';
-      $('director-demo-label').placeholder = `No local ${def.name} .vrf demo found`;
-      directorStatus.textContent = `No local ${def.name} (.vrf) replay was found on disk. Click Browse .vrf… to pick a ${def.name} demo, or switch to Existing Project.`;
-    }
-    syncDirectorDialogMode();
-  } catch (error) {
-    if (request === directorSelection) directorStatus.textContent = error.message;
-  }
-}
-
-function selectDirectorTake() {
-  if (!directorSourceScene) return;
-  directorDemoInfo = { found: true, sourceScene: directorSourceScene };
-  $('director-demo-label').value = `${map.name} · recorded Source take`;
-  $('director-start').value = '0';
-  directorStatus.textContent = replay?.mapProps?.length
-    ? 'Director will use the recorded actors and moving map objects.'
-    : 'Director will use the recorded runner and bots on this map.';
-  syncDirectorDialogMode();
-}
-$('director-use-take').onclick = () => { directorSelection++; selectDirectorTake(); };
-
-async function loadExistingProjectsList(request) {
-  directorProject.replaceChildren(new Option('Choose a Director project', ''));
-  directorProject.disabled = true;
-  try {
-    const projects = await window.studio.listDirectorProjects();
-    if (request !== directorSelection || !directorDialog.open) return;
-    directorProject.append(...projects.map(({ id, name }) => new Option(name, id)));
-    directorProject.disabled = projects.length === 0;
-    if (directorMode === 'existing') {
-      if (projects.length === 1) {
-        directorProject.value = String(projects[0].id);
-        setDirectorProject(await window.studio.readDirectorProject(Number(projects[0].id)), request);
-      } else {
-        directorStatus.textContent = projects.length
-          ? `Found ${projects.length} existing Director project(s).`
-          : 'Use Browse to choose a saved .mvmcine project.';
-      }
-    }
-  } catch {
-    if (request === directorSelection && directorMode === 'existing') {
-      directorStatus.textContent = 'Use Browse to choose a saved .mvmcine project.';
-    }
-  }
-}
-
-$('director-mode-new').onclick = () => {
-  if (directorMode === 'new') return;
-  directorMode = 'new';
-  syncDirectorDialogMode();
-  const def = currentMapDefinition();
-  if (directorDemoInfo?.found) {
-    directorStatus.textContent = `Ready to create a brand-new ${def.name} project in the projects folder.`;
-  } else {
-    void loadDirectorMapDemo(++directorSelection);
-  }
-};
-$('director-mode-existing').onclick = () => {
-  if (directorMode === 'existing') return;
-  directorMode = 'existing';
-  syncDirectorDialogMode();
-  if (!directorBase) {
-    directorStatus.textContent = 'Choose an existing Director project to save a copy beside.';
-    void loadExistingProjectsList(++directorSelection);
-  }
-};
-
-elements.director.onclick = elements['review-director'].onclick = async () => {
-  playing = false;
-  updateTimeline();
-  directorMode = 'new';
-  directorBase = null;
-  directorDemoInfo = null;
-  browsedProject = undefined;
-  const request = ++directorSelection;
-  const def = currentMapDefinition();
-  $('director-map-help').textContent = `Save your ${def.name} project and its Source take together. Source closes when Director launches.`;
-  $('director-new-name').value = defaultDirectorProjectName();
-  $('director-start').value = '5';
-  syncDirectorDialogMode();
-  directorDialog.showModal();
-  void loadDirectorMapDemo(request);
-};
-
-$('director-vrf-browse').onclick = () => $('director-vrf-file').click();
-$('director-vrf-file').onchange = async () => {
-  const input = $('director-vrf-file');
-  const file = input.files[0];
-  input.value = '';
-  if (!file || busy) return;
-  const request = ++directorSelection;
-  directorDemoInfo = null;
-  $('director-demo-label').value = '';
-  syncDirectorDialogMode();
-  directorStatus.textContent = 'Reading and hashing .vrf replay…';
-  try {
-    const filePath = window.studio.pathForFile(file);
-    const info = await window.studio.inspectLocalVrfDemo(filePath);
-    if (request !== directorSelection || !directorDialog.open) return;
-    $('director-demo-label').value = `${info.mapCode || 'Demo'} · ${info.filename}`;
-    const def = currentMapDefinition();
-    if (info.mapCode?.toLowerCase() !== def.code.toLowerCase()) {
-      directorStatus.textContent = `Choose a ${def.name} replay. The selected file's map is ${info.mapCode || 'unrecognized'}.`;
-      return;
-    }
-    directorDemoInfo = { found: true, ...info, source: 'Selected .vrf' };
-    directorStatus.textContent = replay?.mapProps?.length
-      ? `This imports the captured actors into ${info.filename}. "Use source take" includes the recorded map objects.`
-      : `Ready to create a new ${def.name} Director project using ${info.filename}.`;
-    syncDirectorDialogMode();
-  } catch (error) {
-    if (request === directorSelection) directorStatus.textContent = error.message;
-  }
-};
-
-$('director-browse').onclick = () => elements['director-file'].click();
-directorProject.onchange = async () => {
-  const request = clearDirectorProject();
-  if (!directorProject.value) return;
-  if (directorProject.value === 'browsed') {
-    setDirectorProject(browsedProject, request);
-    return;
-  }
-  try { setDirectorProject(await window.studio.readDirectorProject(Number(directorProject.value)), request); }
-  catch (error) { if (request === directorSelection) directorStatus.textContent = error.message; }
-};
-$('director-file').onchange = async () => {
-  const input = $('director-file');
-  const file = input.files[0];
-  input.value = '';
-  if (!file || !replay || busy) return;
-  directorProject.value = '';
-  const request = clearDirectorProject();
-  try {
-    if (file.size > 4 * 1024 ** 2) throw new Error('The Director project exceeds 4 MiB.');
-    const basePath = window.studio.pathForFile(file);
-    const base = { text: await file.text(), basePath };
-    setDirectorProject(base, request);
-    if (directorBase && request === directorSelection) {
-      browsedProject = base;
-      directorProject.querySelector('option[value=browsed]')?.remove();
-      directorProject.append(new Option(file.name, 'browsed', true, true));
-      directorProject.disabled = false;
-    }
-  } catch (error) { if (request === directorSelection) directorStatus.textContent = error.message; }
-};
-$('director-cancel').onclick = () => directorDialog.close();
-$('director-form').onsubmit = async event => {
-  event.preventDefault();
-  if (busy) return;
-  const startMs = Math.round(Number($('director-start').value) * 1000);
-  const weaponCodes = { ...WEAPON_SLOT_CODES, [KESTREL_SLOT]: 'Boltsniper' };
-  const heldSlot = replay?.frames?.[Math.floor(trimIn * replay.tickRate)]?.weapon ?? 0;
-  const resolvedWeaponCode = heldSlot === KESTREL_SLOT ? 'Boltsniper' : (WEAPON_SLOT_CODES[heldSlot] ?? 'AK');
-  const exportCamera = $('director-export-camera').checked;
-  const directorViewmodel = {
-    viewmodelMotion: [...viewmodelMotion],
-    viewmodelFov: Number($('viewmodel-fov').value),
-    viewmodelOffset: [...viewmodelOffset],
-    leftHand: $('left-hand').checked,
-  };
-
-  if (directorMode === 'new') {
-    if (!directorDemoInfo?.sourceScene && (!directorDemoInfo?.sha256 || !directorDemoInfo?.path)) return;
-    const projectName = $('director-new-name').value.trim() || defaultDirectorProjectName();
-    directorDialog.close();
-    busy = true;
-    refresh();
-    try {
-      const take = JSON.stringify(replay);
-      const sourceScene = directorDemoInfo.sourceScene;
-      const sourceHash = sourceScene && [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(take)))]
-        .map(value => value.toString(16).padStart(2, '0')).join('');
-      const text = createStandaloneDirectorProject({
-        name: projectName,
-        demoSha256: sourceHash || directorDemoInfo.sha256,
-        demoPath: directorDemoInfo.path,
-        sourceScene,
-        replay,
-        actorName: `${map.name} Runner`,
-        agentCode: replay.agentCode ?? selectedAgentCode,
-        weaponCode: resolvedWeaponCode,
-        weaponCodes,
-        exportCamera,
-        cameraName: `${map.name} POV Take`,
-        cameraFov: 103,
-        startMs,
-        inSeconds: trimIn,
-        outSeconds: trimOut,
-        ...directorViewmodel,
-      });
-      const result = await window.studio.save({
-        extension: 'mvmcine',
-        data: (await window.studio.directorStatus()).actorPov ? text : forStockDirector(text),
-        name: projectName,
-        createNewProject: true,
-        openDirector: true,
-        take,
-        thumbnail: directorThumbnail(directorViewmodel),
-      });
-      if (!result) tell('Save canceled.');
-      else if (result.launchError) tell(`Created ${result.filename}. ${result.launchError}`);
-      else window.close();
-    } catch (error) { tell(error.message); }
-    finally { busy = false; refresh(); }
-    return;
-  }
-
-  if (!directorBase) return;
-  directorDialog.close();
-  busy = true;
-  refresh();
-  try {
-    const actorValue = $('director-actor').value;
-    const text = buildDirectorProject({
-      ...directorBase,
-      replay,
-      actorId: actorValue,
-      createActor: actorValue === '__new__',
-      actorName: `${map.name} Movement Runner`,
-      agentCode: replay.agentCode ?? selectedAgentCode,
-      weaponCode: resolvedWeaponCode,
-      weaponCodes,
-      exportCamera,
-      cameraName: `${map.name} POV Take`,
-      startMs,
-      inSeconds: trimIn,
-      outSeconds: trimOut,
-      ...directorViewmodel,
-    });
-    const result = await window.studio.save({
-      extension: 'mvmcine', data: (await window.studio.directorStatus()).actorPov ? text : forStockDirector(text), name: takeName('director'), basePath: directorBase.basePath, openDirector: true,
-      take: JSON.stringify(replay),
-    });
-    if (!result) tell('Save canceled.');
-    else if (result.launchError) tell(`Saved ${result.filename}. ${result.launchError}`);
-    else window.close();
-  } catch (error) { tell(error.message); }
-  finally { busy = false; refresh(); }
-};
 
 // ── Map & Asset Bootstrapping ──
 async function ensureMenuMap(definition) {
@@ -5461,7 +5073,6 @@ async function bootstrapAssets() {
   const additionalMapsPromise = window.studio.listDirectorMaps().catch(() => []);
   const cosmeticsPromise = window.studio.listDirectorCosmetics?.().catch(() => ({ skins: [], agents: [] })) ?? Promise.resolve({ skins: [], agents: [] });
   const weaponAudioPromise = window.studio.listWeaponAudio?.().catch(() => ({ weapons: {} })) ?? Promise.resolve({ weapons: {} });
-  const directorStatusPromise = window.studio.directorStatus?.().catch(() => ({ installed: false, projectCount: 0 })) ?? Promise.resolve({ installed: false, projectCount: 0 });
 
   const [library, installed] = await Promise.all([libraryPromise, additionalMapsPromise]);
   localLibrary = library;
@@ -5476,15 +5087,12 @@ async function bootstrapAssets() {
   const mapLoad = !selected.external && availableMapIds.has(selected.id)
     ? loadAdditionalMap(selected).then(() => null, error => error) : null;
 
-  const [cosmetics, weaponAudioCatalog, dirStatus] = await Promise.all([cosmeticsPromise, weaponAudioPromise, directorStatusPromise]);
+  const [cosmetics, weaponAudioCatalog] = await Promise.all([cosmeticsPromise, weaponAudioPromise]);
   indexCosmetics(cosmetics);
   populateAgentSelectors(cosmeticCatalog.agents);
   if (weaponAudioCatalog?.weapons && window.studio.readWeaponAudioClip) {
     sfx.setWeaponAudioCatalog(weaponAudioCatalog, clipPath => window.studio.readWeaponAudioClip(clipPath));
   }
-  $('director-pill-text').textContent = dirStatus.installed
-    ? (dirStatus.actorPov ? 'Director linked · Runner POV' : 'Director linked')
-    : 'Director unavailable';
 
   if (!chosenMap().external) await ensureStartupDirectorArmory();
   const mapError = await mapLoad;
