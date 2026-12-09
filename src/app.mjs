@@ -1,4 +1,7 @@
-import { BAKED_LIGHTING_FILE, MAX_LOCAL_SCENE_GLB_BYTES, MAX_LOCAL_SCENE_TEXT_BYTES, SKY_PANORAMA_FILE } from './local-scene.mjs';
+import { BAKED_LIGHTING_FILE, CS_SUN_SHADOW_TAP_SHIFT, MAX_LOCAL_SCENE_GLB_BYTES, MAX_LOCAL_SCENE_TEXT_BYTES, SKY_PANORAMA_FILE } from './local-scene.mjs';
+import {
+  CS_BAKED_LIGHTING_DIR, CS_BAKED_LIGHTING_FILE, CS_ENVIRONMENT_FILE, CS_IRRADIANCE_RGBM_FILE, CS_SUN_SHADOW_FILE,
+} from './cs-environment.mjs';
 import { openLocalLibrary } from './local-library.mjs';
 import { createNativeWeaponLighting, disposeLocalWeapon, loadLocalWeapon } from './local-weapon.mjs';
 import { prepareLocalMap } from './map-load.mjs';
@@ -409,6 +412,20 @@ const weaponAvailable = (slot, course = map) => mapExclusiveArmory(course)
 
 sfx.setConfig({ enabled: $('sfx-enabled').checked, volume: $('sfx-volume').valueAsNumber });
 window.__strafeAudio = () => sfx.getLoadedAudioStats();
+// CS map debug render modes (cs-look.mjs): 'lightmap-shadow', 'irradiance', 'roughness', 'metalness', 'normals' or 'off'.
+// Moves the baked-shadow B-spline taps (texels of the sun-shadow layer; VRF's CS2 value is -1) for checks against CS2.
+window.strafeCsShadowTapShift = shift => {
+  if (!Number.isFinite(shift)) return CS_SUN_SHADOW_TAP_SHIFT.value;
+  CS_SUN_SHADOW_TAP_SHIFT.value = shift;
+  needsDraw = true;
+  return shift;
+};
+window.strafeCsDebugView = mode => {
+  const view = map && viewFor(map);
+  view?.setCsDebugView?.(mode);
+  needsDraw = true;
+  return Boolean(view?.setCsDebugView);
+};
 
 let map = null;
 let checkpoint = null;
@@ -4658,7 +4675,12 @@ function preparedLayers(files, model) {
   const propFiles = files.filter(file => file.webkitRelativePath.startsWith(`${prefix}source-props/`));
   const lightmapFile = files.find(file => file.webkitRelativePath === `${prefix}source-lighting/${BAKED_LIGHTING_FILE}`);
   const skyPanoramaFile = files.find(file => file.webkitRelativePath === `${prefix}source-sky/${SKY_PANORAMA_FILE}`);
-  return { sceneSha256: model.sceneSha256, terrainBase, colourFiles, skyModel, skyTexture, skyParts, fogFile, emissiveManifest, emissiveMasks, sunFile, sitesFile, traversalFile, propFiles, lightmapFile, skyPanoramaFile };
+  const environmentFile = files.find(file => file.webkitRelativePath === `${prefix}source-environment/${CS_ENVIRONMENT_FILE}`);
+  const bakedLayer = name => files.find(file => file.webkitRelativePath === `${prefix}${CS_BAKED_LIGHTING_DIR}/${name}`);
+  const bakedLightingFile = bakedLayer(CS_BAKED_LIGHTING_FILE);
+  const sunShadowFile = bakedLayer(CS_SUN_SHADOW_FILE);
+  const irradianceRgbmFile = bakedLayer(CS_IRRADIANCE_RGBM_FILE);
+  return { sceneSha256: model.sceneSha256, terrainBase, colourFiles, skyModel, skyTexture, skyParts, fogFile, emissiveManifest, emissiveMasks, sunFile, sitesFile, traversalFile, propFiles, lightmapFile, skyPanoramaFile, environmentFile, bakedLightingFile, sunShadowFile, irradianceRgbmFile };
 }
 
 // Keep a playable native loadout ready; read each additional model only when it is needed.
@@ -4776,7 +4798,7 @@ function ensureNativeMapWeapon(course, slot) {
 async function loadAdditionalMap(definition) {
   try {
     const files = localFiles(await window.studio.readDirectorMap(definition.id,
-      definition.external ? { armorySlots: [], lightmap: true, streamScene: Boolean(window.studio.readDirectorMapChunk) }
+      definition.external ? { armorySlots: [], lightmap: globalThis.strafeCsBakedLayers === 'off' ? 'atlas' : true, streamScene: Boolean(window.studio.readDirectorMapChunk) }
         : undefined), definition.external);
     const model = files.find(file => file.name === 'scene.glb');
     if (!model) throw new Error(`The prepared ${definition.name} scene could not be found.`);

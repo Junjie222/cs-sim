@@ -428,7 +428,8 @@ async function readPreparedMapLayers(root, scene, map = maps[0], suppliedManifes
   const fog = manifest.layers?.fog;
   const sun = manifest.layers?.sun?.sun;
   const sky = manifest.layers?.sky_dome;
-  const [colors, skyAssets, fogAsset, emissive, sunAsset, siteAssets, traversal, props, armory, armoryAudio, teams, lightmap, panorama] = await Promise.all([
+  const environmentLayer = map.external ? readEnvironmentLayer(read, manifest.layers).catch(() => []) : [];
+  const [colors, skyAssets, fogAsset, emissive, sunAsset, siteAssets, traversal, props, armory, armoryAudio, teams, lightmap, panorama, environment] = await Promise.all([
     readColourLayer(read, manifest.layers?.colour, sceneHash).catch(() => []),
     readSkyLayer(read, sky, isHaven).catch(() => []),
     readPinnedLayer(read, fog, isHaven ? fogFile : /^source-fog\/[A-Za-z0-9_.-]+\.json$/).catch(() => []),
@@ -442,8 +443,9 @@ async function readPreparedMapLayers(root, scene, map = maps[0], suppliedManifes
     readMapArmory(read, manifest.armory, armorySlots),
     map.external ? readMapArmoryAudio(read, manifest.armoryAudio) : [],
     map.external ? readMapTeamModels(read, manifest.teamModels) : [],
-    map.external && loadLightmap ? readLightmapLayer(read, manifest.layers).catch(() => []) : [],
+    map.external && loadLightmap ? readLightmapLayers(read, manifest.layers, map, sceneHash, environmentLayer, loadLightmap === 'atlas') : [],
     map.external ? readSkyPanoramaLayer(read, manifest.layers).catch(() => []) : [],
+    environmentLayer,
   ]);
   const siteFile = siteAssets[0];
   if (siteFile) {
@@ -451,7 +453,7 @@ async function readPreparedMapLayers(root, scene, map = maps[0], suppliedManifes
       if (parseLocalJson(siteFile).scene !== sceneHash) siteAssets.length = 0;
     } catch { siteAssets.length = 0; }
   }
-  return [...colors, ...skyAssets, ...fogAsset, ...emissive, ...sunAsset, ...siteAssets, ...traversal, ...props, ...armory, ...armoryAudio, ...teams, ...lightmap, ...panorama];
+  return [...colors, ...skyAssets, ...fogAsset, ...emissive, ...sunAsset, ...siteAssets, ...traversal, ...props, ...armory, ...armoryAudio, ...teams, ...lightmap, ...panorama, ...environment];
 }
 
 const mapAudioActions = ['fire', 'secondary', 'equip', 'reload', 'hit', 'zoomIn', 'zoomOut'];
@@ -566,9 +568,59 @@ function readLightmapLayer(read, layers) {
   return readPinnedLayer(read, layers?.baked_lighting, 'source-lighting/baked-irradiance.png', 48 * megabyte);
 }
 
+// The CS2-fidelity baked-lighting layers (tools/cs2/install-baked-lighting.py): a descriptor pinned to the scene hash
+// and the files it pins by sha256, added to installed packs outside their manifest. With the RGBM irradiance and the sun
+// shadow both present the renderer leaves the old atlas undecoded; otherwise it falls back to it.
+const bakedLightingDir = 'source-baked-lighting';
+const bakedLightingFiles = { shadow: 'baked-sun-shadow.png', irradiance: 'baked-irradiance-rgbm.png' };
+async function readCsBakedLighting(read, layers, map, sceneHash) {
+  const descriptorFile = `${bakedLightingDir}/baked-lighting.json`;
+  // Packs built with it pin the descriptor in their manifest; packs it was added to later carry it as an extra file.
+  const descriptor = layers?.cs_baked_lighting
+    ? (await readPinnedLayer(read, layers.cs_baked_lighting, descriptorFile, 64 * 1024))[0]
+    : await read(descriptorFile, 64 * 1024);
+  if (!descriptor) return [];
+  const data = parseLocalJson(descriptor);
+  if (data?.schema !== 'strafe-cs-baked-lighting-1' || data.codename !== map.code || data.scene !== sceneHash) return [];
+  const files = [descriptor];
+  const limits = { shadow: 64 * megabyte, irradiance: 48 * megabyte };
+  let complete = data.shadow?.convention === 'occlusion' && data.irradiance?.encoding === 'rgbm';
+  for (const [key, name] of Object.entries(bakedLightingFiles)) {
+    const entry = data[key];
+    const file = entry?.file === `${bakedLightingDir}/${name}` && /^[a-f0-9]{64}$/.test(entry.sha256 ?? '')
+      ? await read(entry.file, limits[key]).catch(() => null) : null;
+    if (file && verifiedSha256(file) === entry.sha256) files.push(file);
+    else complete = false;
+  }
+  files.complete = complete;
+  return files;
+}
+
+async function readLightmapLayers(read, layers, map, sceneHash, environmentLayer, wantAtlas = false) {
+  // The renderer decodes the old atlas only when it cannot use the new layers: one of them is missing, the map has no
+  // environment layer, or the A/B switch globalThis.strafeCsBakedLayers = 'off' (which asks for it with lightmap: 'atlas').
+  // Otherwise its 48 MB are not read at all.
+  const [baked, environment] = await Promise.all([
+    readCsBakedLighting(read, layers, map, sceneHash).catch(() => []),
+    environmentLayer,
+  ]);
+  const usable = baked.complete && Array.isArray(environment) && environment.some(Boolean);
+  const atlas = wantAtlas || !usable ? await readLightmapLayer(read, layers).catch(() => []) : [];
+  return [...baked, ...atlas];
+}
+
 // The CS2 sky panorama from bake-sky.py.
 function readSkyPanoramaLayer(read, layers) {
   return readPinnedLayer(read, layers?.sky_panorama, 'source-sky/sky-panorama.png', 8 * megabyte);
+}
+
+// The CS2 environment layer from write-environment.mjs (light_environment, sky, fog, exposure, tone curve and LUT).
+// Packs installed before it existed carry it as an extra file outside their manifest; the renderer checks its schema
+// and codename.
+const environmentFile = 'source-environment/environment.json';
+function readEnvironmentLayer(read, layers) {
+  if (layers?.source_environment) return readPinnedLayer(read, layers.source_environment, environmentFile, megabyte);
+  return read(environmentFile, megabyte).then(file => [file]);
 }
 
 async function readPinnedLayer(read, layer, fileName, limit = 32 * 1024) {

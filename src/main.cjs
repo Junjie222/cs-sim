@@ -170,7 +170,7 @@ app.whenReady().then(() => {
       return token;
     } : undefined;
     return queueMapRead(() => readDirectorMap(app.getPath('documents'), id, {
-      armorySlots, lightmap: options?.lightmap !== false, stageScene,
+      armorySlots, lightmap: options?.lightmap === 'atlas' ? 'atlas' : options?.lightmap !== false, stageScene,
     }));
   });
   ipcMain.handle('read-director-map-chunk', async (event, token, offset) => {

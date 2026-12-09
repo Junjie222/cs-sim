@@ -4,8 +4,10 @@
 #   tools/cs2/build-cs-maps.sh <work dir> <codename:Name> [<codename:Name> ...]
 # The work dir holds depot-downloader/, source2viewer-cli/, mirage-steam/game/csgo (the depot files)
 # and pak01-full-index.txt (index-vpk.py output). Map packs install under Documents\cs-sim\maps.
-# Each map is packed with its lightmap coordinates and gets a baked-lighting layer (bake-lightmap.py) and its sky
-# panorama (bake-sky.py).
+# Each map is packed with its lightmap coordinates and gets a baked-lighting layer (bake-lightmap.py, plus the
+# CS2-fidelity sun-shadow and RGBM layers of --layers), its sky
+# panorama (bake-sky.py) and its environment layer (write-environment.mjs: light_environment, sky, fog, exposure and the
+# master post_processing_volume's tone curve and colour-correction LUT).
 set -uo pipefail
 REPO="$(pwd)"
 WORK="$(cd "$1" && pwd)"; shift
@@ -60,15 +62,40 @@ for entry in "$@"; do
   done
   if [ ! -s "$out/maps/$code/world.glb" ]; then log "$code: export failed"; continue; fi
   log "$code: bake lighting"
-  rm -f "$prepared/baked-irradiance.png"
+  rm -rf "$prepared/baked-irradiance.png" "$prepared/baked-lighting-layers"
   py -3 "$REPO/tools/cs2/bake-lightmap.py" "$GAME/maps/$code.vpk" "$code" "$entities" "$prepared/baked-irradiance.png" \
-    --s2v "$S2V" --work "$WORK/$code-lightmaps" > "$WORK/$code-bake.log" 2>&1 || log "$code: bake failed, installing without baked lighting"
+    --s2v "$S2V" --work "$WORK/$code-lightmaps" --layers "$prepared/baked-lighting-layers" > "$WORK/$code-bake.log" 2>&1 || log "$code: bake failed, installing without baked lighting"
   rm -rf "$WORK/$code-lightmaps"
   log "$code: bake sky"
   rm -f "$prepared/sky-panorama.png"
   py -3 "$REPO/tools/cs2/bake-sky.py" "$GAME" "$GAME/maps/$code.vpk" "$entities" "$prepared/sky-panorama.png" \
     --s2v "$S2V" --work "$WORK/$code-sky" > "$WORK/$code-sky.log" 2>&1 || log "$code: no sky panorama ($(tail -1 "$WORK/$code-sky.log"))"
   rm -rf "$WORK/$code-sky"
+  log "$code: environment"
+  rm -f "$prepared/environment.json"
+  # The master volume's .vpost, the one write-environment.mjs records (a map can have several volumes).
+  vpost=$(node "$REPO/tools/cs2/write-environment.mjs" --print-master-vpost "$entities" 2> /dev/null)
+  post_args=()
+  if [ -n "$vpost" ]; then
+    rm -rf "$WORK/$code-post"
+    "$S2V" -i "$GAME/maps/$code.vpk" -f "${vpost}_c" -d -o "$WORK/$code-post" > /dev/null 2>&1
+    if [ ! -s "$WORK/$code-post/$vpost" ]; then
+      archive=$(grep -m1 -F " ${vpost}_c" "$INDEX" | cut -d' ' -f1)
+      if [ -n "$archive" ] && [ ! -f "$GAME/pak01_$archive.vpk" ]; then
+        echo "game/csgo/pak01_$archive.vpk" > "$WORK/$code-post-deps.txt"
+        "$DD" -app 730 -depot 2347770 -filelist "$WORK/$code-post-deps.txt" -dir "$WORK/mirage-steam" > "$WORK/$code-deps-steam.log" 2>&1
+      fi
+      "$S2V" -i "$GAME/pak01_dir.vpk" -f "${vpost}_c" -d -o "$WORK/$code-post" > /dev/null 2>&1
+    fi
+    [ -s "$WORK/$code-post/$vpost" ] && post_args=(--vpost "$WORK/$code-post/$vpost") || log "$code: no $vpost, environment without tone curve and LUT"
+  fi
+  rm -f "$WORK/$code-ambient.json"
+  if [ -s "$prepared/baked-irradiance.png" ]; then
+    py -3 "$REPO/tools/cs2/baked-ambient.py" "$prepared/baked-irradiance.png" "$WORK/$code-ambient.json" > /dev/null 2>&1 \
+      && post_args+=(--baked-ambient "$WORK/$code-ambient.json") || log "$code: no baked ambient"
+  fi
+  node "$REPO/tools/cs2/write-environment.mjs" "$entities" "$code" "$prepared/environment.json" "${post_args[@]}" \
+    > "$WORK/$code-environment.log" 2>&1 || log "$code: no environment layer ($(tail -1 "$WORK/$code-environment.log"))"
   log "$code: pack"
   py -3 "$REPO/tools/cs2/pack-cs-map.py" "$out/maps/$code/world.glb" "$prepared/scene.glb" --entities "$entities" --keep-lightmap-uv \
     > "$WORK/$code-pack.log" 2>&1 || { log "$code: pack failed"; continue; }

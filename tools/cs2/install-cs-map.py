@@ -3,9 +3,10 @@
 usage: python install-cs-map.py <prepared-dir> <entities.vents> <maps-root> <codename> <display name> <source vpk>
 
 <prepared-dir> holds scene.glb from pack-cs-map.py and, when present, traversal.json from derive-ladders.mjs,
-baked-irradiance.png from bake-lightmap.py (for a scene that keeps its lightmap coordinates) and sky-panorama.png
-from bake-sky.py. The CS2 armory, weapon audio and team models are shared with the installed de_mirage pack through
-hard links, so they cost no extra space.
+baked-irradiance.png from bake-lightmap.py (for a scene that keeps its lightmap coordinates), sky-panorama.png
+from bake-sky.py, environment.json from write-environment.mjs and baked-lighting-layers/ from bake-lightmap.py
+--layers (the CS2-fidelity sun shadow and RGBM irradiance, with their descriptor pinned in the manifest). The CS2 armory, weapon audio and team models are
+shared with the installed de_mirage pack through hard links, so they cost no extra space.
 """
 import hashlib
 import json
@@ -97,6 +98,23 @@ if baked.exists():
 panorama = prepared / 'sky-panorama.png'
 if panorama.exists():
     layers['sky_panorama'] = place('source-sky/sky-panorama.png', panorama)
+# The environment layer (light_environment, sky, fog, exposure, tone curve and LUT) from write-environment.mjs.
+environment = prepared / 'environment.json'
+if environment.exists():
+    layers['source_environment'] = place('source-environment/environment.json', environment)
+
+# The CS2-fidelity baked-lighting layers (bake-lightmap.py --layers): the files, then their descriptor, pinned to the scene.
+baked_layers = prepared / 'baked-lighting-layers'
+if (baked_layers / 'baked-lighting-meta.json').exists():
+    meta = json.loads((baked_layers / 'baked-lighting-meta.json').read_text(encoding='utf-8'))
+    descriptor = {'schema': 'strafe-cs-baked-lighting-1', 'codename': codename, 'scene': scene['sha256'],
+                  'sourceSize': meta.get('sourceSize'), 'brightness': meta.get('brightness')}
+    for key, name in (('shadow', 'baked-sun-shadow.png'), ('irradiance', 'baked-irradiance-rgbm.png')):
+        if key in meta and (baked_layers / name).exists():
+            row = place(f'source-baked-lighting/{name}', baked_layers / name)
+            descriptor[key] = {**meta[key], **row, 'bytes': (pack / row['file']).stat().st_size}
+    if 'shadow' in descriptor:
+        layers['cs_baked_lighting'] = place('source-baked-lighting/baked-lighting.json', payload=descriptor)
 
 # Shared CS2 armory, audio and team rigs.
 shared = {}

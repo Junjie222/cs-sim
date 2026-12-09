@@ -133,7 +133,7 @@ export function createStudio(info) {
         staged = { token, scene, offset: 0, reading: false }
         return token
       } : undefined
-      return queueMapRead(() => readDirectorMap(documents, id, { armorySlots, lightmap: options?.lightmap !== false, stageScene }))
+      return queueMapRead(() => readDirectorMap(documents, id, { armorySlots, lightmap: options?.lightmap === 'atlas' ? 'atlas' : options?.lightmap !== false, stageScene }))
     },
     readDirectorMapChunk: async (token, offset) => {
       const current = staged
