@@ -1584,7 +1584,7 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
     }
     for (const mesh of havenMeshes) {
       const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
-      mesh.castShadow = definition.external ? materials.every(castsImportedShadow)
+      mesh.castShadow = definition.external ? materials.every(castsImportedShadow) && !/ladder/i.test(mesh.name)
         : materials.every(material => !material.transparent && !(material.transmission > 0))
     }
     if (importedSun) configureImportedSun(scene, importedSun, model, havenMeshes, map)
