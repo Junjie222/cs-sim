@@ -2,6 +2,7 @@
 // toggles and the timeline's ruler, playhead and lanes. It owns no edit state: every control it adds triggers an
 // existing control (by id) or reads what the editor and the app already show.
 import { aspectValue, editorLayout, rulerStep } from './editor-layout.mjs';
+import { normalizeHiddenTracks, storedTracks, trackLayout, TRACKS, withTrack } from './editor-tracks.mjs';
 
 const formatSeconds = seconds => {
   const minutes = Math.floor(seconds / 60);
@@ -23,6 +24,7 @@ const SEGMENT_LABELS = {
   rate: { 0.1: '0.1×', 0.25: '0.25×', 0.5: '0.5×', 1: '1×', 2: '2×' },
   'cam-interp': { smooth: 'Smooth', ease: 'Ease', linear: 'Linear' },
   'look-letterbox': { 0: 'Off', 1.85: '1.85', 2: '2', 2.39: '2.39' },
+  'cam-view': { pov: 'First', free: 'Free', follow: 'Follow', wide: 'Wide' },
 };
 const CAMERA_NAMES = { pov: 'First person', follow: 'Follow', wide: 'Wide', free: 'Free cam', path: 'Camera path', cuts: 'Cuts' };
 const TABS = ['camera', 'look', 'world', 'export'];
@@ -53,13 +55,44 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, redraw = () =>
   };
   const inEditor = () => body.classList.contains('screen-review');
 
+  // ── Tracks: each timeline track (and its outliner list) can be hidden ──
+  let hiddenTracks = normalizeHiddenTracks(readStore('ed-tracks', null));
+  let tracks = trackLayout(hiddenTracks);
+  // The Cuts track comes and goes with the take's cuts until you choose for it: `cutsAuto` is that automatic showing, and it is
+  // never saved (a choice you make in the Tracks menu is).
+  let cutsAuto = false;
+  let cutsChosen = !hiddenTracks.has('cuts');
+  const persistedTracks = () => (cutsAuto ? withTrack(hiddenTracks, 'cuts', false) : hiddenTracks);
+  function applyTracks() {
+    tracks = trackLayout(hiddenTracks);
+    body.dataset.edHide = tracks.hidden.join(' ');
+    setVar(body, '--ed-lanes', String(tracks.count));
+    for (const { id } of TRACKS) setVar(body, `--ed-i-${id}`, String(tracks.index[id]));
+    for (const button of document.querySelectorAll('.ed-lane-eye[data-track]')) button.setAttribute('aria-pressed', String(!hiddenTracks.has(button.dataset.track)));
+    layout();
+  }
+  function setTrack(id, visible) {
+    if (id === 'cuts') { cutsChosen = true; cutsAuto = false; }
+    hiddenTracks = withTrack(hiddenTracks, id, visible);
+    writeStore('ed-tracks', storedTracks(persistedTracks()));
+    applyTracks();
+    update();
+  }
+
+  // A dropdown or slider the mouse just used gives the keyboard back, so the editor's keys work right away.
+  let byKeyboard = false;
+  document.addEventListener('keydown', () => { byKeyboard = true; }, true);
+  document.addEventListener('pointerdown', () => { byKeyboard = false; }, true);
+  document.addEventListener('change', event => { if (inEditor() && !byKeyboard && event.target.matches?.('select')) event.target.blur(); });
+  document.addEventListener('pointerup', event => { if (inEditor() && event.target.matches?.('input[type=range]')) event.target.blur(); }, true);
+
   // ── Panels and layout ──
   function layout() {
     const fullView = body.classList.contains('full-view');
     const aspect = aspectValue($('video-aspect').value);
     const width = window.innerWidth;
     const height = window.innerHeight;
-    const lanes = 5;
+    const lanes = tracks.count;
     const key = `${width}x${height}|${aspect}|${panels.outliner}${panels.properties}${panels.timeline}|${fullView}|${drawerOpen}|${lanes}`;
     if (key === layoutKey) return;
     layoutKey = key;
@@ -163,7 +196,9 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, redraw = () =>
       button.dataset.value = option.value;
       button.setAttribute('role', 'radio');
       button.onclick = () => {
-        if (select.disabled || select.value === option.value) return;
+        // The camera path is the free cam keyed, so the strip shows Free while it plays: pressing Free leaves the path.
+        const leavesPath = select.id === 'cam-view' && option.value === 'free' && $('camera').value === 'path';
+        if (select.disabled || (select.value === option.value && !leavesPath)) return;
         select.value = option.value;
         select.dispatchEvent(new Event('change', { bubbles: true }));
         syncSegments();
@@ -225,6 +260,9 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, redraw = () =>
     } else if (item.dataset.tab) {
       checked = tab === item.dataset.tab;
       disabled = false;
+    } else if (item.dataset.track) {
+      checked = !hiddenTracks.has(item.dataset.track);
+      disabled = false;
     } else if (item.dataset.action) {
       disabled = $('play').disabled;
     }
@@ -259,13 +297,15 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, redraw = () =>
       update();
     } else if (item.dataset.tab) {
       showTab(item.dataset.tab);
+    } else if (item.dataset.track) {
+      setTrack(item.dataset.track, hiddenTracks.has(item.dataset.track));
     } else if (item.dataset.action === 'highlight-prev' || item.dataset.action === 'highlight-next') {
       if (!$('play').disabled) jumpToEvent(item.dataset.action === 'highlight-next' ? 1 : -1);
     }
   }
   document.addEventListener('click', event => {
     const menuItem = event.target.closest?.('.ed-menu .ed-menu-item');
-    const item = event.target.closest?.('[data-proxy], [data-set], [data-camera], [data-tab]:not([role=tab]), [data-action]');
+    const item = event.target.closest?.('[data-proxy], [data-set], [data-camera], [data-tab]:not([role=tab]), [data-action], [data-track]');
     if (item && !item.closest('.ed-seg')) {
       // A button inside a section header must not fold the section.
       if (item.closest('summary')) event.preventDefault();
@@ -328,6 +368,17 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, redraw = () =>
     });
   }
 
+  // The Tracks menu opens upward from the timeline's header.
+  const tracksMenu = $('ed-menu-tracks');
+  tracksMenu.addEventListener('beforetoggle', event => {
+    if (event.newState !== 'open') return;
+    const rect = $('ed-tracks-button').getBoundingClientRect();
+    tracksMenu.style.left = `${Math.round(rect.left)}px`;
+    tracksMenu.style.top = 'auto';
+    tracksMenu.style.bottom = `${Math.round(window.innerHeight - rect.top + 3)}px`;
+    for (const item of tracksMenu.querySelectorAll('.ed-menu-item')) syncItem(item);
+  });
+
   // ── Action search ──
   const palette = $('ed-palette');
   const paletteInput = $('ed-palette-input');
@@ -335,7 +386,7 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, redraw = () =>
   let paletteRows = [];
   let paletteChoice = 0;
   let paletteOpener = null;
-  const actionItems = () => menus.flatMap(menu => [...menu.querySelectorAll('.ed-menu-item')].map(item => ({
+  const actionItems = () => [...menus, $('ed-palette-extra')].flatMap(menu => [...menu.querySelectorAll('.ed-menu-item')].map(item => ({
     item, group: menu.getAttribute('aria-label'),
     label: [...item.childNodes].filter(node => node.nodeType === Node.TEXT_NODE).map(node => node.textContent).join('').trim(),
     key: item.querySelector('kbd')?.textContent ?? '',
@@ -405,11 +456,23 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, redraw = () =>
   $('ed-search').onclick = openPalette;
   document.addEventListener('keydown', event => {
     if (!inEditor()) return;
+    const dialog = document.querySelector('dialog[open]');
+    if (dialog && dialog !== palette) return;
+    // While the free cam flies with Ctrl held down (it descends) these keys are fly keys, not shortcuts.
+    if (!dialog && editor.flyChord?.(event)) return;
     if ((event.ctrlKey || event.metaKey) && event.code === 'KeyK' && !event.shiftKey && !event.altKey) {
       event.preventDefault();
       event.stopImmediatePropagation();
       openPalette();
-    } else if (event.code === 'Escape' && drawerOpen) {
+    } else if ((event.ctrlKey || event.metaKey) && event.code === 'KeyS' && !event.shiftKey && !event.altKey && !dialog) {
+      // Ctrl+S saves the take with its edit.
+      event.preventDefault();
+      if (!$('review-save').disabled && !event.repeat) $('review-save').click();
+    } else if (event.code === 'F1' && !dialog) {
+      event.preventDefault();
+      $('ed-menu-help').togglePopover();
+    } else if (event.code === 'Escape' && drawerOpen && !dialog) {
+      event.preventDefault();
       drawerOpen = false;
       layout();
     }
@@ -490,7 +553,18 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, redraw = () =>
     if (camera !== lastCamera) {
       lastCamera = camera;
       body.dataset.edCam = camera;
-      for (const row of document.querySelectorAll('.ed-cam-row')) row.setAttribute('aria-pressed', String(row.dataset.camera === camera));
+      // The camera path is the free cam keyed, so the Free cam row stays lit while you look through it.
+      for (const row of document.querySelectorAll('.ed-cam-row')) {
+        row.setAttribute('aria-pressed', String(row.dataset.camera === camera || (row.dataset.camera === 'free' && camera === 'path')));
+      }
+    }
+    // Cuts stay out of the timeline until the take has some (or you add one), and go again when it has none.
+    // Showing or hiding the track in the Tracks menu stops this for good.
+    const hasCuts = (editor.cameraCuts?.length ?? 0) > 0;
+    if (!cutsChosen && hasCuts !== !hiddenTracks.has('cuts')) {
+      hiddenTracks = withTrack(hiddenTracks, 'cuts', hasCuts);
+      cutsAuto = hasCuts;
+      applyTracks();
     }
     for (const row of document.querySelectorAll('.ed-cam-row')) row.disabled = $('camera').disabled;
     const label = $('ed-cam-label');
@@ -528,7 +602,7 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, redraw = () =>
   // Edits made by code (presets, undo, loading a take) change values without events: catch up now and then.
   setInterval(() => { if (inEditor() && !document.hidden) update(); }, 300);
   showTab(tab);
-  layout();
+  applyTracks();
 
   return { update, setHighlights, syncSegments, showTab, get highlights() { return highlightRows; } };
 }

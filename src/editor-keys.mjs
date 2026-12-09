@@ -17,9 +17,9 @@ export const KEY_ACTIONS = [
   { id: 'highlightNext', group: 'Playback', label: 'Next highlight or kill', keys: ['BracketRight'] },
   { id: 'fullView', group: 'Playback', label: 'Full view', keys: ['KeyF'] },
   { id: 'cameraPov', group: 'Cameras', label: 'First person camera', keys: ['Digit1'] },
-  { id: 'cameraFollow', group: 'Cameras', label: 'Follow camera', keys: ['Digit2'] },
-  { id: 'cameraWide', group: 'Cameras', label: 'Wide camera', keys: ['Digit3'] },
-  { id: 'cameraFree', group: 'Cameras', label: 'Free cam', keys: ['Digit4'] },
+  { id: 'cameraFree', group: 'Cameras', label: 'Free cam', keys: ['Digit2'] },
+  { id: 'cameraFollow', group: 'Cameras', label: 'Follow camera', keys: ['Digit3'] },
+  { id: 'cameraWide', group: 'Cameras', label: 'Wide camera', keys: ['Digit4'] },
   { id: 'cameraPath', group: 'Cameras', label: 'Camera path', keys: ['Digit5'] },
   { id: 'cameraCuts', group: 'Cameras', label: 'Cuts', keys: ['Digit6'] },
   { id: 'filmCamera', group: 'Cameras', label: 'Your camera or the film’s', keys: ['KeyV'] },
@@ -32,11 +32,13 @@ export const KEY_ACTIONS = [
   { id: 'flyBack', group: 'Flying', label: 'Fly back', keys: ['KeyS'] },
   { id: 'flyLeft', group: 'Flying', label: 'Fly left', keys: ['KeyA'] },
   { id: 'flyRight', group: 'Flying', label: 'Fly right', keys: ['KeyD'] },
-  { id: 'flyUp', group: 'Flying', label: 'Fly up', keys: ['KeyE'] },
-  { id: 'flyDown', group: 'Flying', label: 'Fly down', keys: ['KeyQ'] },
+  { id: 'flyUp', group: 'Flying', label: 'Fly up (Space also rises)', keys: ['KeyE'] },
+  { id: 'flyDown', group: 'Flying', label: 'Fly down (Ctrl also falls)', keys: ['KeyQ'] },
   { id: 'rollLeft', group: 'Flying', label: 'Roll left', keys: ['KeyZ'] },
   { id: 'rollRight', group: 'Flying', label: 'Roll right', keys: ['KeyC'] },
   { id: 'rollLevel', group: 'Flying', label: 'Level the camera', keys: ['KeyR'] },
+  { id: 'flySlower', group: 'Flying', label: 'Fly slower', keys: ['Minus'] },
+  { id: 'flyFaster', group: 'Flying', label: 'Fly faster', keys: ['Equal'] },
 ];
 
 // What each flying action does to the free camera: an input axis and its sign.
@@ -67,20 +69,65 @@ export function specFor(event) {
   return event.shiftKey ? `Shift+${event.code}` : event.code;
 }
 
+/** Fields where typing is typing, so the editor's shortcuts stay out. Buttons, sliders, checkboxes and dropdowns are not. */
+const TEXT_INPUT_TYPES = /^(text|search|number|email|url|tel|password|date|time|datetime-local|month|week)$/;
+export function isTypingTarget(target) {
+  if (!target) return false;
+  if (target.isContentEditable || target.tagName === 'TEXTAREA') return true;
+  return target.tagName === 'INPUT' && TEXT_INPUT_TYPES.test(target.type ?? 'text');
+}
+
+/** Keys the free cam reads while they are held besides the moves: Shift is fast, Alt is slow, Ctrl falls. */
+export const FLIGHT_MODIFIERS = /^(Shift|Alt|Control)(Left|Right)$/;
+/** Ctrl held this long before another key means the player is flying with it, not chording. */
+export const CTRL_FLIGHT_MS = 220;
+
+const COMMAND_KEYS = new Set(['KeyZ', 'KeyY', 'KeyS', 'KeyA']);
+/**
+ * What a Ctrl (or Cmd) chord does while the editor has the keyboard. In the free cam Ctrl descends, so Ctrl with a fly key
+ * flies. The keys that are also commands (Ctrl+Z undo, Ctrl+Y redo, Ctrl+S save, Ctrl+A select all) only fly once Ctrl has been
+ * held past CTRL_FLIGHT_MS or another fly key or the look button is already down; a quick tap of them is the command.
+ * Ctrl+A never selects the page. Returns 'undo', 'redo', 'fly', 'swallow' or null (leave the chord alone).
+ */
+export function ctrlChord(code, { flying = false, ctrlHeldMs = 0, held = false, shift = false, moveKeys = {} } = {}) {
+  const flies = flying && (Boolean(moveKeys[code]) || code === 'Space') && (!COMMAND_KEYS.has(code) || ctrlHeldMs > CTRL_FLIGHT_MS || held);
+  if ((code === 'KeyZ' || code === 'KeyY') && !flies) return code === 'KeyY' || shift ? 'redo' : 'undo';
+  if (flies) return 'fly';
+  return code === 'KeyA' ? 'swallow' : null;
+}
+
 const ids = new Set(KEY_ACTIONS.map(action => action.id));
 const defaults = () => Object.fromEntries(KEY_ACTIONS.map(action => [action.id, [action.keys[0] ?? null, action.keys[1] ?? null]]));
 const validSpec = value => typeof value === 'string' && /^(Shift\+)?[A-Za-z0-9]{1,24}$/.test(value);
 
-/** Stored bindings merged over the defaults; anything malformed falls back to the default. */
+/**
+ * Bindings (id -> [first, second]) merged over the defaults; anything malformed falls back to the default. A key the player
+ * chose wins over a default another action has, so a new default never takes a key somebody uses.
+ */
 export function normalizeBindings(stored) {
   const result = defaults();
   if (!stored || typeof stored !== 'object') return result;
+  const chosen = [];
   for (const [id, value] of Object.entries(stored)) {
     if (!ids.has(id) || !Array.isArray(value)) continue;
     result[id] = [0, 1].map(slot => value[slot] === null ? null : validSpec(value[slot]) ? value[slot] : result[id][slot]);
+    chosen.push(id);
   }
+  const taken = new Set(chosen.flatMap(id => result[id].filter(Boolean)));
+  for (const id of ids) if (!chosen.includes(id)) result[id] = result[id].map(spec => spec && taken.has(spec) ? null : spec);
   return result;
 }
+
+/** What is kept: the format version and only the actions whose keys differ from the defaults, so changed defaults reach everyone. */
+export const KEYS_FORMAT = 2;
+export function storedBindings(bindings) {
+  const base = defaults();
+  const keys = {};
+  for (const id of ids) if (bindings[id].some((spec, slot) => spec !== base[id][slot])) keys[id] = bindings[id];
+  return { v: KEYS_FORMAT, keys };
+}
+/** The bindings inside a stored value, or null for an older format (which kept every key and so froze the defaults). */
+export const readStoredBindings = stored => stored?.v === KEYS_FORMAT && stored.keys && typeof stored.keys === 'object' ? stored.keys : null;
 
 /**
  * The keymap. `storage` only needs getItem and setItem; without it nothing is kept. Binding a key that another
@@ -88,14 +135,14 @@ export function normalizeBindings(stored) {
  */
 export function createKeymap(storage = globalThis.localStorage, name = 'ed-keys') {
   let bindings;
-  try { bindings = normalizeBindings(JSON.parse(storage?.getItem(name))); } catch { bindings = defaults(); }
+  try { bindings = normalizeBindings(readStoredBindings(JSON.parse(storage?.getItem(name)))); } catch { bindings = defaults(); }
   let version = 0;
   let lookup = null;
   const listeners = new Set();
   const save = () => {
     version++;
     lookup = null;
-    try { storage?.setItem(name, JSON.stringify(bindings)); } catch { /* storage may be unavailable */ }
+    try { storage?.setItem(name, JSON.stringify(storedBindings(bindings))); } catch { /* storage may be unavailable */ }
     for (const listener of listeners) listener();
   };
   function table() {

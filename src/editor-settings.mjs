@@ -231,6 +231,12 @@ export function createEditorSettings({ $, keymap, zoom = factor => window.studio
         if (hint.textContent !== text) hint.textContent = text;
       }
     }
+    // The camera rows in the outliner show their number.
+    for (const row of document.querySelectorAll('.ed-cam-row[data-camera]')) {
+      const id = { pov: 'cameraPov', free: 'cameraFree', follow: 'cameraFollow', wide: 'cameraWide', path: 'cameraPath', cuts: 'cameraCuts' }[row.dataset.camera];
+      const hint = row.querySelector('.ed-cam-key');
+      if (id && hint) hint.textContent = keyName(keymap.keys(id)[0]);
+    }
     const list = $('ed-help-keys');
     const rows = [];
     for (const action of KEY_ACTIONS) {
@@ -243,8 +249,10 @@ export function createEditorSettings({ $, keymap, zoom = factor => window.studio
       });
       rows.push(term, Object.assign(document.createElement('dd'), { textContent: action.label }));
     }
-    rows.push(Object.assign(document.createElement('dt'), { innerHTML: '<kbd>Ctrl+Z</kbd>' }), Object.assign(document.createElement('dd'), { textContent: 'Undo (Ctrl+Shift+Z redoes)' }),
-      Object.assign(document.createElement('dt'), { innerHTML: '<kbd>Ctrl+K</kbd>' }), Object.assign(document.createElement('dd'), { textContent: 'Search actions' }));
+    for (const [chord, text] of [['Ctrl+Z', 'Undo (Ctrl+Shift+Z redoes)'], ['Ctrl+S', 'Save the take with its edit'], ['Ctrl+K', 'Search actions'],
+      ['F1', 'This list'], ['Shift / Alt', 'Fly fast / slow'], ['Space / Ctrl', 'Fly up / down']]) {
+      rows.push(Object.assign(document.createElement('dt'), { innerHTML: `<kbd>${chord}</kbd>` }), Object.assign(document.createElement('dd'), { textContent: text }));
+    }
     list.replaceChildren(...rows);
   }
   keymap.onChange(() => { syncHints(); if (dialog.open) renderKeys(); });

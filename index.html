@@ -185,11 +185,13 @@
       <button type="button" class="ed-menu-item" role="menuitemcheckbox" data-proxy="full-view">Full view<kbd>F</kbd></button>
       <hr>
       <button type="button" class="ed-menu-item" role="menuitemradio" data-camera="pov">First person<kbd>1</kbd></button>
-      <button type="button" class="ed-menu-item" role="menuitemradio" data-camera="follow">Follow<kbd>2</kbd></button>
-      <button type="button" class="ed-menu-item" role="menuitemradio" data-camera="wide">Wide<kbd>3</kbd></button>
-      <button type="button" class="ed-menu-item" role="menuitemradio" data-camera="free">Free cam<kbd>4</kbd></button>
-      <button type="button" class="ed-menu-item" role="menuitemradio" data-camera="path">Camera path<kbd>5</kbd></button>
-      <button type="button" class="ed-menu-item" role="menuitemradio" data-camera="cuts">Cuts<kbd>6</kbd></button>
+      <button type="button" class="ed-menu-item" role="menuitemradio" data-camera="free">Free cam<kbd>2</kbd></button>
+      <hr>
+      <button type="button" class="ed-menu-item" role="menuitemcheckbox" data-track="highlights">Highlights track</button>
+      <button type="button" class="ed-menu-item" role="menuitemcheckbox" data-track="kills">Kills track</button>
+      <button type="button" class="ed-menu-item" role="menuitemcheckbox" data-track="path">Camera path track</button>
+      <button type="button" class="ed-menu-item" role="menuitemcheckbox" data-track="cuts">Cuts track</button>
+      <button type="button" class="ed-menu-item" role="menuitemcheckbox" data-track="speed">Speed ramp track</button>
       <hr>
       <button type="button" class="ed-menu-item" role="menuitemcheckbox" data-proxy="cam-path-show">Show the path in Free cam</button>
       <button type="button" class="ed-menu-item" role="menuitemcheckbox" data-proxy="review-bot-esp">Bot ESP in replay</button>
@@ -223,6 +225,13 @@
       <button type="button" class="ed-menu-item" role="menuitemradio" data-set="rate:0.5">Playback speed 0.5×</button>
       <button type="button" class="ed-menu-item" role="menuitemradio" data-set="rate:1">Playback speed 1×</button>
       <button type="button" class="ed-menu-item" role="menuitemradio" data-set="rate:2">Playback speed 2×</button>
+    </div>
+    <div id="ed-menu-tracks" class="ed-menu ed-menu-up" popover role="menu" aria-label="Tracks">
+      <button type="button" class="ed-menu-item" role="menuitemcheckbox" data-track="highlights">Highlights</button>
+      <button type="button" class="ed-menu-item" role="menuitemcheckbox" data-track="kills">Kills</button>
+      <button type="button" class="ed-menu-item" role="menuitemcheckbox" data-track="path">Camera path</button>
+      <button type="button" class="ed-menu-item" role="menuitemcheckbox" data-track="cuts">Cuts</button>
+      <button type="button" class="ed-menu-item" role="menuitemcheckbox" data-track="speed">Speed ramp</button>
     </div>
     <div id="ed-menu-settings" class="ed-menu" popover role="menu" aria-label="Settings">
       <button type="button" class="ed-menu-item" role="menuitem" data-settings="keys">Keys…</button>
@@ -267,6 +276,13 @@
         </div>
       </div>
     </dialog>
+    <!-- Camera options with no row of their own (they live on the Camera page): still found by Ctrl+K. -->
+    <div id="ed-palette-extra" hidden aria-label="Camera options">
+      <button type="button" class="ed-menu-item" role="menuitemradio" data-camera="follow">Follow camera</button>
+      <button type="button" class="ed-menu-item" role="menuitemradio" data-camera="wide">Wide camera</button>
+      <button type="button" class="ed-menu-item" role="menuitemradio" data-camera="path">Camera path view</button>
+      <button type="button" class="ed-menu-item" role="menuitemradio" data-camera="cuts">Cuts camera</button>
+    </div>
     <dialog id="ed-palette" class="ed-palette" aria-label="Search actions">
       <div class="ed-palette-field">
         <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="4.6" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M10.4 10.4L14 14" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
@@ -284,20 +300,16 @@
         <summary><span class="ed-ol-title">Cameras</span></summary>
         <div class="ed-cam-rows" role="group" aria-label="Replay camera">
           <button type="button" class="ed-cam-row" data-camera="pov" title="First person (1)"><i class="ed-tape tape-pov"></i><svg class="ed-cam-glyph" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="1.5" y="4.5" width="9" height="7" rx="1.5" fill="currentColor"/><path d="M11 7.2l3.5-2v5.6L11 8.8z" fill="currentColor"/></svg><span class="ed-cam-name">First person</span><span class="ed-cam-sub">Player's eyes</span><span class="ed-cam-key">1</span></button>
-          <button type="button" class="ed-cam-row" data-camera="follow" title="Follow (2)"><i class="ed-tape tape-follow"></i><svg class="ed-cam-glyph" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="1.5" y="4.5" width="9" height="7" rx="1.5" fill="currentColor"/><path d="M11 7.2l3.5-2v5.6L11 8.8z" fill="currentColor"/></svg><span class="ed-cam-name">Follow</span><span class="ed-cam-sub">Behind the player</span><span class="ed-cam-key">2</span></button>
-          <button type="button" class="ed-cam-row" data-camera="wide" title="Wide (3)"><i class="ed-tape tape-wide"></i><svg class="ed-cam-glyph" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="1.5" y="4.5" width="9" height="7" rx="1.5" fill="currentColor"/><path d="M11 7.2l3.5-2v5.6L11 8.8z" fill="currentColor"/></svg><span class="ed-cam-name">Wide</span><span class="ed-cam-sub">Fixed wide shot</span><span class="ed-cam-key">3</span></button>
-          <button type="button" class="ed-cam-row" data-camera="free" title="Free cam (4)"><i class="ed-tape tape-free"></i><svg class="ed-cam-glyph" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="1.5" y="4.5" width="9" height="7" rx="1.5" fill="currentColor"/><path d="M11 7.2l3.5-2v5.6L11 8.8z" fill="currentColor"/></svg><span class="ed-cam-name">Free cam</span><span class="ed-cam-sub">Fly it yourself</span><span class="ed-cam-key">4</span></button>
-          <button type="button" class="ed-cam-row" data-camera="path" title="Camera path (5)"><i class="ed-tape tape-path"></i><svg class="ed-cam-glyph" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="1.5" y="4.5" width="9" height="7" rx="1.5" fill="currentColor"/><path d="M11 7.2l3.5-2v5.6L11 8.8z" fill="currentColor"/></svg><span class="ed-cam-name">Camera path</span><output id="cam-key-count" class="ed-cam-sub">0 keys</output><span class="ed-cam-key">5</span></button>
-          <button type="button" class="ed-cam-row" data-camera="cuts" title="Cuts (6)"><i class="ed-tape tape-cuts"></i><svg class="ed-cam-glyph" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="1.5" y="4.5" width="9" height="7" rx="1.5" fill="currentColor"/><path d="M11 7.2l3.5-2v5.6L11 8.8z" fill="currentColor"/></svg><span class="ed-cam-name">Cuts</span><output id="cam-cut-count" class="ed-cam-sub">None</output><span class="ed-cam-key">6</span></button>
+          <button type="button" class="ed-cam-row" data-camera="free" title="Free cam (2)"><i class="ed-tape tape-free"></i><svg class="ed-cam-glyph" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="1.5" y="4.5" width="9" height="7" rx="1.5" fill="currentColor"/><path d="M11 7.2l3.5-2v5.6L11 8.8z" fill="currentColor"/></svg><span class="ed-cam-name">Free cam</span><span class="ed-cam-sub">Fly it yourself</span><span class="ed-cam-key">2</span></button>
         </div>
       </details>
       <details class="ed-ol-section" data-fold="keys" open>
-        <summary><span class="ed-ol-title">Camera keys</span><span class="ed-ol-actions"><button type="button" class="ed-ol-icon" data-proxy="cam-key-add" title="Add a camera key at the playhead (K)" aria-label="Add camera key"><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></span></summary>
+        <summary><span class="ed-ol-title">Camera keys</span><span class="ed-ol-actions"><output id="cam-key-count" class="ed-ol-count">0 keys</output><button type="button" class="ed-ol-icon" data-proxy="cam-key-add" title="Add a camera key at the playhead (K)" aria-label="Add camera key"><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></span></summary>
         <ol id="cam-key-list" class="cam-key-list ed-ol-list ed-keys-path"></ol>
         <p class="ed-ol-empty">No camera keys yet. Fly the Free cam and press K to key it here.</p>
       </details>
       <details class="ed-ol-section" data-fold="cuts" open>
-        <summary><span class="ed-ol-title">Cuts</span><span class="ed-ol-actions"><button type="button" class="ed-ol-icon" data-proxy="cam-cut-add" title="Cut to the camera chosen on the Camera page, at the playhead" aria-label="Add cut"><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></span></summary>
+        <summary><span class="ed-ol-title">Cuts</span><span class="ed-ol-actions"><output id="cam-cut-count" class="ed-ol-count">None</output><button type="button" class="ed-ol-icon" data-proxy="cam-cut-add" title="Cut to the camera chosen on the Camera page, at the playhead" aria-label="Add cut"><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></span></summary>
         <ol id="cam-cut-list" class="cam-key-list ed-ol-list ed-keys-cuts"></ol>
         <p class="ed-ol-empty">No cuts. Scrub to a moment and add one to switch cameras there.</p>
       </details>
@@ -475,6 +487,12 @@
         <div class="ed-page" id="editor-camera" data-page="camera" role="tabpanel" aria-labelledby="ed-tab-camera">
           <div class="ed-title"><i class="ed-tape ed-title-tape"></i><div><span id="cam-mode-label" class="ed-title-main"></span><span class="ed-title-sub">Replay camera</span></div></div>
           <section class="ed-sec">
+            <div class="ed-sec-head"><span>View</span></div>
+            <div class="ed-row"><span class="ed-row-label">Camera</span><div class="ed-seg" data-seg-for="cam-view" role="radiogroup" aria-label="Camera"></div><select id="cam-view" class="ed-seg-select" aria-label="Camera" disabled><option value="pov">First person</option><option value="free">Free cam</option><option value="follow">Follow</option><option value="wide">Wide</option></select></div>
+            <p class="fine-print">Follow films from behind the player and Wide from a fixed spot. Free cam is yours to fly; key it with K to build a camera path.</p>
+            <label class="check" title="Plays the cuts below: the camera switches at each cut. Play Cine and renders use them too."><input id="cam-cuts-on" type="checkbox" disabled> Cut between cameras</label>
+          </section>
+          <section class="ed-sec">
             <div class="ed-sec-head"><span>Lens</span></div>
             <label class="look" for="cam-fov"><span>Field of view</span><input id="cam-fov" type="range" min="8" max="150" step="1" value="90" disabled><output id="cam-fov-val">90°</output></label>
             <label class="look" for="cam-handheld"><span>Handheld</span><input id="cam-handheld" type="range" min="0" max="1" step="0.01" value="0" disabled><output id="cam-handheld-val">Off</output></label>
@@ -482,7 +500,7 @@
           <section class="ed-sec">
             <div class="ed-sec-head"><span>Flight</span></div>
             <label class="look" for="cam-speed"><span>Fly speed</span><input id="cam-speed" type="range" min="0.25" max="40" step="0.25" value="6" disabled><output id="cam-speed-val">6 m/s</output></label>
-            <p class="fine-print" id="cam-help">Choose <b>Free cam</b>, then hold the right mouse button over the view to look. WASD moves, E/Q rise and fall, Shift is fast, Alt is slow, the wheel zooms, and Z/C roll.</p>
+            <p class="fine-print" id="cam-help">Press a move key (WASD) to start flying from where the view is. Hold the right mouse button to look. E or Space rises, Q or Ctrl falls, Shift is fast, Alt is slow, the wheel zooms, Z rolls left and C rolls right.</p>
           </section>
           <section class="ed-sec">
             <div class="ed-sec-head"><span>Aim</span></div>
@@ -508,7 +526,7 @@
           </section>
           <section class="ed-sec">
             <div class="ed-sec-head"><span>Cuts</span></div>
-            <p class="fine-print">Switch cameras mid-clip: scrub to a moment, pick a camera and add a cut. The <b>Cuts</b> camera (6) plays them and renders them; before the first cut it films in first person.</p>
+            <p class="fine-print">Switch cameras mid-clip: scrub to a moment, pick a camera and add a cut. Turn on <b>Cut between cameras</b> above to play them and render them; before the first cut it films in first person.</p>
             <label class="look" for="cam-cut-mode"><span>Cut to</span><select id="cam-cut-mode" aria-label="Camera from the playhead" disabled></select></label>
             <div class="row ed-buttons">
               <button id="cam-cut-add" type="button" title="Cut to this camera at the playhead" disabled>Add cut</button>
@@ -657,17 +675,17 @@
           <button id="trim-kills" type="button" title="Mark in 2 s before the first kill and out just after the last (M)" disabled><span class="ed-long">Kills</span><kbd>M</kbd></button>
           <button id="trim-reset" type="button" class="ed-remove" title="Reset the marks to the whole take" disabled>Reset</button>
         </div>
-        <label class="ed-cam-pick" for="camera"><span>Camera</span><select id="camera" aria-label="Replay camera" disabled><option value="pov">First person</option><option value="follow">Follow</option><option value="wide">Wide</option><option value="free">Free cam</option><option value="path">Camera path</option><option value="cuts">Cuts</option></select></label>
+        <label class="ed-cam-pick" for="camera" hidden><span>Camera</span><select id="camera" aria-label="Replay camera" disabled><option value="pov">First person</option><option value="follow">Follow</option><option value="wide">Wide</option><option value="free">Free cam</option><option value="path">Camera path</option><option value="cuts">Cuts</option></select></label>
       </div>
       <div class="ed-lanes">
         <div class="ed-lane-grid">
           <div class="ed-lane-heads">
-            <div class="ed-lane-head ed-ruler-head">Tracks</div>
-            <div class="ed-lane-head" data-lane="highlights"><i class="ed-tape tape-highlights"></i><span>Highlights</span></div>
-            <div class="ed-lane-head" data-lane="kills"><i class="ed-tape tape-kills"></i><span>Kills</span><output id="ed-kill-count" class="ed-lane-count"></output></div>
-            <div class="ed-lane-head" data-lane="path"><i class="ed-tape tape-path"></i><svg class="ed-cam-glyph" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><rect x="1.5" y="4.5" width="9" height="7" rx="1.5" fill="currentColor"/><path d="M11 7.2l3.5-2v5.6L11 8.8z" fill="currentColor"/></svg><span>Camera path</span></div>
-            <div class="ed-lane-head" data-lane="cuts"><i class="ed-tape tape-cuts"></i><span>Cuts</span></div>
-            <div class="ed-lane-head" data-lane="speed"><i class="ed-tape tape-speed"></i><span>Speed ramp</span></div>
+            <div class="ed-lane-head ed-ruler-head"><span>Tracks</span><button id="ed-tracks-button" type="button" class="ed-lane-eye is-shown" popovertarget="ed-menu-tracks" title="Choose which tracks to show" aria-label="Choose tracks"><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M3 4.5h10M3 8h10M3 11.5h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button></div>
+            <div class="ed-lane-head" data-lane="highlights"><i class="ed-tape tape-highlights"></i><span>Highlights</span><button type="button" class="ed-lane-eye" data-track="highlights" title="Hide this track" aria-label="Hide the Highlights track"><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><circle cx="8" cy="8" r="2" fill="currentColor"/></svg></button></div>
+            <div class="ed-lane-head" data-lane="kills"><i class="ed-tape tape-kills"></i><span>Kills</span><output id="ed-kill-count" class="ed-lane-count"></output><button type="button" class="ed-lane-eye" data-track="kills" title="Hide this track" aria-label="Hide the Kills track"><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><circle cx="8" cy="8" r="2" fill="currentColor"/></svg></button></div>
+            <div class="ed-lane-head" data-lane="path"><i class="ed-tape tape-path"></i><svg class="ed-cam-glyph" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><rect x="1.5" y="4.5" width="9" height="7" rx="1.5" fill="currentColor"/><path d="M11 7.2l3.5-2v5.6L11 8.8z" fill="currentColor"/></svg><span>Camera path</span><button type="button" class="ed-lane-eye" data-track="path" title="Hide this track" aria-label="Hide the Camera path track"><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><circle cx="8" cy="8" r="2" fill="currentColor"/></svg></button></div>
+            <div class="ed-lane-head" data-lane="cuts"><i class="ed-tape tape-cuts"></i><span>Cuts</span><button type="button" class="ed-lane-eye" data-track="cuts" title="Hide this track" aria-label="Hide the Cuts track"><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><circle cx="8" cy="8" r="2" fill="currentColor"/></svg></button></div>
+            <div class="ed-lane-head" data-lane="speed"><i class="ed-tape tape-speed"></i><span>Speed ramp</span><button type="button" class="ed-lane-eye" data-track="speed" title="Hide this track" aria-label="Hide the Speed ramp track"><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><circle cx="8" cy="8" r="2" fill="currentColor"/></svg></button></div>
           </div>
           <div class="ed-track-col">
             <div class="timeline ed-track-area" id="timeline">

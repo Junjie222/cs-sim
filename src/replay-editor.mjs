@@ -1,12 +1,13 @@
 import {
-  adjustCameraFov, CAMERA_SHOTS, cameraShotKeys, createFreeCamera, handheldOffset, lookAtAngles, nearestCameraKey,
+  adjustCameraFov, adjustFreeCameraSpeed, CAMERA_SHOTS, cameraShotKeys, createFreeCamera, handheldOffset, lookAtAngles, nearestCameraKey,
   normalizeCameraKeys, removeCameraKey, sampleCameraPath, stepFreeCamera, upsertCameraKey,
 } from './editor-camera.mjs';
 import { DEFAULT_LOOK, LOOK_FIELDS, LOOK_PRESETS, lookForPreset, normalizeLook } from './editor-look.mjs';
 import { applySpeedRamp, applySpeedRampAt, createTimeMap, normalizeSpeedKeys, removeSpeedKey, SPEED_RAMP_CHOICES, SPEED_RAMPS, speedAt, upsertSpeedKey } from './speed-ramp.mjs';
 import { normalizeTakeEdit } from './take-edit.mjs';
 import { CUT_MODES, cutModeAt, cutSpans, normalizeCameraCuts, removeCameraCut, upsertCameraCut } from './camera-cuts.mjs';
-import { keymap, MOVE_AXES } from './editor-keys.mjs';
+import { CTRL_FLIGHT_MS, ctrlChord, FLIGHT_MODIFIERS, isTypingTarget, keymap, MOVE_AXES } from './editor-keys.mjs';
+import { lockMouse } from './mouse-look.mjs';
 
 export { normalizeTakeEdit };
 
@@ -22,7 +23,7 @@ const LOOK_GROUPS = {
 const WORLD_GROUPS = new Set(['Light', 'Weather']);
 const KEY_SNAP_SECONDS = 1 / 64;
 
-const editable = target => target && (/^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName) || target.isContentEditable);
+const CONTROL_CODES = /^Control(Left|Right)$/;
 const formatSeconds = seconds => {
   const minutes = Math.floor(seconds / 60);
   return `${String(minutes).padStart(2, '0')}:${(seconds - minutes * 60).toFixed(2).padStart(5, '0')}`;
@@ -46,6 +47,9 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   let handheld = 0;
   let dragging = false;
   let lookDelta = [0, 0];
+  // Whether the stage holds the pointer lock, and when Ctrl went down (Ctrl falls, and Ctrl+Z then means roll).
+  let locked = false;
+  let ctrlSince = 0;
   // Undo history of the take edit. Slider drags on one control within a moment merge into one step.
   const history = [];
   const future = [];
@@ -69,7 +73,8 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   function setMode(next, { fromPath = false } = {}) {
     if (cameraSelect.value === next) return;
     if (next === 'free') {
-      if (fromPath && keys.length) {
+      // Leaving the path for the free cam keeps the view where the path has it.
+      if ((fromPath || cameraSelect.value === 'path') && keys.length) {
         const pose = sampleCameraPath(keys, currentTime(), interpolation);
         free = { ...free, ...pose };
         freeReady = true;
@@ -101,15 +106,25 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   function step(dt) {
     if (!enabled() || !usesEditorCamera()) {
       lookDelta = [0, 0];
+      if (!enabled() && (keysDown.size || dragging)) { keysDown.clear(); endDrag(); }
       return false;
     }
     const input = { forward: 0, right: 0, up: 0, roll: 0, fast: keysDown.has('ShiftLeft') || keysDown.has('ShiftRight'),
       slow: keysDown.has('AltLeft') || keysDown.has('AltRight'), lookX: lookDelta[0], lookY: lookDelta[1] };
     const moves = keymap.moveKeys();
+    // A tap of Ctrl is a shortcut (Ctrl+S, Ctrl+Z): it only descends once held, or while another fly key or the look button is down,
+    // and a bare Ctrl never pulls the camera off the path.
+    const ctrlFalls = ctrlSince && otherFlightKeysHeld() || (ctrlSince && mode() !== 'path' && performance.now() - ctrlSince > CTRL_FLIGHT_MS);
     for (const code of keysDown) {
-      const binding = moves[code] ?? (code === 'Space' ? ['up', 1] : null);
+      if (CONTROL_CODES.test(code) && !ctrlFalls) continue;
+      // Space rises and Ctrl falls whatever the keys are bound to.
+      const binding = moves[code] ?? (code === 'Space' ? ['up', 1] : CONTROL_CODES.test(code) ? ['up', -1] : null);
       if (binding) input[binding[0]] += binding[1];
     }
+    input.forward = Math.max(-1, Math.min(1, input.forward));
+    input.right = Math.max(-1, Math.min(1, input.right));
+    input.up = Math.max(-1, Math.min(1, input.up));
+    input.roll = Math.max(-1, Math.min(1, input.roll));
     lookDelta = [0, 0];
     const moving = input.forward || input.right || input.up || input.roll || input.lookX || input.lookY;
     if (!moving) return false;
@@ -122,30 +137,48 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   }
 
   // A middle click keys the camera at the playhead, from first person too: the free cam starts there.
+  // The press leaves whatever control had the keyboard (a dropdown, a slider, a text box), so the keys fly the camera at once.
+  // The press is cancelled (so it does not select or scroll), which also stops the browser moving the focus: do it here.
+  const releaseFocus = () => {
+    const active = document.activeElement;
+    if (active && active !== document.body) active.blur?.();
+  };
   stage.addEventListener('mousedown', event => { if (event.button === 1 && enabled()) event.preventDefault(); });
   stage.addEventListener('auxclick', event => { if (event.button === 1 && enabled()) event.preventDefault(); });
   stage.addEventListener('pointerdown', event => {
     if (enabled() && event.button === 1) {
       event.preventDefault();
+      releaseFocus();
       if (!usesEditorCamera()) setMode('free');
       addKey();
       return;
     }
     if (!enabled() || event.button !== 2) return;
+    releaseFocus();
     if (!usesEditorCamera()) setMode('free');
     dragging = true;
     try { stage.setPointerCapture(event.pointerId); } catch { /* synthetic or already released pointers */ }
+    // A real press hides the cursor and keeps it in the window while you look; a synthetic one (tests) never locks.
+    if (event.isTrusted && document.hasFocus()) lockMouse(stage, true).catch(() => { /* the pointer capture still follows the drag */ });
     stage.classList.add('free-look');
     event.preventDefault();
   });
   const endDrag = event => {
     if (!dragging) return;
     dragging = false;
-    try { stage.releasePointerCapture(event.pointerId); } catch { /* already released */ }
+    try { stage.releasePointerCapture(event?.pointerId); } catch { /* already released */ }
+    if (document.pointerLockElement === stage) document.exitPointerLock();
     stage.classList.remove('free-look');
   };
   stage.addEventListener('pointerup', endDrag);
   stage.addEventListener('pointercancel', endDrag);
+  // The lock can arrive after the button is up, or go (Esc, another window) while it is down.
+  document.addEventListener('pointerlockchange', () => {
+    const holds = document.pointerLockElement === stage;
+    if (holds && !dragging) document.exitPointerLock();
+    if (locked && !holds && dragging) endDrag();
+    locked = holds;
+  });
   stage.addEventListener('pointermove', event => {
     if (!dragging) return;
     lookDelta[0] += event.movementX * LOOK_SENSITIVITY * (free.fov / 90);
@@ -158,27 +191,62 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     if (mode() === 'path') setMode('free', { fromPath: true });
     ensureFree();
     const steps = Math.sign(event.deltaY);
-    if (dragging) free.speed = Math.min(40, Math.max(0.25, free.speed * 1.25 ** -steps));
-    else adjustCameraFov(free, steps);
+    if (dragging) {
+      adjustFreeCameraSpeed(free, -steps);
+      notify(`Fly speed ${free.speed.toFixed(free.speed < 2 ? 2 : 1)} m/s`);
+    } else adjustCameraFov(free, steps);
     refreshCameraControls();
     changed();
   }, { passive: false });
 
-  window.addEventListener('blur', () => keysDown.clear());
-  document.addEventListener('keyup', event => keysDown.delete(event.code));
+  window.addEventListener('blur', () => { keysDown.clear(); ctrlSince = 0; endDrag(); });
+  // A modifier released while the window had no focus never sends its keyup: the flags on any key press set it right.
+  const syncModifiers = event => {
+    for (const [flag, pattern] of [[event.shiftKey, /^Shift/], [event.ctrlKey, CONTROL_CODES], [event.altKey, /^Alt/]]) {
+      if (!flag) for (const code of keysDown) if (pattern.test(code)) keysDown.delete(code);
+    }
+    if (!keysDown.has('ControlLeft') && !keysDown.has('ControlRight')) ctrlSince = 0;
+  };
+  document.addEventListener('keyup', event => {
+    keysDown.delete(event.code);
+    syncModifiers(event);
+  });
+  // A move key, Space or the look button is down (the modifiers alone are not flying).
+  const otherFlightKeysHeld = () => dragging || [...keysDown].some(code => !/^(Shift|Alt|Control)(Left|Right)$/.test(code));
+  const flightKeysHeld = otherFlightKeysHeld;
+  /** What a Ctrl chord would do right now: 'undo', 'redo', 'fly', 'swallow' or null. The shell's own Ctrl shortcuts defer to 'fly'. */
+  const chordFor = event => ctrlChord(event.code, { flying: usesEditorCamera(), ctrlHeldMs: ctrlSince ? performance.now() - ctrlSince : 0,
+    held: otherFlightKeysHeld(), shift: event.shiftKey, moveKeys: keymap.moveKeys() });
   document.addEventListener('keydown', event => {
-    if (!enabled() || editable(event.target) || document.querySelector('dialog[open]')) return;
-    if ((event.ctrlKey || event.metaKey) && (event.code === 'KeyZ' || event.code === 'KeyY')) {
-      event.preventDefault();
-      if (event.code === 'KeyY' || event.shiftKey) redo();
-      else undo();
+    if (!enabled() || isTypingTarget(event.target) || document.querySelector('dialog[open]')) return;
+    syncModifiers(event);
+    const flightMode = usesEditorCamera();
+    // Shift is fast, Alt is slow and Ctrl falls: they are held like the move keys.
+    if (FLIGHT_MODIFIERS.test(event.code)) {
+      if (CONTROL_CODES.test(event.code) && !keysDown.has('ControlLeft') && !keysDown.has('ControlRight')) ctrlSince = performance.now();
+      keysDown.add(event.code);
+      if (flightMode && !event.code.startsWith('Shift')) event.preventDefault();
       return;
     }
-    if (event.ctrlKey || event.metaKey) return;
+    if (event.ctrlKey || event.metaKey) {
+      const chord = chordFor(event);
+      if (chord === 'undo' || chord === 'redo') {
+        event.preventDefault();
+        if (chord === 'redo') redo();
+        else undo();
+      } else if (chord === 'fly') {
+        keysDown.add(event.code);
+        event.preventDefault();
+      } else if (chord === 'swallow') event.preventDefault();
+      return;
+    }
     const action = keymap.actionFor(event);
-    const flying = action && MOVE_AXES[action] && usesEditorCamera();
-    // Space plays and pauses unless the camera is flying, when it rises.
-    const spaceUp = event.code === 'Space' && usesEditorCamera() && (keysDown.size || dragging);
+    const axis = action && MOVE_AXES[action];
+    // A move key in first person (or follow or wide) starts the free cam where the view is, so flying needs no setup.
+    if (axis && axis[0] !== 'roll' && !flightMode && mode() !== 'cuts' && !event.repeat) setMode('free');
+    const flying = axis && usesEditorCamera();
+    // Space plays and pauses unless the camera is flying (a fly key down, or Shift held for speed), when it rises.
+    const spaceUp = event.code === 'Space' && usesEditorCamera() && (flightKeysHeld() || event.shiftKey);
     if (flying || spaceUp) {
       keysDown.add(event.code);
       event.preventDefault();
@@ -210,6 +278,17 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
       changed();
     }
   });
+  // Fly speed has keys as well as the wheel; either says what it is now.
+  document.addEventListener('keydown', event => {
+    if (!enabled() || isTypingTarget(event.target) || document.querySelector('dialog[open]') || event.ctrlKey || event.metaKey) return;
+    const action = keymap.actionFor(event);
+    if (action !== 'flySlower' && action !== 'flyFaster') return;
+    event.preventDefault();
+    ensureFree();
+    adjustFreeCameraSpeed(free, action === 'flyFaster' ? 1 : -1);
+    refreshCameraControls();
+    notify(`Fly speed ${free.speed.toFixed(free.speed < 2 ? 2 : 1)} m/s`);
+  });
 
   // The Camera button: look through the film's camera (the path, or the cuts), or fly your own. Your own starts
   // where the film's camera was at the playhead.
@@ -226,6 +305,8 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   // ── Keys ──
   function addKey() {
     const t = currentTime();
+    // Keying from first person, follow or wide keys what is on screen: the free cam starts from the view first.
+    if (!usesEditorCamera() && mode() !== 'cuts') setMode('free');
     const pose = mode() === 'path' && keys.length ? sampleCameraPath(keys, t, interpolation) : (ensureFree(), free);
     const existing = keys.some(key => Math.abs(key.t - t) <= KEY_SNAP_SECONDS);
     remember();
@@ -288,7 +369,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     refreshKeys();
     setMode('cuts');
     changed();
-    notify(`Cut to ${CUT_MODES[cutMode]} at ${formatSeconds(t)}. The Cuts camera (6) plays the edit and renders it.` +
+    notify(`Cut to ${CUT_MODES[cutMode]} at ${formatSeconds(t)}. Cuts are on: Play Cine plays the edit and a render uses it.` +
       (cutMode === 'path' && keys.length < 2 ? ' Add camera keys for the path.' : ''));
   };
   $('cam-cut-clear').onclick = () => {
@@ -349,6 +430,22 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     changed();
   };
 
+  // Follow, Wide and the cuts are options of the Camera page, not rows of the camera list.
+  // The switch turning off goes back to the camera you had before the cuts, however the cuts were turned on (key, menu or switch).
+  let beforeCuts = 'pov';
+  let lastMode = cameraSelect.value;
+  cameraSelect.addEventListener('change', () => {
+    if (mode() === 'cuts' && lastMode !== 'cuts') beforeCuts = lastMode === 'path' ? 'free' : lastMode;
+    lastMode = mode();
+  });
+  $('cam-view').onchange = () => { if ($('cam-view').value) setMode($('cam-view').value); };
+  $('cam-cuts-on').onchange = () => {
+    if ($('cam-cuts-on').checked) {
+      setMode('cuts');
+      if (!cuts.length) notify('Scrub to a moment, pick a camera under Cuts and add a cut: the camera switches there.');
+    } else if (mode() === 'cuts') setMode(beforeCuts);
+    refreshCameraControls();
+  };
   $('cam-key-prev').onclick = () => jumpKey(-1);
   $('cam-key-next').onclick = () => jumpKey(1);
   $('cam-interp').onchange = () => { remember(); interpolation = $('cam-interp').value; changed(); };
@@ -372,6 +469,9 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     $('cam-handheld-val').textContent = handheld > 0 ? `${Math.round(handheld * 100)}%` : 'Off';
     $('cam-track').checked = track;
     $('cam-interp').value = interpolation;
+    // The Camera page's view strip: the path is the free cam keyed, and the cuts have a switch of their own.
+    $('cam-view').value = mode() === 'path' ? 'free' : mode();
+    $('cam-cuts-on').checked = mode() === 'cuts';
     const labels = { pov: 'First person', follow: 'Follow', wide: 'Wide', free: 'Free cam', path: keys.length > 1 ? 'Camera path' : 'Camera path (add keys)',
       cuts: cuts.length ? `Cuts (${cuts.length})` : 'Cuts (add cuts)' };
     $('cam-mode-label').textContent = labels[mode()] ?? '';
@@ -489,7 +589,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
 
   function refreshEnabled() {
     const on = enabled();
-    for (const id of ['cam-fov', 'cam-speed', 'cam-handheld', 'cam-track', 'cam-key-add', 'cam-interp', 'cam-shot', 'cam-shot-add',
+    for (const id of ['cam-view', 'cam-cuts-on', 'cam-fov', 'cam-speed', 'cam-handheld', 'cam-track', 'cam-key-add', 'cam-interp', 'cam-shot', 'cam-shot-add',
       'look-preset', 'look-reset', 'look-fogColor', 'look-sunColor', 'look-ambientColor', 'look-letterbox', 'speed-key-value', 'speed-key-add', 'speed-ramp-shot', 'speed-ramp-add']) $(id).disabled = !on;
     for (const id of ['cam-key-delete', 'cam-key-clear', 'cam-key-prev', 'cam-key-next']) $(id).disabled = !on || !keys.length;
     $('cam-cut-mode').disabled = $('cam-cut-add').disabled = !on;
@@ -624,6 +724,10 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
 
   return {
     cameraFor, step, loadTake, snapshot, hasEdit, refreshEnabled, refreshKeys, refreshCameraControls, undo, redo,
+    /** Whether this Ctrl chord is a fly key (Ctrl held down in the free cam) rather than a shortcut. */
+    flyChord: event => (event.ctrlKey || event.metaKey) && chordFor(event) === 'fly',
+    /** The free cam's pose (a copy), for checks and the debug hook. */
+    get freeCamera() { return { ...free }; },
     /** Whether there is an edit to undo or redo. */
     get canUndo() { return history.length > 0; },
     get canRedo() { return future.length > 0; },

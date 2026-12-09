@@ -25,7 +25,7 @@ import { EXPORT_PRESET_FIELDS, EXPORT_PRESETS, matchExportPreset } from './expor
 import { cuesBetween, exportCueTimes, mixTakeAudio, takeSoundCues } from './take-audio.mjs';
 import { captionAlpha, drawClipHud, keyBits } from './clip-hud.mjs';
 import { csBotName, killClips, killFeedAt, killWindow, takeKills } from './kill-feed.mjs';
-import { keymap } from './editor-keys.mjs';
+import { isTypingTarget, keymap } from './editor-keys.mjs';
 import { createEditorSettings } from './editor-settings.mjs';
 import { createReplayEditor } from './replay-editor.mjs';
 import { createEditorShell } from './editor-shell.mjs';
@@ -3439,6 +3439,8 @@ for (const action of Object.keys(bindings)) {
   };
 }
 document.addEventListener('pointerlockchange', () => {
+  // The replay editor locks the stage to look around with the free cam; that is not the game's mouse capture.
+  if (document.pointerLockElement && document.pointerLockElement !== elements.arena) return;
   if (document.pointerLockElement === elements.arena && (atMenu || reviewing || overlay || !document.hasFocus())) {
     document.exitPointerLock();
     return;
@@ -3863,12 +3865,15 @@ function playCine() {
 $('play-cine').onclick = playCine;
 $('cam-toggle').onclick = () => { replayEditor.toggleFilmCamera(); needsDraw = true; refresh(); };
 createEditorSettings({ $, keymap });
+// For checks: where the free cam is.
+window.strafeEditorCamera = () => replayEditor.freeCamera;
 
 // Transport shortcuts for the replay editor. The editor's own camera keys are handled in replay-editor.mjs.
 document.addEventListener('keydown', event => {
   if (!reviewing || !reviewDetails || !replay || busy || videoJob || event.defaultPrevented || event.ctrlKey || event.metaKey ||
-      document.querySelector('dialog[open]') || (event.target && /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName) &&
-      event.target.type !== 'range' && event.target.type !== 'checkbox')) return;
+      document.querySelector('dialog[open]') || isTypingTarget(event.target) ||
+      (event.target?.tagName === 'SELECT' && event.code.startsWith('Arrow')) ||
+      event.target?.closest?.('.ed-menu, .ed-menu-button, [role=tab]')) return;
   const tick = 1 / replay.tickRate;
   const handled = {
     play: () => elements.play.click(),

@@ -84,17 +84,19 @@ The packer hides entities a competitive round never shows (disabled brushes and 
 
 Press **End game** in the pause menu to finish recording and open the take in the editor (or use **Load take**). Everything below is saved inside the take, so **Save take** keeps your camera path and look for next time. Leaving the editor never loses work: every take you review is kept with its latest edit under **Recent** in the **Take library** (a new recording straight away, a take opened from a file once you change it, and a change made just before you leave or close the app). The newest 12 stay there; **Save take** keeps one for good.
 
-**Camera.** Keys **1** to **5** choose **POV**, **Follow**, **Wide**, **Free cam** and **Camera path**.
+**Camera.** The outliner has two cameras: **First person** (**1**) and **Free cam** (**2**). Follow, Wide, the camera path and the cuts are options of the **Camera** page (the **View** strip and the **Cuts** switch), and **3** to **6** still pick them. Any fly key (WASD, Space, Ctrl) or a right-mouse press starts the free cam at once, wherever the view is. The timeline's tracks are optional too: the **Tracks** button on the ruler (or **View**) shows or hides Highlights, Kills, Camera path, Cuts and Speed ramp.
 
 | Control | Free cam |
 | --- | --- |
-| Hold right mouse and drag | Look around |
+| Hold right mouse and drag | Look around (the cursor stays in the window) |
 | WASD | Fly |
-| E or Space / Q | Up / down |
-| Shift / Alt | Fly faster / slower |
+| E or Space / Q or Ctrl | Up / down |
+| Shift / Alt | Fly faster / slower (hold) |
+| - / = | Fly slower / faster (step) |
 | Mouse wheel | Zoom (field of view) |
 | Mouse wheel while dragging | Change fly speed |
-| Z / C, R | Roll the camera, reset the roll |
+| Z / C, R | Roll left / roll right, reset the roll |
+| Middle mouse | Add a camera key at the playhead |
 
 To build a camera path, scrub to a moment, frame the shot in free cam and press **K** (or **Add key**). Repeat at other moments, then press **5** to play the path. In free cam the path is drawn into the map (a yellow curve, a dot at every key and a stroke showing where each key looks) so you can line up the next key; **Show the path in Free cam** turns it off, and renders never include it. **Delete** removes the key at the playhead, and **,** / **.** jump between keys. Drag a key's diamond (or a speed key's dot) along the top of the timeline to retime it; it stops short of its neighbours. **Ctrl+Z** undoes camera, speed and look changes (including **Clear**) and **Ctrl+Shift+Z** or **Ctrl+Y** redoes them. The **Camera** panel sets the path curve (smooth, linear or ease), **Aim at the player** (the camera keeps the runner in frame), handheld shake, field of view and fly speed. Flying while a path plays switches back to free cam at that spot. For a quick move, pick **Orbit**, **Side track**, **Fly-by**, **Push-in** or **Dolly zoom** and choose **Create shot**: it builds a path around the player from the playhead to the out mark (or the next four seconds), replacing keys in that range, and turns on **Aim at the player**. Shots check the map's collision as the Follow camera does: when walls block the first angle they try others around the player, and any key still behind a wall is moved in front of it. The dolly zoom pushes in while the field of view widens from 30° to 100°, so the player keeps their size while the map stretches behind them. **Camera cuts** switch cameras mid-clip: scrub to a moment, pick First person, Follow, Wide or Camera path and press **Add cut**. The **Cuts** camera (**6**) plays and renders the edit, filming in first person before the first cut; each stretch shows as a coloured band on the timeline, and a cut's flag drags along it like a key. Motion blur restarts at every cut, so the switch stays clean.
 

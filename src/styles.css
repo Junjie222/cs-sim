@@ -2196,6 +2196,39 @@ body.screen-review .ed-lane-head > span { min-width: 0; overflow: hidden; text-o
 body.screen-review .ed-lane-head .ed-tape { flex: none; width: 3px; height: 14px; border-radius: 1px; background: var(--tape); }
 body.screen-review .ed-lane-head .ed-cam-glyph { flex: none; margin-right: -2px; }
 body.screen-review .ed-ruler-head { height: var(--ed-ruler-h); margin: 0; padding: 0 12px; border-radius: 0; color: var(--ed-text-faint); font-size: var(--ed-fs-cap); }
+/* The eye floats over the right end of the lane's name until the row is pointed at, so it takes no width from the label. */
+body.screen-review .ed-lane-head { position: relative; }
+body.screen-review .ed-lane-eye {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 20px;
+  margin: 0;
+  padding: 0;
+  border-radius: 4px;
+  background: var(--ed-raised);
+  box-shadow: none;
+  color: var(--ed-text-faint);
+  opacity: 0;
+  transform: translateY(-50%);
+}
+body.screen-review .ed-lane-head:is(:hover, :focus-within) .ed-lane-eye, body.screen-review .ed-lane-eye:focus-visible { opacity: 1; }
+body.screen-review .ed-lane-eye:hover:not(:disabled) { background: var(--ed-hover, var(--ed-raised)); color: var(--ed-text); }
+/* The ruler's Tracks button always shows, at the end of its row. */
+body.screen-review .ed-ruler-head .ed-lane-eye { position: static; flex: none; background: none; opacity: 1; transform: none; }
+body.screen-review .ed-ruler-head .ed-lane-eye:hover:not(:disabled) { background: var(--ed-raised); }
+body.screen-review .ed-ruler-head { display: flex; align-items: center; justify-content: space-between; }
+body.screen-review[data-ed-hide~=highlights] :is(.ed-lane-head[data-lane=highlights], .ed-lane-bg i[data-lane=highlights], .marker:not(.kill), #ed-highlights-section),
+body.screen-review[data-ed-hide~=kills] :is(.ed-lane-head[data-lane=kills], .ed-lane-bg i[data-lane=kills], .marker.kill),
+body.screen-review[data-ed-hide~=path] :is(.ed-lane-head[data-lane=path], .ed-lane-bg i[data-lane=path], .cam-key-marker, .ed-ol-section[data-fold=keys]),
+body.screen-review[data-ed-hide~=cuts] :is(.ed-lane-head[data-lane=cuts], .ed-lane-bg i[data-lane=cuts], .cam-cut-band, .cam-cut-marker, .ed-ol-section[data-fold=cuts]),
+body.screen-review[data-ed-hide~=speed] :is(.ed-lane-head[data-lane=speed], .ed-lane-bg i[data-lane=speed], .speed-key-marker, .ed-ol-section[data-fold=speed]) { display: none; }
+body.screen-review .ed-cam-pick[hidden] { display: none; }
+body.screen-review { -webkit-user-select: none; user-select: none; }
+body.screen-review :is(input[type=text], input[type=number], input[type=search], textarea, [contenteditable]) { -webkit-user-select: text; user-select: text; }
 body.screen-review .ed-lane-count { margin-left: auto; color: var(--ed-text-faint); font: 400 var(--ed-fs-cap) var(--ed-font); font-variant-numeric: tabular-nums; }
 body.screen-review[data-ed-cam=path] .ed-lane-head[data-lane=path],
 body.screen-review[data-ed-cam=cuts] .ed-lane-head[data-lane=cuts] {
@@ -2339,7 +2372,7 @@ body.screen-review #markers { z-index: 4; }
 body.screen-review #cam-key-markers { z-index: 5; }
 body.screen-review .marker {
   position: absolute;
-  top: calc((var(--ed-lane-h) - 12px) / 2);
+  top: calc(var(--ed-i-highlights, 0) * var(--ed-lane-h) + (var(--ed-lane-h) - 12px) / 2);
   width: 2px;
   height: 12px;
   margin-left: -1px;
@@ -2351,7 +2384,7 @@ body.screen-review .marker.bhop { background: #d9b98a; }
 body.screen-review .marker.jumpbug { background: #a07bf2; }
 body.screen-review .marker.edgebug { background: #35c2b7; }
 body.screen-review .marker.kill {
-  top: calc(var(--ed-lane-h) + (var(--ed-lane-h) - 16px) / 2);
+  top: calc(var(--ed-i-kills, 1) * var(--ed-lane-h) + (var(--ed-lane-h) - 16px) / 2);
   height: 16px;
   background: var(--tape-kills);
   z-index: 1;
@@ -2372,7 +2405,7 @@ body.screen-review .marker.kill.headshot::before {
 }
 body.screen-review .cam-key-marker {
   position: absolute;
-  top: calc(2 * var(--ed-lane-h) + (var(--ed-lane-h) - 9px) / 2);
+  top: calc(var(--ed-i-path, 2) * var(--ed-lane-h) + (var(--ed-lane-h) - 9px) / 2);
   width: 9px;
   height: 9px;
   margin-left: -4.5px;
@@ -2384,14 +2417,14 @@ body.screen-review .cam-key-marker {
 }
 body.screen-review .cam-cut-band {
   position: absolute;
-  top: calc(3 * var(--ed-lane-h) + (var(--ed-lane-h) - 4px) / 2);
+  top: calc(var(--ed-i-cuts, 3) * var(--ed-lane-h) + (var(--ed-lane-h) - 4px) / 2);
   height: 4px;
   background: var(--cut);
   opacity: .7;
 }
 body.screen-review .cam-cut-marker {
   position: absolute;
-  top: calc(3 * var(--ed-lane-h) + (var(--ed-lane-h) - 18px) / 2);
+  top: calc(var(--ed-i-cuts, 3) * var(--ed-lane-h) + (var(--ed-lane-h) - 18px) / 2);
   width: 3px;
   height: 18px;
   margin-left: -1.5px;
@@ -2402,7 +2435,7 @@ body.screen-review .cam-cut-marker {
 }
 body.screen-review .speed-key-marker {
   position: absolute;
-  top: calc(4 * var(--ed-lane-h) + (var(--ed-lane-h) - 8px) / 2);
+  top: calc(var(--ed-i-speed, 4) * var(--ed-lane-h) + (var(--ed-lane-h) - 8px) / 2);
   width: 8px;
   height: 8px;
   margin-left: -4px;

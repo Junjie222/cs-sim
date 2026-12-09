@@ -22,7 +22,7 @@ try {
   await shot('02-editor-pov');
 
   // Free cam: switch with the hotkey, fly back and up, then look around with a right-drag.
-  await tap('Digit4');
+  await tap('Digit2');
   await sleep(400);
   results.freeMode = await evaluate(`document.getElementById('camera').value`);
   results.freeFovBefore = await evaluate(`document.getElementById('cam-fov').value`);
