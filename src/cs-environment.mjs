@@ -384,3 +384,56 @@ export function applyLut([r, g, b], { size, rgb }) {
   }
   return out;
 }
+
+// The CS2-fidelity baked-lighting layers (bake-lightmap.py --layers, install-baked-lighting.py): a native-size sun
+// shadow and an RGBM irradiance atlas, both gutter-filled. Packs without them keep baked-irradiance.png.
+export const CS_BAKED_LIGHTING_SCHEMA = 'strafe-cs-baked-lighting-1';
+export const CS_BAKED_LIGHTING_DIR = 'source-baked-lighting';
+export const CS_BAKED_LIGHTING_FILE = 'baked-lighting.json';
+export const CS_SUN_SHADOW_FILE = 'baked-sun-shadow.png';
+export const CS_IRRADIANCE_RGBM_FILE = 'baked-irradiance-rgbm.png';
+export const CS_BAKED_LIGHTING_LIMITS = Object.freeze({ descriptor: 64 * 1024, shadow: 64 * 1024 ** 2, irradiance: 48 * 1024 ** 2,
+  shadowSize: 8192, irradianceSize: 4096 });
+
+const positiveSize = value => Number.isInteger(value) && value >= 1 && value <= 16384;
+
+/**
+ * Checks a baked-lighting descriptor against the map and scene it is loaded for. Returns { shadow, irradiance } with the
+ * entries that are usable (either may be missing), or undefined when the descriptor is not for this scene.
+ */
+export function validateBakedLighting(data, codename, sceneSha256) {
+  if (!data || typeof data !== 'object' || data.schema !== CS_BAKED_LIGHTING_SCHEMA) return undefined;
+  if (codename && data.codename !== codename) return undefined;
+  if (sceneSha256 && data.scene !== sceneSha256) return undefined;
+  const result = {};
+  const shadow = data.shadow;
+  if (shadow?.file === `${CS_BAKED_LIGHTING_DIR}/${CS_SUN_SHADOW_FILE}` && positiveSize(shadow.width) &&
+      shadow.width <= CS_BAKED_LIGHTING_LIMITS.shadowSize && Number.isInteger(shadow.channel) && shadow.convention === 'occlusion') {
+    const sourceWidth = positiveSize(shadow.sourceWidth) ? shadow.sourceWidth : shadow.width;
+    result.shadow = { width: shadow.width, sourceWidth };
+  }
+  const irradiance = data.irradiance;
+  if (irradiance?.file === `${CS_BAKED_LIGHTING_DIR}/${CS_IRRADIANCE_RGBM_FILE}` && irradiance.encoding === 'rgbm' &&
+      Number.isFinite(irradiance.range) && irradiance.range > 0 && positiveSize(irradiance.width) &&
+      irradiance.width <= CS_BAKED_LIGHTING_LIMITS.irradianceSize) {
+    result.irradiance = { width: irradiance.width, range: irradiance.range };
+  }
+  return result.shadow || result.irradiance ? result : undefined;
+}
+
+/**
+ * How CS2 filters the baked sun shadow (VRF lighting.slang SampleLightmapShadows, lighting_profile.slang): the cubic
+ * B-spline only when its atlas is wider than 4096, else one bilinear tap. `shift` is where the B-spline's taps sit
+ * relative to the textbook positions, in texels of the stored atlas (VRF: one texel lower on CS2's atlas).
+ */
+export function sunShadowFilter({ width, sourceWidth }, vrfShift = -1) {
+  const bicubic = sourceWidth > 4096;
+  return { bicubic, shift: bicubic ? vrfShift * width / sourceWidth : 0 };
+}
+
+/** The cubic B-spline weights of a texel fraction, as SampleLightmapShadowsBicubic computes them. */
+export function bsplineWeights(f) {
+  const f2 = f * f;
+  const f3 = f2 * f;
+  return [(-f3 + 3 * f2 - 3 * f + 1) / 6, (3 * f3 - 6 * f2 + 4) / 6, (-3 * f3 + 3 * f2 + 3 * f + 1) / 6, f3 / 6];
+}

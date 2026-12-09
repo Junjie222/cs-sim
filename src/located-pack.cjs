@@ -442,7 +442,7 @@ async function readPreparedMapLayers(root, scene, map = maps[0], suppliedManifes
     readMapArmory(read, manifest.armory, armorySlots),
     map.external ? readMapArmoryAudio(read, manifest.armoryAudio) : [],
     map.external ? readMapTeamModels(read, manifest.teamModels) : [],
-    map.external && loadLightmap ? readLightmapLayer(read, manifest.layers).catch(() => []) : [],
+    map.external && loadLightmap ? readLightmapLayers(read, manifest.layers, map, sceneHash) : [],
     map.external ? readSkyPanoramaLayer(read, manifest.layers).catch(() => []) : [],
     map.external ? readEnvironmentLayer(read, manifest.layers).catch(() => []) : [],
   ]);
@@ -565,6 +565,41 @@ async function readSourceTraversal(documents, map, scenePath, sceneHash) {
 // The baked-lighting atlas. Older packs' irradiance layer never lined up with the exported UVs and is not read.
 function readLightmapLayer(read, layers) {
   return readPinnedLayer(read, layers?.baked_lighting, 'source-lighting/baked-irradiance.png', 48 * megabyte);
+}
+
+// The CS2-fidelity baked-lighting layers (tools/cs2/install-baked-lighting.py): a descriptor pinned to the scene hash
+// and the files it pins by sha256, added to installed packs outside their manifest. With the RGBM irradiance and the sun
+// shadow both present the renderer leaves the old atlas undecoded; otherwise it falls back to it.
+const bakedLightingDir = 'source-baked-lighting';
+const bakedLightingFiles = { shadow: 'baked-sun-shadow.png', irradiance: 'baked-irradiance-rgbm.png' };
+async function readCsBakedLighting(read, layers, map, sceneHash) {
+  const descriptorFile = `${bakedLightingDir}/baked-lighting.json`;
+  // Packs built with it pin the descriptor in their manifest; packs it was added to later carry it as an extra file.
+  const descriptor = layers?.cs_baked_lighting
+    ? (await readPinnedLayer(read, layers.cs_baked_lighting, descriptorFile, 64 * 1024))[0]
+    : await read(descriptorFile, 64 * 1024);
+  if (!descriptor) return [];
+  const data = parseLocalJson(descriptor);
+  if (data?.schema !== 'strafe-cs-baked-lighting-1' || data.codename !== map.code || data.scene !== sceneHash) return [];
+  const files = [descriptor];
+  const limits = { shadow: 64 * megabyte, irradiance: 48 * megabyte };
+  for (const [key, name] of Object.entries(bakedLightingFiles)) {
+    const entry = data[key];
+    if (entry?.file !== `${bakedLightingDir}/${name}` || !/^[a-f0-9]{64}$/.test(entry.sha256 ?? '')) continue;
+    const file = await read(entry.file, limits[key]).catch(() => null);
+    if (file && verifiedSha256(file) === entry.sha256) files.push(file);
+  }
+  return files;
+}
+
+async function readLightmapLayers(read, layers, map, sceneHash) {
+  // The old atlas is read as well: the renderer decodes it only when it cannot use the new layers (no environment
+  // layer, or the A/B switch globalThis.strafeCsBakedLayers = 'off').
+  const [baked, atlas] = await Promise.all([
+    readCsBakedLighting(read, layers, map, sceneHash).catch(() => []),
+    readLightmapLayer(read, layers).catch(() => []),
+  ]);
+  return [...baked, ...atlas];
 }
 
 // The CS2 sky panorama from bake-sky.py.

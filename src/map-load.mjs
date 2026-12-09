@@ -1,6 +1,7 @@
 import {
   createLocalWorldFromModel, loadEmbeddedGlb, loadHavenEmissive, loadHavenFog, loadHavenSky,
   loadHavenSourceColors, loadHavenSun, loadHavenTerrainTexture, loadMapIrradiance, loadMapLocations, loadMapSkyPanorama,
+  loadMapSunShadow,
   MAX_LOCAL_SCENE_GLB_BYTES, parseLocalScene,
 } from './local-scene.mjs';
 import { COLLISION_CACHE_VERSION, deriveMeshCollision, resolveTeamSpawns, restoreMeshCollision } from './mesh-collision.mjs';
@@ -8,7 +9,10 @@ import { loadMapTraversal } from './map-traversal.mjs';
 import { attachMapProps, prepareMapProps } from './map-props.mjs';
 import { MAP_SITES } from './match.mjs';
 import { mapTextureBudget } from './map-textures.mjs';
-import { CS_ENVIRONMENT_FILE, CS_ENVIRONMENT_MAX_BYTES, validateEnvironment } from './cs-environment.mjs';
+import {
+  CS_BAKED_LIGHTING_FILE, CS_BAKED_LIGHTING_LIMITS, CS_ENVIRONMENT_FILE, CS_ENVIRONMENT_MAX_BYTES, validateBakedLighting,
+  validateEnvironment,
+} from './cs-environment.mjs';
 
 // The CS2 environment layer (write-environment.mjs). Maps without one keep their hand-tuned lighting.
 export async function loadMapEnvironment(file, code) {
@@ -16,10 +20,29 @@ export async function loadMapEnvironment(file, code) {
   return validateEnvironment(JSON.parse(await file.text()), code);
 }
 
+// The baked lighting of a CS map: the CS2-fidelity layers (sun shadow and RGBM irradiance, install-baked-lighting.py)
+// when the pack has them for this scene and the map has an environment layer to light it, else baked-irradiance.png.
+// The RGBM atlas is only taken together with the shadow layer (its alpha holds no shadow).
+export async function loadMapBakedLighting({ lightmapFile, bakedLightingFile, sunShadowFile, irradianceRgbmFile }, code,
+  sceneSha256, environmentPromise) {
+  const environment = await environmentPromise;
+  let descriptor;
+  // globalThis.strafeCsBakedLayers = 'off' keeps the old atlas, for A/B checks.
+  if (environment && globalThis.strafeCsBakedLayers !== 'off' && bakedLightingFile instanceof Blob && bakedLightingFile.name === CS_BAKED_LIGHTING_FILE &&
+      bakedLightingFile.size <= CS_BAKED_LIGHTING_LIMITS.descriptor) {
+    descriptor = validateBakedLighting(JSON.parse(await bakedLightingFile.text()), code, sceneSha256);
+  }
+  const sunShadow = descriptor?.shadow ? await loadMapSunShadow(sunShadowFile, code).catch(() => undefined) : undefined;
+  const rgbm = sunShadow && descriptor.irradiance
+    ? await loadMapIrradiance(irradianceRgbmFile, code).catch(() => undefined) : undefined;
+  const irradiance = rgbm ?? await loadMapIrradiance(lightmapFile, code).catch(() => undefined);
+  return { irradiance, bakedLighting: sunShadow ? { ...descriptor, sunShadow } : undefined };
+}
+
 export async function prepareLocalMap(definition, manifest, model, {
   sceneSha256, terrainBase: terrainImage, colourFiles, skyModel, skyTexture, skyParts,
   fogFile, emissiveManifest, emissiveMasks, sunFile, sitesFile, traversalFile, propFiles, lightmapFile, skyPanoramaFile,
-  environmentFile,
+  environmentFile, bakedLightingFile, sunShadowFile, irradianceRgbmFile,
 }, multiDraw, { collisionCache, performance = false } = {}) {
   if (model.size > MAX_LOCAL_SCENE_GLB_BYTES) throw new Error('The map GLB must fit within 448 MiB.');
   const authored = manifest ? parseLocalScene(manifest) : null;
@@ -30,9 +53,11 @@ export async function prepareLocalMap(definition, manifest, model, {
     ? loadEmbeddedGlb(model.rawBytes, { textureBudget, releaseAfterUpload: true })
     : model.arrayBuffer().then(bytes => loadEmbeddedGlb(bytes, { textureBudget, releaseAfterUpload: true }));
   if (definition.external && Object.getOwnPropertyDescriptor(model, 'rawBytes')?.writable) model.rawBytes = undefined;
+  const environmentPromise = definition.external
+    ? loadMapEnvironment(environmentFile, definition.code).catch(() => undefined) : undefined;
   const [
-    { scene: geometry }, terrainBase, sourceColors, sky, fog, emissive, sun, { sites, checkpoints, teams }, traversal, irradiance, skyPanorama,
-    environment, cachedCollision,
+    { scene: geometry }, terrainBase, sourceColors, sky, fog, emissive, sun, { sites, checkpoints, teams }, traversal,
+    { irradiance, bakedLighting }, skyPanorama, environment, cachedCollision,
   ] = await Promise.all([
     geometryPromise,
     terrainImage ? loadHavenTerrainTexture(terrainImage).catch(() => undefined) : undefined,
@@ -43,9 +68,10 @@ export async function prepareLocalMap(definition, manifest, model, {
     loadHavenSun(sunFile, definition.code).catch(() => undefined),
     loadMapLocations(sitesFile, sceneSha256).catch(() => ({})),
     loadMapTraversal(traversalFile, definition.code, sceneSha256).catch(() => undefined),
-    loadMapIrradiance(lightmapFile, definition.code).catch(() => undefined),
+    loadMapBakedLighting({ lightmapFile, bakedLightingFile, sunShadowFile, irradianceRgbmFile }, definition.code, sceneSha256,
+      environmentPromise).catch(() => ({})),
     loadMapSkyPanorama(skyPanoramaFile, definition.code).catch(() => undefined),
-    definition.external ? loadMapEnvironment(environmentFile, definition.code).catch(() => undefined) : undefined,
+    environmentPromise,
     !authored && sceneSha256 && collisionCache ? collisionCache.get(definition.id).catch(() => null) : null,
   ]);
 
@@ -82,7 +108,7 @@ export async function prepareLocalMap(definition, manifest, model, {
   if (teamSpawns) course.teamSpawns = teamSpawns;
   if (traversal) course.traversal = traversal;
   const scene = createLocalWorldFromModel(course, geometry, { castShadows: Boolean(authored),
-    terrainBase, sourceColors, multiDraw, sky, fog, emissive, sun, irradiance, skyPanorama, environment });
+    terrainBase, sourceColors, multiDraw, sky, fog, emissive, sun, irradiance, skyPanorama, environment, bakedLighting });
   attachMapProps(course, scene, props);
   return { course, scene };
 }
