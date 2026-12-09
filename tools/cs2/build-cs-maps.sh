@@ -72,7 +72,8 @@ for entry in "$@"; do
   rm -rf "$WORK/$code-sky"
   log "$code: environment"
   rm -f "$prepared/environment.json"
-  vpost=$(grep -m1 -oE '^postprocessing +resource_name:"[^"]+"' "$entities" | sed -E 's/.*resource_name:"([^"]+)"/\1/')
+  # The master volume's .vpost, the one write-environment.mjs records (a map can have several volumes).
+  vpost=$(node "$REPO/tools/cs2/write-environment.mjs" --print-master-vpost "$entities" 2> /dev/null)
   post_args=()
   if [ -n "$vpost" ]; then
     rm -rf "$WORK/$code-post"

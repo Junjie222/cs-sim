@@ -4,11 +4,19 @@
 // <name>.vpost and the LUT as <name>.raw beside it), and the bake's shaded-texel mean from baked-ambient.py.
 // usage: node tools/cs2/write-environment.mjs <default_ents.vents> <codename> <output json> [--vpost <decoded .vpost>]
 //   [--baked-ambient <json>] [--no-overwrite]
+//        node tools/cs2/write-environment.mjs --print-master-vpost <default_ents.vents>
+//   prints the master post_processing_volume's .vpost path (empty when there is none), which build-cs-maps.sh decodes.
 import fs from 'node:fs';
 import path from 'node:path';
 import { buildEnvironment, parseVentsEntities, parseVpostTonemap } from '../../src/cs-environment.mjs';
 
 const args = process.argv.slice(2);
+if (args[0] === '--print-master-vpost') {
+  const volumes = parseVentsEntities(fs.readFileSync(args[1], 'utf8')).filter(row => row.classname === 'post_processing_volume');
+  const master = volumes.find(row => row.master === true) ?? volumes[0];
+  process.stdout.write(typeof master?.postprocessing === 'string' ? master.postprocessing : '');
+  process.exit(0);
+}
 const flag = name => {
   const index = args.indexOf(name);
   if (index < 0) return undefined;
@@ -29,7 +37,8 @@ if (keep && fs.existsSync(output)) {
 }
 
 const entities = parseVentsEntities(fs.readFileSync(ventsPath, 'utf8'));
-const master = entities.filter(row => row.classname === 'post_processing_volume').find(row => row.master === true);
+const volumes = entities.filter(row => row.classname === 'post_processing_volume');
+const master = volumes.find(row => row.master === true) ?? volumes[0];
 let tonemap;
 let lut;
 if (vpost) {

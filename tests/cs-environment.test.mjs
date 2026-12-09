@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import {
-  applyLut, authoredExposure, bakedAmbientHemisphere, bakedBrightness, buildEnvironment, CS2_DEFAULT_TONEMAP, cs2Tonemap, environmentSun,
+  applyLut, authoredExposure, clampExposure, CS2_LINEAR_TONEMAP, exposureRange, bakedAmbientHemisphere, bakedBrightness, buildEnvironment, CS2_DEFAULT_TONEMAP, cs2Tonemap, environmentSun,
   environmentTonemap, hemisphereFromAmbient, linearToSrgb, parseVentsEntities, parseVentsValue, parseVpostTonemap,
   skyAmbient, srgbByteToLinear, tonemapUniforms, validateEnvironment,
 } from '../src/cs-environment.mjs';
@@ -158,11 +158,22 @@ test('sky ambient bounces the sky and the sun off the ground (WorldLightingInfo.
   hemisphereFromAmbient(skyAmbient(black)).ground.forEach(value => close(value, 0));
 });
 
-test('exposure is the lower clamp of the master volume', () => {
-  assert.equal(authoredExposure(buildEnvironment(parseVentsEntities(DUST2_VENTS))), 0.925);
-  assert.equal(authoredExposure({ postProcessingVolumes: [{ master: true, minexposure: 1, maxexposure: 0.85, enableexposure: true }] }), 0.85);
+test('exposure follows VRF ExposureSettings: bounds, clamp and compensation', () => {
+  // Dust II: min 0.925, max 1.1; with no measured view the app sits halfway between the clamp's two ends.
+  close(authoredExposure(buildEnvironment(parseVentsEntities(DUST2_VENTS))), (0.925 + 1.1) / 2);
+  const nuke = { postProcessingVolumes: [{ master: true, minexposure: 1, maxexposure: 0.85, enableexposure: true }] };
+  // An inverted range: a bright view (scalar below the minimum) gets the minimum, any other the maximum.
+  assert.equal(clampExposure(exposureRange(nuke), 0.5), 1);
+  assert.equal(clampExposure(exposureRange(nuke), 3), 0.85);
+  assert.equal(authoredExposure(nuke, 0.5), 1);
+  close(authoredExposure(nuke), 0.925);
   assert.equal(authoredExposure({ postProcessingVolumes: [{ master: true, minexposure: 0.5, maxexposure: 2, enableexposure: false }] }), 1);
-  assert.equal(authoredExposure({ postProcessingVolumes: [{ minexposure: 0.8, maxexposure: 1, exposurecompensation: 1 }] }), 1.6);
+  // Compensation only applies with exposure control on.
+  assert.equal(authoredExposure({ postProcessingVolumes: [{ minexposure: 0.8, maxexposure: 0.8, exposurecompensation: 1 }] }), 1);
+  close(authoredExposure({ postProcessingVolumes: [{ minexposure: 0.8, maxexposure: 0.8, exposurecompensation: 1, enableexposure: true }] }), 1.6);
+  // GetExposureBound: a positive linear bound, else 2^log, else the defaults 0.25 / 8.
+  assert.deepEqual(exposureRange({ postProcessingVolumes: [{ enableexposure: true, minexposure: 0, minlogexposure: -1 }] }),
+    { min: 0.5, max: 8, compensation: 0 });
   assert.equal(authoredExposure({}), 1);
 });
 
@@ -194,8 +205,12 @@ test('the dust2/mirage/nuke curve is linear up to its white point', () => {
   assert.ok(scale < 0, 'the linear family divides two negative values');
 });
 
-test('environment tone curve falls back to VRF defaults', () => {
+test('environment tone curve falls back to the near-linear curve on a CS map without one, VRF defaults otherwise', () => {
   assert.deepEqual(environmentTonemap({}), { ...CS2_DEFAULT_TONEMAP });
+  const overpass = buildEnvironment([], { codename: 'de_overpass' });
+  assert.deepEqual(environmentTonemap(overpass), { ...CS2_LINEAR_TONEMAP });
+  close(linearToSrgb(cs2Tonemap(0.18, CS2_LINEAR_TONEMAP)), 0.46, 0.01);
+  close(cs2Tonemap(1000, CS2_LINEAR_TONEMAP), 1, 1e-6);
   assert.deepEqual(environmentTonemap({ postProcessing: { tonemap: { whitePoint: 2 } } }), { ...CS2_DEFAULT_TONEMAP });
 });
 
@@ -235,7 +250,7 @@ test('environment lighting calibrates the sun, atlas and exposure in CS2 units',
   const lighting = csEnvironmentLighting(environment);
   close(lighting.sunIntensity, Math.PI * 2.5);
   close(lighting.lightMapIntensity, Math.PI * 2.5 * 2);
-  close(lighting.exposure, 0.925);
+  close(lighting.exposure, (0.925 + 1.1) / 2);
   assert.deepEqual(lighting.curve, tonemapUniforms(tonemap));
   assert.equal(lighting.lut, undefined);
   assert.ok(lighting.hemisphere.sky[2] > lighting.hemisphere.ground[2]);

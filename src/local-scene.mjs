@@ -460,7 +460,7 @@ export function bakeLighting(material, { shadowLift = 0, shadowIsOcclusion = fal
             #define CS_BAKED_VISIBILITY( value ) ( value )
           #endif
           bakedSun = CS_BAKED_VISIBILITY( bakedSun );
-          #if __VERSION__ >= 300
+          #if __VERSION__ >= 300 && !defined( CS_BAKED_SHADOW_OCCLUSION )
             // The atlas keeps the shadows of ladders, rails, steps and other thin props at one-texel width, which
             // shows as dark ghost silhouettes on the wall behind them. A wide mip blur lets a shadow that covers
             // only part of the neighbourhood fade out while building-sized shadows stay dark, with a soft edge.
@@ -1522,16 +1522,19 @@ export function shadeCsSurface(material) {
 
 // A CS map with an environment layer is lit and exposed in CS2's own units: the sun is pi * linear(color) *
 // brightness (three's Lambert divides by pi, CS2's does not), the atlas is restored with the brightness it was baked
-// against, props take the light_environment sky ambient, and the frame goes through the map's tone curve, exposure and
+// against, props take an interim ambient (see below), and the frame goes through the map's tone curve, exposure and
 // colour-correction LUT. It replaces the hand-tuned sun cap, baked scale and shadow lift and the per-map grades.
 export function csEnvironmentLighting(environment) {
   const sun = environmentSun(environment)
   if (!sun) return undefined
-  // CS2 lights props from light probe volumes; until those are read they take the bake's own shade, or,
-  // without that measurement, the sky ambient with a neutral ground bounce where the map leaves skyambientbounce black
-  // (Dust II authors 151 and Vertigo 126).
+  // CS2 lights props, players and the viewmodel from light probe volumes. Until those are read this is a
+  // heuristic stopgap, not CS2's sky ambient: the mean of the bake's shaded chart texels, a little brighter facing up
+  // (x1.2) than down (x0.8). Every installed layer carries that measurement. The ported VRF sky ambient
+  // (UpdateAmbientLighting) is the fallback without it, and globalThis.strafeCsPropAmbient = 'sky' selects it for A/B
+  // checks; its neutral bounce where skyambientbounce is missing or black is an invented value too.
   const ambient = skyAmbient(environment, { fallbackBounce: [140, 140, 140] })
-  const hemisphere = bakedAmbientHemisphere(environment, BAKED_LIGHT_RANGE) ?? (ambient && hemisphereFromAmbient(ambient))
+  const measured = globalThis.strafeCsPropAmbient === 'sky' ? undefined : bakedAmbientHemisphere(environment, BAKED_LIGHT_RANGE)
+  const hemisphere = measured ?? (ambient && hemisphereFromAmbient(ambient))
   const tonemap = environmentTonemap(environment)
   const decode = text => Uint8Array.from(atob(text), char => char.charCodeAt(0))
   return {

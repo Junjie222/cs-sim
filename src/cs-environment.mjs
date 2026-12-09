@@ -30,6 +30,13 @@ export const CS2_DEFAULT_TONEMAP = Object.freeze({
   exposureBias: 0, shoulderStrength: 0.15, linearStrength: 0.5, linearAngle: 0.1,
   toeStrength: 0.2, toeNum: 0.02, toeDenom: 0.3, whitePoint: 4,
 });
+// VRF TonemapSettings.Linear(): the near-linear curve CS2 uses where no post processing gives a curve, because
+// gameinfo.gi sets Tonemapping_DefaultFilmicLinear 1 for maps without an env_tonemap_controller (de_overpass has no
+// basepostprocess.vpost).
+export const CS2_LINEAR_TONEMAP = Object.freeze({
+  exposureBias: 0, shoulderStrength: 0, linearStrength: 0.001, linearAngle: 0.001,
+  toeStrength: 1, toeNum: 1, toeDenom: 1, whitePoint: 1.5,
+});
 // post_processing.frag TonemapColor scales the exposed colour by this before the curve.
 export const CS2_PRE_TONEMAP_SCALE = 2.8;
 
@@ -143,8 +150,8 @@ function ambientShade(bakedAmbient) {
 }
 
 /**
- * Stand-in light for surfaces off the atlas (props, characters, the viewmodel) until light probe volumes are read:
- * the mean irradiance of the bake's shaded chart texels (baked-ambient.py) in CS2 units, as a hemisphere a
+ * Stand-in light for surfaces off the atlas (props, characters, the viewmodel) until light probe volumes are read.
+ * A heuristic, not a CS2 formula: the mean irradiance of the bake's shaded chart texels (baked-ambient.py) in CS2 units, as a hemisphere a
  * little brighter facing up than down. Undefined when the layer has no measurement.
  */
 export function bakedAmbientHemisphere(environment, rangeScale) {
@@ -263,22 +270,54 @@ export function hemisphereFromAmbient({ vertical, constant }) {
   };
 }
 
+// VRF ExposureSettings defaults for a bound a volume does not author.
+export const CS2_DEFAULT_EXPOSURE_RANGE = Object.freeze({ min: 0.25, max: 8 });
+
+// ExposureSettings.GetExposureBound: a positive linear bound wins, otherwise 2^log bound, otherwise the default.
+function exposureBound(volume, linearKey, logKey, fallback) {
+  const linear = Number(volume[linearKey]);
+  if (linear > 0) return linear;
+  const log = Number(volume[logKey]);
+  return volume[logKey] !== undefined && Number.isFinite(log) ? 2 ** log : fallback;
+}
+
 /**
- * The fixed exposure of the master post_processing_volume (or env_tonemap_controller). CS2 adapts between minexposure
- * and maxexposure towards a 0.18 average; daylight views sit at the lower clamp, which is what this returns, times
- * 2^exposurecompensation. Without exposure control the scalar is 1.
+ * The auto-exposure settings of the master post_processing_volume (or env_tonemap_controller), as
+ * ScenePostProcessVolume ExposureSettings.LoadFromEntity reads them, or undefined when the map has no exposure control
+ * (enableexposure missing or false: CS2 then leaves the scalar at 1 and ignores the compensation).
  */
-export function authoredExposure(environment) {
+export function exposureRange(environment) {
   const volumes = [...(environment?.tonemapControllers ?? []), ...(environment?.postProcessingVolumes ?? [])];
   const volume = volumes.find(row => row.master === true) ?? volumes[0];
-  if (!volume) return 1;
-  let exposure = 1;
-  const min = Number(volume.minexposure ?? (Number.isFinite(Number(volume.minlogexposure)) ? 2 ** Number(volume.minlogexposure) : NaN));
-  const max = Number(volume.maxexposure ?? (Number.isFinite(Number(volume.maxlogexposure)) ? 2 ** Number(volume.maxlogexposure) : NaN));
-  if (volume.enableexposure !== false && Number.isFinite(min) && Number.isFinite(max) && min > 0 && max > 0) exposure = Math.min(min, max);
+  if (!volume || !(volume.enableexposure === true || Number(volume.enableexposure) === 1)) return undefined;
   const compensation = Number(volume.exposurecompensation);
-  if (Number.isFinite(compensation)) exposure *= 2 ** compensation;
-  return exposure;
+  return {
+    min: exposureBound(volume, 'minexposure', 'minlogexposure', CS2_DEFAULT_EXPOSURE_RANGE.min),
+    max: exposureBound(volume, 'maxexposure', 'maxlogexposure', CS2_DEFAULT_EXPOSURE_RANGE.max),
+    compensation: Number.isFinite(compensation) ? compensation : 0,
+  };
+}
+
+/**
+ * PostProcessRenderer.AutoAdjustExposure's clamp of a view's exposure scalar (0.18 / average luminance): the minimum
+ * when the scalar is below it, otherwise min(max, scalar). Authored ranges can be locked or even inverted (Nuke: min 1,
+ * max 0.85), so a bright view gets the minimum and any other the maximum.
+ */
+export function clampExposure(range, scalar) {
+  return scalar < range.min ? range.min : Math.min(range.max, scalar);
+}
+
+/**
+ * The exposure the app uses until it measures the view: halfway between what the clamp gives
+ * a bright daylight view and a view in shade, times 2^exposurecompensation. Without exposure control the scalar is 1.
+ * Pass `scalar` to clamp a measured view instead.
+ */
+export function authoredExposure(environment, scalar) {
+  const range = exposureRange(environment);
+  if (!range) return 1;
+  const exposure = Number.isFinite(scalar) ? clampExposure(range, scalar)
+    : (clampExposure(range, 0) + clampExposure(range, Infinity)) / 2;
+  return exposure * 2 ** range.compensation;
 }
 
 function uncharted(x, t) {
@@ -287,12 +326,16 @@ function uncharted(x, t) {
   return num / den - t.toeNum / t.toeDenom;
 }
 
-/** The validated tone curve of an environment: its .vpost parameters, else VRF's defaults. */
+/**
+ * The validated tone curve of an environment: its .vpost parameters, else CS2's default for a map without a curve
+ * (the near-linear filmic curve, CS2_LINEAR_TONEMAP), else VRF's TonemapSettings() defaults for anything that is not an
+ * environment layer.
+ */
 export function environmentTonemap(environment) {
   const tonemap = environment?.postProcessing?.tonemap;
   if (tonemap && Object.keys(CS2_DEFAULT_TONEMAP).every(key => Number.isFinite(tonemap[key])) &&
       tonemap.toeDenom !== 0 && tonemap.toeStrength * tonemap.toeDenom > 0) return { ...tonemap };
-  return { ...CS2_DEFAULT_TONEMAP };
+  return environment?.schema === CS_ENVIRONMENT_SCHEMA ? { ...CS2_LINEAR_TONEMAP } : { ...CS2_DEFAULT_TONEMAP };
 }
 
 /**
