@@ -103,7 +103,7 @@ def light_environment():
 def sun_shadow_channel():
     """The direct_light_shadows channel of the sun: light_environment bakedshadowindex (CS2 maps use 0, red)."""
     for block in light_environment():
-        index = re.search(r'^bakedshadowindex\s+(-?\d+)\s*$', block, re.M)
+        index = re.search(r'^bakedshadowindex\s+"?(-?\d+)"?\s*$', block, re.M)
         if index and 0 <= int(index[1]) <= 3:
             return int(index[1])
     return 0
