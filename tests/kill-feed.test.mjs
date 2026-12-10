@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { killFeedLayout } from '../src/clip-hud.mjs';
-import { csBotName, KILL_FEED_LIMIT, KILL_FEED_SECONDS, killClips, killFeedAt, killWindow, takeKills } from '../src/kill-feed.mjs';
+import { killClips, killFeedAt, killWindow, takeKills } from '../src/kill-feed.mjs';
+import { createNameBook, LOCAL_NOTICE_MULTIPLIER, NOTICE, NOTICE_FADE_IN, NOTICE_FADE_OUT, NOTICE_LIMIT, NOTICE_SECONDS, noticeLifetime, noticeOpacity,
+  noticeParts, noticeTotalSeconds, takeNameBook, weaponIconId } from '../src/kill-notice.mjs';
+import { KILL_FEED_ICONS } from '../src/kill-feed-icons.mjs';
 
 const bot = hp => [0, 0, 0, 0, 0, hp, false];
 
@@ -18,33 +21,105 @@ test('a kill is the tick a bot reaches zero health, with the weapon held and the
   ]);
   const kills = takeKills(replay);
   // The second bot was down before the take began, so only the first one counts.
-  assert.deepEqual(kills, [{ t: 1, bot: 0, weapon: 3, headshot: true, practice: false }]);
+  assert.deepEqual(kills, [{ t: 1, bot: 0, weapon: 3, headshot: true, practice: false, scoped: false, inAir: false }]);
   assert.equal(takeKills(replay), kills, 'cached per take');
   assert.deepEqual(takeKills({ tickRate: 2, frames: [{ weapon: 0 }, { weapon: 0 }] }), []);
 });
 
-test('the feed keeps recent kills, newest last, and fades each out', () => {
-  const kills = Array.from({ length: 7 }, (_, index) => ({ t: index, bot: index, weapon: 0, headshot: false }));
+test('a kill remembers whether the scope was up just before it and whether the player was off the ground', () => {
+  const rows = [
+    { weapon: 43, grounded: true, bots: [bot(100)] },
+    { weapon: 43, grounded: true, scoped: true, bots: [bot(100)] },
+    { weapon: 43, grounded: true, bots: [bot(100)] },
+    { weapon: 43, grounded: false, bots: [bot(0)] },
+    ...Array.from({ length: 5 }, () => ({ weapon: 43, grounded: true, bots: [bot(100), bot(100)] })),
+    { weapon: 43, grounded: true, bots: [bot(100), bot(0)] },
+  ];
+  const [scopedAirKill, bareGroundKill] = takeKills({ tickRate: 2, frames: rows });
+  assert.equal(scopedAirKill.scoped, true, 'a shot unscopes on the kill tick, so the ticks before count');
+  assert.equal(scopedAirKill.inAir, true);
+  assert.equal(bareGroundKill.bot, 1);
+  assert.equal(bareGroundKill.scoped, false);
+  assert.equal(bareGroundKill.inAir, false);
+});
+
+test('the feed keeps recent kills, newest last, with the death notice fade', () => {
+  const kills = Array.from({ length: 9 }, (_, index) => ({ t: index, bot: index, weapon: 0, headshot: false }));
   assert.deepEqual(killFeedAt(kills, -1), []);
-  const feed = killFeedAt(kills, 6.2);
-  assert.equal(feed.length, KILL_FEED_LIMIT);
-  assert.equal(feed.at(-1).bot, 6);
-  const fading = killFeedAt(kills.slice(0, 1), KILL_FEED_SECONDS - 0.25);
-  assert.ok(fading[0].alpha > 0 && fading[0].alpha < 1);
-  assert.deepEqual(killFeedAt(kills.slice(0, 1), KILL_FEED_SECONDS), []);
+  const feed = killFeedAt(kills, 8.2);
+  assert.equal(feed.length, NOTICE_LIMIT);
+  assert.equal(feed.at(-1).bot, 8);
+  const own = lifetime => killFeedAt(kills.slice(0, 1), lifetime);
+  assert.equal(own(0.1)[0].alpha > 0 && own(0.1)[0].alpha < 1, true, 'fading in');
+  assert.equal(own(3)[0].alpha, 1);
+  // The player's own kills stay 1.5 times as long as the game's 5 s, then fade out over a second.
+  assert.equal(own(NOTICE_SECONDS * LOCAL_NOTICE_MULTIPLIER - 0.01)[0].alpha, 1);
+  const fading = own(NOTICE_SECONDS * LOCAL_NOTICE_MULTIPLIER + NOTICE_FADE_OUT / 2)[0].alpha;
+  assert.ok(fading > 0 && fading < 1);
+  assert.deepEqual(own(noticeTotalSeconds(true)), []);
 });
 
-test('feed rows sit right-aligned under the top edge and scale with the frame', () => {
+test('notice timing follows the game: 5 s, 7.5 s for the player, 1 s fade out, 0.2 s fade in', () => {
+  assert.equal(noticeLifetime(false), 5);
+  assert.equal(noticeLifetime(true), 7.5);
+  assert.equal(noticeOpacity(-1), 0);
+  assert.equal(noticeOpacity(0), 0);
+  assert.ok(Math.abs(noticeOpacity(NOTICE_FADE_IN) - 1) < 1e-9);
+  assert.equal(noticeOpacity(4.99), 1);
+  assert.equal(noticeOpacity(5 + NOTICE_FADE_OUT), 0);
+  assert.equal(noticeOpacity(5.5, true), 1, 'a notice with the player in it is still solid');
+  assert.ok(noticeOpacity(5.5, false) > 0 && noticeOpacity(5.5, false) < 1);
+  // ease-out: the fade covers more than half of its range in the first half of its time.
+  assert.ok(noticeOpacity(5.5) < 0.5);
+});
+
+test('feed rows sit right-aligned under the 72 px top margin, 3 px apart, and scale with the frame', () => {
   const [first, second] = killFeedLayout([200, 120], 1, 1920);
-  assert.deepEqual(first, [1920 - 14 - 200, 14, 200, 30]);
-  assert.deepEqual(second, [1920 - 14 - 120, 48, 120, 30]);
-  assert.deepEqual(killFeedLayout([200], 2, 3840)[0], [3840 - 28 - 200, 28, 200, 60]);
+  // Row height: 6 px top padding + 20 px label + 2 px label margin + 3 px bottom padding.
+  assert.deepEqual(first, [1920 - 10 - 200, 72 + 3, 200, 31]);
+  assert.deepEqual(second, [1920 - 10 - 120, 72 + 3 + 31 + 3, 120, 31]);
+  assert.deepEqual(killFeedLayout([200], 2, 3840)[0], [3840 - 20 - 200, (72 + 3) * 2, 200, 62]);
+  assert.equal(NOTICE.top, 72);
 });
 
-test('CS victims get Counter-Strike bot names', () => {
-  assert.equal(csBotName(0), 'BOT Albert');
-  assert.equal(csBotName(10), 'BOT Albert');
-  assert.notEqual(csBotName(1), csBotName(0));
+test('opponents get random handles that are stable per seed, distinct from each other and never the player\'s name', () => {
+  const book = createNameBook('seed', ['Vortex', ' nyx ']);
+  const names = Array.from({ length: 40 }, (_, index) => book(index));
+  assert.equal(new Set(names).size, 40);
+  assert.ok(!names.some(name => ['vortex', 'nyx'].includes(name.toLowerCase())));
+  assert.deepEqual(Array.from({ length: 5 }, (_, index) => createNameBook('seed', ['Vortex', ' nyx '])(index)), names.slice(0, 5));
+  assert.notDeepEqual(Array.from({ length: 5 }, (_, index) => createNameBook('other')(index)), Array.from({ length: 5 }, (_, index) => createNameBook('seed')(index)));
+  assert.equal(book(0), book(0));
+  // Past the pool it numbers rather than repeating.
+  assert.equal(new Set(Array.from({ length: 600 }, (_, index) => book(index))).size, 600);
+  const replay = { mapId: 'de_mirage', frames: [{ x: 1, y: 2, z: 3 }], tickRate: 64 };
+  assert.equal(takeNameBook(replay, 'Me'), takeNameBook(replay, 'me'), 'one book per take and player name');
+  assert.equal(takeNameBook(replay, 'Me')(3), takeNameBook({ ...replay }, 'Me')(3), 'the same take gives the same names');
+});
+
+test('weapons get Counter-Strike 2 icons, and every icon the feed can name exists', () => {
+  const named = [['AK-47'], ['Glock-18'], ['AWP'], ['Desert Eagle'], ['Karambit'], ['M9 Bayonet'], ['T Default Knife'], ['CT Default Knife'],
+    ['Butterfly Knife'], ['HE Grenade'], ['Flashbang'], ['Smoke Grenade'], ['Molotov'], ['Decoy Grenade'], ['P250'],
+    ['Vandal'], ['Phantom'], ['Sheriff'], ['Operator'], ['Ghost'], ['Reaver Karambit', 'Melee'], ['Something New', 'Sniper'], ['Unknown']];
+  for (const [name, category] of named) assert.ok(KILL_FEED_ICONS[weaponIconId({ name, category })], name);
+  assert.equal(weaponIconId({ name: 'AK-47' }), 'ak47');
+  assert.equal(weaponIconId({ name: 'Reaver Karambit', category: 'Melee' }), 'knife_karambit');
+  assert.equal(weaponIconId({ name: 'Mystery', category: 'Sniper' }), 'awp');
+  for (const id of ['icon_headshot', 'penetrate', 'noscope', 'smoke_kill', 'blind_kill', 'inairkill', 'icon_suicide']) assert.ok(KILL_FEED_ICONS[id], id);
+  for (const icon of Object.values(KILL_FEED_ICONS)) assert.ok(icon.width > 0 && icon.height > 0 && icon.svg.startsWith('<svg'));
+});
+
+test('a notice reads killer, in-air, weapon, no-scope, wallbang, headshot, victim, in the game\'s order', () => {
+  const notice = { killer: { name: 'Me', team: 'ct' }, victim: { name: 'Them', team: 't' }, weapon: 'awp', headshot: true,
+    penetrate: true, noscope: true, inAir: true, attackerBlind: true, throughSmoke: true, local: 'killer' };
+  assert.deepEqual(noticeParts(notice).map(part => part.kind === 'name' ? part.text : part.id),
+    ['blind_kill', 'Me', 'inairkill', 'awp', 'noscope', 'smoke_kill', 'penetrate', 'icon_headshot', 'Them']);
+  const plain = noticeParts({ killer: { name: 'A', team: 't' }, victim: { name: 'B', team: 'ct' }, weapon: 'ak47' });
+  assert.deepEqual(plain.map(part => part.kind === 'name' ? part.text : part.id), ['A', 'ak47', 'B']);
+  assert.equal(plain[0].team, 't');
+  assert.equal(plain[2].team, 'ct');
+  const suicide = noticeParts({ killer: { name: 'A', team: 't' }, victim: { name: 'A', team: 't' }, weapon: 'world', suicide: true });
+  assert.deepEqual(suicide.map(part => part.kind === 'name' ? part.text : part.id), ['icon_suicide', 'A']);
 });
 
 test('the kill window wraps every kill with room either side', () => {

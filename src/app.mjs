@@ -11,8 +11,9 @@ import { selectDirectorClipSlices } from './director-clips.mjs';
 import { loadDirectorPlayerModel } from './director-players.mjs';
 import { MOVEMENT_PRESETS, SOURCE_UNITS_PER_METER, STAND_HEIGHT, TICK, TICK_RATE, createPlayer, mirageMovement, resolvePhysics, standingPosition, stepPlayer, stepThrownGrenade, toggleNoclip } from './movement.mjs';
 import { bindingKeys, loadMovementBindings, mouseButtonInput, movementActionsForInput, movementKeyLabel, movementKeyPressed, rebindMovementKey, wheelInput } from './movement-bindings.mjs';
-import { AIM_ASSIST_PRESETS, botAgentCodeForSlot, createMatch, createPracticeLoadout, createPracticeRange, cycleGrenade, equipWeapon, findAimAssistTarget, FIREFLY_SLOT, KESTREL_SLOT, MAX_PRACTICE_BOTS, P250_SLOT, infiniteAmmoEnabled, setInfiniteAmmo, matchSnapshot, placePracticeBot, resetRound, respawnAllPracticeTargets, respawnPracticeTarget, respawnPracticeTargets, selectCourseTeam, setMatchSite, shotAim, stepMatch, stepPracticeRange, traceBulletSurface, tracePracticeShot, usesScope, visibleAgentCodes, weaponFor, WEAPONS, weaponReadySeconds, weaponSupportsAimAssist } from './match.mjs';
+import { AIM_ASSIST_PRESETS, botAgentCodeForSlot, botAnimationSnapshot, createMatch, createPracticeLoadout, createPracticeRange, cycleGrenade, equipWeapon, findAimAssistTarget, FIREFLY_SLOT, KESTREL_SLOT, MAX_PRACTICE_BOTS, P250_SLOT, infiniteAmmoEnabled, setInfiniteAmmo, matchSnapshot, placePracticeBot, resetRound, respawnAllPracticeTargets, respawnPracticeTarget, respawnPracticeTargets, selectCourseTeam, setMatchSite, shotAim, stepMatch, stepPracticeRange, traceBulletSurface, tracePracticeShot, usesScope, visibleAgentCodes, weaponFor, WEAPONS, weaponReadySeconds, weaponSupportsAimAssist } from './match.mjs';
 import { createRecorder, parseReplay, replayDuration, sampleReplay, TRACER_SECONDS } from './replay.mjs';
+import { createGaitTracker, groundBelow } from './anim-gait.mjs';
 import { applyWeaponLoadout, readPracticeSpawns, readSessionLoadouts, sessionKey, snapshotPracticeSpawns, snapshotWeaponLoadout } from './session-loadout.mjs';
 import { aimWithRecoil, cameraRecoilPitch, cameraWithRecoil, createRecoil, stepRecoil } from './recoil.mjs';
 import { createFrameLog } from './frame-log.mjs';
@@ -23,8 +24,10 @@ import { renderVideo, sizedVideoBitrate, videoSize, VIDEO_SIZE_TARGETS, VIDEO_SP
 import { blendOffsets, createFrameBlender, fadeAudio, fadeLevel, FADE_CHOICES, normalizeBlend } from './export-effects.mjs';
 import { EXPORT_PRESET_FIELDS, EXPORT_PRESETS, matchExportPreset } from './export-presets.mjs';
 import { cuesBetween, exportCueTimes, mixTakeAudio, takeSoundCues } from './take-audio.mjs';
-import { captionAlpha, drawClipHud, keyBits } from './clip-hud.mjs';
-import { csBotName, killClips, killFeedAt, killWindow, takeKills } from './kill-feed.mjs';
+import { captionAlpha, drawClipHud, keyBits, preloadNoticeIcons } from './clip-hud.mjs';
+import { killClips, killFeedAt, killWindow, takeKills } from './kill-feed.mjs';
+import { createKillFeedView } from './kill-feed-view.mjs';
+import { createNameBook, takeNameBook, weaponIconId } from './kill-notice.mjs';
 import { isTypingTarget, keymap } from './editor-keys.mjs';
 import { createEditorSettings } from './editor-settings.mjs';
 import { createReplayEditor } from './replay-editor.mjs';
@@ -148,7 +151,6 @@ const USER_DEFAULT_SETTINGS = Object.freeze({
   fakeArmor: 50,
   fakeMoney: 800,
   fakePlayerName: 'Player',
-  fakeEnemyName: 'aspas',
   cleanRecHud: true,
   cpKeepVel: false,
   indShowTech: true,
@@ -316,7 +318,6 @@ $('fake-score-enemy').value = Number.isFinite(stored.fakeScoreEnemy) ? stored.fa
 $('fake-armor').value = ['0', '25', '50'].includes(String(stored.fakeArmor)) ? String(stored.fakeArmor) : String(USER_DEFAULT_SETTINGS.fakeArmor);
 $('fake-money').value = Number.isFinite(stored.fakeMoney) ? stored.fakeMoney : USER_DEFAULT_SETTINGS.fakeMoney;
 $('fake-player-name').value = typeof stored.fakePlayerName === 'string' && stored.fakePlayerName.trim() ? stored.fakePlayerName : USER_DEFAULT_SETTINGS.fakePlayerName;
-$('fake-enemy-name').value = typeof stored.fakeEnemyName === 'string' && stored.fakeEnemyName.trim() ? stored.fakeEnemyName : USER_DEFAULT_SETTINGS.fakeEnemyName;
 $('clean-rec-hud').checked = stored.cleanRecHud ?? USER_DEFAULT_SETTINGS.cleanRecHud;
 $('cp-keep-vel').checked = stored.cpKeepVel ?? USER_DEFAULT_SETTINGS.cpKeepVel;
 $('ind-show-tech').checked = stored.indShowTech ?? USER_DEFAULT_SETTINGS.indShowTech;
@@ -494,6 +495,12 @@ let reloadAt = -Infinity;
 let equipAt = 0;
 let weaponReadyAt = 0;
 let deathAt = Infinity;
+// Live third-person gait of the runner, stepped once per simulation tick with the same tracker the replay precompute
+// runs over recorded frames, so live play and a replay feed the view the same `anim`.
+const gaitTracker = createGaitTracker();
+const JUMP_EVENT_TYPES = new Set(['jump', 'bhop', 'jumpbug', 'edgejump']);
+let gaitPlayer = null;
+let runnerAnim = null;
 let inspectAt = -Infinity;
 let inspectQueuedUntil = -Infinity;
 let recoil = createRecoil();
@@ -515,8 +522,8 @@ let takeoffSpeed = 0;
 let takeoffAt = -Infinity;
 let wasGroundedInd = true;
 let activeSettingsPage = 'session';
-const killfeedEntries = [];
-let killfeedDirty = false;
+const killFeedView = createKillFeedView($('val-killfeed'));
+preloadNoticeIcons();
 
 function getCpStack(mapId = map?.id) {
   if (!mapId) return createCheckpointStack();
@@ -560,8 +567,26 @@ function spawnPlayer(point) {
   state.grounded = true;
   return state;
 }
+// The yaw that faces INTO the ladder the player is on (the ladder normal points out of its face).
+function ladderYawOf(climber) {
+  const normal = climber.ladder?.ladder?.normal;
+  return normal ? Math.atan2(normal[0], normal[1]) : undefined;
+}
+function stepRunnerGait(events) {
+  const airborne = !player.grounded && !player.ladder;
+  const floor = airborne ? groundBelow(map.nearbySolids?.(player.x, player.z, 0.5, player.y - 40, player.y + 0.2) ?? map.solids, player.x, player.y, player.z) : null;
+  runnerAnim = gaitTracker.step({
+    // The recorded frame carries the camera yaw (with recoil), so the live gait is measured against the same yaw.
+    vx: player.vx, vy: player.vy, vz: player.vz, yaw: gameplayPose().yaw, y: player.y, grounded: player.grounded,
+    crouch: crouchView.stanceBlend, keys: tickKeys, jump: events.some(type => JUMP_EVENT_TYPES.has(type)),
+    ladder: Boolean(player.ladder), ladderYaw: ladderYawOf(player), groundY: floor ?? undefined,
+    teleport: Boolean(player.teleport) || player !== gaitPlayer,
+  }, TICK);
+  gaitPlayer = player;
+}
 function basePose() {
-  return { ...player, ladder: Boolean(player.ladder), eyeY: crouchView.eyeY, stanceBlend: crouchView.stanceBlend, scopeLevel, team: map?.team };
+  const ladderYaw = ladderYawOf(player);
+  return { ...player, ladder: Boolean(player.ladder), ...(ladderYaw !== undefined && { ladderYaw }), eyeY: crouchView.eyeY, stanceBlend: crouchView.stanceBlend, scopeLevel, team: map?.team };
 }
 function gameplayPose() {
   return cameraWithRecoil(basePose(), recoil);
@@ -652,7 +677,6 @@ function settingsSnapshot() {
     fakeArmor: Number($('fake-armor').value),
     fakeMoney: Number($('fake-money').value),
     fakePlayerName: $('fake-player-name').value,
-    fakeEnemyName: $('fake-enemy-name').value,
     cleanRecHud: $('clean-rec-hud').checked,
     cpKeepVel: $('cp-keep-vel').checked,
     indShowTech: $('ind-show-tech').checked,
@@ -837,64 +861,51 @@ function activeAimAssistWorld() {
   return loadout;
 }
 
-const AGENT_NAME_BY_CODE = Object.freeze(
-  Object.fromEntries(prepared.agentCatalog.map(agent => [agent.code, agent.name])),
-);
-
-function victimDisplayName(victimId, isPractice) {
-  const custom = $('fake-enemy-name')?.value.trim();
-  if (Number.isInteger(victimId) && victimId >= 0) {
-    const enemyOnly = Boolean(isPractice || (match && match.bots.every(b => b.team === 1)));
-    const code = botAgentCodeForSlot(victimId, { practiceBots: isPractice, enemyOnly, playerAgent: selectedAgentCode });
-    const name = AGENT_NAME_BY_CODE[code];
-    if (name) return name;
-  }
-  return custom || 'Opponent';
+// Kill feed names: the player is themselves; everyone else is a random handle that stays the same for a bot all session
+// (live) or all take (replay), and is never the player's own name.
+const liveNames = { seed: Math.random().toString(36).slice(2), own: null, book: null };
+const ownPlayerName = () => $('fake-player-name').value.trim() || 'Player';
+function liveVictimName(botId) {
+  const own = ownPlayerName();
+  if (liveNames.own !== own) { liveNames.book = createNameBook(liveNames.seed, [own]); liveNames.own = own; }
+  return liveNames.book(Number.isInteger(botId) && botId >= 0 ? botId : 0);
 }
+const replayVictimName = bot => takeNameBook(replay, ownPlayerName())(bot);
+const killFeedTeam = () => (map?.team === 'ct' || map?.team === 't' ? map.team : $('lobby-team').value === 'ct' ? 'ct' : 't');
+const replayKillFeedTeam = () => (replay?.team === 'ct' || replay?.team === 't' ? replay.team : killFeedTeam());
+const weaponIcon = slot => weaponIconId({ name: weaponBaseName(slot), category: WEAPONS[slot]?.category });
+let testKillCount = 0;
 
 function triggerHitmarker(headshot = false) {
   hitmarkerUntil = simulated + (headshot ? 0.19 : 0.13);
   hitmarkerHeadshot = Boolean(headshot);
 }
 
-function pushKillfeed({ killer, victim, weaponLabel, headshot = false }) {
-  killfeedEntries.unshift({ killer, victim, weaponLabel, headshot, until: simulated + 5.5 });
-  if (killfeedEntries.length > 5) killfeedEntries.pop();
+// A death notice for the live HUD. `local` is 'killer' when the player made the kill, 'victim' when they died.
+function pushKillfeed({ killerName, killerTeam, victimName, victimTeam, weapon, local = 'killer', headshot = false,
+  penetrate = false, noscope = false, inAir = false }) {
+  killFeedView.push({ killer: { name: killerName, team: killerTeam }, victim: { name: victimName, team: victimTeam },
+    weapon, headshot, penetrate, noscope, inAir, local }, simulated);
+  if (local !== 'killer') return;
   fakeKillStreak = Math.min(5, fakeKillStreak + 1);
   killBannerUntil = simulated + 1.7;
   killBannerPopUntil = simulated + 0.16;
   killBannerHeadshot = Boolean(headshot);
   killBannerStreak = fakeKillStreak;
-  killfeedDirty = true;
-  renderKillfeed();
 }
 
 function renderKillfeed() {
-  const before = killfeedEntries.length;
-  for (let i = killfeedEntries.length - 1; i >= 0; i--) {
-    if (simulated >= killfeedEntries[i].until) killfeedEntries.splice(i, 1);
-  }
-  if (!killfeedDirty && killfeedEntries.length === before) return;
-  killfeedDirty = false;
-  const feed = $('val-killfeed');
-  feed.replaceChildren(...killfeedEntries.map(entry => {
-    const row = document.createElement('div');
-    row.className = 'kf-row';
-    const k = document.createElement('span');
-    k.textContent = entry.killer;
-    const w = document.createElement('span');
-    w.className = 'kf-weapon';
-    w.textContent = entry.weaponLabel.toUpperCase();
-    const hs = document.createElement('span');
-    hs.className = 'kf-hs';
-    if (entry.headshot) {
-      hs.innerHTML = '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="8" cy="8" r="4.5"/><path d="M8 1.5V4M8 12V14.5M1.5 8H4M12 8H14.5"/></svg>';
-    }
-    const v = document.createElement('span');
-    v.textContent = entry.victim;
-    row.append(k, w, hs, v);
-    return row;
-  }));
+  killFeedView.update(simulated, Math.max(0.4, ($('stage').clientHeight || 1080) / 1080));
+}
+
+// The Test killfeed button and K: a headshot kill by the player on the next random handle.
+function pushTestKill() {
+  const loadout = match ?? practiceLoadout;
+  const team = killFeedTeam();
+  const slot = loadout?.weapon ?? 0;
+  pushKillfeed({ killerName: ownPlayerName(), killerTeam: team, victimName: liveVictimName(testKillCount),
+    victimTeam: team === 'ct' ? 't' : 'ct', weapon: weaponIcon(slot), headshot: true, noscope: usesScope(slot) && !loadout?.scoped });
+  testKillCount += 1;
 }
 
 async function restoreLocalLibrary(library) {
@@ -1288,8 +1299,7 @@ function startSession(course, requestedMode = lobbyMode) {
   lastEbHitAt = lastJbHitAt = lastEjHitAt = lastPxHitAt = takeoffAt = -Infinity;
   wasGroundedInd = true;
   fakeKillStreak = 0;
-  killfeedEntries.length = 0;
-  killfeedDirty = true;
+  killFeedView.clear();
   stopRoutePlayback(routePlayback);
   tell();
   selectMap(course);
@@ -2040,7 +2050,7 @@ function openReplay(take, { saved = false } = {}) {
     const mark = document.createElement('i');
     mark.className = `marker kill${kill.headshot ? ' headshot' : ''}`;
     mark.style.left = `${100 * kill.t / takeLength}%`;
-    mark.title = `${counterStrike ? csBotName(kill.bot) : victimDisplayName(kill.bot, kill.practice)} · ${weaponBaseName(kill.weapon)}` +
+    mark.title = `${replayVictimName(kill.bot)} · ${weaponBaseName(kill.weapon)}` +
       (kill.headshot ? ' · headshot' : '');
     return mark;
   }));
@@ -2049,7 +2059,7 @@ function openReplay(take, { saved = false } = {}) {
     ...markerLimit(replay.events).filter(event => event.type !== 'jump').map(event =>
       ({ t: event.tick / replay.tickRate, type: event.type, label: eventNames[event.type] })),
     ...kills.map(kill => ({ t: kill.t, type: kill.headshot ? 'kill headshot' : 'kill',
-      label: `${counterStrike ? csBotName(kill.bot) : victimDisplayName(kill.bot, kill.practice)} · ${weaponBaseName(kill.weapon)}` })),
+      label: `${replayVictimName(kill.bot)} · ${weaponBaseName(kill.weapon)}` })),
   ].sort((a, b) => a.t - b.t));
   replayEditor.refreshKeys();
   takeAutosaveName = autosaveName(take, takeLength);
@@ -2177,6 +2187,7 @@ function combatSnapshot(equip = false, inspect = false, tracer, routePose = rout
     ...(loadout.bots.length > 0 && { bots: matchSnapshot(loadout) }),
     ...(anyDead && { botDeathAges: loadout.bots.map(bot => bot.deathAge ?? null) }),
     ...(anyDead && { botDeathZones: loadout.bots.map(bot => bot.alive ? null : (bot.deathZone ?? 'body')) }),
+    ...botAnimationSnapshot(loadout),
     ...(practiceLoadout?.bots.length > 0 && { practiceBots: true }),
     ...(sway.some(Boolean) && { sway }), health: loadout.health,
     ...(recoil.pitch && { recoilPitch: recoil.pitch }), ...(recoil.yaw && { recoilYaw: recoil.yaw }),
@@ -2504,7 +2515,10 @@ function advance(yawDelta = 0) {
   const aim = gameplayPose();
   const shotPose = aimWithRecoil(rawAim, recoil);
   const wasReloading = loadout.reloading;
-  const stepOptions = { playerInvulnerable: true, aimAssist: aimSettings, respawnTargets: $('auto-respawn-targets').checked };
+  // CS2 team rigs play real 1.3-3.2 s death clips, so auto-respawned practice targets stay down until the clip has played.
+  const respawnTargets = $('auto-respawn-targets').checked;
+  const corpseClips = respawnTargets && Boolean(map?.teamModels?.size) && [...map.teamModels.values()].every(rig => rig.animations?.death_chest_a);
+  const stepOptions = { playerInvulnerable: true, aimAssist: aimSettings, respawnTargets, corpseClips };
   if (match) stepMatch(match, shotPose, input, stepOptions);
   else stepPracticeRange(practiceLoadout, shotPose, input, Boolean(recorder) || $('live-bot-fire').checked, stepOptions);
   if (!wasReloading && loadout.reloading) sfx.reload(weaponFor(loadout, loadout.weapon), loadout.weapon);
@@ -2519,13 +2533,14 @@ function advance(yawDelta = 0) {
 
   if ((loadout.playerKills ?? 0) > priorKills) {
     const kills = loadout.lastKills?.length ? loadout.lastKills : (loadout.lastKill ? [loadout.lastKill] : []);
-    const killerName = $('fake-player-name').value.trim() || 'Player';
+    const team = killFeedTeam();
     for (const kill of kills) {
       pushKillfeed({
-        killer: killerName,
-        victim: victimDisplayName(kill?.victimId, !match),
-        weaponLabel: `${weaponBaseName(loadout.weapon)}${kill?.wallbang ? ' [WB]' : ''}`,
-        headshot: Boolean(kill?.headshot),
+        killerName: ownPlayerName(), killerTeam: team,
+        victimName: liveVictimName(kill?.victimId), victimTeam: team === 'ct' ? 't' : 'ct',
+        weapon: weaponIcon(kill?.weapon ?? loadout.weapon),
+        headshot: Boolean(kill?.headshot), penetrate: Boolean(kill?.wallbang),
+        noscope: Boolean(kill?.noscope), inAir: Boolean(kill?.inAir),
       });
     }
   }
@@ -2621,6 +2636,7 @@ function advance(yawDelta = 0) {
     previousPose = null;
     motionBlurCut = true;
   }
+  stepRunnerGait(events);
   const snap = combatSnapshot(equipped, inspected, tracer, playedPose);
   if (recorder) {
     recorder.capture(gameplayPose(), events, snap);
@@ -3172,7 +3188,7 @@ $('route-file').onchange = async () => {
 };
 
 // HUD & Indicator controls
-for (const id of ['fake-score-ally', 'fake-score-enemy', 'fake-armor', 'fake-money', 'fake-player-name', 'fake-enemy-name',
+for (const id of ['fake-score-ally', 'fake-score-enemy', 'fake-armor', 'fake-money', 'fake-player-name',
   'clean-rec-hud', 'ind-show-tech', 'ind-show-speed', 'ind-show-takeoff', 'val-show-minimap']) {
   $(id).onchange = () => { saveSettings(); refresh(); };
   if ($(id).type === 'text' || $(id).type === 'number') $(id).oninput = saveSettings;
@@ -3181,15 +3197,7 @@ $('ind-font').onchange = () => {
   applyIndicatorFont($('ind-font').value);
   saveSettings();
 };
-$('trigger-fake-kill').onclick = () => {
-  const loadout = match ?? practiceLoadout;
-  pushKillfeed({
-    killer: $('fake-player-name').value.trim() || 'Player',
-    victim: $('fake-enemy-name').value.trim() || 'aspas',
-    weaponLabel: weaponBaseName(loadout?.weapon ?? 0),
-    headshot: true,
-  });
-};
+$('trigger-fake-kill').onclick = pushTestKill;
 
 // Crosshair controls
 for (const btn of document.querySelectorAll('[data-ch-preset]')) {
@@ -3692,15 +3700,7 @@ document.addEventListener('keydown', event => {
     applyHudStyle(next);
     toast(`HUD: ${next.toUpperCase()}`, 1.2);
   }
-  else if (event.code === 'KeyK') {
-    const loadout = match ?? practiceLoadout;
-    pushKillfeed({
-      killer: $('fake-player-name').value.trim() || 'Player',
-      victim: $('fake-enemy-name').value.trim() || 'aspas',
-      weaponLabel: weaponBaseName(loadout?.weapon ?? 0),
-      headshot: true,
-    });
-  }
+  else if (event.code === 'KeyK') pushTestKill();
   else if (event.code === 'Enter' && match) {
     const ended = match.phase === 'ended';
     resetPosition();
@@ -4112,15 +4112,16 @@ function previewClipTime(settings) {
   return { seconds: map.outputTimeAt(Math.min(trimOut, Math.max(trimIn, time))), duration: map.duration };
 }
 
-// The take's kill feed at take time `t`. Victims are CS bots on the CS maps and named like the live feed
-// elsewhere. Null when it is empty.
+// The take's kill feed at take time `t`, drawn like the live one: the player's kills, victims on random handles that
+// are the same every time the take is previewed or rendered. Null when it is empty.
 function clipKillFeed(t) {
-  const killer = $('fake-player-name').value.trim() || 'Player';
-  const counterStrike = isCounterStrikeMap(map);
+  const killerName = ownPlayerName();
+  const team = replayKillFeedTeam();
+  const book = takeNameBook(replay, killerName);
   const entries = killFeedAt(takeKills(replay), t).map(kill => ({
-    killer, weapon: weaponBaseName(kill.weapon),
-    victim: counterStrike ? csBotName(kill.bot) : victimDisplayName(kill.bot, kill.practice),
-    headshot: kill.headshot, alpha: Math.round(kill.alpha * 100) / 100,
+    killer: { name: killerName, team }, victim: { name: book(kill.bot), team: team === 'ct' ? 't' : 'ct' },
+    weapon: weaponIcon(kill.weapon), headshot: kill.headshot, noscope: usesScope(kill.weapon) && !kill.scoped,
+    inAir: kill.inAir, local: 'killer', alpha: Math.round(kill.alpha * 100) / 100,
   }));
   return entries.length ? entries : null;
 }
@@ -4201,6 +4202,7 @@ async function renderClip(settings, start, end, { name, quick, signal, onProgres
   const stream = videoStreamFactory(name, onOpened, quick);
   try {
     await ensureDirectorPlayerModels(replay);
+    if (settings.killFeed) await preloadNoticeIcons();
     const gameSound = settings.audio ? await exportAudio(timeMap, duration, start, end).catch(error => {
       console.warn('Game sound could not be mixed', error);
       return null;
@@ -5308,6 +5310,8 @@ function frame(now) {
     ...livePose, ...combatSnapshot(), shot: fireAge <= 0.065, fireAge,
     thrownGrenades,
     deathAge: renderTime - deathAt,
+    ...(runnerAnim && { anim: runnerAnim }),
+    ...(Number.isFinite(deathAt) && { deathCrouched: Boolean(player.crouched) }),
     secondaryShot, tracers: recentTracers.map(({ tracer, seconds }) => ({ ...tracer, age: renderTime - seconds })),
     impacts: recentImpacts.map(ev => ({ pos: ev.pos, normal: ev.normal, kind: ev.kind, age: renderTime - ev.seconds })),
     reloadAge: renderTime - reloadAt, equipAge: renderTime - equipAt, inspectAge: renderTime - inspectAt,
@@ -5321,6 +5325,13 @@ function frame(now) {
     const knife = knifeForPlayback(sampled);
     if (knife?.ready && !knife.asset && !knife.error) return;
     if (knife) sampled.weaponAsset = knife.asset ?? stockWeapons.get(FIREFLY_SLOT);
+  }
+  // Exact one-tick bot velocities (world m/s, null for dead bots) for the view's live gait; taken before the render lerp.
+  if (!reviewing && previousPose?.bots && sampled.bots) {
+    sampled.botVelocities = sampled.bots.map((row, index) => {
+      const prev = previousPose.bots[index];
+      return prev?.[5] > 0 && row[5] > 0 ? [(row[0] - prev[0]) / TICK, (row[2] - prev[2]) / TICK] : null;
+    });
   }
   if (!reviewing && running && alpha < 1 && previousPose?.bots && sampled.bots) {
     for (const [index, row] of sampled.bots.entries()) {

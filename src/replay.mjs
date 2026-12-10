@@ -5,6 +5,7 @@ import { BOT_FALL_SECONDS, WEAPONS } from './match.mjs';
 import { checkedMapProps, createMapPropRecorder, sampledMapProps } from './map-prop-replay.mjs';
 import { TICK_RATE } from './movement.mjs';
 import { createViewmodelState, resetViewmodelState, stepViewmodelTravel } from './viewmodel-motion.mjs';
+import { createGaitTracker, KEY_WALK, LADDER_CYCLE_M, wrapDegrees } from './anim-gait.mjs';
 
 const FORMAT = 'valorant-source-replay';
 const VERSION = 1;
@@ -20,6 +21,15 @@ const BOT_YAW_LIMIT = Math.floor(Math.PI * 1000) / 1000;
 const BOT_PITCH_LIMIT = Math.floor(Math.PI * 500) / 1000;
 const weaponTimings = new WeakMap();
 const viewmodelTracks = new WeakMap();
+const animTracks = new WeakMap();
+const botTracks = new WeakMap();
+const JUMP_EVENTS = new Set(['jump', 'bhop', 'jumpbug', 'edgejump']);
+const DEATH_ZONES = new Set(['head', 'body', 'leg']);
+// A take that opens on a bot whose capped death age is saturated (1.2 s) cannot know how long ago it died.
+const LONG_DEAD_SECONDS = 30;
+const BOT_MOVE_LIMIT = 3.5;
+const BOT_SPEED_LIMIT = 8;
+const MAX_ANIM_AGE = 99;
 
 export const MAX_REPLAY_SECONDS = 3600;
 export const MAX_REPLAY_TEXT_LENGTH = 128 * 1024 * 1024;
@@ -181,6 +191,27 @@ function checkedCombat(combat, tick) {
       throw invalid();
     });
   }
+  if (combat.botCrouch !== undefined) {
+    const mask = combat.botCrouch;
+    if (!Number.isInteger(mask) || mask < 0 || mask >= 1 << MAX_BOTS || !bots || (mask >> bots.length) !== 0) throw invalid();
+    if (mask) fields.botCrouch = mask;
+  }
+  if (combat.botDeathYaws !== undefined) {
+    const yaws = combat.botDeathYaws;
+    if (!Array.isArray(yaws) || yaws.length !== bots?.length) throw invalid();
+    const checked = Array.from(yaws, (yaw, i) => {
+      if (yaw === null) return null;
+      if (!bounded(yaw, 1000000) || bots[i][5] !== 0) throw invalid();
+      return compactAngle(normalizeYaw(yaw), BOT_YAW_LIMIT);
+    });
+    if (checked.some(yaw => yaw !== null)) fields.botDeathYaws = checked;
+  }
+  // The runner's killing blow, stored on the health 0 frame (the recorder keeps only the first one).
+  for (const field of ['deathZone', 'deathYaw']) {
+    if (combat[field] === undefined || combat[field] === null) continue;
+    if (fields.health !== 0 || (field === 'deathZone' ? !DEATH_ZONES.has(combat.deathZone) : !bounded(combat.deathYaw, 1000000))) throw invalid();
+    fields[field] = field === 'deathZone' ? combat.deathZone : compactAngle(normalizeYaw(combat.deathYaw), BOT_YAW_LIMIT);
+  }
   return fields;
 }
 
@@ -196,6 +227,7 @@ function checkedFrame(frame, tick, combat = frame) {
       typeof grounded !== 'boolean' || typeof crouched !== 'boolean' ||
       (frame.teleport !== undefined && typeof frame.teleport !== 'boolean') ||
       (frame.ladder !== undefined && typeof frame.ladder !== 'boolean') ||
+      (frame.ladderYaw !== undefined && !bounded(frame.ladderYaw, 1000000)) ||
       (eyeY !== undefined && (!Number.isFinite(eyeY) || !bounded(eyeY - y, 2.5))) ||
       (stanceBlend !== undefined && (!Number.isFinite(stanceBlend) || stanceBlend < 0 || stanceBlend > 1))) {
     throw new Error(`Invalid replay frame ${tick}.`);
@@ -205,6 +237,8 @@ function checkedFrame(frame, tick, combat = frame) {
     x, y, z, vx, vy, vz, yaw: normalizeYaw(yaw), pitch, grounded, crouched,
     ...(frame.teleport && { teleport: true }),
     ...(frame.ladder && { ladder: true }),
+    // The yaw that faces INTO the ladder, only meaningful while climbing.
+    ...(frame.ladder && frame.ladderYaw !== undefined && { ladderYaw: compactAngle(normalizeYaw(frame.ladderYaw), BOT_YAW_LIMIT) }),
     ...(eyeY !== undefined && { eyeY: compact(eyeY) }),
     ...(stanceBlend !== undefined && { stanceBlend: compact(stanceBlend) }),
     ...checkedCombat(combat, tick),
@@ -238,6 +272,10 @@ function validateIdentifiers(mapId, checkpointId) {
  * A shot may also store its world tracer or mark a secondary knife attack.
  * Weapon index changes always count as equip ticks.
  * New takes may set quickEquip to use the shorter draw timing.
+ * Optional animation fields (older readers drop them, older takes default them): `botCrouch` (bitmask over the bot
+ * rows), `botDeathYaws` (world yaw in radians of the bullet that killed each defeated bot, else null), the player's
+ * `ladderYaw` (the yaw that faces into the ladder while climbing) and, on the first health 0 frame, `deathZone` and
+ * `deathYaw`. sampleReplay derives `anim`, `botAnim` and the uncapped death clocks from the recorded frames alone.
  */
 function recordedLoadout(agentCode, weaponSkins) {
   const loadout = {};
@@ -288,6 +326,11 @@ export function createRecorder({ mapId, sceneSha256, checkpointId = null, tickRa
       const tick = frames.length;
       const frame = checkedFrame(player, tick, combat);
       if (frame.skin === (loadout.weaponSkins?.[frame.weapon] ?? null)) delete frame.skin;
+      // Only the first health 0 frame carries how the runner died.
+      if (frames[tick - 1]?.health === 0) {
+        delete frame.deathZone;
+        delete frame.deathYaw;
+      }
       frames.push(frame);
       propRecorder?.capture(tick);
       if (markers.length > 0) {
@@ -470,6 +513,236 @@ function viewmodelTrackFor(replay) {
   return track;
 }
 
+/**
+ * Direction facing INTO the ladder for every climbing frame (NaN elsewhere): the recorded `ladderYaw`, or for takes
+ * that predate it an estimate from the climb itself. The estimate assumes the climber faces the ladder (circular mean
+ * of the view yaw over the whole climb) and, when the climber slid sideways along the rungs, snaps to the direction
+ * perpendicular to that slide that is closest to the mean.
+ */
+function ladderYawsFor(frames) {
+  const yaws = new Float32Array(frames.length).fill(NaN);
+  for (let start = 0; start < frames.length;) {
+    if (!frames[start].ladder) { start++; continue; }
+    let end = start + 1;
+    while (end < frames.length && frames[end].ladder && !frames[end].teleport) end++;
+    let missing = false, sin = 0, cos = 0;
+    for (let i = start; i < end; i++) {
+      if (frames[i].ladderYaw === undefined) missing = true;
+      sin += Math.sin(frames[i].yaw);
+      cos += Math.cos(frames[i].yaw);
+    }
+    let estimate = Math.atan2(sin, cos);
+    if (missing) {
+      let slideSin = 0, slideCos = 0, slides = 0;
+      for (let i = start; i < end; i++) {
+        const { vx, vz } = frames[i];
+        const speed = Math.hypot(vx, vz);
+        if (speed < 0.5) continue;
+        // Into the ladder is either perpendicular to the slide; yaw of a direction (dx, dz) is atan2(-dx, -dz).
+        const first = Math.atan2(vz / speed, -vx / speed), second = first + Math.PI;
+        const pick = Math.abs(normalizeYaw(first - estimate)) <= Math.abs(normalizeYaw(second - estimate)) ? first : second;
+        slideSin += Math.sin(pick) * speed;
+        slideCos += Math.cos(pick) * speed;
+        slides++;
+      }
+      if (slides >= 8) estimate = Math.atan2(slideSin, slideCos);
+    }
+    for (let i = start; i < end; i++) yaws[i] = frames[i].ladderYaw ?? estimate;
+    start = end;
+  }
+  return yaws;
+}
+
+/**
+ * Per-frame gait of the runner, precomputed once per replay (like viewmodelTrackFor) so any scrub, seek or export
+ * sub-frame reads the same values. One causal gait tracker runs over every frame (the same maths the live path steps
+ * per tick); the height above the ground then looks ahead to where each airborne stretch lands, which a recorded
+ * replay allows. Heights: while a jump rises the ground below blends from the takeoff level to the landing level
+ * (so hopping onto a ledge does not start in the landing pose); while falling it is simply the height above the
+ * landing; riding (surf / ramp slide) is 0.
+ */
+function animTrackFor(replay) {
+  const cached = animTracks.get(replay);
+  if (cached) return cached;
+  const { frames, tickRate } = replay;
+  const count = frames.length;
+  const dt = 1 / tickRate;
+  const jumpAt = new Uint8Array(count);
+  for (const event of replay.events ?? []) if (JUMP_EVENTS.has(event.type) && event.tick < count) jumpAt[event.tick] = 1;
+  const ladderYaw = ladderYawsFor(frames);
+  const track = {
+    fwd: new Float32Array(count), left: new Float32Array(count), phase: new Float64Array(count),
+    air: new Uint8Array(count), jumped: new Uint8Array(count), airTime: new Float32Array(count),
+    height: new Float32Array(count), landAge: new Float32Array(count), riding: new Uint8Array(count),
+    ladderBack: new Uint8Array(count), ladderYaw, yawRate: new Float32Array(count),
+  };
+  const tracker = createGaitTracker();
+  const out = {};
+  for (let i = 0; i < count; i++) {
+    const frame = frames[i];
+    tracker.step({
+      vx: frame.vx, vy: frame.vy, vz: frame.vz, yaw: frame.yaw, y: frame.y, grounded: frame.grounded,
+      crouch: frame.stanceBlend ?? Number(frame.crouched), keys: frame.keys ?? 0, jump: jumpAt[i] === 1,
+      ladder: Boolean(frame.ladder), ladderYaw: ladderYaw[i], teleport: i === 0 || Boolean(frame.teleport),
+    }, dt, out);
+    track.fwd[i] = out.fwd;
+    track.left[i] = out.left;
+    track.phase[i] = out.phase;
+    track.air[i] = Number(out.air);
+    track.jumped[i] = Number(out.jumped);
+    track.airTime[i] = out.airTime;
+    track.height[i] = out.height;
+    track.landAge[i] = out.landAge;
+    track.riding[i] = Number(out.riding);
+    track.ladderBack[i] = Number(out.ladderBack);
+    track.yawRate[i] = out.yawRate;
+  }
+  const { air, airTime, riding, height } = track;
+  for (let start = 0; start < count;) {
+    if (!air[start]) { start++; continue; }
+    // A run ends at touchdown, a ladder grab, a teleport, or a fresh takeoff (a bunny hop lands and jumps on one tick).
+    let end = start + 1;
+    while (end < count && air[end] && airTime[end] > 0 && !frames[end].teleport) end++;
+    const landed = end < count && !frames[end].teleport;
+    let apexY = -Infinity, lowY = Infinity;
+    for (let i = start; i < end; i++) {
+      apexY = Math.max(apexY, frames[i].y);
+      lowY = Math.min(lowY, frames[i].y);
+    }
+    const takeoffY = frames[start].y;
+    const landY = landed ? frames[end].y : lowY;
+    const lift = Math.min(takeoffY, landY);
+    for (let i = start; i < end; i++) {
+      const { y, vy } = frames[i];
+      let ground = landY;
+      if (vy > 0 && apexY > takeoffY) ground = lift + (landY - lift) * Math.min(1, Math.max(0, (y - takeoffY) / (apexY - takeoffY)));
+      height[i] = riding[i] ? 0 : Math.max(0, y - ground);
+    }
+    start = end;
+  }
+  animTracks.set(replay, track);
+  return track;
+}
+
+/**
+ * Gait and death bookkeeping for every bot row, precomputed once per replay. Velocity is the position change over a
+ * +-0.05 s window (the same window botSpeeds uses), ignoring windows that span a death, teleport or respawn.
+ * `deathStart` is the (possibly fractional or negative) tick a bot's current death began; takes that open on a dead
+ * bot start from its recorded capped age, or from a long time ago when that age is saturated. Null without bots.
+ */
+function botTrackFor(replay) {
+  if (botTracks.has(replay)) return botTracks.get(replay);
+  const { frames, tickRate } = replay;
+  const count = frames.length;
+  let bots = 0;
+  for (const frame of frames) bots = Math.max(bots, frame.bots?.length ?? 0);
+  if (!bots) {
+    botTracks.set(replay, null);
+    return null;
+  }
+  const dt = 1 / tickRate;
+  const radius = Math.max(1, Math.round(tickRate * 0.05));
+  const teleportAt = new Int32Array(count);
+  let lastTeleport = -1;
+  for (let i = 0; i < count; i++) {
+    if (frames[i].teleport) lastTeleport = i;
+    teleportAt[i] = lastTeleport;
+  }
+  const tracker = createGaitTracker();
+  const out = {};
+  const rows = Array.from({ length: bots }, (_, bot) => {
+    const row = {
+      fwd: new Float32Array(count), left: new Float32Array(count), crouch: new Float32Array(count),
+      phase: new Float32Array(count), yawRate: new Float32Array(count),
+      deathStart: new Float32Array(count).fill(NaN), deathCrouched: new Uint8Array(count),
+    };
+    tracker.reset();
+    let alive = false, deathStart = NaN, deathCrouched = 0;
+    for (let i = 0; i < count; i++) {
+      const frame = frames[i];
+      const bits = frame.botCrouch ?? 0;
+      const crouched = (bits >> bot) & 1;
+      const state = frame.bots?.[bot];
+      if (state && state[5] === 0) {
+        if (Number.isNaN(deathStart)) {
+          let start = i;
+          if (i === 0) {
+            const age = frame.botDeathAges?.[bot] ?? BOT_FALL_SECONDS;
+            start = -(age >= BOT_FALL_SECONDS - 1e-6 ? LONG_DEAD_SECONDS : age) * tickRate;
+          }
+          deathStart = start;
+          deathCrouched = crouched;
+        }
+        row.deathStart[i] = deathStart;
+        row.deathCrouched[i] = deathCrouched;
+      } else deathStart = NaN;
+      if (!(state?.[5] > 0)) {
+        alive = false;
+        continue;
+      }
+      const first = Math.max(0, i - radius), last = Math.min(count - 1, i + radius);
+      const from = frames[first].bots?.[bot], to = frames[last].bots?.[bot];
+      let vx = 0, vz = 0;
+      if (last > first && from?.[5] > 0 && to?.[5] > 0 && teleportAt[last] <= first) {
+        const span = (last - first) * dt;
+        vx = (to[0] - from[0]) / span;
+        vz = (to[2] - from[2]) / span;
+        if (Math.hypot(vx, vz) > BOT_SPEED_LIMIT) vx = vz = 0;
+      }
+      tracker.step({ vx, vz, yaw: state[3], y: state[1], crouched: Boolean(crouched), teleport: !alive || Boolean(frame.teleport) }, dt, out);
+      alive = true;
+      row.fwd[i] = out.fwd;
+      row.left[i] = out.left;
+      row.crouch[i] = out.crouch;
+      row.phase[i] = out.phase;
+      row.yawRate[i] = out.yawRate;
+    }
+    return row;
+  });
+  const result = { rows };
+  botTracks.set(replay, result);
+  return result;
+}
+
+function runnerAnimAt(replay, tick, index, blend, next, a, sample) {
+  const track = animTrackFor(replay);
+  const mix = array => array[index] + (array[next] - array[index]) * blend;
+  const since = blend / replay.tickRate;
+  const air = track.air[index] === 1;
+  const ladder = Boolean(a.ladder);
+  const ladderYaw = track.ladderYaw[index];
+  const fwd = mix(track.fwd), left = mix(track.left);
+  return {
+    fwd, left, speed: Math.hypot(fwd, left),
+    walk: ((a.keys ?? 0) & KEY_WALK) !== 0,
+    crouch: sample.stanceBlend ?? Number(a.crouched),
+    phase: mix(track.phase),
+    air,
+    jumped: track.jumped[index] === 1,
+    airTime: air ? track.airTime[index] + since : 0,
+    height: air ? mix(track.height) : 0,
+    landAge: Math.min(MAX_ANIM_AGE, track.landAge[index] + since),
+    riding: air && track.riding[index] === 1,
+    ladder,
+    ladderPhase: ladder ? sample.y / LADDER_CYCLE_M : 0,
+    ladderAngle: ladder && Number.isFinite(ladderYaw) ? wrapDegrees((sample.yaw - ladderYaw) * 180 / Math.PI) : 0,
+    ladderBack: ladder && track.ladderBack[index] === 1,
+    yawRate: mix(track.yawRate),
+  };
+}
+
+function botAnimAt(row, state, b, bot, index, blend) {
+  if (!(state[5] > 0)) return null;
+  const to = b.bots?.[bot];
+  const t = blend > 0 && to?.[5] > 0 && !b.teleport && Math.hypot(to[0] - state[0], to[2] - state[2]) <= BOT_MOVE_LIMIT ? blend : 0;
+  const mix = array => (t > 0 ? array[index] + (array[index + 1] - array[index]) * t : array[index]);
+  const fwd = mix(row.fwd), left = mix(row.left);
+  return {
+    fwd, left, speed: Math.hypot(fwd, left), walk: false, crouch: mix(row.crouch), phase: mix(row.phase),
+    air: false, jumped: false, airTime: 0, height: 0, landAge: MAX_ANIM_AGE, riding: false, yawRate: mix(row.yawRate),
+  };
+}
+
 export function sampleReplay(replay, seconds) {
   const lastTick = replay.frames.length - 1;
   const approximateTick = Math.min(lastTick, Math.max(0, seconds * replay.tickRate || 0));
@@ -521,7 +794,15 @@ export function sampleReplay(replay, seconds) {
   }
 
   const { shotTicks, reloadTicks, equipTicks, inspectTicks, deathTicks, drawCuts } = weaponTimingFor(replay);
-  if (deathTicks[index] >= 0) sample.deathAge = (tick - deathTicks[index]) / replay.tickRate;
+  if (deathTicks[index] >= 0) {
+    sample.deathAge = (tick - deathTicks[index]) / replay.tickRate;
+    // How the runner died: the stance from the death tick, the zone and bullet yaw only when the take recorded them.
+    const dead = replay.frames[deathTicks[index]];
+    sample.deathCrouched = Boolean(dead.crouched);
+    sample.deathZone = dead.deathZone ?? null;
+    sample.deathYaw = dead.deathYaw ?? null;
+  }
+  sample.anim = runnerAnimAt(replay, tick, index, blend, next, a, sample);
   const lastShotTick = shotTicks[index];
   const reloadStart = reloadTicks[index];
   const inspectStart = inspectTicks[index];
@@ -562,9 +843,14 @@ export function sampleReplay(replay, seconds) {
   }
 
   if (a.bots) {
+    const botTrack = botTrackFor(replay);
     if (a.bots.some(row => row[5] === 0)) {
       sample.botDeathAges = a.bots.map((row, i) => row[5] === 0 ? botDeathAgeAt(replay, index, tick, i) : null);
       if (a.botDeathZones) sample.botDeathZones = a.botDeathZones;
+      // Uncapped seconds since death, the stance at death and the killing bullet's yaw (null when unknown).
+      sample.botDeathElapsed = a.bots.map((row, i) => row[5] === 0 ? (tick - botTrack.rows[i].deathStart[index]) / replay.tickRate : null);
+      sample.botDeathCrouched = a.bots.map((row, i) => row[5] === 0 ? botTrack.rows[i].deathCrouched[index] === 1 : null);
+      sample.botDeathYaws = a.bots.map((row, i) => row[5] === 0 ? a.botDeathYaws?.[i] ?? null : null);
     }
     // The project keeps raw one-tick pulses. Rendering needs a short flash window.
     const start = Math.max(0, Math.ceil(tick - SHOT_FLASH_SECONDS * replay.tickRate));
@@ -588,6 +874,7 @@ export function sampleReplay(replay, seconds) {
         recent.some(frame => frame.bots?.[botIndex]?.[6]),
       ];
     });
+    sample.botAnim = a.bots.map((row, i) => botAnimAt(botTrack.rows[i], row, b, i, index, blend));
   }
   return sample;
 }

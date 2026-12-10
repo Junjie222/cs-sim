@@ -442,40 +442,71 @@ body:not(.screen-menu) .lobby,
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
 }
 
-/* Top-Right Slanted Killfeed */
+/* Kill feed: Counter-Strike 2's death notices, from Panorama's huddeathnotice.css. Every size is the game's px at a
+   1080p screen height times --kf-s (the stage height / 1080, set by the kill feed view). */
 .val-killfeed {
+  --s: var(--kf-s, 1);
   position: absolute;
-  top: 22px;
-  right: 18px;
+  top: calc(72px * var(--s));
+  right: calc(10px * var(--s));
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 4px;
+  pointer-events: none;
+  font-family: Stratum2, 'Stratum2 Bold', Bahnschrift, 'DIN Alternate', 'Segoe UI', sans-serif;
 }
-.kf-row {
-  display: inline-flex;
+.dn {
+  position: relative;
+  margin-top: calc(3px * var(--s));
+}
+.dn-border {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  border-radius: calc(3px * var(--s));
+}
+.dn-bg {
+  width: 100%;
+  height: 100%;
+  border-radius: calc(3px * var(--s));
+  background: #000000a0;
+  backdrop-filter: blur(calc(2px * var(--s)));
+}
+.dn-victim .dn-bg { background: #630606d2; }
+.dn-killer .dn-border { border: calc(2px * var(--s)) solid #e10000; }
+.dn-killer .dn-bg { background: #000000e7; }
+.dn-content {
+  position: relative;
+  display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 3px 12px;
-  font-size: 13px;
+  padding: calc(6px * var(--s)) calc(10px * var(--s)) calc(3px * var(--s));
+}
+.dn-name {
+  flex: none;
+  box-sizing: border-box;
+  max-width: calc(160px * var(--s));
+  margin: 0 calc(2px * var(--s)) calc(2px * var(--s));
+  overflow: hidden;
+  font-size: calc(16px * var(--s));
   font-weight: 700;
-  letter-spacing: 0.03em;
-  transform: skewX(-10deg);
-  background: linear-gradient(90deg, rgba(72, 214, 192, 0.34) 0%, rgba(16, 24, 34, 0.84) 48%, rgba(255, 70, 85, 0.38) 100%);
-  border-left: 3px solid var(--teal);
-  border-right: 3px solid var(--accent);
-  color: #fff;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+  line-height: calc(20px * var(--s));
+  letter-spacing: 0;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-shadow: calc(1px * var(--s)) calc(1px * var(--s)) calc(1px * var(--s)) #000;
 }
-.kf-row > span { transform: skewX(10deg); display: inline-flex; align-items: center; }
-.kf-weapon { font: 700 10px var(--font-mono); color: rgba(236, 232, 225, 0.82); letter-spacing: 0.06em; }
-.kf-hs {
-  width: 14px;
-  height: 14px;
-  display: inline-grid;
-  place-items: center;
-  color: var(--accent);
+.dn-killer .dn-name { font-size: calc(15px * var(--s)); font-weight: 900; letter-spacing: calc(0.5px * var(--s)); }
+.dn-name.ct { color: #6f9ce6; }
+.dn-name.t { color: #eabe54; }
+.dn-icon {
+  flex: none;
+  display: block;
+  height: calc(24px * var(--s));
+  width: auto;
+  margin: calc(-2px * var(--s)) calc(2px * var(--s)) 0;
+  user-select: none;
 }
+.dn-icon.air { margin-right: calc(-4px * var(--s)); transform: translateY(calc(-7px * var(--s))); }
 
 /* Crisp Crosshair Hitmarker */
 .hitmarker {
@@ -786,29 +817,6 @@ body:not(.screen-menu) .lobby,
 }
 .hud-csgo .val-round-sub { display: none; }
 
-.hud-csgo .val-killfeed {
-  top: 10px;
-  right: 10px;
-  gap: 2px;
-}
-.hud-csgo .kf-row {
-  transform: none;
-  padding: 3px 8px;
-  background: rgba(0, 0, 0, 0.55);
-  border: none;
-  border-left: 2px solid rgba(255, 255, 255, 0.25);
-  border-right: none;
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0;
-}
-.hud-csgo .kf-row > span { transform: none; }
-.hud-csgo .kf-weapon {
-  font: 600 10px "Arial Narrow", Arial, sans-serif;
-  color: rgba(255, 255, 255, 0.78);
-  letter-spacing: 0.02em;
-}
-.hud-csgo .kf-hs { color: #ff6b5f; }
 .hud-csgo .val-kill-banner { display: none; }
 
 .hud-csgo .val-center-dock { display: contents; }

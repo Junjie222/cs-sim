@@ -17,6 +17,9 @@ import { createRoutePreview } from './route-preview.mjs';
 import { applySceneLook, createGradePass, DEFAULT_LOOK, gradeIsNeutral } from './editor-look.mjs';
 import { disposeMapTextureSources, disposePreparedMapBitmap, mapTextureSourcesReleased, releaseUploadedMapTextureSources } from './map-textures.mjs';
 import { clampCs2ViewmodelOffset, CS2_VIEWMODEL_FOV, isCounterStrikeMap, sourceVerticalFov, viewmodelMotion, VIEWMODEL_PRESETS, weaponFireKick } from './viewmodel-motion.mjs';
+import { createGaitTracker } from './anim-gait.mjs';
+import { createCs2Rig, detectCs2Clips, planDeath, poseCs2Alive, poseCs2Dead, syntheticAnim } from './actor-anim.mjs';
+import { LONG_DEAD_SECONDS } from './death-clips.mjs';
 
 const poseRotation = new THREE.Euler(0, 0, 0, 'YXZ');
 const vector = new THREE.Vector3();
@@ -446,8 +449,12 @@ function useLocalActor(actor, source, team, { outline = false } = {}) {
   if (!source.native) applyTeamRimTint(model, team, { outline });
   let mixer = null;
   let actions = null;
+  let cs2 = null;
   if (source.skinned && source.animations?.idle) {
     mixer = new THREE.AnimationMixer(model);
+    // CS2 team rigs with the native locomotion and death clips are posed by actor-anim.mjs; everything else keeps the legacy set.
+    const clips = detectCs2Clips(source.animations);
+    const native = clips?.locomotion && clips.death ? clips : null;
     const makeDeathAction = clip => {
       if (!clip) return null;
       const action = mixer.clipAction(clip).setLoop(THREE.LoopOnce, 1);
@@ -457,16 +464,17 @@ function useLocalActor(actor, source, team, { outline = false } = {}) {
     };
     actions = {
       idle: mixer.clipAction(source.animations.idle).play(),
-      run: source.animations.run ? mixer.clipAction(source.animations.run).play() : null,
+      run: !native && source.animations.run ? mixer.clipAction(source.animations.run).play() : null,
       crouch: source.animations.crouch ? mixer.clipAction(source.animations.crouch).setEffectiveWeight(0).play() : null,
-      death: makeDeathAction(source.animations.death),
-      deathHead: makeDeathAction(source.animations.deathHead),
-      deathHeadAlt: makeDeathAction(source.animations.deathHeadAlt),
-      deathLeg: makeDeathAction(source.animations.deathLeg),
+      death: native ? null : makeDeathAction(source.animations.death),
+      deathHead: native ? null : makeDeathAction(source.animations.deathHead),
+      deathHeadAlt: native ? null : makeDeathAction(source.animations.deathHeadAlt),
+      deathLeg: native ? null : makeDeathAction(source.animations.deathLeg),
     };
     actions.idle.paused = true;
     if (actions.crouch) actions.crouch.paused = true;
     if (actions.run) actions.run.paused = true;
+    if (native) cs2 = createCs2Rig(mixer, source.animations, native);
   }
   const pelvis = source.skinned ? model.getObjectByName('pelvis') : null;
   const deathBoneNames = [
@@ -505,7 +513,7 @@ function useLocalActor(actor, source, team, { outline = false } = {}) {
     }
     return bones;
   })() : null;
-  state.localActor = { source, team, outline, model, mixer, actions, deathBones, weaponSocket: model.getObjectByName('ThirdPersonWeaponSocket'),
+  state.localActor = { source, team, outline, model, mixer, actions, cs2, deathBones, weaponSocket: model.getObjectByName('ThirdPersonWeaponSocket'),
     knifeSocket: model.getObjectByName('ThirdPersonKnifeSocket'), offhandSocket: model.getObjectByName('ThirdPersonOffhandSocket'),
     leftPalm: model.getObjectByName('L_Middle1') ?? model.getObjectByName('L_Hand') };
   actor.add(model);
@@ -845,7 +853,36 @@ function poseProceduralDeath(local, deathAge, zone = 'body', botIndex = 0, captu
   }
 }
 
-function poseActor(actor, pose, swing, speed) {
+// Single-knife body poses aim the left weapon target ahead of the palm; the dual blade keeps its authored orientation.
+function followLeftPalm(local) {
+  if (!local.offhand || !local.leftPalm) return;
+  const socket = local.offhandSocket;
+  local.leftPalm.getWorldPosition(socket.position);
+  socket.parent.worldToLocal(socket.position);
+}
+
+/**
+ * CS2 team rigs: `extra.anim` carries the gait data (ground grid, air, ladder; absent -> forward motion at `speed`),
+ * `extra.death` the victim data { elapsed (real seconds since the kill), zone, crouched, index, bulletYaw } of a dead actor.
+ */
+function poseCs2Actor(actor, local, pose, stance, swing, speed, extra) {
+  const rig = local.cs2;
+  const death = extra?.death;
+  if (local.weaponSocket) local.weaponSocket.visible = !death;
+  if (death) {
+    death.yaw = pose.yaw;
+    const plan = planDeath(rig, death, local.deathPlan ??= {});
+    actor.rotation.y = plan.yaw;
+    actor.position.y = pose.y + plan.lift;
+    if (!poseCs2Dead(rig, plan)) return; // a settled corpse repeats: nothing to re-evaluate
+  } else {
+    poseCs2Alive(rig, extra?.anim ?? syntheticAnim(local.synthAnim ??= {}, speed, stance, swing));
+    actor.rotation.y = pose.yaw + rig.bodyYaw;
+  }
+  followLeftPalm(local);
+}
+
+function poseActor(actor, pose, swing, speed, extra) {
   const { x, y, z, yaw, pitch = 0, crouched = false } = pose;
   actor.position.set(x, y, z);
   actor.rotation.y = yaw;
@@ -854,6 +891,7 @@ function poseActor(actor, pose, swing, speed) {
   if (local) {
     const locomotion = (local.knifeAsset && local.knifeActions) || local.actions;
     actor.scale.y = locomotion?.crouch ? 1 : 1 - stance * 0.24;
+    if (local.cs2) return poseCs2Actor(actor, local, pose, stance, swing, speed, extra);
     if (pose.botDeathAge != null && local.deathAge === pose.botDeathAge && local.deathZone === pose.botDeathZone) return;
     local.deathAge = pose.botDeathAge;
     local.deathZone = pose.botDeathZone;
@@ -910,13 +948,7 @@ function poseActor(actor, pose, swing, speed) {
         local.inProceduralDeath = true;
         poseProceduralDeath(local, pose.botDeathAge, pose.botDeathZone, pose.botIndex, entering);
       }
-      if (local.offhand && local.leftPalm) {
-        // Single-knife body poses aim the left weapon target ahead of the palm.
-        // Keep its authored orientation while placing a dual blade in that hand.
-        const socket = local.offhandSocket;
-        local.leftPalm.getWorldPosition(socket.position);
-        socket.parent.worldToLocal(socket.position);
-      }
+      followLeftPalm(local);
     } else {
       const bob = Math.abs(Math.sin(swing * 8)) * 0.025 * THREE.MathUtils.clamp(speed / 3.5, 0, 1);
       local.model.position.y = bob;
@@ -1331,6 +1363,50 @@ export function createRenderer(canvas, pixelRatio = 1, { antialias = true } = {}
   return renderer;
 }
 
+/** Fills a victim record for planDeath (the same scratch object is reused every frame). */
+function fillDeath(out, elapsed, zone, crouched, index, bulletYaw) {
+  out.elapsed = elapsed;
+  out.zone = zone ?? 'body';
+  out.crouched = Boolean(crouched);
+  out.index = index;
+  out.bulletYaw = Number.isFinite(bulletYaw) ? bulletYaw : NaN;
+  return out;
+}
+
+/**
+ * Gait data for a LIVE bot (replays carry precomputed `botAnim`): a per-bot tracker stepped once per draw from the
+ * bot's one-tick velocity (`botVelocities`) or, without it, from its position change, with the crouch bit of `botCrouch`.
+ */
+function liveBotAnim(ud, pose, index, row, time) {
+  const tracker = ud.gait ??= createGaitTracker();
+  const sample = ud.gaitSample ??= {};
+  const known = ud.gaitTime != null;
+  const dt = known ? time - ud.gaitTime : 0;
+  const step = dt > 1e-6 && dt < 0.5 ? dt : 0;
+  const moved = known ? Math.hypot(row[0] - ud.gaitX, row[2] - ud.gaitZ) : 0;
+  // A respawn / new round moves the bot instantly: no speed, and the tracker restarts.
+  const teleport = !known || dt < 0 || dt >= 0.5 || moved >= 3.5;
+  const velocity = pose.botVelocities?.[index];
+  if (teleport || pose.practiceBots) sample.vx = sample.vz = 0;
+  else if (velocity) {
+    const fast = Math.hypot(velocity[0], velocity[1]) > 8;
+    sample.vx = fast ? 0 : velocity[0];
+    sample.vz = fast ? 0 : velocity[1];
+  } else if (step > 0) {
+    const blend = -Math.expm1(-step / 0.055);
+    sample.vx = (sample.vx ?? 0) + ((row[0] - ud.gaitX) / step - (sample.vx ?? 0)) * blend;
+    sample.vz = (sample.vz ?? 0) + ((row[2] - ud.gaitZ) / step - (sample.vz ?? 0)) * blend;
+  }
+  sample.yaw = row[3];
+  sample.y = row[1];
+  sample.crouched = ((pose.botCrouch ?? 0) >> index & 1) === 1;
+  sample.teleport = teleport;
+  ud.gaitTime = time;
+  ud.gaitX = row[0];
+  ud.gaitZ = row[2];
+  return tracker.step(sample, step, ud.gaitAnim ??= {});
+}
+
 export function createView(scene, map, { localWeapons = new Map(), localPlayers = new Map() } = {}) {
   const weaponAt = (slot, recorded) => map.weapons?.get(slot) ?? (slot >= P250_SLOT ? undefined : recorded ?? localWeapons.get(slot));
   const counterStrike = isCounterStrikeMap(map);
@@ -1490,9 +1566,14 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
         setActorHeldWeapon(playerModel, useArmoryAsset ? weaponAt(pose.weapon, pose.weaponAsset) : undefined, melee);
         playerModel.userData.weapon.visible = false;
       }
-      poseActor(playerModel, pose, time, speed);
-      playerModel.rotation.z = fall * 1.45;
-      playerModel.position.y += fall * 0.19;
+      // CS2 team rigs play the native death clip (the runner only dies in imported takes); other rigs keep the tip-over.
+      const runnerExtra = playerModel.userData.poseExtra ??= { anim: null, death: null };
+      runnerExtra.anim = pose.anim ?? null;
+      runnerExtra.death = dead && playerModel.userData.localActor?.cs2
+        ? fillDeath(playerModel.userData.deathInput ??= {}, pose.deathAge ?? LONG_DEAD_SECONDS, pose.deathZone, pose.deathCrouched ?? crouched, 0, pose.deathYaw) : null;
+      poseActor(playerModel, pose, time, speed, runnerExtra);
+      playerModel.rotation.z = runnerExtra.death ? 0 : fall * 1.45;
+      if (!runnerExtra.death) playerModel.position.y += fall * 0.19;
     }
     for (const [index, model] of bots.entries()) {
       const row = pose.bots?.[index];
@@ -1542,17 +1623,31 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
         ud.prevZ = row[2];
         ud.prevTime = time;
         const deathZone = defeated ? (pose.botDeathZones?.[index] ?? 'body') : null;
+        // CS2 team rigs: gait data (replay botAnim, or stepped live from the bot's velocity) while alive, the native
+        // death clip from the real time since the kill (the capped botDeathAges alone would freeze it mid-fall).
+        const cs2 = ud.localActor?.cs2;
+        let extra;
+        if (cs2) {
+          extra = ud.poseExtra ??= { anim: null, death: null };
+          extra.anim = extra.death = null;
+          if (defeated) {
+            ud.gaitTime = null;
+            const elapsed = pose.botDeathElapsed?.[index] ?? (deathAge >= BOT_FALL_SECONDS - 1e-6 ? LONG_DEAD_SECONDS : deathAge);
+            extra.death = fillDeath(ud.deathInput ??= {}, elapsed, deathZone, pose.botDeathCrouched?.[index], index, pose.botDeathYaws?.[index]);
+          } else extra.anim = pose.botAnim ? pose.botAnim[index] ?? null : liveBotAnim(ud, pose, index, row, time);
+        }
         poseActor(model, { x: row[0], y: row[1], z: row[2], yaw: row[3], pitch: row[4],
-          shot: !defeated && row[6], botDeathAge: deathAge, botDeathZone: deathZone, botIndex: index }, defeated ? 0 : time + index * 0.23, botSpeed);
+          shot: !defeated && row[6], botDeathAge: deathAge, botDeathZone: deathZone, botIndex: index }, defeated ? 0 : time + index * 0.23, botSpeed, extra);
         // Static appearances and box actors lack a skeletal death animation. Tip them onto their back.
-        const hasDeathClip = Boolean(pickDeathAction(ud.localActor?.actions, deathZone, index)
+        const hasDeathClip = Boolean(cs2 || pickDeathAction(ud.localActor?.actions, deathZone, index)
           || (ud.localActor?.deathBones?.pelvis && ud.localActor?.mixer));
         const fall = defeated && !hasDeathClip ? THREE.MathUtils.smoothstep(deathAge, 0, 0.55) : 0;
-        model.rotation.set(fall * Math.PI / 2, row[3], 0, 'YXZ');
+        if (!cs2) model.rotation.set(fall * Math.PI / 2, row[3], 0, 'YXZ');
         model.position.y += fall * 0.19;
       } else {
         model.userData.prevX = null;
         model.userData.smoothedSpeed = 0;
+        model.userData.gaitTime = null;
       }
     }
     const teammate = pose.boostTeammate;

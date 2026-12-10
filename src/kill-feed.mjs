@@ -1,17 +1,13 @@
 // Kills in a take, for the kill feed burned into rendered clips. A kill is the tick a bot's health
 // reaches zero; the weapon is the one the player held then, and the bot's death zone tells headshots.
 
-export const KILL_FEED_SECONDS = 5.5;
-export const KILL_FEED_LIMIT = 5;
-const FADE_SECONDS = 0.5;
+import { NOTICE_LIMIT, noticeOpacity, noticeTotalSeconds } from './kill-notice.mjs';
 
-// Counter-Strike's own bot names, for victims on the CS maps.
-const CS_BOT_NAMES = Object.freeze(['Albert', 'Brett', 'Cecil', 'Elliot', 'Frank', 'Graham', 'Kurt', 'Neil', 'Ringo', 'Vern']);
-export const csBotName = index => `BOT ${CS_BOT_NAMES[((index % CS_BOT_NAMES.length) + CS_BOT_NAMES.length) % CS_BOT_NAMES.length]}`;
+/** How many ticks before a kill a scope still counts as scoped: a shot unscopes the rifle on the tick it lands. */
+const SCOPE_LOOKBACK = 4;
 
 const killsByTake = new WeakMap();
 
-/** [{ t, bot, weapon, headshot, practice }] in take order. Bots already down when the take starts are not kills. */
 /**
  * In and out marks around every kill in `kills`: `before` seconds ahead of the first, `after` past
  * the last, inside [0, duration]. Null without kills.
@@ -40,6 +36,10 @@ export function killClips(kills, duration, { before = 2, after = 1.2 } = {}) {
   return clips;
 }
 
+/**
+ * [{ t, bot, weapon, headshot, practice, scoped, inAir }] in take order: `scoped` is whether the player had the scope up
+ * just before the kill, `inAir` whether they were off the ground. Bots already down when the take starts are not kills.
+ */
 export function takeKills(replay) {
   if (!replay?.frames) return [];
   let kills = killsByTake.get(replay);
@@ -54,7 +54,9 @@ export function takeKills(replay) {
       const hp = row[5];
       if (index > 0 && hp === 0 && health[bot] > 0) {
         kills.push({ t: index / replay.tickRate, bot, weapon, headshot: frame.botDeathZones?.[bot] === 'head',
-          practice: Boolean(frame.practiceBots) });
+          practice: Boolean(frame.practiceBots),
+          scoped: replay.frames.slice(Math.max(0, index - SCOPE_LOOKBACK), index + 1).some(near => near.scoped === true),
+          inAir: frame.grounded === false });
       }
     }
     health = bots.map(row => row[5]);
@@ -64,16 +66,16 @@ export function takeKills(replay) {
 }
 
 /**
- * The feed at take time `t`: kills from the last KILL_FEED_SECONDS, newest last, with an `alpha` that
- * fades each entry out over its final half second.
+ * The feed at take time `t`: the player's kills still on screen, newest last, each with the `alpha` Counter-Strike gives
+ * a death notice (a quick fade in, 7.5 s for the player's own kills, then a one second fade out).
  */
-export function killFeedAt(kills, t, { seconds = KILL_FEED_SECONDS, limit = KILL_FEED_LIMIT } = {}) {
+export function killFeedAt(kills, t, { limit = NOTICE_LIMIT } = {}) {
   const shown = [];
   for (const kill of kills) {
     const age = t - kill.t;
     if (age < 0) break;
-    if (age >= seconds) continue;
-    shown.push({ ...kill, alpha: Math.min(1, (seconds - age) / FADE_SECONDS) });
+    if (age >= noticeTotalSeconds(true)) continue;
+    shown.push({ ...kill, alpha: noticeOpacity(age, true) });
   }
   return shown.slice(-limit);
 }

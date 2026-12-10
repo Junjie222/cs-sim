@@ -1,6 +1,9 @@
 // The clip HUD drawn over review playback and burned into rendered video: the speed counter, a
 // movement key overlay, the player's crosshair, a kill feed and a caption. All draw on a 2D canvas so the preview and the export match exactly.
 
+import { KILL_FEED_ICONS } from './kill-feed-icons.mjs';
+import { labelFont, NOTICE, NOTICE_FONT, noticeIconUrl, noticeIconWidth, noticeParts } from './kill-notice.mjs';
+
 export const KEY_BITS = Object.freeze({ forward: 1, back: 2, left: 4, right: 8, jump: 16, crouch: 32, walk: 64 });
 export const MAX_KEY_BITS = 127;
 
@@ -56,7 +59,7 @@ const KEY_LAYOUT = Object.freeze([
 /**
  * Draws the HUD into a width × height frame. `speed` is in units per second (or null to hide it),
  * `keys` a key bitmask (or null to hide the overlay), `crosshair` the crosshair settings (or null),
- * `killFeed` [{ killer, weapon, victim, headshot, alpha }] (or null) and `caption` { text, place, alpha } or null.
+ * `killFeed` [kill notices (kill-notice.mjs) with an `alpha`] (or null) and `caption` { text, place, alpha } or null.
  */
 export function drawClipHud(context, { speed = null, keys = null, crosshair = null, killFeed = null, caption = null, font = 'Verdana' }, width, height) {
   // The height of a 16:9 frame with the same area, so vertical and square clips get a readable HUD.
@@ -98,7 +101,7 @@ export function drawClipHud(context, { speed = null, keys = null, crosshair = nu
     }
   }
   if (crosshair) drawCrosshair(context, crosshair, width, height);
-  if (killFeed?.length) drawKillFeed(context, killFeed, font, scale / 1080, width);
+  if (killFeed?.length) drawKillFeed(context, killFeed, scale / 1080, width);
   if (caption?.text && caption.alpha > 0) drawCaption(context, caption, font, scale, width, height);
   context.restore();
 }
@@ -138,31 +141,51 @@ function drawCrosshair(context, crosshair, width, height) {
   context.restore();
 }
 
-// CS-style death notices in the top right, newest last: the player's kills carry the red outline.
-const KILLER_COLOR = '#eabe54';
-const VICTIM_COLOR = '#b5d4ee';
-const KILL_OUTLINE = '#e1352b';
+// Counter-Strike 2's death notices in the top right, oldest first (see kill-notice.mjs for the shared geometry).
 
-/** Row boxes for the kill feed: [x, y, width, height] each, right-aligned under the top edge. */
-export function killFeedLayout(widths, s, frameWidth) {
-  const rowHeight = 30 * s;
-  const right = frameWidth - 14 * s;
-  return widths.map((width, index) => [right - width, 14 * s + index * (rowHeight + 4 * s), width, rowHeight]);
+const noticeImages = new Map();
+function noticeImage(id) {
+  if (!noticeImages.has(id)) {
+    const url = noticeIconUrl(id);
+    if (!url || typeof Image === 'undefined') return null;
+    const image = new Image();
+    image.src = url;
+    noticeImages.set(id, image);
+  }
+  return noticeImages.get(id);
 }
 
-function drawKillFeed(context, entries, font, s, width) {
-  const nameFont = `700 ${Math.round(16 * s)}px ${font}, sans-serif`;
-  const weaponFont = `600 ${Math.round(13 * s)}px ${font}, sans-serif`;
-  const pad = 9 * s;
-  const gap = 8 * s;
-  const icon = 16 * s;
+/** Starts decoding every kill feed icon; resolves when they can all be drawn. Await it before rendering frames. */
+export function preloadNoticeIcons(ids = Object.keys(KILL_FEED_ICONS)) {
+  return Promise.all(ids.map(id => noticeImage(id)?.decode().catch(() => {})));
+}
+
+/** Row boxes for the kill feed: [x, y, width, height] each, right-aligned from the top margin, at scale `s` (1 = 1080p). */
+export function killFeedLayout(widths, s, frameWidth) {
+  const [paddingTop, , paddingBottom] = NOTICE.padding;
+  const rowHeight = (paddingTop + NOTICE.labelHeight + NOTICE.labelMargin[2] + paddingBottom) * s;
+  const right = frameWidth - NOTICE.right * s;
+  return widths.map((width, index) => [right - width, (NOTICE.top + NOTICE.gap) * s + index * (rowHeight + NOTICE.gap * s), width, rowHeight]);
+}
+
+function drawKillFeed(context, entries, s, width) {
+  const [paddingTop, paddingRight, , paddingLeft] = NOTICE.padding;
+  const [, labelRight, , labelLeft] = NOTICE.labelMargin;
+  const [, iconRight, , iconLeft] = NOTICE.iconMargin;
   const measured = entries.map(entry => {
-    context.font = nameFont;
-    const killer = context.measureText(entry.killer).width;
-    const victim = context.measureText(entry.victim).width;
-    context.font = weaponFont;
-    const weapon = context.measureText(entry.weapon).width;
-    return { killer, victim, weapon, total: pad * 2 + killer + gap + weapon + (entry.headshot ? gap + icon : 0) + gap + victim };
+    const local = entry.local ?? null;
+    const parts = noticeParts(entry).map(part => {
+      if (part.kind === 'icon') {
+        const w = noticeIconWidth(part.id) * s;
+        return { ...part, w, advance: iconLeft * s + w + (part.marginRight ?? iconRight) * s };
+      }
+      context.font = `${local === 'killer' ? 900 : 700} ${labelFont(local) * s}px ${NOTICE_FONT}`;
+      context.letterSpacing = `${(local === 'killer' ? 0.5 : 0) * s}px`;
+      const natural = context.measureText(part.text).width;
+      const w = Math.min(natural, NOTICE.labelMaxWidth * s);
+      return { ...part, w, natural, advance: labelLeft * s + w + labelRight * s };
+    });
+    return { local, parts, total: (paddingLeft + paddingRight) * s + parts.reduce((sum, part) => sum + part.advance, 0) };
   });
   const rows = killFeedLayout(measured.map(row => row.total), s, width);
   context.save();
@@ -170,43 +193,54 @@ function drawKillFeed(context, entries, font, s, width) {
   context.textAlign = 'left';
   for (const [index, entry] of entries.entries()) {
     const [x, y, w, h] = rows[index];
-    const size = measured[index];
-    const middle = y + h / 2;
-    context.globalAlpha = Math.min(1, entry.alpha ?? 1);
+    const { local, parts } = measured[index];
+    context.globalAlpha = Math.min(1, Math.max(0, entry.alpha ?? 1));
     context.beginPath();
-    context.roundRect(x, y, w, h, 3 * s);
-    context.fillStyle = 'rgba(0, 0, 0, 0.58)';
+    context.roundRect(x, y, w, h, NOTICE.radius * s);
+    context.fillStyle = local === 'killer' ? NOTICE.colors.killer : local === 'victim' ? NOTICE.colors.victim : NOTICE.colors.background;
     context.fill();
-    context.lineWidth = Math.max(1, 2 * s);
-    context.strokeStyle = KILL_OUTLINE;
-    context.stroke();
-    let cursor = x + pad;
-    context.font = nameFont;
-    context.fillStyle = KILLER_COLOR;
-    context.fillText(entry.killer, cursor, middle);
-    cursor += size.killer + gap;
-    context.font = weaponFont;
-    context.fillStyle = '#ffffff';
-    context.fillText(entry.weapon, cursor, middle);
-    cursor += size.weapon + gap;
-    if (entry.headshot) {
-      // A head with a hole through it.
-      const radius = icon * 0.42;
+    if (local === 'killer') {
+      const inset = NOTICE.border * s / 2;
       context.beginPath();
-      context.arc(cursor + icon / 2, middle - icon * 0.04, radius, 0, Math.PI * 2);
-      context.fillStyle = '#ffffff';
-      context.fill();
-      context.beginPath();
-      context.arc(cursor + icon * 0.62, middle - icon * 0.12, radius * 0.32, 0, Math.PI * 2);
-      context.fillStyle = 'rgba(20, 20, 20, 0.95)';
-      context.fill();
-      cursor += icon + gap;
+      context.roundRect(x + inset, y + inset, w - inset * 2, h - inset * 2, Math.max(0, NOTICE.radius * s - inset));
+      context.lineWidth = NOTICE.border * s;
+      context.strokeStyle = NOTICE.colors.outline;
+      context.stroke();
     }
-    context.font = nameFont;
-    context.fillStyle = VICTIM_COLOR;
-    context.fillText(entry.victim, cursor, middle);
+    let cursor = x + paddingLeft * s;
+    const contentTop = y + paddingTop * s;
+    for (const part of parts) {
+      if (part.kind === 'icon') {
+        cursor += iconLeft * s;
+        const image = noticeImage(part.id);
+        // Panorama centres the 22 px margin box (24 px icon, -2 px top margin), so icons sit a pixel above the labels.
+        const top = contentTop + (NOTICE.labelHeight / 2 - NOTICE.iconHeight / 2) * s + (part.lift ?? 0) * s;
+        if (image?.complete && image.naturalWidth) context.drawImage(image, cursor, top, part.w, NOTICE.iconHeight * s);
+        cursor += part.w + (part.marginRight ?? iconRight) * s;
+        continue;
+      }
+      cursor += labelLeft * s;
+      context.font = `${local === 'killer' ? 900 : 700} ${labelFont(local) * s}px ${NOTICE_FONT}`;
+      context.letterSpacing = `${(local === 'killer' ? 0.5 : 0) * s}px`;
+      context.shadowColor = NOTICE.colors.shadow;
+      context.shadowOffsetX = context.shadowOffsetY = NOTICE.shadow * s;
+      context.shadowBlur = NOTICE.shadow * s;
+      context.fillStyle = NOTICE.colors[part.team === 'ct' ? 'ct' : 't'];
+      const middle = contentTop + NOTICE.labelHeight / 2 * s;
+      if (part.natural > part.w) context.fillText(ellipsize(context, part.text, part.w), cursor, middle);
+      else context.fillText(part.text, cursor, middle);
+      context.shadowColor = 'transparent';
+      cursor += part.w + labelRight * s;
+    }
+    context.letterSpacing = '0px';
   }
   context.restore();
+}
+
+function ellipsize(context, text, room) {
+  let shown = text;
+  while (shown.length > 1 && context.measureText(`${shown}\u2026`).width > room) shown = shown.slice(0, -1);
+  return `${shown}\u2026`;
 }
 
 function drawCaption(context, { text, place, alpha }, font, scale, width, height) {

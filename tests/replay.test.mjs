@@ -297,12 +297,16 @@ test('samples positions and velocities between ticks and takes the shorter yaw p
   assert.equal(middle.crouched, false);
   assert.ok(Math.abs(Math.abs(middle.yaw) - Math.PI) < 1e-12);
 
-  assert.deepEqual(sampleReplay(replay, -1), {
+  const { anim: firstAnim, ...first } = sampleReplay(replay, -1);
+  assert.deepEqual(first, {
     ...replay.frames[0], bobBlend: 0, lowerBlend: 0, airY: 0, fireAge: Infinity, reloadAge: Infinity, equipAge: 0, inspectAge: Infinity,
   });
+  assert.equal(firstAnim.air, false);
   const moved = createViewmodelState();
   stepViewmodelState(moved, replay.frames[0], 0, 0, 1 / 128);
-  assert.deepEqual(sampleReplay(replay, 1), {
+  const { anim: lastAnim, ...last } = sampleReplay(replay, 1);
+  assert.equal(lastAnim.air, true);
+  assert.deepEqual(last, {
     ...replay.frames[1], bobBlend: Math.fround(moved.bobBlend), lowerBlend: Math.fround(moved.lowerBlend), airY: Math.fround(moved.airY),
     fireAge: Infinity, reloadAge: Infinity, equipAge: 1 / 128, inspectAge: Infinity,
   });

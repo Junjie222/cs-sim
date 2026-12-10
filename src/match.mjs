@@ -1,5 +1,6 @@
 import { STAND_HEIGHT, standingPosition, TICK, TICK_RATE } from './movement.mjs';
 import prepared from './prepared-catalog.cjs';
+import { corpseSeconds } from './death-clips.mjs';
 
 export const FIREFLY_SLOT = 12;
 export const OPERATOR_SLOT = 16;
@@ -293,6 +294,7 @@ const MAX_ROUTES_PER_TICK = 1;
 const angleDelta = (target, angle) => Math.atan2(Math.sin(target - angle), Math.cos(target - angle));
 const horizontalDistance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 const eyes = actor => [actor.x, actor.eyeY ?? actor.y + (actor.crouched ? 1.02 : 1.62), actor.z];
+const wrapYaw = yaw => (Number.isFinite(yaw) ? ((yaw + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI : 0);
 const direction = (yaw, pitch) => [-Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch)];
 
 function boundsOf({ x, y, z, w, h, d }) {
@@ -830,11 +832,22 @@ function shoot(match, actor, team, yaw, pitch, damage, range = MAX_RANGE, { head
         match.health = 100;
       } else {
         target.health = Math.max(0, target.health - appliedDamage);
-        if (target === match.player) match.health = target.health;
-        else if (target.health === 0) {
+        if (target === match.player) {
+          match.health = target.health;
+          // How the runner went down: the zone and the bullet's world yaw (travel direction), for the death pose.
+          if (target.health === 0) {
+            match.playerDeathZone = hitZone ?? 'body';
+            match.playerDeathYaw = wrapYaw(yaw);
+          }
+        } else if (target.health === 0) {
           target.alive = false;
           target.deathAge = 0;
           target.deathZone = hitZone ?? 'body';
+          // View-only death facts: an uncapped clock (deathAge stops at BOT_FALL_SECONDS), the stance at the kill,
+          // and the bullet's world yaw so the corpse can fall along the shot.
+          target.deathElapsed = 0;
+          target.deathCrouched = Boolean(target.crouched);
+          target.deathYaw = wrapYaw(yaw);
           killed = true;
         }
         if (actor === match.player && target.health === 0) {
@@ -846,6 +859,9 @@ function shoot(match, actor, team, yaw, pitch, damage, range = MAX_RANGE, { head
             wallbang,
             collateral: hits.length > 0,
             weapon: match.weapon,
+            // For the kill feed's marks: a sniper shot without the scope up, and a kill made off the ground.
+            noscope: Boolean(weapon?.zoom) && !(actor.scopeLevel || actor.scoped),
+            inAir: actor.grounded === false,
           };
           match.lastKill = killEvent;
           match.lastKills ??= [];
@@ -1906,11 +1922,16 @@ function newPracticeTarget(range, point, id) {
   return bot;
 }
 
-export function respawnPracticeTargets(range, minDeathAge = 0) {
+/**
+ * Respawns defeated practice targets whose death age reached `minDeathAge`. With `corpseClips` (CS2 team rigs, which
+ * play real 1.3-3.2 s death clips) an automatic respawn also waits until the chosen clip has played and settled.
+ */
+export function respawnPracticeTargets(range, minDeathAge = 0, { corpseClips = false } = {}) {
   let count = 0;
   for (let index = 0; index < range.bots.length; index += 1) {
     const bot = range.bots[index];
     if (bot.alive || (bot.deathAge ?? BOT_FALL_SECONDS) < minDeathAge) continue;
+    if (corpseClips && minDeathAge > 0 && (bot.deathElapsed ?? bot.deathAge ?? BOT_FALL_SECONDS) < corpseSeconds(bot.deathZone, index, bot.yaw, bot.deathYaw)) continue;
     respawnPracticeTarget(range, index, { force: true });
     count++;
   }
@@ -1935,7 +1956,7 @@ export function respawnAllPracticeTargets(range) {
 
 export function stepPracticeRange(range, player, input, enemyFire, options = {}) {
   advanceBotEffects(range);
-  if (options.respawnTargets) respawnPracticeTargets(range, BOT_FALL_SECONDS);
+  if (options.respawnTargets) respawnPracticeTargets(range, BOT_FALL_SECONDS, { corpseClips: Boolean(options.corpseClips) });
   if (options?.playerInvulnerable) {
     range.playerInvulnerable = true;
     range.health = 100;
@@ -2365,6 +2386,7 @@ export function resetRound(match, preferredMelee = match.meleeWeapon) {
   match.phase = 'playing';
   match.winner = null;
   match.health = 100;
+  match.playerDeathZone = match.playerDeathYaw = null;
   match.playerKills = 0;
   match.lastKill = null;
   match.lastKills = [];
@@ -3226,7 +3248,10 @@ function advanceBotEffects(match) {
   match.lastKills = [];
   for (const bot of match.bots) {
     bot.shot = false;
-    if (!bot.alive) bot.deathAge = Math.min(BOT_FALL_SECONDS, (bot.deathAge ?? BOT_FALL_SECONDS) + TICK);
+    if (!bot.alive) {
+      bot.deathAge = Math.min(BOT_FALL_SECONDS, (bot.deathAge ?? BOT_FALL_SECONDS) + TICK);
+      bot.deathElapsed = (bot.deathElapsed ?? BOT_FALL_SECONDS) + TICK;
+    }
   }
 }
 
@@ -3285,6 +3310,27 @@ export function stepMatch(match, player, input = {}, options = {}) {
       match.score[match.winner] += 1;
     }
   }
+}
+
+/**
+ * View-only animation facts for a pose, with the key names the replay sampler uses: `botCrouch` (bitmask over bot
+ * index; a defeated bot keeps the stance it died in), and once a bot is down `botDeathElapsed` (uncapped seconds),
+ * `botDeathCrouched` and `botDeathYaws` (world yaw of the killing bullet). While the runner is dead, `deathZone` and
+ * `deathYaw` when known. The recorder keeps `botCrouch`, `botDeathYaws`, `deathZone` and `deathYaw`.
+ */
+export function botAnimationSnapshot(match) {
+  const bots = match.bots ?? [];
+  const botCrouch = bots.reduce((mask, bot, i) => mask | ((bot.alive ? bot.crouched : bot.deathCrouched) ? 1 << i : 0), 0);
+  const anyDead = bots.some(bot => !bot.alive);
+  const dead = match.health <= 0;
+  return {
+    ...(botCrouch && { botCrouch }),
+    ...(anyDead && { botDeathElapsed: bots.map(bot => bot.alive ? null : (bot.deathElapsed ?? BOT_FALL_SECONDS)) }),
+    ...(anyDead && { botDeathCrouched: bots.map(bot => bot.alive ? null : Boolean(bot.deathCrouched)) }),
+    ...(anyDead && { botDeathYaws: bots.map(bot => bot.alive ? null : (bot.deathYaw ?? null)) }),
+    ...(dead && match.playerDeathZone && { deathZone: match.playerDeathZone }),
+    ...(dead && Number.isFinite(match.playerDeathYaw) && { deathYaw: match.playerDeathYaw }),
+  };
 }
 
 export function matchSnapshot(match) {
