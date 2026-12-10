@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { KEY_ACTIONS, MOVE_AXES, createKeymap, keyName, normalizeBindings, specFor } from '../src/editor-keys.mjs';
+import { KEY_ACTIONS, KEYS_FORMAT, MOVE_AXES, captureAction, createKeymap, keyName, normalizeBindings, specFor } from '../src/editor-keys.mjs';
 import { ACCENTS, accentInk, checkAccent, normalizeEditorSettings } from '../src/editor-settings.mjs';
 
 const memory = (initial = {}) => {
@@ -38,9 +38,8 @@ test('Play Cine is F3 and the camera toggle is V', () => {
   assert.equal(keymap.actionFor(press('KeyV')), 'filmCamera');
 });
 
-test('Shift+K adds a speed key while a shifted arrow still steps', () => {
+test('K keys the camera while a shifted arrow still steps', () => {
   const keymap = createKeymap(memory());
-  assert.equal(keymap.actionFor(press('KeyK', true)), 'addSpeedKey');
   assert.equal(keymap.actionFor(press('KeyK')), 'addKey');
   assert.equal(keymap.actionFor(press('ArrowLeft', true)), 'stepBack');
 });
@@ -124,4 +123,38 @@ test('stored editor settings fall back piece by piece', () => {
     { size: 1.25, accent: '#5b9bff', label: false, animations: false });
   assert.equal(normalizeEditorSettings({ size: 9, accent: '#ff0000' }).size, 1);
   assert.equal(normalizeEditorSettings({ accent: '#ff0000' }).accent, '#ffb224');
+});
+
+test('the removed full view, cuts and speed key have no shortcut, and stored keys for them are ignored', () => {
+  const ids = KEY_ACTIONS.map(action => action.id);
+  for (const gone of ['fullView', 'cameraCuts', 'addSpeedKey']) assert.ok(!ids.includes(gone), gone);
+  const keymap = createKeymap(memory({ 'ed-keys': JSON.stringify({ v: KEYS_FORMAT, keys: {
+    fullView: ['KeyF', null], cameraCuts: ['Digit6', null], addSpeedKey: ['Shift+KeyK', null], play: ['KeyP', null] } }) }));
+  assert.equal(keymap.actionFor(press('KeyP')), 'play');
+  assert.equal(keymap.actionFor(press('KeyF')), null);
+  assert.equal(keymap.actionFor(press('Digit6')), null);
+  assert.equal(keymap.actionFor(press('KeyK', true)), 'addKey', 'Shift+K falls back to the plain key');
+  const normalized = normalizeBindings({ fullView: ['KeyF', null], play: ['KeyP', null] });
+  assert.ok(!('fullView' in normalized));
+});
+
+test('rebinding: Esc cancels, Backspace and Delete clear, a bare modifier keeps waiting, a key binds and moves', () => {
+  assert.deepEqual(captureAction({ code: 'Escape' }), { type: 'cancel' });
+  assert.deepEqual(captureAction({ code: 'Backspace' }), { type: 'clear' });
+  assert.deepEqual(captureAction({ code: 'Delete' }), { type: 'clear' });
+  for (const code of ['ShiftLeft', 'ControlRight', 'AltLeft', 'MetaLeft', 'CapsLock', '']) assert.deepEqual(captureAction({ code }), { type: 'wait' }, code);
+  assert.deepEqual(captureAction({ code: 'KeyJ' }), { type: 'bind', spec: 'KeyJ' });
+  assert.deepEqual(captureAction({ code: 'KeyJ', shiftKey: true }), { type: 'bind', spec: 'Shift+KeyJ' });
+  const keymap = createKeymap(memory());
+  const apply = (id, slot, event) => {
+    const action = captureAction(event);
+    return action.type === 'bind' ? keymap.set(id, slot, action.spec) : action.type === 'clear' ? keymap.set(id, slot, null) : false;
+  };
+  assert.ok(apply('keyPrev', 0, { code: 'KeyK' }), 'binds');
+  assert.equal(keymap.actionFor(press('KeyK')), 'keyPrev');
+  assert.deepEqual(keymap.keys('addKey'), [null, null], 'the key moved from the action that had it');
+  assert.ok(apply('keyPrev', 0, { code: 'Backspace' }), 'clears');
+  assert.deepEqual(keymap.keys('keyPrev'), [null, null]);
+  assert.ok(apply('play', 1, { code: 'Digit9', shiftKey: true }));
+  assert.equal(keymap.actionFor({ code: 'Digit9', shiftKey: true }), 'play');
 });

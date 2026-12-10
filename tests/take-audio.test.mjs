@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { cuesBetween, exportCueTimes, takeSoundCues } from '../src/take-audio.mjs';
+import { clipTimeMap, cuesBetween, exportCueTimes, takeSoundCues } from '../src/take-audio.mjs';
 
 const frame = (fields = {}) => ({ weapon: 0, shot: false, reloading: false, ...fields });
 const take = frames => ({ tickRate: 128, frames });
@@ -53,4 +53,19 @@ test('export cue times follow the in mark and slow motion', () => {
   assert.deepEqual(placed.map(({ cue, at, offset }) => [cue.t, at, offset]), [[0.5, 0, 2], [2, 0, 0.5], [3, 1, 0]]);
   // Sounds from more than three seconds before the in mark are already over.
   assert.equal(exportCueTimes(cues, 4, 5).some(({ cue }) => cue.t === 0.5), false);
+});
+
+test('the export time map stretches the clip by its slow motion and places sounds on it', () => {
+  const normal = clipTimeMap(2, 6);
+  assert.equal(normal.duration, 4);
+  assert.equal(normal.replayTimeAt(1.5), 3.5);
+  assert.equal(normal.replayTimeAt(99), 6, 'never past the out mark');
+  assert.equal(normal.replayTimeAt(-1), 2);
+  const slow = clipTimeMap(2, 6, 0.25);
+  assert.equal(slow.duration, 16);
+  assert.equal(slow.replayTimeAt(4), 3);
+  assert.equal(slow.outputTimeAt(3), 4);
+  const cues = [{ t: 3, slot: 0 }];
+  assert.deepEqual(exportCueTimes(cues, 2, 6, slow).map(row => row.at), [4]);
+  assert.deepEqual(exportCueTimes(cues, 2, 6, 0.25).map(row => row.at), [4]);
 });

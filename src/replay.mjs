@@ -655,6 +655,8 @@ function botTrackFor(replay) {
       fwd: new Float32Array(count), left: new Float32Array(count), crouch: new Float32Array(count),
       phase: new Float32Array(count), yawRate: new Float32Array(count),
       deathStart: new Float32Array(count).fill(NaN), deathCrouched: new Uint8Array(count),
+      // The gait data of the last living tick of every death that started inside the take (death start tick -> anim).
+      deathAnims: new Map(),
     };
     tracker.reset();
     let alive = false, deathStart = NaN, deathCrouched = 0;
@@ -672,6 +674,7 @@ function botTrackFor(replay) {
           }
           deathStart = start;
           deathCrouched = crouched;
+          if (i > 0 && alive) row.deathAnims.set(start, botGaitAt(row, i - 1));
         }
         row.deathStart[i] = deathStart;
         row.deathCrouched[i] = deathCrouched;
@@ -728,6 +731,15 @@ function runnerAnimAt(replay, tick, index, blend, next, a, sample) {
     ladderAngle: ladder && Number.isFinite(ladderYaw) ? wrapDegrees((sample.yaw - ladderYaw) * 180 / Math.PI) : 0,
     ladderBack: ladder && track.ladderBack[index] === 1,
     yawRate: mix(track.yawRate),
+  };
+}
+
+/** The stored gait data of a bot row at tick `index` as an anim object (no interpolation). */
+function botGaitAt(row, index) {
+  const fwd = row.fwd[index], left = row.left[index];
+  return {
+    fwd, left, speed: Math.hypot(fwd, left), walk: false, crouch: row.crouch[index], phase: row.phase[index],
+    air: false, jumped: false, airTime: 0, height: 0, landAge: MAX_ANIM_AGE, riding: false, yawRate: row.yawRate[index],
   };
 }
 
@@ -801,6 +813,9 @@ export function sampleReplay(replay, seconds) {
     sample.deathCrouched = Boolean(dead.crouched);
     sample.deathZone = dead.deathZone ?? null;
     sample.deathYaw = dead.deathYaw ?? null;
+    // The gait data of the last living tick: the pose the runner's ragdoll starts from.
+    const before = Math.max(0, deathTicks[index] - 1);
+    sample.deathAnim = runnerAnimAt(replay, before, before, 0, before, replay.frames[before], replay.frames[before]);
   }
   sample.anim = runnerAnimAt(replay, tick, index, blend, next, a, sample);
   const lastShotTick = shotTicks[index];
@@ -851,6 +866,8 @@ export function sampleReplay(replay, seconds) {
       sample.botDeathElapsed = a.bots.map((row, i) => row[5] === 0 ? (tick - botTrack.rows[i].deathStart[index]) / replay.tickRate : null);
       sample.botDeathCrouched = a.bots.map((row, i) => row[5] === 0 ? botTrack.rows[i].deathCrouched[index] === 1 : null);
       sample.botDeathYaws = a.bots.map((row, i) => row[5] === 0 ? a.botDeathYaws?.[i] ?? null : null);
+      // The gait data of the last living tick of each corpse (the pose its ragdoll starts from), null when the take opens on a corpse.
+      sample.botDeathAnim = a.bots.map((row, i) => row[5] === 0 ? botTrack.rows[i].deathAnims.get(botTrack.rows[i].deathStart[index]) ?? null : null);
     }
     // The project keeps raw one-tick pulses. Rendering needs a short flash window.
     const start = Math.max(0, Math.ceil(tick - SHOT_FLASH_SECONDS * replay.tickRate));

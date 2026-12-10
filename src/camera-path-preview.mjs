@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { Line2 } from 'three/addons/lines/Line2.js';
 import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
+import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
+import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
 import { cameraForward, sampleCameraPath } from './editor-camera.mjs';
 
 // The replay editor's camera path drawn into the map while the free camera is active: the curve the
@@ -12,7 +14,7 @@ const PATH_COLOR = '#ffcf4a';
 const KEY_COLOR = '#ffffff';
 const SAMPLES_PER_SECOND = 30;
 const SAMPLE_LIMIT = 4000;
-const AIM_LENGTH = 0.45;
+const AIM_LENGTH = 0.9;
 
 /** Positions along the path, sampled evenly in take time, as a flat [x, y, z, ...] array. */
 export function cameraPathPoints(keys, interpolation = 'smooth') {
@@ -70,7 +72,7 @@ export function createCameraPathPreview(scene) {
     const points = cameraPathPoints(keys, interpolation);
     if (points.length >= 6) {
       const line = new Line2(new LineGeometry().setPositions(points),
-        new LineMaterial({ color: PATH_COLOR, linewidth: 2.5, opacity: 0.9, ...overlay }));
+        new LineMaterial({ color: PATH_COLOR, linewidth: 3.5, opacity: 0.95, ...overlay }));
       line.computeLineDistances();
       line.renderOrder = 2000;
       line.frustumCulled = false;
@@ -81,9 +83,9 @@ export function createCameraPathPreview(scene) {
       const forward = cameraForward(key.yaw, key.pitch);
       aims.push(key.x, key.y, key.z, key.x + forward.x * AIM_LENGTH, key.y + forward.y * AIM_LENGTH, key.z + forward.z * AIM_LENGTH);
     }
-    const aimGeometry = new THREE.BufferGeometry();
-    aimGeometry.setAttribute('position', new THREE.Float32BufferAttribute(aims, 3));
-    const aimLines = new THREE.LineSegments(aimGeometry, new THREE.LineBasicMaterial({ color: KEY_COLOR, opacity: 0.85, ...overlay }));
+    // Thick strokes, so a key reads as a camera looking somewhere even from far away.
+    const aimLines = new LineSegments2(new LineSegmentsGeometry().setPositions(aims),
+      new LineMaterial({ color: KEY_COLOR, linewidth: 3, opacity: 0.95, ...overlay }));
     aimLines.renderOrder = 2001;
     aimLines.frustumCulled = false;
     group.add(aimLines);
@@ -91,7 +93,7 @@ export function createCameraPathPreview(scene) {
     dotGeometry.setAttribute('position', new THREE.Float32BufferAttribute(keys.flatMap(key => [key.x, key.y, key.z]), 3));
     // Fixed-size dots: a dot at the camera's own position is behind the near plane, so it never fills the view.
     const dots = new THREE.Points(dotGeometry, new THREE.PointsMaterial({
-      size: 11, sizeAttenuation: false, map: dotTexture(), alphaTest: 0.5, ...overlay, transparent: false,
+      size: 16, sizeAttenuation: false, map: dotTexture(), alphaTest: 0.5, ...overlay, transparent: false,
     }));
     dots.renderOrder = 2002;
     dots.frustumCulled = false;

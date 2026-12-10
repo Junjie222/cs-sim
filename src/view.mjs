@@ -18,7 +18,8 @@ import { applySceneLook, createGradePass, DEFAULT_LOOK, gradeIsNeutral } from '.
 import { disposeMapTextureSources, disposePreparedMapBitmap, mapTextureSourcesReleased, releaseUploadedMapTextureSources } from './map-textures.mjs';
 import { clampCs2ViewmodelOffset, CS2_VIEWMODEL_FOV, isCounterStrikeMap, sourceVerticalFov, viewmodelMotion, VIEWMODEL_PRESETS, weaponFireKick } from './viewmodel-motion.mjs';
 import { createGaitTracker } from './anim-gait.mjs';
-import { createCs2Rig, detectCs2Clips, planDeath, poseCs2Alive, poseCs2Dead, syntheticAnim } from './actor-anim.mjs';
+import { createCs2Rig, detectCs2Clips, poseCs2Alive, syntheticAnim } from './actor-anim.mjs';
+import { poseRagdoll } from './actor-ragdoll.mjs';
 import { LONG_DEAD_SECONDS } from './death-clips.mjs';
 
 const poseRotation = new THREE.Euler(0, 0, 0, 'YXZ');
@@ -476,6 +477,8 @@ function useLocalActor(actor, source, team, { outline = false } = {}) {
     if (actions.run) actions.run.paused = true;
     if (native) cs2 = createCs2Rig(mixer, source.animations, native);
   }
+  // Corpses are ragdolls that fly far from the origin the skinned meshes were bounded at.
+  if (cs2) model.traverse(object => { if (object.isSkinnedMesh) object.frustumCulled = false; });
   const pelvis = source.skinned ? model.getObjectByName('pelvis') : null;
   const deathBoneNames = [
     ['pelvis', 'pelvis'],
@@ -570,8 +573,32 @@ function setActorHeldWeapon(actor, asset, melee = true) {
   if (state.knife) {
     const holder = asset.actorPrimaryMount?.socket && mountCosmeticPart(state.model, asset.actorPrimaryMount, state.knife);
     if (holder) state.actorParts.push(holder);
-    else socket.add(state.knife);
+    else {
+      if (!melee) alignHeldGun(state.knife, socket);
+      socket.add(state.knife);
+    }
   }
+}
+
+/**
+ * A gun model from the armory is authored in the world-model frame (muzzle along -z, up +y, origin at the grip) while the
+ * rig's `ThirdPersonWeaponSocket` faces +x with +z up. The team rig carries its own rifle as `Weapon_weapon` under that
+ * socket, posed to match the clips: giving the armory gun the same transform for its own `weapon` bone (the common
+ * reference of every CS2 world model) holds it exactly like the rifle, in every clip (ground, air, ladder).
+ */
+function alignHeldGun(gun, socket) {
+  const baked = socket.getObjectByName('Weapon_weapon');
+  const bone = gun.getObjectByName('weapon');
+  if (!baked || !bone) return;
+  gun.updateMatrixWorld(true);
+  const held = new THREE.Matrix4();
+  for (let node = baked; node && node !== socket; node = node.parent) {
+    node.updateMatrix();
+    held.premultiply(node.matrix);
+  }
+  gun.matrixAutoUpdate = false;
+  gun.matrix.copy(held).multiply(bone.matrixWorld.clone().invert());
+  gun.matrixWorldNeedsUpdate = true;
 }
 function actorModel(color, { botGlow = false } = {}) {
   const actor = new THREE.Group();
@@ -863,22 +890,33 @@ function followLeftPalm(local) {
 
 /**
  * CS2 team rigs: `extra.anim` carries the gait data (ground grid, air, ladder; absent -> forward motion at `speed`),
- * `extra.death` the victim data { elapsed (real seconds since the kill), zone, crouched, index, bulletYaw } of a dead actor.
+ * `extra.death` the victim data { elapsed (real seconds since the kill), zone, crouched, index, bulletYaw, anim (gait data of the last
+ * living tick) } of a dead actor, `extra.world` the boxes its corpse falls onto.
  */
 function poseCs2Actor(actor, local, pose, stance, swing, speed, extra) {
   const rig = local.cs2;
   const death = extra?.death;
   if (local.weaponSocket) local.weaponSocket.visible = !death;
   if (death) {
+    // The corpse is a ragdoll that starts from the pose of the last living moment; the actor itself stays where it died.
     death.yaw = pose.yaw;
-    const plan = planDeath(rig, death, local.deathPlan ??= {});
-    actor.rotation.y = plan.yaw;
-    actor.position.y = pose.y + plan.lift;
-    if (!poseCs2Dead(rig, plan)) return; // a settled corpse repeats: nothing to re-evaluate
-  } else {
-    poseCs2Alive(rig, extra?.anim ?? syntheticAnim(local.synthAnim ??= {}, speed, stance, swing));
-    actor.rotation.y = pose.yaw + rig.bodyYaw;
+    death.x = pose.x; death.y = pose.y; death.z = pose.z;
+    actor.rotation.y = pose.yaw;
+    actor.updateWorldMatrix(true, false);
+    const posed = poseRagdoll(local, death, extra.world, anim => poseCs2Alive(rig, anim ?? syntheticAnim(local.synthAnim ??= {}, 0, death.crouched ? 1 : 0, 0)));
+    if (posed) rig.invalidate(); // the bones now hold the ragdoll: the mixer must rewrite them when the actor lives again
+    else if (posed === null) {
+      // A rig without the full skeleton cannot ragdoll: it keeps its pose and tips over.
+      poseCs2Alive(rig, death.anim ?? syntheticAnim(local.synthAnim ??= {}, 0, death.crouched ? 1 : 0, 0));
+      const fall = THREE.MathUtils.smoothstep(death.elapsed, 0, 0.55);
+      actor.rotation.set(fall * Math.PI / 2, pose.yaw, 0, 'YXZ');
+      actor.position.y = pose.y + fall * 0.19;
+    }
+    return;
   }
+  local.ragdoll = null;
+  poseCs2Alive(rig, extra?.anim ?? syntheticAnim(local.synthAnim ??= {}, speed, stance, swing));
+  actor.rotation.set(0, pose.yaw + rig.bodyYaw, 0);
   followLeftPalm(local);
 }
 
@@ -1363,13 +1401,14 @@ export function createRenderer(canvas, pixelRatio = 1, { antialias = true } = {}
   return renderer;
 }
 
-/** Fills a victim record for planDeath (the same scratch object is reused every frame). */
-function fillDeath(out, elapsed, zone, crouched, index, bulletYaw) {
+/** Fills a victim record for the corpse ragdoll (the same scratch object is reused every frame); `anim` is the gait data of the last living moment. */
+function fillDeath(out, elapsed, zone, crouched, index, bulletYaw, anim) {
   out.elapsed = elapsed;
   out.zone = zone ?? 'body';
   out.crouched = Boolean(crouched);
   out.index = index;
   out.bulletYaw = Number.isFinite(bulletYaw) ? bulletYaw : NaN;
+  out.anim = anim ?? null;
   return out;
 }
 
@@ -1472,6 +1511,9 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
   scene.add(playerModel, ...bots, contactShadows);
   let teammateModel;
   const blockers = map.nearbySolids ? null : map.solids.map(solid => setBox(new THREE.Box3(), solid));
+  // The boxes corpses fall onto (the same movement solids the players collide with).
+  const ragdollWorld = { solids: (x, z, radius, low, high) => map.nearbySolids?.(x, z, radius, low, high)
+    ?? (map.solids ?? []).filter(solid => Math.abs(solid.x - x) < radius + solid.w / 2 && Math.abs(solid.z - z) < radius + solid.d / 2 && solid.y + solid.h / 2 >= low && solid.y - solid.h / 2 <= high) };
   const scratchBox = new THREE.Box3();
 
   // `mode` is 'pov', 'follow', 'wide', or 'free'. Free mode places the camera at pose.cameraOverride:
@@ -1566,14 +1608,16 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
         setActorHeldWeapon(playerModel, useArmoryAsset ? weaponAt(pose.weapon, pose.weaponAsset) : undefined, melee);
         playerModel.userData.weapon.visible = false;
       }
-      // CS2 team rigs play the native death clip (the runner only dies in imported takes); other rigs keep the tip-over.
-      const runnerExtra = playerModel.userData.poseExtra ??= { anim: null, death: null };
+      // CS2 team rigs fall as a ragdoll (the runner only dies in imported takes); other rigs keep the tip-over.
+      const runnerExtra = playerModel.userData.poseExtra ??= { anim: null, death: null, world: ragdollWorld };
       runnerExtra.anim = pose.anim ?? null;
       runnerExtra.death = dead && playerModel.userData.localActor?.cs2
-        ? fillDeath(playerModel.userData.deathInput ??= {}, pose.deathAge ?? LONG_DEAD_SECONDS, pose.deathZone, pose.deathCrouched ?? crouched, 0, pose.deathYaw) : null;
+        ? fillDeath(playerModel.userData.deathInput ??= {}, pose.deathAge ?? LONG_DEAD_SECONDS, pose.deathZone, pose.deathCrouched ?? crouched, 0, pose.deathYaw, pose.deathAnim) : null;
       poseActor(playerModel, pose, time, speed, runnerExtra);
-      playerModel.rotation.z = runnerExtra.death ? 0 : fall * 1.45;
-      if (!runnerExtra.death) playerModel.position.y += fall * 0.19;
+      if (!playerModel.userData.localActor?.cs2) {
+        playerModel.rotation.z = fall * 1.45;
+        playerModel.position.y += fall * 0.19;
+      }
     }
     for (const [index, model] of bots.entries()) {
       const row = pose.bots?.[index];
@@ -1623,18 +1667,25 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
         ud.prevZ = row[2];
         ud.prevTime = time;
         const deathZone = defeated ? (pose.botDeathZones?.[index] ?? 'body') : null;
-        // CS2 team rigs: gait data (replay botAnim, or stepped live from the bot's velocity) while alive, the native
-        // death clip from the real time since the kill (the capped botDeathAges alone would freeze it mid-fall).
+        // CS2 team rigs: gait data (replay botAnim, or stepped live from the bot's velocity) while alive; a corpse is a
+        // ragdoll driven by the real time since the kill (the capped botDeathAges alone would freeze it mid-fall).
         const cs2 = ud.localActor?.cs2;
         let extra;
         if (cs2) {
-          extra = ud.poseExtra ??= { anim: null, death: null };
+          extra = ud.poseExtra ??= { anim: null, death: null, world: ragdollWorld };
           extra.anim = extra.death = null;
           if (defeated) {
             ud.gaitTime = null;
             const elapsed = pose.botDeathElapsed?.[index] ?? (deathAge >= BOT_FALL_SECONDS - 1e-6 ? LONG_DEAD_SECONDS : deathAge);
-            extra.death = fillDeath(ud.deathInput ??= {}, elapsed, deathZone, pose.botDeathCrouched?.[index], index, pose.botDeathYaws?.[index]);
-          } else extra.anim = pose.botAnim ? pose.botAnim[index] ?? null : liveBotAnim(ud, pose, index, row, time);
+            // The pose the fall starts from: the take's own gait data of the last living tick, else what the view saw last (live).
+            if (ud.lastAnim) { ud.deathAnim = ud.lastAnim; ud.lastAnim = null; }
+            extra.death = fillDeath(ud.deathInput ??= {}, elapsed, deathZone, pose.botDeathCrouched?.[index], index, pose.botDeathYaws?.[index],
+              pose.botDeathAnim?.[index] ?? ud.deathAnim);
+          } else {
+            extra.anim = pose.botAnim ? pose.botAnim[index] ?? null : liveBotAnim(ud, pose, index, row, time);
+            ud.deathAnim = null;
+            if (extra.anim) ud.lastAnim = Object.assign(ud.lastAnim ?? {}, extra.anim);
+          }
         }
         poseActor(model, { x: row[0], y: row[1], z: row[2], yaw: row[3], pitch: row[4],
           shot: !defeated && row[6], botDeathAge: deathAge, botDeathZone: deathZone, botIndex: index }, defeated ? 0 : time + index * 0.23, botSpeed, extra);
@@ -1642,8 +1693,10 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
         const hasDeathClip = Boolean(cs2 || pickDeathAction(ud.localActor?.actions, deathZone, index)
           || (ud.localActor?.deathBones?.pelvis && ud.localActor?.mixer));
         const fall = defeated && !hasDeathClip ? THREE.MathUtils.smoothstep(deathAge, 0, 0.55) : 0;
-        if (!cs2) model.rotation.set(fall * Math.PI / 2, row[3], 0, 'YXZ');
-        model.position.y += fall * 0.19;
+        if (!cs2) {
+          model.rotation.set(fall * Math.PI / 2, row[3], 0, 'YXZ');
+          model.position.y += fall * 0.19;
+        }
       } else {
         model.userData.prevX = null;
         model.userData.smoothedSpeed = 0;

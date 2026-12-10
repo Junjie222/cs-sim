@@ -5,16 +5,12 @@ export const TRACKS = Object.freeze([
   Object.freeze({ id: 'highlights', label: 'Highlights' }),
   Object.freeze({ id: 'kills', label: 'Kills' }),
   Object.freeze({ id: 'path', label: 'Camera path' }),
-  Object.freeze({ id: 'cuts', label: 'Cuts' }),
-  Object.freeze({ id: 'speed', label: 'Speed ramp' }),
 ]);
 export const TRACK_IDS = Object.freeze(TRACKS.map(track => track.id));
-/** Hidden until the take has cuts or you add one: cuts are an option of the Camera page now. */
-export const DEFAULT_HIDDEN_TRACKS = Object.freeze(['cuts']);
 
-/** The set of hidden track ids in a stored value { hidden: [...] }; anything malformed falls back to the defaults. */
+/** The set of hidden track ids in a stored value { hidden: [...] }; ids that are no longer tracks (cuts, speed) are dropped. */
 export function normalizeHiddenTracks(stored) {
-  if (!stored || typeof stored !== 'object' || !Array.isArray(stored.hidden)) return new Set(DEFAULT_HIDDEN_TRACKS);
+  if (!stored || typeof stored !== 'object' || !Array.isArray(stored.hidden)) return new Set();
   return new Set(stored.hidden.filter(id => TRACK_IDS.includes(id)));
 }
 

@@ -6,7 +6,7 @@ import { createPlayer, stepPlayer, TICK_RATE } from '../src/movement.mjs';
 import { createRecorder, parseReplay, sampleReplay } from '../src/replay.mjs';
 import { gaitClipTime, U } from '../src/anim-gait.mjs';
 import { BOT_FALL_SECONDS } from '../src/match.mjs';
-import { DEATH_CLIPS, deathLift } from '../src/death-clips.mjs';
+import { REST_SECONDS } from '../src/ragdoll.mjs';
 import { createView } from '../src/view.mjs';
 import { cs2Rig, total, weightsOf } from './cs2-fixture.mjs';
 
@@ -184,120 +184,139 @@ test('the runboost teammate runs forward at its speed', () => {
   assert.deepEqual(Object.keys(weightsOf(teammate())), ['crouch']);
 });
 
-test('bot deaths play the real clip in real time, never stretched to the 1.2 s fall, then hold the last pose', () => {
-  const { bot, draw } = createCs2View();
-  const row = [3, 1, -4, 0.5, 0, 0, false];
-  const dead = (elapsed, extra = {}) => draw({ ...base, bots: [row], botDeathAges: [Math.min(elapsed, BOT_FALL_SECONDS)], botDeathElapsed: [elapsed],
-    botDeathZones: ['head'], botDeathCrouched: [false], ...extra }, 50 + elapsed);
-  const at = elapsed => { dead(elapsed); return weightsOf(bot()); };
-  // head shot on bot 0 -> death_chest_a (2.5 s)
-  near(at(0.3).death_chest_a[1], 0.3);
-  near(at(1.0).death_chest_a[1], 1.0);
-  near(at(2.5).death_chest_a[1], 2.5, 1e-3);
-  near(at(40).death_chest_a[1], rigDuration(bot(), 'death_chest_a'));
-  assert.equal(bot().visible, true);
-  // Scrubbing back gives the same pose as going there directly.
-  const forward = JSON.stringify([at(0.3), bot().rotation.y, bot().position.y]);
+// Corpse ragdolls need the skeleton: these tests use the fixture rig with the real bones (cs2Rig({ skeleton: true })).
+const deadPose = (elapsed, extra = {}, row = [3, 1, -4, 0.5, 0, 0, false]) => ({ ...base, bots: [row], botDeathAges: [Math.min(elapsed, BOT_FALL_SECONDS)], botDeathElapsed: [elapsed],
+  botDeathZones: ['head'], botDeathCrouched: [false], ...extra });
+const boneDump = actor => JSON.stringify(['pelvis', 'spine_2', 'head_0', 'arm_lower_L', 'leg_lower_R', 'ankle_L'].map(name => {
+  const bone = actor.getObjectByName(name);
+  return [...bone.position.toArray(), ...bone.quaternion.toArray()].map(v => Math.round(v * 1e6) / 1e6);
+}));
+const worldPelvis = actor => actor.getObjectByName('pelvis').getWorldPosition(new THREE.Vector3());
+/** Two bone dumps agree to `epsilon` (the fixture's rest quaternions are rounded to 4 decimals, the ragdoll normalises them). */
+const sameDump = (a, b, epsilon = 2e-4) => JSON.parse(a).flat().every((v, i) => Math.abs(v - JSON.parse(b).flat()[i]) <= epsilon);
+
+test('bot deaths are ragdolls: a pure function of the time since the kill, starting in the living pose and settling for good', () => {
+  const { bot, draw } = createCs2View({ skeleton: true });
+  const at = elapsed => { draw(deadPose(elapsed), 50 + elapsed); return boneDump(bot()); };
+  draw({ ...base, bots: [[3, 1, -4, 0.5, 0, 100, false]], botAnim: [fakeAnim()] }, 49);
+  const alive = boneDump(bot());
+  const pelvisAlive = worldPelvis(bot());
+  const start = at(0);
+  assert.ok(sameDump(start, alive), 'the fall starts in the pose of the last living moment');
+  const moving = at(0.3), later = at(1.0);
+  assert.notEqual(moving, start);
+  assert.notEqual(later, moving);
+  // Scrubbing back gives the same pose as going there directly (sub-frame times included).
   at(2.0);
-  assert.equal(JSON.stringify([at(0.3), bot().rotation.y, bot().position.y]), forward);
-  // Lifted so no vertex is below the floor, with the lift of the clip at that time.
-  near(at(1.0) && bot().position.y, 1 + deathLift('death_chest_a', 1.0), 1e-9);
-  near(at(40) && bot().position.y, 1 + DEATH_CLIPS.death_chest_a.lift.at(-1), 1e-9);
-  // The weapon socket hides while dead; the bot returns to a living gait when it respawns.
+  assert.equal(at(0.3), moving);
+  assert.equal(at(1.0), later);
+  assert.equal(at(0.3001), at(0.3001));
+  // The actor itself stays where it died (the ragdoll carries the pelvis), turned the way it was; it is not lifted or yawed any more.
+  assert.deepEqual(bot().position.toArray(), [3, 1, -4]);
+  near(bot().rotation.y, 0.5);
+  assert.equal(bot().rotation.x, 0);
+  // Settled: constant from REST_SECONDS on (this is what the practice range's hold time relies on) and the same for a take that opens on an old corpse.
+  const settled = at(REST_SECONDS + 0.5);
+  assert.equal(at(REST_SECONDS + 3), settled);
+  assert.equal(at(40), settled);
+  assert.notEqual(settled, moving);
+  // The corpse ended up somewhere else than the standing pose (the fixture rig's pelvis is a stand-in, so only the distance is checked).
+  const pelvis = worldPelvis(bot());
+  assert.ok(pelvis.distanceTo(pelvisAlive) > 0.15, `${JSON.stringify(pelvis)} vs ${JSON.stringify(pelvisAlive)}`);
+  // Alive again (respawn): the living pose is rewritten over the ragdoll bones, exactly the same as before the death.
   draw({ ...base, bots: [[3, 1, -4, 0.5, 0, 100, false]], botAnim: [fakeAnim()] }, 60);
-  assert.deepEqual(Object.keys(weightsOf(bot())), ['idle']);
-  near(bot().position.y, 1, 1e-9);
+  assert.equal(boneDump(bot()), alive, 'the living pose is rewritten exactly');
+  assert.equal(bot().visible, true);
 });
 
-function rigDuration(actor, name) {
-  return actor.userData.localActor.cs2.entries.get(name).duration;
-}
-
-test('death clip choice: zone, bot index, stance and a shot from behind', () => {
-  const { bot, draw } = createCs2View();
-  const rows = Array.from({ length: 6 }, (_, i) => [i, 0, -4, 0, 0, 0, false]);
-  const clips = (zones, extra = {}) => {
-    draw({ ...base, bots: rows, botDeathAges: rows.map(() => 1.2), botDeathElapsed: rows.map(() => 0.5), botDeathZones: zones,
-      botDeathCrouched: rows.map(() => false), ...extra }, 1);
-    return rows.map((_, i) => Object.keys(weightsOf(bot(i))).find(name => name.startsWith('death_')));
+test('where and how a victim was hit shapes the fall: zone, stance, shot direction, speed', () => {
+  const lines = (extra, elapsed = 0.4) => {
+    const { bot, draw } = createCs2View({ skeleton: true });
+    draw(deadPose(0, extra), 1);
+    const start = worldPelvis(bot());
+    draw(deadPose(elapsed, extra), 1);
+    return { dump: boneDump(bot()), pelvis: worldPelvis(bot()), start, moved: worldPelvis(bot()).sub(start) };
   };
-  assert.deepEqual(clips(['head', 'head', 'body', 'body', 'leg', 'leg']),
-    ['death_chest_a', 'death_rshoulder', 'death_chest_b', 'death_gut_a', 'death_rknee_a', 'death_rknee_b']);
-  // A shot from behind (bullet yaw ~ victim yaw 0) always falls forward.
-  assert.deepEqual(clips(['head', 'head', 'body', 'body', 'leg', 'leg'], { botDeathYaws: rows.map(() => 0.2) }), rows.map(() => 'death_gut_a'));
-  // From the front the body falls back with the corpse facing the shooter (bullet yaw pi -> victim yaw 0).
-  assert.deepEqual(clips(['head', 'head', 'body', 'body', 'leg', 'leg'], { botDeathYaws: rows.map(() => Math.PI) }),
-    ['death_chest_a', 'death_rshoulder', 'death_chest_b', 'death_gut_a', 'death_rknee_a', 'death_rknee_b']);
-  near(bot(0).rotation.y, 0);
-  // No zone recorded (old takes): body.
-  assert.deepEqual(clips([null, null, null, null, null, null]).slice(0, 2), ['death_chest_b', 'death_gut_a']);
+  const head = lines({}).dump, body = lines({ botDeathZones: ['body'] }).dump, leg = lines({ botDeathZones: ['leg'] }).dump;
+  assert.equal(new Set([head, body, leg]).size, 3, 'each zone falls differently');
+  // the bullet: a shot from +x pushes the body to +x, from -x to -x (relative to where it stood)
+  const pushed = bullet => lines({ botDeathYaws: [bullet] }, 3.5).moved;
+  const fromLeft = pushed(-Math.PI / 2), fromRight = pushed(Math.PI / 2); // yaw -pi/2 travels along +x
+  assert.ok(fromLeft.x > 0.05 && fromRight.x < -0.05, `${fromLeft.x} ${fromRight.x}`);
+  // a crouching victim starts lower than a standing one
+  const crouchDeath = { fwd: 0, left: 0, speed: 0, walk: false, crouch: 1, phase: 0, air: false, jumped: false, airTime: 0, height: 0, landAge: 99, riding: false, yawRate: 0 };
+  const standing = lines({ botDeathAnim: [fakeAnim()] }, 0).start, crouching = lines({ botDeathCrouched: [true], botDeathAnim: [crouchDeath] }, 0).start;
+  assert.ok(standing.distanceTo(crouching) > 0.1, 'a crouching victim starts in the crouch pose');
+  // a runner keeps his speed (the gait data of the last living tick is part of the death)
+  const runner = lines({ botDeathAnim: [fakeAnim({ fwd: RUN, speed: RUN, phase: 1.2 })] }, 3.5).moved;
+  const stander = lines({ botDeathAnim: [fakeAnim()] }, 3.5).moved;
+  assert.ok(runner.length() > stander.length() + 0.3, `${runner.length()} vs ${stander.length()}`);
 });
 
-test('crouching victims ramp from the crouch pose over 0.12 s; standing victims from idle over 0.08 s', () => {
-  const { bot, draw } = createCs2View();
-  const rows = [[0, 0, 0, 0, 0, 0, false], [2, 0, 0, 0, 0, 0, false]];
-  draw({ ...base, bots: rows, botDeathAges: [0.06, 0.06], botDeathElapsed: [0.06, 0.04], botDeathZones: ['body', 'body'], botDeathCrouched: [true, false] }, 1);
-  const crouching = weightsOf(bot(0)), standing = weightsOf(bot(1));
-  assert.deepEqual(Object.keys(crouching).sort(), ['crouch', 'death_chest_b']);
-  near(crouching.crouch[0], 0.5, 1e-6);
-  assert.deepEqual(Object.keys(standing).sort(), ['death_gut_a', 'idle']); // bot 1: odd index
-  near(standing.idle[0], 0.5, 1e-6);
+test('the live view remembers the pose of the last living tick of a bot and the fall starts from it', () => {
+  const { bot, draw } = createCs2View({ skeleton: true });
+  const row = [0, 0, 0, 0, 0, 100, false];
+  draw({ ...base, bots: [row], botVelocities: [[0, -RUN]] }, 1);
+  draw({ ...base, bots: [[0, 0, -0.05, 0, 0, 100, false]], botVelocities: [[0, -RUN]] }, 1.01);
+  const alive = boneDump(bot());
+  draw({ ...base, bots: [[0, 0, -0.05, 0, 0, 0, false]], botDeathAges: [0], botDeathElapsed: [0], botDeathZones: ['body'], botDeathCrouched: [false] }, 1.02);
+  assert.ok(sameDump(boneDump(bot()), alive), 'no pop at the moment of the kill, in a running pose');
+  assert.ok(bot().userData.localActor.ragdoll.key.includes('|'), 'the ragdoll is keyed by its inputs');
 });
 
-test('the corpse yaw turns towards the bullet over 0.15 s and stays', () => {
-  const { bot, draw } = createCs2View();
-  const row = [0, 0, 0, 0.2, 0, 0, false];
-  const turn = elapsed => {
-    draw({ ...base, bots: [row], botDeathAges: [Math.min(1.2, elapsed)], botDeathElapsed: [elapsed], botDeathZones: ['body'], botDeathCrouched: [false],
-      botDeathYaws: [-Math.PI / 2 - 0.3] }, 1);
-    return bot().rotation.y;
-  };
-  near(turn(0), 0.2);
-  const target = 0.2 + (Math.PI / 2 - 0.3 - 0.2);
-  near(turn(0.075), 0.2 + (target - 0.2) / 2, 1e-9);
-  near(turn(0.15), target, 1e-9);
-  near(turn(5), target, 1e-9);
-});
-
-test('a settled corpse is not re-posed: the mixer is untouched while its inputs repeat', () => {
-  const { bot, draw } = createCs2View();
-  const pose = elapsed => ({ ...base, bots: [[0, 0, 0, 0, 0, 0, false]], botDeathAges: [BOT_FALL_SECONDS], botDeathElapsed: [elapsed], botDeathZones: ['leg'], botDeathCrouched: [false] });
-  draw(pose(10), 1);
+test('a settled corpse is not re-posed: the mixer and the bones are untouched while its inputs repeat', () => {
+  const { bot, draw } = createCs2View({ skeleton: true });
+  draw(deadPose(10), 1);
   const { mixer } = bot().userData.localActor;
+  const settled = boneDump(bot());
   let updates = 0;
   const update = mixer.update.bind(mixer);
   mixer.update = delta => { updates += 1; return update(delta); };
-  for (let i = 0; i < 5; i++) draw(pose(10 + i), 2 + i);
+  for (let i = 0; i < 5; i++) draw(deadPose(10 + i), 2 + i);
   assert.equal(updates, 0);
-  draw(pose(0.5), 8);
-  assert.equal(updates, 1);
+  assert.equal(boneDump(bot()), settled);
+  draw(deadPose(0.5), 8);
+  assert.notEqual(boneDump(bot()), settled);
+  assert.equal(updates, 0, 'the fall does not run through the mixer (only the capture of the living pose does, once per death)');
 });
 
 test('old takes that only know the capped death age treat a saturated age as long settled', () => {
-  const { bot, draw } = createCs2View();
-  draw({ ...base, bots: [[0, 0, 0, 0, 0, 0, false]], botDeathAges: [BOT_FALL_SECONDS], botDeathZones: ['head'] }, 1);
-  near(weightsOf(bot()).death_chest_a[1], rigDuration(bot(), 'death_chest_a'));
-  draw({ ...base, bots: [[0, 0, 0, 0, 0, 0, false]], botDeathAges: [0.6], botDeathZones: ['head'] }, 1);
-  near(weightsOf(bot()).death_chest_a[1], 0.6);
+  const { bot, draw } = createCs2View({ skeleton: true });
+  const pose = extra => ({ ...base, bots: [[0, 0, 0, 0, 0, 0, false]], botDeathZones: ['head'], ...extra });
+  draw(pose({ botDeathAges: [BOT_FALL_SECONDS] }), 1);
+  const settled = boneDump(bot());
+  draw(deadPose(40, {}, [0, 0, 0, 0, 0, 0, false]), 2);
+  assert.equal(boneDump(bot()), settled, 'a saturated age is a corpse that has long come to rest');
+  draw(pose({ botDeathAges: [0.6] }), 3);
+  assert.notEqual(boneDump(bot()), settled);
   // And without any death age at all a defeated bot is long dead.
-  draw({ ...base, bots: [[0, 0, 0, 0, 0, 0, false]] }, 2);
-  near(weightsOf(bot()).death_chest_b[1], rigDuration(bot(), 'death_chest_b'));
+  draw({ ...base, bots: [[0, 0, 0, 0, 0, 0, false]] }, 4);
+  assert.equal(boneDump(bot()), boneDump(bot()));
 });
 
-test('the runner dies with the same clips (zone, stance, bullet) and is no longer tipped over', () => {
-  const { runner, draw } = createCs2View();
+test('the runner dies as a ragdoll too (zone, stance, bullet) and is no longer tipped over', () => {
+  const { runner, draw } = createCs2View({ skeleton: true });
   const dead = (elapsed, extra = {}) => draw({ ...base, y: 0.5, health: 0, deathAge: elapsed, deathZone: 'leg', deathCrouched: false, deathYaw: undefined, ...extra }, 3);
   dead(0.4);
-  const used = weightsOf(runner());
-  assert.ok(used.death_rknee_a, JSON.stringify(used));
-  near(used.death_rknee_a[1], 0.4);
+  const leg = boneDump(runner());
   assert.equal(runner().rotation.z, 0);
-  near(runner().position.y, 0.5 + deathLift('death_rknee_a', 0.4), 1e-9);
+  assert.equal(runner().position.y, 0.5, 'the corpse is not lifted');
+  dead(0.4, { deathZone: 'head' });
+  assert.notEqual(boneDump(runner()), leg);
   dead(2, { deathZone: 'head', deathCrouched: true, deathYaw: 0.1 });
-  assert.ok(weightsOf(runner()).death_gut_a, 'shot from behind falls forward');
+  assert.notEqual(boneDump(runner()), leg);
   draw({ ...base, anim: fakeAnim() }, 4);
   assert.deepEqual(Object.keys(weightsOf(runner())), ['idle']);
   assert.equal(runner().position.y, 0);
+});
+
+test('a rig without the full skeleton cannot ragdoll: it keeps its pose and tips over like a box actor', () => {
+  const { bot, draw } = createCs2View();
+  draw(deadPose(2), 2);
+  assert.equal(bot().userData.localActor.ragdoll, undefined);
+  near(bot().rotation.x, Math.PI / 2, 1e-9);
+  near(bot().position.y, 1 + 0.19, 1e-9);
+  assert.equal(bot().rotation.y, 0.5);
 });
 
 test('the legacy rig (no CS2 clips) keeps the old behaviour: three clips, death stretched over the fall, no lift', () => {

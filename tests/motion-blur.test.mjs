@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
 import { OPERATOR_SLOT } from '../src/match.mjs';
+import { lookForMotionBlur, lookForPreset } from '../src/editor-look.mjs';
 import { createView } from '../src/view.mjs';
 
 const start = { x: 0, y: 0, z: 0, vx: 0, vz: 0, yaw: 0, pitch: 0, grounded: true, health: 100, weapon: 0 };
@@ -72,4 +73,35 @@ test('scope changes reset camera history and keep the reticle over the blurred w
     ['World', true], ['MotionBlurPost', false], ['OperatorScope', false],
   ]);
   view.dispose();
+});
+
+test('depth of field takes over the world pass, so the editor drops it while the blur is on', () => {
+  // Cinematic has depth of field. Drawn as it is, the blur never happens: that was "the motion blur stopped working".
+  const cinematic = lookForPreset('cinematic');
+  assert.ok(cinematic.dof > 0);
+  const raw = fixture();
+  raw.view.setLook(cinematic);
+  raw.draw({ motionBlur: 1 });
+  assert.ok(raw.draw({ motionBlur: 1, yaw: 0.09 }, 1 / 60).every(([name]) => name !== 'MotionBlurPost'));
+  raw.view.dispose();
+  // With lookForMotionBlur the camera blur is drawn, in the preview and the render alike.
+  const { draw, view } = fixture();
+  view.setLook(lookForMotionBlur(cinematic, 1));
+  assert.deepEqual(draw({ motionBlur: 1 }), normal);
+  assert.deepEqual(draw({ motionBlur: 1, yaw: 0.09 }, 1 / 60), blurred);
+  // Blur off hands the depth of field back.
+  view.setLook(lookForMotionBlur(cinematic, 0));
+  assert.deepEqual(draw({ yaw: 0.12 }, 2 / 60).map(([name]) => name), ['World', 'DepthOfFieldPost', 'FirstPersonViewmodels']);
+  view.dispose();
+});
+
+test('lookForMotionBlur leaves looks without depth of field alone and returns the same look for the same input', () => {
+  const plain = lookForPreset('noir');
+  assert.equal(lookForMotionBlur(plain, 1), plain);
+  const cinematic = lookForPreset('cinematic');
+  assert.equal(lookForMotionBlur(cinematic, 0), cinematic);
+  assert.equal(lookForMotionBlur(cinematic, 0.4), lookForMotionBlur(cinematic, 1.5));
+  assert.equal(lookForMotionBlur(cinematic, 1).dof, 0);
+  assert.equal(lookForMotionBlur(cinematic, 1).contrast, cinematic.contrast);
+  assert.equal(cinematic.dof, 0.25, 'the look itself is not changed');
 });

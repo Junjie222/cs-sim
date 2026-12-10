@@ -257,11 +257,20 @@ test('bot deaths expose an uncapped clock, the stance at death and the bullet ya
   near(second.botDeathElapsed[1], 20 / TICK_RATE, 1e-4);
   assert.deepEqual(second.botDeathCrouched, [false, true]);
   assert.deepEqual(second.botDeathYaws, [-2, 3]);
+  // The gait data of the last living tick travels with the death: the pose the corpse ragdoll starts from (a pure function of the take).
+  const gait = sampleReplay(replay, secondsOf(99)).botAnim[0];
+  assert.deepEqual(start.botDeathAnim[0], long.botDeathAnim[0], 'the same object content however late it is read');
+  assert.equal(start.botDeathAnim[1], null);
+  assert.equal(start.botDeathAnim[0], long.botDeathAnim[0], 'a stable object per death (the view keys its cache on it)');
+  for (const key of ['fwd', 'left', 'crouch', 'phase']) near(start.botDeathAnim[0][key], gait[key], 1e-6);
+  assert.equal(second.botDeathAnim[1].crouch >= 0, true);
+  assert.equal(sampleReplay(replay, secondsOf(99)).botDeathAnim, undefined);
   // Back alive: a fresh clock for the next death, and no stale data while alive.
   const revived = sampleReplay(replay, secondsOf(530));
   assert.equal(revived.botDeathElapsed[1], null);
   assert.equal(revived.botDeathCrouched[1], null);
   assert.equal(revived.botDeathYaws[1], null);
+  assert.equal(revived.botDeathAnim[1], null);
   assert.ok(revived.botAnim[1]);
 });
 
@@ -277,6 +286,7 @@ test('takes that open on a dead bot start its clock from the recorded age, or lo
   assert.equal(sample.botDeathElapsed[2], null);
   assert.deepEqual(sample.botDeathCrouched, [false, false, null]);
   assert.deepEqual(sample.botDeathYaws, [null, null, null]);
+  assert.deepEqual(sample.botDeathAnim, [null, null, null], 'a take that opens on a corpse has no last living tick');
   delete replay.frames[0].botDeathAges;
   assert.ok(sampleReplay(parseReplay(JSON.stringify(replay), MAPS), 0).botDeathElapsed[0] >= 30);
 });
@@ -298,6 +308,10 @@ test('runner deaths report stance, zone and bullet yaw; older takes fall back to
   const dead = sampleReplay(replay, secondsOf(28));
   assert.deepEqual([dead.deathZone, dead.deathYaw, dead.deathCrouched], ['head', 2.5, true]);
   near(dead.deathAge, 3 / TICK_RATE, 1e-9);
+  assert.equal(alive.deathAnim, undefined);
+  assert.deepEqual(dead.deathAnim, sampleReplay(replay, secondsOf(27)).deathAnim, 'the runner ragdoll starts from the last living tick of the take');
+  assert.equal(dead.deathAnim.crouch, 1);
+  assert.equal(dead.deathAnim.air, false);
   const legacy = recordFrames(list, i => ({ health: i >= 25 ? 0 : 100 }));
   const old = sampleReplay(legacy, secondsOf(35));
   assert.deepEqual([old.deathZone, old.deathYaw, old.deathCrouched], [null, null, true]);

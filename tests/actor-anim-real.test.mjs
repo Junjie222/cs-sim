@@ -5,8 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import * as THREE from 'three';
-import { createCs2Rig, detectCs2Clips, planDeath, poseCs2Alive, poseCs2Dead } from '../src/actor-anim.mjs';
-import { DEATH_CLIPS } from '../src/death-clips.mjs';
+import { createCs2Rig, detectCs2Clips, poseCs2Alive, syntheticAnim } from '../src/actor-anim.mjs';
+import { poseRagdoll } from '../src/actor-ragdoll.mjs';
 import { loadLocalWeapon } from '../src/local-weapon.mjs';
 
 // Poses the INSTALLED de_mirage team rigs (the real clips) through the view's own pose code and measures the result: the corpse must
@@ -60,7 +60,7 @@ async function loadTeam(team) {
       return min
     }
     const worldY = name => bone(name).getWorldPosition(new THREE.Vector3()).y
-    return { rig, mixer, lowest, worldY, flags }
+    return { rig, mixer, lowest, worldY, flags, scene, bones: name => scene.getObjectByName(name) }
   } finally {
     globalThis.createImageBitmap = saved.bitmap
     if (saved.self === undefined) delete globalThis.self
@@ -68,23 +68,35 @@ async function loadTeam(team) {
 }
 
 for (const team of ['ct', 't']) {
-  test(`de_mirage ${team}.glb: the death lift keeps the real corpse above the floor and the clips end where the analysis says`, async t => {
+  test(`de_mirage ${team}.glb: the corpse ragdoll of the real rig stays on the floor, starts in the alive pose, rests and is scrub-safe`, async t => {
     const rig = await loadTeam(team)
     if (rig.skip) return t.skip(rig.skip)
-    const ends = { death_chest_a: 0.172, death_chest_b: 0.075, death_gut_a: 0.161, death_rknee_a: 0.156, death_rknee_b: -0.05, death_rshoulder: 0.208 }
-    const base = { zone: 'body', crouched: false, index: 0, yaw: 0, bulletYaw: NaN }
-    for (const [clip, pelvisEnd] of Object.entries(ends)) {
-      const zone = { death_chest_a: 'head', death_chest_b: 'body', death_gut_a: 'body', death_rknee_a: 'leg', death_rknee_b: 'leg', death_rshoulder: 'head' }[clip]
-      const index = { death_chest_a: 0, death_chest_b: 0, death_gut_a: 1, death_rknee_a: 0, death_rknee_b: 1, death_rshoulder: 1 }[clip]
+    const floor = { solids: () => [{ x: 0, y: -0.005, z: 0, w: 100, h: 0.01, d: 100 }] } // the map's floors are paper-thin shells
+    const alive = anim => poseCs2Alive(rig.rig, anim ?? syntheticAnim({}, 0, 0, 0))
+    const base = { zone: 'body', crouched: false, index: 0, yaw: 0.4, bulletYaw: 0.4 + Math.PI, x: 0, y: 0, z: 0 }
+    for (const [label, extra] of [['standing body', {}], ['standing head', { zone: 'head' }], ['leg', { zone: 'leg', index: 1 }], ['crouched', { crouched: true, anim: syntheticAnim({}, 0, 1, 0) }],
+      ['running', { anim: syntheticAnim({}, 5.7, 0, 0.3) }], ['from behind', { bulletYaw: 0.4 }]]) {
+      const local = { model: rig.scene, cs2: rig.rig }
+      rig.scene.rotation.y = 0.4
+      const death = { ...base, anim: null, ...extra }
+      const at = elapsed => { death.elapsed = elapsed; if (poseRagdoll(local, death, floor, alive)) rig.rig.invalidate(); return rig.lowest() }
+      const start = at(0)
+      assert.ok(Math.abs(start) < 0.05, `${label}: the fall starts on the floor (${start})`) // (a running stride has a foot off the ground)
       let worst = Infinity
-      for (const fraction of [0.15, 0.3, 0.5, 0.7, 0.85, 1, 3]) {
-        const plan = planDeath(rig.rig, { ...base, zone, index, elapsed: DEATH_CLIPS[clip].seconds * fraction }, {})
-        assert.equal(plan.clip, clip)
-        poseCs2Dead(rig.rig, plan)
-        worst = Math.min(worst, rig.lowest() + plan.lift)
-        if (fraction >= 1) near(rig.worldY('pelvis'), pelvisEnd, 0.02)
-      }
-      assert.ok(worst > -0.03, `${clip}: the corpse sinks ${(-worst).toFixed(3)} m into the floor even with the lift`)
+      for (const seconds of [0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1, 1.5, 2, 2.5, 3.2]) worst = Math.min(worst, at(seconds))
+      assert.ok(worst > -0.06, `${label}: a vertex is ${(-worst).toFixed(3)} m below the floor`)
+      assert.ok(at(5) > -0.025, `${label}: the settled corpse is on the floor (${at(5)})`)
+      // scrubbing: the same time gives the same pose however it is reached
+      at(0.5)
+      const pelvis = rig.worldY('pelvis'), head = rig.bones('head_0').getWorldQuaternion(new THREE.Quaternion()).toArray()
+      at(2)
+      at(0.5)
+      near(rig.worldY('pelvis'), pelvis, 1e-6)
+      assert.deepEqual(rig.bones('head_0').getWorldQuaternion(new THREE.Quaternion()).toArray(), head)
+      // the living pose comes back when the actor lives again (the mixer must rewrite the bones the ragdoll wrote)
+      rig.scene.rotation.y = 0
+      poseCs2Alive(rig.rig, syntheticAnim({}, 0, 0, 0))
+      near(rig.worldY('pelvis'), 0.982, 0.01)
     }
   })
 

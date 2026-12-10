@@ -71,38 +71,15 @@ try {
   results.afterRedo = await keyCount();
   await tap('KeyZ', 0, { ctrlKey: true });
 
-  // A speed ramp: 0.25x from 0.5 s, easing back to 1x at 1.5 s (the second key added with Shift+K).
-  await setValue('seek', 0.5, 'input');
-  await setValue('speed-key-value', '0.25');
-  await evaluate(`document.getElementById('speed-key-add').click(), true`);
-  await setValue('seek', 1.5, 'input');
-  await setValue('speed-key-value', '1');
-  await tap('KeyK', 0, { shiftKey: true });
-  results.speedKeys = await evaluate(`document.getElementById('speed-key-count').textContent`);
-  results.speedMarkers = await evaluate(`document.querySelectorAll('.speed-key-marker').length`);
-  // A ready-made velocity ramp around 2.5 s joins the manual one (six keys from 1.7 s), then undo removes it.
-  await setValue('seek', 2.5, 'input');
-  await setValue('speed-ramp-shot', 'velocity');
-  await evaluate(`document.getElementById('speed-ramp-add').click(), true`);
-  results.velocityKeys = await evaluate(`document.getElementById('speed-key-count').textContent`);
-  await tap('KeyZ', 0, { ctrlKey: true });
-  results.afterVelocityUndo = await evaluate(`document.getElementById('speed-key-count').textContent`);
-
-  // A ready-made orbit from the playhead, with the speed counter and key overlay over the view.
-  await setValue('seek', 0.5, 'input');
-  await setValue('cam-shot', 'orbit');
-  await evaluate(`document.getElementById('cam-shot-add').click(), true`);
-  results.orbitKeys = await keyCount();
+  // The speed counter and key overlay over the view.
   await evaluate(`(() => { for (const id of ['video-speedo', 'video-keys']) { const box = document.getElementById(id); box.checked = true; box.dispatchEvent(new Event('change')); } return true; })()`);
   await setValue('seek', 1.5, 'input');
   await sleep(800);
   results.hudVisible = await evaluate(`!document.getElementById('review-hud').hidden`);
-  await shot('04b-orbit-hud');
-  await tap('KeyZ', 0, { ctrlKey: true });
+  await shot('04b-hud');
 
-  // Night look with the aim-at-player control, then fog and the cinematic grade.
+  // Night look, then fog and the cinematic grade.
   await setValue('look-preset', 'night');
-  await evaluate(`(() => { const c = document.getElementById('cam-track'); c.checked = true; c.dispatchEvent(new Event('change')); return true; })()`);
   await sleep(800);
   await shot('05-night-path');
   await setValue('look-preset', 'fog');
@@ -144,8 +121,7 @@ try {
   await waitFor(`/Saved/.test(document.getElementById('status').textContent)`, 20_000, 'take save');
   const saved = (await fs.readdir(saveDir)).filter(name => name.endsWith('.json'));
   const take = JSON.parse(await fs.readFile(path.join(saveDir, saved.at(-1)), 'utf8'));
-  results.savedEdit = { keys: take.edit?.cameraKeys?.length, speedKeys: take.edit?.speedKeys, look: take.edit?.look?.preset,
-    track: take.edit?.track };
+  results.savedEdit = { keys: take.edit?.cameraKeys?.length, look: take.edit?.look?.preset, removed: ['speedKeys', 'cameraCuts', 'track'].filter(name => name in (take.edit ?? {})) };
 
   // Export presets fill the render controls; editing one turns the preset back to Custom.
   await setValue('video-preset', 'shorts');
@@ -173,8 +149,8 @@ try {
       return true;
     })()`);
     await shot('08-vertical-guide');
-    // 2 s of take at 0.5x is 4 s; the 0.25x stretch at the start makes it longer.
-    results.rampSummary = await evaluate(`document.getElementById('video-summary').textContent`);
+    // 2 s of take at 0.5x is 4 s.
+    results.summary = await evaluate(`document.getElementById('video-summary').textContent`);
     const renderStarted = Date.now();
     await evaluate(`document.getElementById('video').click(), true`);
     await waitFor(`/Saved|canceled|Error|failed|exceeds|No video/i.test(document.getElementById('status').textContent) && document.getElementById('progress-box').hidden`, 600_000, 'render');

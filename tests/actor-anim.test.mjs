@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
-import { createCs2Rig, detectCs2Clips, planDeath, poseCs2Alive, poseCs2Dead, syntheticAnim } from '../src/actor-anim.mjs';
+import { createCs2Rig, detectCs2Clips, poseCs2Alive, syntheticAnim } from '../src/actor-anim.mjs';
 import { airBlend, CROUCH_U, gaitClipTime, landingScrub, U } from '../src/anim-gait.mjs';
-import { DEATH_CLIPS, deathLift } from '../src/death-clips.mjs';
 import { cs2Rig, total } from './cs2-fixture.mjs';
 
 const near = (actual, expected, epsilon = 1e-6) => assert.ok(Math.abs(actual - expected) <= epsilon, `${actual} !~ ${expected}`);
@@ -226,11 +225,6 @@ test('poses are pure: A, B, A gives the identical pelvis and weights, whatever h
   for (const other of [b, c, anim()]) poseCs2Alive(rig, other);
   poseCs2Alive(rig, a);
   assert.equal(snapshot(), first);
-  // Death and back to alive.
-  const plan = planDeath(rig, { elapsed: 0.8, zone: 'leg', crouched: false, index: 0, yaw: 0, bulletYaw: NaN });
-  poseCs2Dead(rig, plan);
-  poseCs2Alive(rig, a);
-  assert.equal(snapshot(), first);
   // The pelvis shows the blended clip time (fixture: y = clip time), so a wrong time would change it.
   assert.ok(pelvis.position.y > 0);
 });
@@ -247,61 +241,21 @@ test('teammate / old callers get a forward-moving synthetic gait from the speed 
   assert.deepEqual(Object.keys(weights()), ['run_n']);
 });
 
-test('a death plan picks the clip, plays it in real time, ramps in from the alive pose and turns the corpse', () => {
-  const { rig } = setup();
-  const base = { elapsed: 0.3, zone: 'head', crouched: false, index: 0, yaw: 0, bulletYaw: Math.PI };
-  let plan = planDeath(rig, base, {});
-  assert.equal(plan.clip, 'death_chest_a');
-  near(plan.time, 0.3);
-  near(plan.blend, 1);
-  near(plan.yaw, 0);
-  near(plan.lift, deathLift('death_chest_a', 0.3));
-  // Real time, not stretched to the 1.2 s fall: at 1.2 s a 2.5 s clip is at 1.2 s.
-  near(planDeath(rig, { ...base, elapsed: 1.2 }, {}).time, 1.2);
-  // Held on its last pose, with the last lift.
-  plan = planDeath(rig, { ...base, elapsed: 40 }, {});
-  near(plan.time, 2.5, 1e-3);
-  near(plan.lift, DEATH_CLIPS.death_chest_a.lift.at(-1));
-  // The ramp from the alive pose is 0.08 s standing, 0.12 s crouching.
-  near(planDeath(rig, { ...base, elapsed: 0.04 }, {}).blend, 0.5);
-  near(planDeath(rig, { ...base, elapsed: 0.06, crouched: true }, {}).blend, 0.5);
-  assert.equal(planDeath(rig, { ...base, elapsed: 0 }, {}).blend, 0);
-  // Zone / parity / behind choices and the turn towards the bullet over 0.15 s.
-  assert.equal(planDeath(rig, { ...base, zone: 'body', index: 1 }, {}).clip, 'death_gut_a');
-  assert.equal(planDeath(rig, { ...base, zone: 'leg', index: 3 }, {}).clip, 'death_rknee_b');
-  assert.equal(planDeath(rig, { ...base, zone: 'leg', index: 3, bulletYaw: 0.3 }, {}).clip, 'death_gut_a');
-  const side = { ...base, bulletYaw: -Math.PI / 2 - 0.3 }; // from the victim's right side, slightly from the front
-  const turned = Math.PI / 2 - 0.3;
-  near(planDeath(rig, { ...side, elapsed: 0.075 }, {}).yaw, turned / 2);
-  near(planDeath(rig, { ...side, elapsed: 0.15 }, {}).yaw, turned);
-  near(planDeath(rig, { ...side, elapsed: 9 }, {}).yaw, turned);
-  assert.equal(planDeath(rig, { ...base, bulletYaw: NaN, yaw: 1.1, elapsed: 5 }, {}).yaw, 1.1);
-});
-
-test('dead poses blend from the idle (or crouch) pose, hold their last frame and skip the mixer once settled', () => {
-  const { rig, weights, updates, mixer } = setup();
-  const death = { elapsed: 0.04, zone: 'body', crouched: false, index: 0, yaw: 0, bulletYaw: NaN };
-  assert.equal(poseCs2Dead(rig, planDeath(rig, death, {})), true);
-  let used = weights();
-  assert.deepEqual(Object.keys(used).sort(), ['death_chest_b', 'idle']);
-  near(used.idle[0], 0.5);
-  poseCs2Dead(rig, planDeath(rig, { ...death, crouched: true, elapsed: 0.06 }, {}));
-  used = weights();
-  assert.deepEqual(Object.keys(used).sort(), ['crouch', 'death_chest_b']);
-  near(used.crouch[0], 0.5);
-  // Mid clip the pose follows the real time.
-  poseCs2Dead(rig, planDeath(rig, { ...death, elapsed: 1 }, {}));
-  assert.deepEqual(Object.keys(weights()), ['death_chest_b']);
-  near(weights().death_chest_b[1], 1);
-  // After the clip: held on its last frame, and an identical repeat does not touch the mixer.
-  poseCs2Dead(rig, planDeath(rig, { ...death, elapsed: 3 }, {}));
-  near(weights().death_chest_b[1], rig.duration('death_chest_b'));
-  const calls = updates.count;
-  assert.equal(poseCs2Dead(rig, planDeath(rig, { ...death, elapsed: 3.5 }, {})), false);
-  assert.equal(poseCs2Dead(rig, planDeath(rig, { ...death, elapsed: 99 }, {})), false);
-  assert.equal(updates.count, calls);
-  // A living pose in between invalidates the settled key.
-  poseCs2Alive(rig, anim());
-  assert.equal(poseCs2Dead(rig, planDeath(rig, { ...death, elapsed: 99 }, {})), true);
-  assert.ok(mixer);
+test('after the bones were posed from outside the mixer, invalidate() makes the next pose rewrite every bone', () => {
+  const { rig, pelvis } = setup();
+  const walk = anim({ fwd: RUN, phase: 2.2 });
+  const xy = () => [pelvis.position.x, pelvis.position.y]; // (the fixture clips key x and y of the pelvis)
+  poseCs2Alive(rig, walk);
+  const posed = xy();
+  // the corpse ragdoll writes the bones directly
+  pelvis.position.set(7, 7, 7);
+  poseCs2Alive(rig, walk);
+  assert.deepEqual(xy(), [7, 7], 'the mixer skips a blend that did not change (the reason for invalidate)');
+  rig.invalidate();
+  poseCs2Alive(rig, walk);
+  assert.deepEqual(xy(), posed);
+  // it is a one-shot: a following identical pose is skipped again
+  pelvis.position.set(7, 7, 7);
+  poseCs2Alive(rig, walk);
+  assert.deepEqual(xy(), [7, 7]);
 });

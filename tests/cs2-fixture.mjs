@@ -1,7 +1,38 @@
 // A fake CS2 team rig for headless animation tests: a pelvis bone and every clip name of the real rigs (91 clips, the real
 // durations). Each clip drives pelvis.position.x = its id (a constant) and pelvis.position.y = its own clip time, so the
 // blended pelvis reveals the weights and times; the tests mostly read the mixer actions through `weightsOf`.
+import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
+import { RAGDOLL_BONES, RAGDOLL_PARENTS } from '../src/ragdoll.mjs';
+
+/** World pose of the 23 ragdoll bones of the real CS2 team rig in four alive poses (idle, crouch, run_n, inair_n): { pose: { bone: [x, y, z, qx, qy, qz, qw] } }. */
+export const REST_POSES = JSON.parse(readFileSync(new URL('./ragdoll-rest.json', import.meta.url), 'utf8'));
+
+/** Adds the ragdoll skeleton (real rest pose, bind-pose local transforms) under `scene`; the pelvis stays a direct child. */
+export function addRagdollSkeleton(scene, pose = 'idle') {
+  const rest = REST_POSES[pose];
+  const bones = new Map();
+  for (const name of RAGDOLL_BONES) {
+    const bone = name === 'pelvis' && scene.getObjectByName('pelvis') ? scene.getObjectByName('pelvis') : new THREE.Bone();
+    bone.name = name;
+    const parentName = RAGDOLL_PARENTS[name];
+    const [x, y, z, qx, qy, qz, qw] = rest[name];
+    const world = new THREE.Quaternion(qx, qy, qz, qw);
+    if (parentName) {
+      const parent = rest[parentName];
+      const parentQuat = new THREE.Quaternion(parent[3], parent[4], parent[5], parent[6]);
+      bone.position.set(x - parent[0], y - parent[1], z - parent[2]).applyQuaternion(parentQuat.clone().invert());
+      bone.quaternion.copy(parentQuat.invert().multiply(world));
+      bones.get(parentName).add(bone);
+    } else {
+      bone.position.set(x, y, z);
+      bone.quaternion.copy(world);
+      if (!bone.parent) scene.add(bone);
+    }
+    bones.set(name, bone);
+  }
+  return bones;
+}
 
 export const DIRECTIONS = ['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw'];
 const AIR = ['stand', 'n', 'e', 's', 'w'];
@@ -30,20 +61,34 @@ export function cs2ClipDurations({ legacyDeaths = true } = {}) {
 }
 
 /** Fixture team rig { scene, native, skinned, animations } as the app builds them (`animations` is name -> clip). */
-export function cs2Rig(name = 'cs2-fixture', { only } = {}) {
+const { VectorKeyframeTrack, QuaternionKeyframeTrack } = THREE;
+export function cs2Rig(name = 'cs2-fixture', { only, skeleton = false } = {}) {
   const scene = new THREE.Group();
   scene.name = name;
   const pelvis = new THREE.Bone();
   pelvis.name = 'pelvis';
   scene.add(pelvis);
+  if (skeleton) addRagdollSkeleton(scene);
   const animations = {};
   let id = 0;
+  // With the skeleton every clip also holds all the other bones in their rest pose (like the real clips, which key every driven bone).
+  const holds = [];
+  if (skeleton) {
+    scene.updateMatrixWorld(true);
+    scene.traverse(bone => {
+      if (!bone.isBone) return;
+      if (bone.name !== 'pelvis') holds.push([`${bone.name}.position`, bone.position.toArray(), VectorKeyframeTrack]);
+      else holds.push(['pelvis.position[z]', [bone.position.z], THREE.NumberKeyframeTrack]);
+      holds.push([`${bone.name}.quaternion`, bone.quaternion.toArray(), QuaternionKeyframeTrack]);
+    });
+  }
   for (const [clip, duration] of cs2ClipDurations()) {
     id += 1;
     if (only && !only(clip)) continue;
     animations[clip] = new THREE.AnimationClip(clip, duration, [
       new THREE.NumberKeyframeTrack('pelvis.position[x]', [0, duration], [id, id]),
       new THREE.NumberKeyframeTrack('pelvis.position[y]', [0, duration], [0, duration]),
+      ...holds.map(([name, value, Track]) => new Track(name, [0, duration], [...value, ...value])),
     ]);
   }
   return { scene, native: true, skinned: true, animations };

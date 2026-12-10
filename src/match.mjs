@@ -1923,15 +1923,15 @@ function newPracticeTarget(range, point, id) {
 }
 
 /**
- * Respawns defeated practice targets whose death age reached `minDeathAge`. With `corpseClips` (CS2 team rigs, which
- * play real 1.3-3.2 s death clips) an automatic respawn also waits until the chosen clip has played and settled.
+ * Respawns defeated practice targets whose death age reached `minDeathAge`. With `corpseClips` (CS2 team rigs, whose
+ * corpses are ragdolls that take a few seconds to fall and settle) an automatic respawn also waits until it has settled.
  */
 export function respawnPracticeTargets(range, minDeathAge = 0, { corpseClips = false } = {}) {
   let count = 0;
   for (let index = 0; index < range.bots.length; index += 1) {
     const bot = range.bots[index];
     if (bot.alive || (bot.deathAge ?? BOT_FALL_SECONDS) < minDeathAge) continue;
-    if (corpseClips && minDeathAge > 0 && (bot.deathElapsed ?? bot.deathAge ?? BOT_FALL_SECONDS) < corpseSeconds(bot.deathZone, index, bot.yaw, bot.deathYaw)) continue;
+    if (corpseClips && minDeathAge > 0 && (bot.deathElapsed ?? bot.deathAge ?? BOT_FALL_SECONDS) < corpseSeconds()) continue;
     respawnPracticeTarget(range, index, { force: true });
     count++;
   }

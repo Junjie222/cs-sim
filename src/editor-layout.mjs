@@ -43,20 +43,17 @@ export function timelineRows(d, lanes) {
 
 /**
  * Lays the editor out for a window of `width` x `height` CSS px and an export `aspect` (width / height).
- * `outliner`, `properties` and `timeline` say which panels are shown; `fullView` hides every panel but the
- * timeline; `lanes` is how many timeline lanes are shown. Returns whole-pixel sizes for the grid and the monitor
+ * `outliner`, `properties` and `timeline` say which panels are shown; `lanes` is how many timeline lanes are shown. Returns whole-pixel sizes for the grid and the monitor
  * box that fits inside the picture area.
  */
-export function editorLayout({ width, height, aspect = 16 / 9, outliner = true, properties = true, timeline = true, fullView = false,
-  lanes = 5 }) {
+export function editorLayout({ width, height, aspect = 16 / 9, outliner = true, properties = true, timeline = true,
+  lanes = 3 }) {
   const density = editorDensity(width, height);
   const d = EDITOR_DENSITIES[density];
   const drawer = density === 'tight';
-  const top = fullView ? 0 : d.top;
-  const status = fullView ? 0 : d.status;
-  const pad = fullView ? 0 : d.pad;
-  const showLeft = outliner && !fullView && !drawer;
-  const showRight = properties && !fullView;
+  const { top, status, pad } = d;
+  const showLeft = outliner && !drawer;
+  const showRight = properties;
   let left = showLeft ? clamp(width * d.left[1], d.left[0], d.left[2]) : 0;
   let right = showRight ? clamp(width * d.right[1], d.right[0], d.right[2]) : 0;
   // The side panels never take more than 55% of the window between them.
@@ -72,7 +69,6 @@ export function editorLayout({ width, height, aspect = 16 / 9, outliner = true, 
   const across = Math.max(0, width - left - right);
   let timelineHeight;
   if (!timeline) timelineHeight = d.transport;
-  else if (fullView) timelineHeight = Math.min(MIN_TIMELINE, room);
   else {
     const want = (across - 2 * pad) / aspect + 2 * pad;
     const most = 0.6 * room;
@@ -80,7 +76,7 @@ export function editorLayout({ width, height, aspect = 16 / 9, outliner = true, 
   }
   timelineHeight = Math.round(timelineHeight);
   // A picture limited by height leaves spare width: the side panels take some of it.
-  if (!fullView && timeline) {
+  if (timeline) {
     const shown = (showLeft ? 1 : 0) + (showRight ? 1 : 0);
     const spareWidth = rows => across - ((room - rows - 2 * pad) * aspect + 2 * pad);
     // The picture is short of height, not width: the timeline grows to show every lane before the spare width

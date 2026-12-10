@@ -63,12 +63,24 @@ export function cuesBetween(cues, from, to) {
 }
 
 /**
+ * Maps output (video) seconds to take seconds for an export of [start, end] played at `speed`, and back; 0.25 makes the clip
+ * four times as long.
+ */
+export function clipTimeMap(start, end, speed = 1) {
+  return {
+    duration: Math.max(0, end - start) / speed,
+    replayTimeAt: seconds => Math.min(end, start + Math.max(0, seconds) * speed),
+    outputTimeAt: t => (t - start) / speed,
+  };
+}
+
+/**
  * Where each cue lands in an export of [start, end] played at `speed`: { cue, at, offset } in output
  * seconds. A sound that began shortly before the in mark plays from its middle (offset into the clip).
  * Sounds keep their pitch in slow motion.
  */
 export function exportCueTimes(cues, start, end, speed = 1) {
-  // `speed` is a constant speed or a speed-ramp time map (createTimeMap).
+  // `speed` is a constant speed or a time map (clipTimeMap).
   const outputTimeAt = typeof speed === 'number' ? t => (t - start) / speed : speed.outputTimeAt;
   const placed = [];
   for (const cue of cues) {

@@ -1146,8 +1146,6 @@ body.screen-review {
   --tape-wide: #a07bf2;
   --tape-free: #d9b98a;
   --tape-path: #f2793d;
-  --tape-cuts: #ec5c9e;
-  --tape-speed: #9bcb4b;
   --tape-highlights: #b8b8b8;
   --tape-kills: #ececec;
   --tape-music: #b8b8b8;
@@ -1175,7 +1173,7 @@ body.screen-review {
   --ed-transport-h: 36px;
   --ed-ruler-h: 24px;
   --ed-lane-h: 28px;
-  --ed-lanes: 5;
+  --ed-lanes: 3;
   --aspect: 1.7778;
   /* Depth recipes */
   --ed-raise: 0 0 0 1px var(--ed-seam), inset 0 1px 0 color-mix(in srgb, var(--face-top) 83%, white), 0 1px 3px rgb(0 0 0 / .35);
@@ -1481,7 +1479,6 @@ body.screen-review .ed-group { background: var(--ed-seam); }
 body.screen-review .ed-icon { width: 28px; height: 20px; padding: 0; color: var(--ed-text-dim); }
 body.screen-review .ed-icon:hover:not(:disabled) { color: var(--ed-text); }
 body.screen-review .topbar .ed-icon[aria-pressed=true] { color: var(--ed-accent); }
-body.screen-review .ed-solo { border-radius: 5px; }
 
 /* Menus and popovers */
 body.screen-review .ed-menu {
@@ -1790,12 +1787,6 @@ body.screen-review .cam-key-list li::before {
   background: var(--tape-path);
   box-shadow: 0 0 0 1px var(--ed-seam);
 }
-body.screen-review .ed-keys-speed li::before { rotate: none; border-radius: 50%; background: var(--tape-speed); }
-body.screen-review .ed-keys-cuts li::before { rotate: none; left: 11px; width: 3px; height: 12px; border-radius: 1px; background: var(--cut, var(--tape-cuts)); }
-body.screen-review .ed-keys-cuts li:has(.cut-pov) { --cut: var(--tape-pov); }
-body.screen-review .ed-keys-cuts li:has(.cut-follow) { --cut: var(--tape-follow); }
-body.screen-review .ed-keys-cuts li:has(.cut-wide) { --cut: var(--tape-wide); }
-body.screen-review .ed-keys-cuts li:has(.cut-path) { --cut: var(--tape-path); }
 body.screen-review .cam-key-list li button:first-child {
   flex: 1;
   justify-content: flex-start;
@@ -1877,8 +1868,6 @@ body.screen-review .tape-follow { --tape: var(--tape-follow); }
 body.screen-review .tape-wide { --tape: var(--tape-wide); }
 body.screen-review .tape-free { --tape: var(--tape-free); }
 body.screen-review .tape-path { --tape: var(--tape-path); }
-body.screen-review .tape-cuts { --tape: var(--tape-cuts); }
-body.screen-review .tape-speed { --tape: var(--tape-speed); }
 body.screen-review .tape-highlights { --tape: var(--tape-highlights); }
 body.screen-review .tape-kills { --tape: var(--tape-kills); }
 body.screen-review .tape-music { --tape: var(--tape-music); }
@@ -1889,7 +1878,6 @@ body.screen-review[data-ed-cam=follow] { --cam-tape: var(--tape-follow); }
 body.screen-review[data-ed-cam=wide] { --cam-tape: var(--tape-wide); }
 body.screen-review[data-ed-cam=free] { --cam-tape: var(--tape-free); }
 body.screen-review[data-ed-cam=path] { --cam-tape: var(--tape-path); }
-body.screen-review[data-ed-cam=cuts] { --cam-tape: var(--tape-cuts); }
 
 /* ── Picture: the monitor keeps the export's aspect ratio on the well ── */
 body.screen-review .stage-column {
@@ -2231,15 +2219,12 @@ body.screen-review .ed-ruler-head .ed-lane-eye:hover:not(:disabled) { background
 body.screen-review .ed-ruler-head { display: flex; align-items: center; justify-content: space-between; }
 body.screen-review[data-ed-hide~=highlights] :is(.ed-lane-head[data-lane=highlights], .ed-lane-bg i[data-lane=highlights], .marker:not(.kill), #ed-highlights-section),
 body.screen-review[data-ed-hide~=kills] :is(.ed-lane-head[data-lane=kills], .ed-lane-bg i[data-lane=kills], .marker.kill),
-body.screen-review[data-ed-hide~=path] :is(.ed-lane-head[data-lane=path], .ed-lane-bg i[data-lane=path], .cam-key-marker, .ed-ol-section[data-fold=keys]),
-body.screen-review[data-ed-hide~=cuts] :is(.ed-lane-head[data-lane=cuts], .ed-lane-bg i[data-lane=cuts], .cam-cut-band, .cam-cut-marker, .ed-ol-section[data-fold=cuts]),
-body.screen-review[data-ed-hide~=speed] :is(.ed-lane-head[data-lane=speed], .ed-lane-bg i[data-lane=speed], .speed-key-marker, .ed-ol-section[data-fold=speed]) { display: none; }
+body.screen-review[data-ed-hide~=path] :is(.ed-lane-head[data-lane=path], .ed-lane-bg i[data-lane=path], .cam-key-marker) { display: none; }
 body.screen-review .ed-cam-pick[hidden] { display: none; }
 body.screen-review { -webkit-user-select: none; user-select: none; }
 body.screen-review :is(input[type=text], input[type=number], input[type=search], textarea, [contenteditable]) { -webkit-user-select: text; user-select: text; }
 body.screen-review .ed-lane-count { margin-left: auto; color: var(--ed-text-faint); font: 400 var(--ed-fs-cap) var(--ed-font); font-variant-numeric: tabular-nums; }
-body.screen-review[data-ed-cam=path] .ed-lane-head[data-lane=path],
-body.screen-review[data-ed-cam=cuts] .ed-lane-head[data-lane=cuts] {
+body.screen-review[data-ed-cam=path] .ed-lane-head[data-lane=path] {
   background: linear-gradient(#434343, #323232);
   box-shadow: 0 0 0 1px var(--ed-seam), inset 0 1px 0 #5a5a5a, 0 1px 3px rgb(0 0 0 / .35);
 }
@@ -2286,12 +2271,7 @@ body.screen-review .ed-lane-bg i[data-lane=path] {
   background: linear-gradient(color-mix(in srgb, var(--tape-path) 75%, transparent), color-mix(in srgb, var(--tape-path) 75%, transparent))
     calc(10px + var(--span-a, 0px)) 50% / var(--span-w, 0px) 2px no-repeat, var(--ed-inset);
 }
-body.screen-review .ed-lane-bg i[data-lane=speed] {
-  background: linear-gradient(color-mix(in srgb, var(--tape-speed) 60%, transparent), color-mix(in srgb, var(--tape-speed) 60%, transparent))
-    calc(10px + var(--speed-a, 0px)) 50% / var(--speed-w, 0px) 2px no-repeat, var(--ed-inset);
-}
 body.screen-review[data-ed-cam=path] .ed-lane-bg i[data-lane=path] { background-color: var(--ed-inset-hover); }
-body.screen-review[data-ed-cam=cuts] .ed-lane-bg i[data-lane=cuts] { background: var(--ed-inset-hover); }
 body.screen-review .ed-lane-bg::after { content: ''; display: block; height: 8px; background: linear-gradient(rgb(0 0 0 / .35), transparent); }
 
 body.screen-review .trim-track {
@@ -2423,40 +2403,15 @@ body.screen-review .cam-key-marker {
   box-shadow: 0 0 0 1px var(--ed-seam);
   transition: scale .1s ease;
 }
-body.screen-review .cam-cut-band {
-  position: absolute;
-  top: calc(var(--ed-i-cuts, 3) * var(--ed-lane-h) + (var(--ed-lane-h) - 4px) / 2);
-  height: 4px;
-  background: var(--cut);
-  opacity: .7;
-}
-body.screen-review .cam-cut-marker {
-  position: absolute;
-  top: calc(var(--ed-i-cuts, 3) * var(--ed-lane-h) + (var(--ed-lane-h) - 18px) / 2);
-  width: 3px;
-  height: 18px;
-  margin-left: -1.5px;
-  border-radius: 1px;
-  background: var(--cut);
-  box-shadow: 0 0 0 1px var(--ed-seam);
-  transition: scale .1s ease;
-}
-body.screen-review .speed-key-marker {
-  position: absolute;
-  top: calc(var(--ed-i-speed, 4) * var(--ed-lane-h) + (var(--ed-lane-h) - 8px) / 2);
-  width: 8px;
-  height: 8px;
-  margin-left: -4px;
-  border-radius: 50%;
-  background: var(--tape-speed);
-  box-shadow: 0 0 0 1px var(--ed-seam);
-  transition: scale .1s ease;
-}
-body.screen-review :is(.cam-key-marker, .speed-key-marker, .cam-cut-marker) { pointer-events: auto; cursor: ew-resize; touch-action: none; }
-body.screen-review :is(.cam-key-marker, .speed-key-marker, .cam-cut-marker)::before { content: ''; position: absolute; inset: -5px; }
+body.screen-review .cam-key-marker { pointer-events: auto; cursor: ew-resize; touch-action: none; }
+body.screen-review .cam-key-marker::before { content: ''; position: absolute; inset: -5px; }
 body.screen-review .cam-key-marker:hover { scale: 1.05; }
-body.screen-review :is(.speed-key-marker, .cam-cut-marker):hover { scale: 1.25; }
-body.screen-review :is(.cam-key-marker, .speed-key-marker, .cam-cut-marker):active { outline: 1px solid var(--ed-accent); outline-offset: 1px; }
+body.screen-review .cam-key-marker:active { outline: 1px solid var(--ed-accent); outline-offset: 1px; }
+/* A key just added or updated flashes once, in the list and on the timeline. */
+@keyframes ed-key-flash { 0% { box-shadow: 0 0 0 1px var(--ed-seam), 0 0 0 0 var(--ed-accent); } 40% { box-shadow: 0 0 0 1px var(--ed-seam), 0 0 0 7px transparent; background-color: var(--ed-accent); } 100% { box-shadow: 0 0 0 1px var(--ed-seam), 0 0 0 0 transparent; } }
+body.screen-review .cam-key-marker.is-new { animation: ed-key-flash .9s ease-out; }
+@keyframes ed-row-flash { 0% { background: var(--ed-accent); } 100% { background: transparent; } }
+body.screen-review .cam-key-list li.is-new { animation: ed-row-flash 1.2s ease-out; }
 body.screen-review .ed-playhead {
   position: absolute;
   z-index: 7;
@@ -2483,13 +2438,6 @@ body.screen-review .ed-playhead::before {
 }
 body.screen-review .ed-track-area:not(.has-take) .ed-playhead { display: none; }
 
-/* Cut colours follow the camera tapes. */
-.cut-pov { --cut: #4c9af0; }
-.cut-follow { --cut: #35c2b7; }
-.cut-wide { --cut: #a07bf2; }
-.cut-path { --cut: #f2793d; }
-.cut-label { color: var(--cut) !important; }
-
 /* ── Status bar ── */
 body.screen-review .ed-status {
   grid-area: status;
@@ -2508,7 +2456,7 @@ body.screen-review .ed-status {
 }
 body.screen-review .ed-status .fine-print { margin: 0; color: inherit; font-size: inherit; line-height: inherit; }
 body.screen-review #status { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-body.screen-review #status:empty::before { content: 'Space plays · K keys the camera · I / O mark · F full view · Ctrl+K searches'; color: var(--ed-text-faint); }
+body.screen-review #status:empty::before { content: 'Space plays · K keys the camera · I / O mark · Ctrl+K searches'; color: var(--ed-text-faint); }
 body.screen-review #progress-box { flex: none; display: flex; align-items: center; gap: 8px; margin: 0; }
 body.screen-review #progress {
   -webkit-appearance: none;
@@ -2528,31 +2476,7 @@ body.screen-review #progress-eta { color: var(--ed-text-dim); font: inherit; fon
 body.screen-review #cancel { height: 20px; padding: 0 8px; font-size: var(--ed-fs-cap); }
 body.screen-review #trim-label { flex: none; font-variant-numeric: tabular-nums; }
 
-/* Full view keeps the picture and the timeline. */
-body.screen-review.full-view :is(.ed-outliner, .inspector, .ed-status) { display: none; }
-/* The top bar steps aside, but its full-view button stays on the picture as the way back. */
-body.screen-review.full-view :is(.topbar, .ed-tb-right) { display: contents; }
-body.screen-review.full-view .topbar > :not(.ed-tb-right, .ed-menu, .ed-palette),
-body.screen-review.full-view .ed-tb-right > :not(#full-view) { display: none; }
-body.screen-review .tape-world { --tape: var(--tape-speed); }
-body.screen-review.full-view #full-view {
-  position: fixed;
-  z-index: 20;
-  right: 8px;
-  bottom: calc(var(--ed-timeline) + 8px);
-  width: auto;
-  height: 24px;
-  gap: 6px;
-  padding: 0 9px 0 7px;
-  border: 1px solid rgb(255 255 255 / .1);
-  background: var(--ed-glass);
-  box-shadow: 0 2px 6px rgb(0 0 0 / .5);
-  color: var(--ed-text);
-  font-size: var(--ed-fs-cap);
-}
-body.screen-review.full-view #full-view::after { content: 'Show panels'; }
-body.screen-review.full-view #full-view:hover { background: rgb(40 40 40 / .9); }
-
+body.screen-review .tape-world { --tape: #9bcb4b; }
 /* ── Narrow windows ── */
 @media (max-width: 1499px) {
   body.screen-review .trim .ed-long { display: none; }

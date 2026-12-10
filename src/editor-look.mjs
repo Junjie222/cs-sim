@@ -293,3 +293,17 @@ export function createGradePass() {
     material.dispose();
   } };
 }
+
+const blurLooks = new WeakMap();
+/**
+ * The look to draw with while the camera motion blur is `blur` (0 is off). Depth of field takes over the world pass and
+ * leaves no room for the blur, so with both on the blur used to vanish: Cinematic and any look with depth of field made the
+ * Motion blur slider do nothing, in the preview and in renders. Blur wins and the depth of field waits. The same look comes
+ * back for the same input, so callers can compare them by identity.
+ */
+export function lookForMotionBlur(look, blur) {
+  if (!(blur > 0) || !(look.dof > 0)) return look;
+  let derived = blurLooks.get(look);
+  if (!derived) blurLooks.set(look, derived = { ...look, dof: 0 });
+  return derived;
+}

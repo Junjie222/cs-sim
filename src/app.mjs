@@ -23,7 +23,7 @@ import { createRenderer, createView, findWeaponClip } from './view.mjs';
 import { renderVideo, sizedVideoBitrate, videoSize, VIDEO_SIZE_TARGETS, VIDEO_SPEEDS } from './video.mjs';
 import { blendOffsets, createFrameBlender, fadeAudio, fadeLevel, FADE_CHOICES, normalizeBlend } from './export-effects.mjs';
 import { EXPORT_PRESET_FIELDS, EXPORT_PRESETS, matchExportPreset } from './export-presets.mjs';
-import { cuesBetween, exportCueTimes, mixTakeAudio, takeSoundCues } from './take-audio.mjs';
+import { clipTimeMap, cuesBetween, exportCueTimes, mixTakeAudio, takeSoundCues } from './take-audio.mjs';
 import { captionAlpha, drawClipHud, keyBits, preloadNoticeIcons } from './clip-hud.mjs';
 import { killClips, killFeedAt, killWindow, takeKills } from './kill-feed.mjs';
 import { createKillFeedView } from './kill-feed-view.mjs';
@@ -33,8 +33,7 @@ import { createEditorSettings } from './editor-settings.mjs';
 import { createReplayEditor } from './replay-editor.mjs';
 import { createEditorShell } from './editor-shell.mjs';
 import { autosaveName, createAutosaver, parseAutosaveName } from './take-autosave.mjs';
-import { clearDistance } from './editor-camera.mjs';
-import { DEFAULT_LOOK, normalizeLook } from './editor-look.mjs';
+import { DEFAULT_LOOK, lookForMotionBlur, normalizeLook } from './editor-look.mjs';
 import { createReplayKnifeCache } from './replay-knife.mjs';
 import { createViewmodelState, CS2_VIEWMODEL_FOV, CS2_VIEWMODEL_X, csgoOffsetToMeters, DEFAULT_VIEWMODEL_MOTION, isCounterStrikeMap, metersToCsgoOffset, readCustomViewmodel, resetViewmodelState, stepViewmodelState, VIEWMODEL_PRESETS } from './viewmodel-motion.mjs';
 import {
@@ -334,7 +333,6 @@ for (const [id, value] of [['video-fps', stored.videoFps],
 }
 if ($('camera').value === 'path') $('camera').value = 'pov';
 $('video-speedo').checked = stored.videoSpeedo === true;
-$('cam-path-show').checked = stored.cameraPathShow !== false;
 $('video-keys').checked = stored.videoKeys === true;
 $('video-crosshair').checked = stored.videoCrosshair === true;
 $('video-killfeed').checked = stored.videoKillFeed === true;
@@ -347,6 +345,14 @@ let editorShell;
 // Movement keys held this tick, recorded into takes for the key overlay.
 let tickKeys = 0;
 const appliedLooks = new WeakMap();
+// Puts the editor's look on a view. Depth of field takes over the view's world pass and would switch the camera motion blur
+// off without a word, so while blur is on the look goes without it (see lookForMotionBlur).
+function applyLook(view, blur) {
+  const look = lookForMotionBlur(reviewing && reviewDetails ? replayEditor.look : DEFAULT_LOOK, blur);
+  if (appliedLooks.get(view) === look) return;
+  view.setLook(look);
+  appliedLooks.set(view, look);
+}
 const takeCues = new WeakMap();
 // Weapon sound cues a take implies, computed once per take.
 function soundCuesFor(take) {
@@ -442,8 +448,6 @@ const matchSidearm = savedSlot(stored.matchSidearm, 1);
 let lastWeaponSlot = 1;
 let replay = null;
 let pendingTake = null;
-// Full view hides the editor's header and side panel so the viewport fills the window (F or Esc).
-let fullView = false;
 // Recent takes: the take under review is kept on disk with its edit whenever either changes (take-autosave.mjs).
 const takeAutosave = createAutosaver(async (name, text) => {
   if (!window.studio?.autosaveTake) return;
@@ -559,6 +563,14 @@ function toast(message, seconds = 1.8) {
   $('toast-msg').hidden = false;
 }
 
+// A message over the picture that goes by itself: the clock that hides the game's toasts does not run while reviewing.
+let editorToastTimer = 0;
+function editorToast(message) {
+  toast(message);
+  clearTimeout(editorToastTimer);
+  editorToastTimer = setTimeout(() => { $('toast-msg').hidden = true; }, 2400);
+}
+
 function tell(message = '') {
   for (const id of ['status', 'live-status', 'take-status']) $(id).textContent = message;
 }
@@ -659,7 +671,6 @@ function settingsSnapshot() {
     videoFadeIn: $('video-fade-in').value,
     videoFadeOut: $('video-fade-out').value,
     videoSpeedo: $('video-speedo').checked,
-    cameraPathShow: $('cam-path-show').checked,
     videoKeys: $('video-keys').checked,
     videoCrosshair: $('video-crosshair').checked,
     videoKillFeed: $('video-killfeed').checked,
@@ -1848,10 +1859,7 @@ function refresh() {
   }
   const screenClass = atMenu ? 'screen-menu' : reviewing ? (reviewDetails ? 'screen-review' : 'screen-handoff') : 'screen-live';
   const inEditor = reviewing && reviewDetails;
-  document.body.className = `${screenClass} hud-${hudStyle}${inEditor && fullView ? ' full-view' : ''}`;
-  $('full-view').hidden = !inEditor;
-  $('full-view').setAttribute('aria-pressed', String(fullView));
-  $('full-view').setAttribute('aria-label', fullView ? 'Show panels' : 'Full view');
+  document.body.className = `${screenClass} hud-${hudStyle}`;
   const dockRight = $('left-hand').checked;
   elements.pause.classList.toggle('dock-right', dockRight);
   elements.buy.classList.toggle('dock-right', dockRight);
@@ -1973,7 +1981,6 @@ function refresh() {
 
 function openReplay(take, { saved = false } = {}) {
   void closeTakeAutosave();
-  fullView = false;
   replayKnives.clear();
   replayHands = undefined;
   if (!reviewing && !atMenu && map && player) {
@@ -2515,7 +2522,7 @@ function advance(yawDelta = 0) {
   const aim = gameplayPose();
   const shotPose = aimWithRecoil(rawAim, recoil);
   const wasReloading = loadout.reloading;
-  // CS2 team rigs play real 1.3-3.2 s death clips, so auto-respawned practice targets stay down until the clip has played.
+  // CS2 team rigs fall as ragdolls that need a few seconds to settle, so auto-respawned practice targets stay down until they have.
   const respawnTargets = $('auto-respawn-targets').checked;
   const corpseClips = respawnTargets && Boolean(map?.teamModels?.size) && [...map.teamModels.values()].every(rig => rig.animations?.death_chest_a);
   const stepOptions = { playerInvulnerable: true, aimAssist: aimSettings, respawnTargets, corpseClips };
@@ -3025,7 +3032,6 @@ for (const id of ['video-fps', 'rate', 'video-resolution', 'video-aspect', 'vide
   'video-fade-in', 'video-fade-out']) {
   $(id).onchange = () => { needsDraw = true; saveSettings(); refreshVideoSummary(); };
 }
-$('cam-path-show').onchange = () => { needsDraw = true; saveSettings(); };
 // Aim Assist controls
 for (const btn of document.querySelectorAll('[data-aim-preset]')) {
   btn.onclick = () => applyAimAssistPreset(btn.dataset.aimPreset);
@@ -3829,21 +3835,11 @@ replayEditor = createReplayEditor({
   currentTime: () => time,
   seek: seekReview,
   duration: () => replay ? replayDuration(replay) : 0,
-  outMark: () => trimOut,
-  playerPose: seconds => sampleReplay(replay, seconds),
-  // Ready-made shots test their keys against the map's collision, like the Follow camera.
-  clearance: (from, to) => {
-    if (!map) return Infinity;
-    const radius = Math.hypot(to.x - from.x, to.z - from.z) / 2 + 0.5;
-    const solids = map.nearbySolids?.((from.x + to.x) / 2, (from.z + to.z) / 2, radius,
-      Math.min(from.y, to.y) - 0.5, Math.max(from.y, to.y) + 0.5) ?? map.solids;
-    return clearDistance(solids, from, to);
-  },
   view: () => map && viewFor(map),
   changed: () => { needsDraw = true; motionBlurCut = true; takeEditRevision++; noteTakeEdit(); refreshVideoSummary(); },
-  notify: tell,
+  // What the editor says goes in the status bar and over the picture, so a key press shows its effect.
+  notify: message => { tell(message); editorToast(message); },
   saveLook: look => { editorLook = look; saveSettings(); },
-  killTimes: () => replay ? takeKills(replay).map(kill => kill.t) : [],
 });
 
 // The transport's buttons do what Home, End and the arrow keys do.
@@ -3854,11 +3850,11 @@ $('ed-step-fwd').onclick = event => { if (replay) seekReview(time + (event.shift
 editorShell = createEditorShell({ $, editor: replayEditor, seek: seekReview, jumpToEvent: direction => { if (replay) jumpToEvent(direction); },
   redraw: () => { resized = true; needsDraw = true; } });
 
-// Play Cine plays the film's camera (the cuts, else the camera path) from the in mark.
+// Play Cine plays the camera path from the in mark.
 function playCine() {
   if (!replay || !replayEditor || busy || videoJob) return;
-  if (!replayEditor.cineReady) return tell('Key the camera at two moments (K, or a middle click) or add a cut, and Play Cine plays them.');
-  replayEditor.setMode(replayEditor.cameraCuts.length ? 'cuts' : 'path');
+  if (!replayEditor.cineReady) return tell('Key the camera at two moments (K) to make a path.');
+  replayEditor.setMode('path');
   seekReview(trimIn);
   if (!playing) elements.play.click();
 }
@@ -3885,11 +3881,9 @@ document.addEventListener('keydown', event => {
     markIn: () => $('mark-in').click(),
     markOut: () => $('mark-out').click(),
     markKills: () => $('trim-kills').click(),
-    fullView: () => setFullView(!fullView),
-    ...(fullView && { escape: () => setFullView(false) }),
     highlightPrev: () => jumpToEvent(-1),
     highlightNext: () => jumpToEvent(1),
-  }[keymap.actionFor(event) ?? (event.code === 'Escape' ? 'escape' : '')];
+  }[keymap.actionFor(event)];
   if (!handled) return;
   event.preventDefault();
   if (event.target?.tagName === 'BUTTON') event.target.blur();
@@ -4012,16 +4006,6 @@ function exportSettings() {
     caption: { text: '', place: 'lower-left', timing: 'clip' } };
 }
 
-// The clip's own clock at take time `t`, on the export's time map for `speed`.
-function clipTimeMap(speed) {
-  const ramp = replayEditor.speedKeys;
-  if (previewTimeMap.start !== trimIn || previewTimeMap.end !== trimOut || previewTimeMap.speed !== speed ||
-      previewTimeMap.ramp !== ramp) {
-    previewTimeMap = { start: trimIn, end: trimOut, speed, ramp, map: replayEditor.timeMap(trimIn, trimOut, speed) };
-  }
-  return previewTimeMap.map;
-}
-
 // The take's weapon sounds for [trimIn, trimOut] on the export's time map, or null when there are none.
 async function exportAudio(timeMap, duration, start = trimIn, end = trimOut) {
   const cues = soundCuesFor(replay);
@@ -4058,8 +4042,7 @@ function refreshVideoSummary() {
   const { fps, speed, width, height, blend, fadeIn, fadeOut } = exportSettings();
   // The editor calls back here while it is still being built.
   if (!replayEditor) return;
-  const seconds = replayEditor.timeMap(trimIn, Math.max(trimIn, trimOut), speed).duration;
-  const ramp = replayEditor.snapshot().speedKeys.length ? ' · speed ramp' : '';
+  const seconds = clipTimeMap(trimIn, Math.max(trimIn, trimOut), speed).duration;
   $('video-shutter').disabled = blend.samples === 1;
   const blended = blend.samples > 1 ? ` · ${blend.samples}× frame blending` : '';
   const faded = fadeIn || fadeOut ? ' · fade' : '';
@@ -4068,7 +4051,7 @@ function refreshVideoSummary() {
   const megabytes = cap / 1e6;
   const sized = !cap ? '' : sizedVideoBitrate(cap, seconds, { audio: exportSettings().audio, width, height, fps }).fits
     ? ` · under ${megabytes} MB` : ` · too long for ${megabytes} MB: mark a shorter range`;
-  summary.textContent = `${width}×${height} · ${fps} fps · ${clock(seconds)} · ${Math.ceil(seconds * fps).toLocaleString()} frames${ramp}${blended}${faded}${sized}`;
+  summary.textContent = `${width}×${height} · ${fps} fps · ${clock(seconds)} · ${Math.ceil(seconds * fps).toLocaleString()} frames${blended}${faded}${sized}`;
 }
 
 // Shows the render's framing over the viewport (vertical and square renders crop the sides) and the speed counter.
@@ -4081,7 +4064,7 @@ function refreshReviewOverlays(pose) {
   guide.hidden = aspect >= stageAspect - 0.01;
   if (!guide.hidden) guide.style.width = `${(100 * aspect / stageAspect).toFixed(2)}%`;
   const hud = $('review-hud');
-  const state = clipHudState(pose, settings, previewClipTime(settings));
+  const state = clipHudState(pose, settings);
   hud.hidden = state.speed === null && state.keys === null && !state.crosshair && !state.killFeed && !state.caption;
   if (hud.hidden) return;
   // The HUD covers the exported framing, at the same proportions the render uses.
@@ -4101,15 +4084,6 @@ function refreshReviewOverlays(pose) {
   const context = hud.getContext('2d');
   context.clearRect(0, 0, w, h);
   drawClipHud(context, state, w, h);
-}
-
-// Where the playhead falls in the rendered clip, as { seconds, duration }, for timing the caption preview.
-// The time map is rebuilt only when the marks, speed or ramp change.
-let previewTimeMap = {};
-function previewClipTime(settings) {
-  if (!replayEditor || !settings.caption.text || settings.caption.timing === 'clip') return null;
-  const map = clipTimeMap(settings.speed);
-  return { seconds: map.outputTimeAt(Math.min(trimOut, Math.max(trimIn, time))), duration: map.duration };
 }
 
 // The take's kill feed at take time `t`, drawn like the live one: the player's kills, victims on random handles that
@@ -4139,7 +4113,7 @@ let hudFont;
 // have none), the crosshair in first person and the caption. `clipTime` ({ seconds, duration } into the rendered
 // clip) times a start or end caption; without it the caption shows in full. `mode` is the camera mode drawn.
 function clipHudState(pose, { speedo, keys, crosshair, killFeed, caption }, clipTime = null,
-  mode = replayEditor?.modeAt(pose.replayTime ?? time) ?? elements.camera.value) {
+  mode = elements.camera.value) {
   hudFont ??= getComputedStyle($('ind-speed')).fontFamily || 'Verdana';
   const alpha = caption?.text ? clipTime ? captionAlpha(clipTime.seconds, clipTime.duration, caption.timing) : 1 : 0;
   // Like the live crosshair: hidden for unscoped snipers, while scoped, and after death.
@@ -4161,11 +4135,8 @@ function exportPose(replayTime, frameIndex, playbackMotionBlur) {
     botEsp: $('review-bot-esp').checked, motionBlur: playbackMotionBlur, motionBlurReset: frameIndex === 0,
     hideViewmodel: $('video-hide-viewmodel').checked, replayTime,
   };
-  const choice = replayEditor.cameraFor(replayTime, pose);
+  const choice = replayEditor.cameraFor(replayTime);
   pose.cameraOverride = choice.override;
-  // Camera cuts restart the motion blur, like the first frame.
-  if (choice.mode !== exportPose.lastMode) pose.motionBlurReset = true;
-  exportPose.lastMode = choice.mode;
   return { pose, mode: choice.mode };
 }
 
@@ -4194,7 +4165,7 @@ async function renderClip(settings, start, end, { name, quick, signal, onProgres
   const { fps, speed, width, height, quality, blend, fadeIn, fadeOut } = settings;
   const hud = settings.speedo || settings.keys || settings.crosshair || settings.killFeed || Boolean(settings.caption.text);
   const fading = fadeIn > 0 || fadeOut > 0;
-  const timeMap = replayEditor.timeMap(start, end, speed);
+  const timeMap = clipTimeMap(start, end, speed);
   const duration = timeMap.duration;
   let opened;
   let blender;
@@ -4213,12 +4184,11 @@ async function renderClip(settings, start, end, { name, quick, signal, onProgres
     // map and armory never need a second set of GPU buffers during an export.
     renderer.setSize(width, height, false);
     const view = viewFor(map);
-    view.setLook(replayEditor.look);
-    appliedLooks.set(view, replayEditor.look);
     // Frame blending replaces the camera-velocity blur rather than stacking on top of it.
     const offsets = blendOffsets(blend.samples, fps, blend.shutter);
     blender = offsets.length > 1 ? createFrameBlender() : null;
     const playbackMotionBlur = blender ? 0 : reviewMotionBlurControl.valueAsNumber;
+    applyLook(view, playbackMotionBlur);
     const composite = hud || fading ? new OffscreenCanvas(width, height) : null;
     const context = composite?.getContext('2d', { alpha: false });
     const started = performance.now();
@@ -4321,6 +4291,7 @@ $('video-still').onclick = async () => {
   try {
     renderer.setSize(width, height, false);
     const view = viewFor(map);
+    applyLook(view, 0);
     const { pose, mode } = exportPose(time, 0, 0);
     const knife = knifeForPlayback(pose);
     if (knife?.asset) pose.weaponAsset = knife.asset;
@@ -4328,7 +4299,7 @@ $('video-still').onclick = async () => {
     const canvas = new OffscreenCanvas(width, height);
     const context = canvas.getContext('2d', { alpha: false });
     context.drawImage(renderer.domElement, 0, 0, width, height);
-    drawClipHud(context, clipHudState(pose, settings, previewClipTime(settings), mode), width, height);
+    drawClipHud(context, clipHudState(pose, settings, null, mode), width, height);
     const blob = await canvas.convertToBlob({ type: 'image/png' });
     await saveFile('png', await blob.arrayBuffer(), 'frame');
   } catch (error) { tell(error.message); }
@@ -5270,8 +5241,7 @@ function frame(now) {
 
   let playbackPose;
   if (reviewing && playing) {
-    // Playback follows the speed ramp so the preview times shots like the render.
-    const candidate = Math.min(trimOut, time + elapsed * Number(elements.rate.value) * replayEditor.rampAt(time));
+    const candidate = Math.min(trimOut, time + elapsed * Number(elements.rate.value));
     playbackPose = sampleReplay(replay, candidate);
     const candidateKnife = knifeForPlayback(playbackPose);
     if (candidateKnife?.ready && !candidateKnife.asset && !candidateKnife.error) return;
@@ -5349,7 +5319,7 @@ function frame(now) {
     ...(reviewing && {mapProps: []}),
     ...sampled,
     ...(!reviewing && !recorder && !calculatedRun && routeDraft.preview && { routePreview: routeDraft.preview }),
-    ...(reviewing && !busy && elements.camera.value === 'free' && $('cam-path-show').checked && replayEditor?.cameraKeys.length &&
+    ...(reviewing && !busy && elements.camera.value === 'free' && replayEditor?.cameraKeys.length &&
       { cameraPathPreview: { keys: replayEditor.cameraKeys, interpolation: replayEditor.interpolation } }),
     agentCode: sampled.agentCode ?? selectedAgentCode,
     viewmodelFov: Number($('viewmodel-fov').value),
@@ -5375,16 +5345,12 @@ function frame(now) {
     const renderStart = performance.now();
     renderer.info.reset();
     const view = viewFor(map);
-    const look = reviewing && reviewDetails ? replayEditor.look : DEFAULT_LOOK;
-    if (appliedLooks.get(view) !== look) {
-      view.setLook(look);
-      appliedLooks.set(view, look);
-    }
+    applyLook(view, motionBlurControl.valueAsNumber);
     let drawMode = camera;
     if (reviewing) {
-      const choice = replayEditor.cameraFor(viewTime, pose);
+      const choice = replayEditor.cameraFor(viewTime);
       drawMode = choice.mode;
-      // A camera cut starts the motion blur afresh instead of smearing between the two cameras.
+      // Changing camera starts the motion blur afresh instead of smearing between the two cameras.
       if (drawMode !== lastDrawMode) pose.motionBlurReset = true;
       pose.cameraOverride = choice.override;
       pose.hideViewmodel = $('video-hide-viewmodel').checked;

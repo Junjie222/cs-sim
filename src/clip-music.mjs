@@ -1,5 +1,5 @@
-// A music track under a rendered clip: the song plays on the clip's own clock (speed ramps never
-// stretch it), starting `offset` seconds into the song, mixed with the take's game sound.
+// A music track under a rendered clip: the song plays on the clip's own clock (slow motion never
+// stretches it), starting `offset` seconds into the song, mixed with the take's game sound.
 
 export const MUSIC_VOLUMES = Object.freeze([0.25, 0.5, 0.75, 1, 1.25, 1.5]);
 export const GAME_VOLUMES = Object.freeze([0.25, 0.5, 0.75, 1]);
@@ -25,7 +25,7 @@ export function normalizeVolume(value, choices, fallback = 1) {
 /**
  * How fast the song plays in the preview: the editor plays the take at `rate` (its 1x / 0.5x picker)
  * while the clip runs at 1 / `speed` of the take, so the clip, and the song with it, moves at
- * rate / speed. Speed ramps cancel out. Null when that is too far from 1x to play.
+ * rate / speed. Null when that is too far from 1x to play.
  */
 export function musicPreviewRate(rate, speed) {
   const pace = rate / speed;

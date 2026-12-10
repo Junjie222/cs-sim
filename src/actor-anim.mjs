@@ -1,9 +1,9 @@
 // CS2-native third-person posing for skinned team rigs: turns the pose data of anim-gait.mjs (ground grid, air grid,
-// ladder, death) into AnimationMixer weights and times. Everything is a pure function of its arguments: every action
+// ladder) into AnimationMixer weights and times. Everything is a pure function of its arguments: every action
 // is paused, time and weight are set explicitly and the mixer is advanced by 0, so scrubbing backwards, seeking and
 // export sub-frames give identical poses (the same contract as poseActor in view.mjs).
 import { airBlend, CROUCH_U, DIRECTIONS, gaitClipTime, gaitRate, ladderBlend, landingScrub, locomotionBlend, slowInAirWeight } from './anim-gait.mjs';
-import { corpseYaw, deathBehind, deathLift, DEATH_BLEND_CROUCH, DEATH_BLEND_STAND, DEATH_CLIP_NAMES, DEATH_TURN_SECONDS, pickDeathClip } from './death-clips.mjs';
+import { DEATH_CLIP_NAMES } from './death-clips.mjs';
 
 const EPS = 1e-3;
 /** Seconds the jump clip fades in over the ground pose (a jump takeoff) and a ledge walk-off ramps in over. */
@@ -17,8 +17,6 @@ const SLOW_RATE = 0.5;
 const SLOW_SUFFIX = '_slow';
 
 const clamp01 = value => (value <= 0 ? 0 : value >= 1 ? 1 : value);
-const smooth01 = value => { const x = clamp01(value); return x * x * (3 - 2 * x); };
-const wrapRadians = angle => ((angle + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI;
 
 const AIR_KEYS = Object.freeze(['stand', 'n', 'e', 's', 'w']);
 const GROUND = Object.freeze(Object.fromEntries(['run', 'walk', 'crouch'].map(family =>
@@ -85,6 +83,7 @@ export function createCs2Rig(mixer, animations, flags) {
   const list = [];
   let stamp = 0;
   let total = 0;
+  let stale = false;
   const entryFor = name => {
     let entry = entries.get(name);
     if (entry) return entry;
@@ -106,9 +105,14 @@ export function createCs2Rig(mixer, animations, flags) {
     entries,
     /** Radians added to the view yaw for the actor's body (ladders align the body with the ladder, not the camera). */
     bodyYaw: 0,
-    /** Key of the last settled-corpse pose; the view skips the mixer while it repeats. */
-    deathKey: null,
     duration: name => entryFor(name)?.duration ?? 1,
+    /**
+     * Call after the bones were posed from outside the mixer (the corpse ragdoll): the mixer skips writing a bone whose
+     * blended value did not change since its last write, so the next commit must be told to write every bone again.
+     */
+    invalidate() {
+      stale = true;
+    },
     begin() {
       stamp += 1;
       total = 0;
@@ -146,6 +150,12 @@ export function createCs2Rig(mixer, animations, flags) {
           entry.action.setEffectiveWeight(0);
           entry.live = false;
         }
+      }
+      if (stale) {
+        // Poison the last write of every property (the next update fills the other slot) so the mixer applies all of them.
+        const last = mixer._accuIndex;
+        for (const binding of mixer._bindings ?? []) binding.buffer[(last + 1) * binding.valueSize] = NaN;
+        stale = false;
       }
       mixer.update(0);
     },
@@ -252,43 +262,5 @@ export function poseCs2Alive(rig, anim) {
     addGround(rig, anim, 1 - airWeight);
     addAir(rig, anim, airWeight, landing);
   } else addGround(rig, anim, 1);
-  rig.deathKey = null;
   rig.commit();
-}
-
-/**
- * Plan of a death for `death` = { elapsed, zone, crouched, index, yaw, bulletYaw } (real seconds since the kill, the
- * victim's own yaw, the bullet's world yaw or NaN): clip, clip time, weight of the clip against the alive pose, the
- * yaw the corpse faces and the height it is lifted so no vertex sinks into the floor. Fills and returns `plan`.
- */
-export function planDeath(rig, death, plan = {}) {
-  const behind = deathBehind(death.yaw, death.bulletYaw);
-  const clip = pickDeathClip(death.zone, death.index, behind);
-  const seconds = Math.min(Math.max(0, death.elapsed), rig.duration(clip));
-  plan.clip = clip;
-  plan.time = seconds;
-  plan.crouched = Boolean(death.crouched);
-  plan.blend = smooth01(death.elapsed / (plan.crouched ? DEATH_BLEND_CROUCH : DEATH_BLEND_STAND));
-  const target = corpseYaw(death.yaw, death.bulletYaw, clip);
-  plan.yaw = death.yaw + wrapRadians(target - death.yaw) * smooth01(death.elapsed / DEATH_TURN_SECONDS);
-  plan.lift = deathLift(clip, seconds);
-  return plan;
-}
-
-/**
- * Poses a victim from its plan. Returns false when the pose is a repeat of the last settled one (clip held on its last
- * frame, blends finished), in which case the mixer is not touched.
- */
-export function poseCs2Dead(rig, plan) {
-  const key = rig.deathKey;
-  if (key && key.clip === plan.clip && key.time === plan.time && key.crouched === plan.crouched && key.blend === plan.blend) return false;
-  rig.begin();
-  rig.bodyYaw = 0;
-  const stance = plan.crouched ? 1 : 0;
-  rig.add('idle', (1 - plan.blend) * (1 - stance), 0);
-  rig.add('crouch', (1 - plan.blend) * stance, 0);
-  rig.addSeconds(plan.clip, plan.blend, plan.time);
-  rig.deathKey = { clip: plan.clip, time: plan.time, crouched: plan.crouched, blend: plan.blend };
-  rig.commit();
-  return true;
 }

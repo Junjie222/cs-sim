@@ -22,11 +22,10 @@ const writeStore = (name, value) => {
 // Labels for the segmented strips built from selects.
 const SEGMENT_LABELS = {
   rate: { 0.1: '0.1×', 0.25: '0.25×', 0.5: '0.5×', 1: '1×', 2: '2×' },
-  'cam-interp': { smooth: 'Smooth', ease: 'Ease', linear: 'Linear' },
   'look-letterbox': { 0: 'Off', 1.85: '1.85', 2: '2', 2.39: '2.39' },
   'cam-view': { pov: 'First', free: 'Free', follow: 'Follow', wide: 'Wide' },
 };
-const CAMERA_NAMES = { pov: 'First person', follow: 'Follow', wide: 'Wide', free: 'Free cam', path: 'Camera path', cuts: 'Cuts' };
+const CAMERA_NAMES = { pov: 'First person', follow: 'Follow', wide: 'Wide', free: 'Free cam', path: 'Camera path' };
 const TABS = ['camera', 'look', 'world', 'export'];
 
 /**
@@ -58,11 +57,6 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, redraw = () =>
   // ── Tracks: each timeline track (and its outliner list) can be hidden ──
   let hiddenTracks = normalizeHiddenTracks(readStore('ed-tracks', null));
   let tracks = trackLayout(hiddenTracks);
-  // The Cuts track comes and goes with the take's cuts until you choose for it: `cutsAuto` is that automatic showing, and it is
-  // never saved (a choice you make in the Tracks menu is).
-  let cutsAuto = false;
-  let cutsChosen = !hiddenTracks.has('cuts');
-  const persistedTracks = () => (cutsAuto ? withTrack(hiddenTracks, 'cuts', false) : hiddenTracks);
   function applyTracks() {
     tracks = trackLayout(hiddenTracks);
     body.dataset.edHide = tracks.hidden.join(' ');
@@ -72,9 +66,8 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, redraw = () =>
     layout();
   }
   function setTrack(id, visible) {
-    if (id === 'cuts') { cutsChosen = true; cutsAuto = false; }
     hiddenTracks = withTrack(hiddenTracks, id, visible);
-    writeStore('ed-tracks', storedTracks(persistedTracks()));
+    writeStore('ed-tracks', storedTracks(hiddenTracks));
     applyTracks();
     update();
   }
@@ -88,18 +81,17 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, redraw = () =>
 
   // ── Panels and layout ──
   function layout() {
-    const fullView = body.classList.contains('full-view');
     const aspect = aspectValue($('video-aspect').value);
     const width = window.innerWidth;
     const height = window.innerHeight;
     const lanes = tracks.count;
-    const key = `${width}x${height}|${aspect}|${panels.outliner}${panels.properties}${panels.timeline}|${fullView}|${drawerOpen}|${lanes}`;
+    const key = `${width}x${height}|${aspect}|${panels.outliner}${panels.properties}${panels.timeline}|${drawerOpen}|${lanes}`;
     if (key === layoutKey) return;
     layoutKey = key;
-    const result = editorLayout({ width, height, aspect, fullView, lanes, ...panels });
+    const result = editorLayout({ width, height, aspect, lanes, ...panels });
     body.dataset.edDensity = result.density;
-    body.dataset.edLeft = panels.outliner && !fullView ? (result.drawer ? (drawerOpen ? 'drawer' : 'off') : 'on') : 'off';
-    body.dataset.edRight = panels.properties && !fullView ? 'on' : 'off';
+    body.dataset.edLeft = panels.outliner ? (result.drawer ? (drawerOpen ? 'drawer' : 'off') : 'on') : 'off';
+    body.dataset.edRight = panels.properties ? 'on' : 'off';
     body.dataset.edTimeline = panels.timeline ? 'on' : 'off';
     for (const [name, value] of [['--ed-top', result.top], ['--ed-status', result.status], ['--ed-left', result.left],
       ['--ed-right', result.right], ['--ed-timeline', result.timeline], ['--ed-pad', result.pad], ['--ed-head', result.head],
@@ -558,14 +550,6 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, redraw = () =>
         row.setAttribute('aria-pressed', String(row.dataset.camera === camera || (row.dataset.camera === 'free' && camera === 'path')));
       }
     }
-    // Cuts stay out of the timeline until the take has some (or you add one), and go again when it has none.
-    // Showing or hiding the track in the Tracks menu stops this for good.
-    const hasCuts = (editor.cameraCuts?.length ?? 0) > 0;
-    if (!cutsChosen && hasCuts !== !hiddenTracks.has('cuts')) {
-      hiddenTracks = withTrack(hiddenTracks, 'cuts', hasCuts);
-      cutsAuto = hasCuts;
-      applyTracks();
-    }
     for (const row of document.querySelectorAll('.ed-cam-row')) row.disabled = $('camera').disabled;
     const label = $('ed-cam-label');
     label.hidden = !hasTake;
@@ -573,28 +557,22 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, redraw = () =>
     const fov = camera === 'free' || camera === 'path' ? `${$('cam-fov-val').textContent} field of view` : '';
     setText(label.querySelector('.ed-cam-label-fov'), fov);
     // The key in the outliner that sits under the playhead.
-    for (const list of ['cam-key-list', 'speed-key-list', 'cam-cut-list']) {
-      for (const item of $(list).children) {
-        const text = item.firstElementChild?.textContent ?? '';
-        item.classList.toggle('is-current', hasTake && text === formatSeconds(time));
-      }
+    for (const item of $('cam-key-list').children) {
+      item.classList.toggle('is-current', hasTake && item.firstElementChild?.textContent === formatSeconds(time));
     }
     $('ed-undo').disabled = $('ed-redo').disabled = $('play').disabled;
     if (!$('play').disabled) {
       $('ed-undo').disabled = !editor.canUndo;
       $('ed-redo').disabled = !editor.canRedo;
     }
-    // A line in the camera path and speed lanes from the first key to the last.
+    // A line in the camera path lane from the first key to the last.
     const lanes = document.querySelector('.ed-lane-bg');
-    const keyHost = $('cam-key-markers');
-    for (const [selector, start, span] of [['.cam-key-marker', '--span-a', '--span-w'], ['.speed-key-marker', '--speed-a', '--speed-w']]) {
-      const lefts = [...keyHost.querySelectorAll(selector)].map(mark => parseFloat(mark.style.left)).filter(Number.isFinite);
-      const low = Math.min(...lefts);
-      const high = Math.max(...lefts);
-      const shown = hasTake && lefts.length > 1;
-      setVar(lanes, start, shown ? `${(low / 100 * area.clientWidth).toFixed(1)}px` : '0px');
-      setVar(lanes, span, shown ? `${((high - low) / 100 * area.clientWidth).toFixed(1)}px` : '0px');
-    }
+    const lefts = [...$('cam-key-markers').querySelectorAll('.cam-key-marker')].map(mark => parseFloat(mark.style.left)).filter(Number.isFinite);
+    const low = Math.min(...lefts);
+    const high = Math.max(...lefts);
+    const spanned = hasTake && lefts.length > 1;
+    setVar(lanes, '--span-a', spanned ? `${(low / 100 * area.clientWidth).toFixed(1)}px` : '0px');
+    setVar(lanes, '--span-w', spanned ? `${((high - low) / 100 * area.clientWidth).toFixed(1)}px` : '0px');
     syncSegments();
     syncRanges();
   }

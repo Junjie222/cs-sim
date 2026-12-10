@@ -1,6 +1,6 @@
-// The editor's Settings window (Settings > Keys and Settings > Editor), the shortcut hints beside the controls and the
+// The editor's Settings window (Settings > General and Settings > Keys), the shortcut hints beside the controls and the
 // Help menu's key list. Everything here is the player's own choice, kept in localStorage.
-import { KEY_ACTIONS, KEY_GROUPS, keyName, specFor } from './editor-keys.mjs';
+import { captureAction, KEY_ACTIONS, KEY_GROUPS, keyName } from './editor-keys.mjs';
 
 export const ACCENTS = [
   ['Amber', '#ffb224'], ['Orange', '#ff7a3d'], ['Rose', '#ff6fb5'], ['Violet', '#a98bff'], ['Blue', '#5b9bff'], ['Cyan', '#3cc8e0'],
@@ -64,15 +64,13 @@ const HINTS = [
   ['[data-proxy="play"]', 'play'], ['#play-cine', 'playCine'], ['[data-proxy="play-cine"]', 'playCine'],
   ['#cam-toggle', 'filmCamera'], ['[data-proxy="cam-toggle"]', 'filmCamera'],
   ['#cam-key-add', 'addKey'], ['[data-proxy="cam-key-add"]', 'addKey'], ['#cam-key-delete', 'deleteKey'], ['[data-proxy="cam-key-delete"]', 'deleteKey'],
-  ['#speed-key-add', 'addSpeedKey'], ['[data-proxy="speed-key-add"]', 'addSpeedKey'],
-  ['#cam-key-prev', 'keyPrev'], ['[data-proxy="cam-key-prev"]', 'keyPrev'], ['#cam-key-next', 'keyNext'], ['[data-proxy="cam-key-next"]', 'keyNext'],
   ['#mark-in', 'markIn'], ['[data-proxy="mark-in"]', 'markIn'], ['#mark-out', 'markOut'], ['[data-proxy="mark-out"]', 'markOut'],
   ['#trim-kills', 'markKills'], ['[data-proxy="trim-kills"]', 'markKills'],
-  ['[data-proxy="full-view"]', 'fullView'], ['[data-proxy="ed-to-in"]', 'toIn'], ['[data-proxy="ed-to-out"]', 'toOut'],
+  ['[data-proxy="ed-to-in"]', 'toIn'], ['[data-proxy="ed-to-out"]', 'toOut'],
   ['[data-proxy="ed-step-back"]', 'stepBack'], ['[data-proxy="ed-step-fwd"]', 'stepForward'],
   ['[data-action="highlight-prev"]', 'highlightPrev'], ['[data-action="highlight-next"]', 'highlightNext'],
   ['[data-camera="pov"]', 'cameraPov'], ['[data-camera="follow"]', 'cameraFollow'], ['[data-camera="wide"]', 'cameraWide'],
-  ['[data-camera="free"]', 'cameraFree'], ['[data-camera="path"]', 'cameraPath'], ['[data-camera="cuts"]', 'cameraCuts'],
+  ['[data-camera="free"]', 'cameraFree'], ['[data-camera="path"]', 'cameraPath'],
 ];
 
 const read = () => {
@@ -186,23 +184,23 @@ export function createEditorSettings({ $, keymap, zoom = factor => window.studio
     }
     keyList.replaceChildren(...rows);
   }
-  // A key pressed while a slot waits becomes its binding; Esc leaves the slot as it was.
-  document.addEventListener('keydown', event => {
+  // A key pressed while a slot waits becomes its binding. This runs first on the window, before anything else can use the key.
+  const stopWaiting = () => { if (!capturing) return; capturing = null; renderKeys(); };
+  window.addEventListener('keydown', event => {
     if (!capturing || !dialog.open) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    if (event.code === 'Escape') {
-      capturing = null;
-      renderKeys();
-      return;
-    }
-    const spec = specFor(event);
-    if (!spec) return;
+    const action = captureAction(event);
+    if (action.type === 'wait') return;
     const { id, slot } = capturing;
     capturing = null;
-    keymap.set(id, slot, spec);
+    if (action.type === 'cancel') renderKeys();
+    else if (!keymap.set(id, slot, action.type === 'clear' ? null : action.spec)) renderKeys();
   }, true);
-  dialog.addEventListener('cancel', event => { if (capturing) { event.preventDefault(); capturing = null; renderKeys(); } });
+  // Clicking anywhere but a key, the window closing or the window losing the keyboard gives up the wait too.
+  dialog.addEventListener('click', event => { if (!event.target.closest?.('.ed-set-key')) stopWaiting(); });
+  window.addEventListener('blur', stopWaiting);
+  dialog.addEventListener('cancel', event => { if (capturing) { event.preventDefault(); stopWaiting(); } });
   $('ed-set-keys-reset').onclick = () => { capturing = null; keymap.reset(); };
 
   // ── The window ──
@@ -233,7 +231,7 @@ export function createEditorSettings({ $, keymap, zoom = factor => window.studio
     }
     // The camera rows in the outliner show their number.
     for (const row of document.querySelectorAll('.ed-cam-row[data-camera]')) {
-      const id = { pov: 'cameraPov', free: 'cameraFree', follow: 'cameraFollow', wide: 'cameraWide', path: 'cameraPath', cuts: 'cameraCuts' }[row.dataset.camera];
+      const id = { pov: 'cameraPov', free: 'cameraFree', follow: 'cameraFollow', wide: 'cameraWide', path: 'cameraPath' }[row.dataset.camera];
       const hint = row.querySelector('.ed-cam-key');
       if (id && hint) hint.textContent = keyName(keymap.keys(id)[0]);
     }

@@ -15,16 +15,13 @@ export const KEY_ACTIONS = [
   { id: 'markKills', group: 'Playback', label: 'Mark around the kills', keys: ['KeyM'] },
   { id: 'highlightPrev', group: 'Playback', label: 'Previous highlight or kill', keys: ['BracketLeft'] },
   { id: 'highlightNext', group: 'Playback', label: 'Next highlight or kill', keys: ['BracketRight'] },
-  { id: 'fullView', group: 'Playback', label: 'Full view', keys: ['KeyF'] },
   { id: 'cameraPov', group: 'Cameras', label: 'First person camera', keys: ['Digit1'] },
   { id: 'cameraFree', group: 'Cameras', label: 'Free cam', keys: ['Digit2'] },
   { id: 'cameraFollow', group: 'Cameras', label: 'Follow camera', keys: ['Digit3'] },
   { id: 'cameraWide', group: 'Cameras', label: 'Wide camera', keys: ['Digit4'] },
   { id: 'cameraPath', group: 'Cameras', label: 'Camera path', keys: ['Digit5'] },
-  { id: 'cameraCuts', group: 'Cameras', label: 'Cuts', keys: ['Digit6'] },
   { id: 'filmCamera', group: 'Cameras', label: 'Your camera or the film’s', keys: ['KeyV'] },
   { id: 'addKey', group: 'Cameras', label: 'Key the camera at the playhead', keys: ['KeyK'] },
-  { id: 'addSpeedKey', group: 'Cameras', label: 'Add a speed key at the playhead', keys: ['Shift+KeyK'] },
   { id: 'deleteKey', group: 'Cameras', label: 'Delete the key at the playhead', keys: ['Delete'] },
   { id: 'keyPrev', group: 'Cameras', label: 'Previous camera key', keys: ['Comma'] },
   { id: 'keyNext', group: 'Cameras', label: 'Next camera key', keys: ['Period'] },
@@ -67,6 +64,17 @@ export function keyName(spec) {
 export function specFor(event) {
   if (!event?.code || MODIFIER_CODES.test(event.code) || event.code === 'Escape') return null;
   return event.shiftKey ? `Shift+${event.code}` : event.code;
+}
+
+/**
+ * What a key press means while Settings > Keys waits for a new key: Esc cancels, Backspace or Delete take the key away,
+ * a bare modifier keeps waiting (it may be the start of Shift+K) and anything else is the new binding.
+ */
+export function captureAction(event) {
+  if (event?.code === 'Escape') return { type: 'cancel' };
+  if (event?.code === 'Backspace' || event?.code === 'Delete') return { type: 'clear' };
+  const spec = specFor(event);
+  return spec ? { type: 'bind', spec } : { type: 'wait' };
 }
 
 /** Fields where typing is typing, so the editor's shortcuts stay out. Buttons, sliders, checkboxes and dropdowns are not. */

@@ -42,21 +42,21 @@ test('the picture fits the export aspect and the timeline takes the height it do
 
 test('a tall export shows every lane and hands spare width to the side panels, at most 120 px each', () => {
   const vertical = editorLayout({ width: 1920, height: 1080, aspect: 9 / 16 });
-  assert.equal(vertical.timeline, timelineRows(EDITOR_DENSITIES.regular, 5));
+  assert.equal(vertical.timeline, timelineRows(EDITOR_DENSITIES.regular, 3));
   assert.ok(vertical.timeline > MIN_TIMELINE);
   assert.deepEqual([vertical.left, vertical.right], [400, 466]);
-  near(vertical.monitor.width, 443);
-  near(vertical.monitor.height, 788);
-  const withMusic = editorLayout({ width: 1920, height: 1080, aspect: 9 / 16, lanes: 6 });
+  near(vertical.monitor.width, 474);
+  near(vertical.monitor.height, 844);
+  const withMusic = editorLayout({ width: 1920, height: 1080, aspect: 9 / 16, lanes: 4 });
   assert.equal(withMusic.timeline, vertical.timeline + EDITOR_DENSITIES.regular.lane);
   const square = editorLayout({ width: 1366, height: 768, aspect: 4 / 3, properties: false });
-  assert.equal(square.timeline, timelineRows(EDITOR_DENSITIES.compact, 5));
+  assert.equal(square.timeline, Math.max(MIN_TIMELINE, timelineRows(EDITOR_DENSITIES.compact, 3)));
   assert.equal(square.right, 0);
   // A picture limited by width keeps the timeline the height it already had.
   assert.equal(editorLayout({ width: 1920, height: 1080, aspect: 16 / 9 }).timeline, 282);
 });
 
-test('the tight density turns the outliner into a drawer and full view hides every panel but the timeline', () => {
+test('the tight density turns the outliner into a drawer', () => {
   const tight = editorLayout({ width: 1024, height: 690, aspect: 16 / 9 });
   assert.equal(tight.density, 'tight');
   assert.equal(tight.drawer, true);
@@ -67,8 +67,6 @@ test('the tight density turns the outliner into a drawer and full view hides eve
   const minimum = editorLayout({ width: 840, height: 690, aspect: 16 / 9 });
   assert.ok(minimum.left + minimum.right <= 0.55 * 840);
   assert.ok(minimum.monitor.width > 0 && minimum.monitor.height > 0);
-  const fullView = editorLayout({ width: 1920, height: 1080, aspect: 16 / 9, fullView: true });
-  assert.deepEqual([fullView.top, fullView.status, fullView.left, fullView.right, fullView.pad, fullView.timeline], [0, 0, 0, 0, 0, MIN_TIMELINE]);
   const noTimeline = editorLayout({ width: 1920, height: 1080, aspect: 16 / 9, timeline: false });
   assert.equal(noTimeline.timeline, noTimeline.transport);
   const noPanels = editorLayout({ width: 1920, height: 1080, aspect: 16 / 9, outliner: false, properties: false });
