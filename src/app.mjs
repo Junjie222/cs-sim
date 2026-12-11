@@ -14,6 +14,7 @@ import { bindingKeys, loadMovementBindings, mouseButtonInput, movementActionsFor
 import { AIM_ASSIST_PRESETS, botAgentCodeForSlot, botAnimationSnapshot, createMatch, createPracticeLoadout, createPracticeRange, cycleGrenade, ENEMY_ARMOR_MODES, equipWeapon, findAimAssistTarget, FIREFLY_SLOT, KESTREL_SLOT, MAX_PRACTICE_BOTS, P250_SLOT, USP_SLOT, infiniteAmmoEnabled, setInfiniteAmmo, matchSnapshot, placePracticeBot, refreshEnemyArmor, resetRound, respawnAllPracticeTargets, respawnPracticeTarget, respawnPracticeTargets, selectCourseTeam, setEnemyArmor, setMatchSite, shotAim, stepMatch, stepPracticeRange, traceBulletSurface, tracePracticeShot, usesScope, visibleAgentCodes, weaponFor, WEAPONS, weaponReadySeconds, weaponSupportsAimAssist } from './match.mjs';
 import { createRecorder, parseReplay, replayDuration, sampleReplay, TRACER_SECONDS } from './replay.mjs';
 import { createGaitTracker, groundBelow } from './anim-gait.mjs';
+import { applyGloveStyle, GLOVE_STYLES, gloveStyleId } from './gloves.mjs';
 import { applyWeaponLoadout, readPracticeSpawns, readSessionLoadouts, sessionKey, snapshotPracticeSpawns, snapshotWeaponLoadout } from './session-loadout.mjs';
 import { aimWithRecoil, cameraRecoilPitch, cameraWithRecoil, createRecoil, stepRecoil } from './recoil.mjs';
 import { createFrameLog } from './frame-log.mjs';
@@ -164,6 +165,8 @@ const USER_DEFAULT_SETTINGS = Object.freeze({
   aimAssistMagnet: true,
   aimAssistWallbang: false,
   enemyArmor: 'off',
+  gloveCt: 'default',
+  gloveT: 'default',
 });
 
 // Director cosmetic/armory state
@@ -256,6 +259,8 @@ const aimAssistConfig = {
 };
 let enemyArmor = ENEMY_ARMOR_MODES.includes(stored.enemyArmor) ? stored.enemyArmor : USER_DEFAULT_SETTINGS.enemyArmor;
 setEnemyArmor(enemyArmor);
+let gloveCt = gloveStyleId(stored.gloveCt);
+let gloveT = gloveStyleId(stored.gloveT);
 let csAimAssist = stored.csAimAssist === true;
 selectedAgentCode = typeof stored.agentCode === 'string' ? stored.agentCode : USER_DEFAULT_SETTINGS.agentCode;
 const savedSkins = new Map(Object.entries(stored.weaponSkins ?? {})
@@ -326,6 +331,11 @@ $('fake-score-ally').value = Number.isFinite(stored.fakeScoreAlly) ? stored.fake
 $('fake-score-enemy').value = Number.isFinite(stored.fakeScoreEnemy) ? stored.fakeScoreEnemy : USER_DEFAULT_SETTINGS.fakeScoreEnemy;
 $('fake-armor').value = ['0', '25', '50'].includes(String(stored.fakeArmor)) ? String(stored.fakeArmor) : String(USER_DEFAULT_SETTINGS.fakeArmor);
 $('enemy-armor').value = enemyArmor;
+for (const id of ['glove-ct', 'glove-t']) {
+  $(id).replaceChildren(...GLOVE_STYLES.map(style => new Option(style.name, style.id)));
+}
+$('glove-ct').value = gloveCt;
+$('glove-t').value = gloveT;
 $('fake-money').value = Number.isFinite(stored.fakeMoney) ? stored.fakeMoney : USER_DEFAULT_SETTINGS.fakeMoney;
 $('fake-player-name').value = typeof stored.fakePlayerName === 'string' && stored.fakePlayerName.trim() ? stored.fakePlayerName : USER_DEFAULT_SETTINGS.fakePlayerName;
 $('clean-rec-hud').checked = stored.cleanRecHud ?? USER_DEFAULT_SETTINGS.cleanRecHud;
@@ -715,6 +725,8 @@ function settingsSnapshot() {
     aimAssistMagnet: aimAssistConfig.magnet,
     aimAssistWallbang: Boolean(aimAssistConfig.wallbang),
     enemyArmor,
+    gloveCt,
+    gloveT,
   };
 }
 
@@ -761,6 +773,15 @@ try {
 
 function viewFor(course) {
   return scenes.get(course.id);
+}
+
+function applyGloveSettings() {
+  if (!map) return;
+  if (map.teamModels) {
+    for (const [team, rig] of map.teamModels) applyGloveStyle(rig.scene, team === 'ct' ? gloveCt : gloveT);
+  }
+  viewFor(map)?.setGloveStyles?.({ ct: gloveCt, t: gloveT });
+  needsDraw = true;
 }
 
 function missingStartupAssets() {
@@ -947,7 +968,7 @@ async function restoreLocalLibrary(library) {
 
 function installLocalScene(course, scene) {
   scenes.get(course.id)?.dispose();
-  const view = createView(scene, course, { localWeapons, localPlayers });
+  const view = createView(scene, course, { localWeapons, localPlayers, gloveStyles: { ct: gloveCt, t: gloveT } });
   if (course.id === 'local-mirage') applyMirageVideoGrade(view);
   scenes.set(course.id, view);
   maps.set(course.id, course);
@@ -1927,6 +1948,7 @@ function refresh() {
   $('agent-hands-row').hidden = $('buy-agent-hands').hidden = Boolean(usesMapGloves);
   $('mirage-video-grade').hidden = (atMenu ? chosenMap().id : map?.id) !== 'local-mirage';
   const usesCs2Viewmodel = isCounterStrikeMap(atMenu ? chosenMap() : map);
+  $('cs-gloves-group').hidden = !usesCs2Viewmodel;
   if (cs2ViewmodelControls !== usesCs2Viewmodel) {
     cs2ViewmodelControls = usesCs2Viewmodel;
     $('viewmodel-cycle-controls').hidden = usesCs2Viewmodel;
@@ -3091,6 +3113,13 @@ $('enemy-armor').onchange = () => {
   saveSettings();
   toast(`Enemy armour: ${enemyArmor === 'helmet' ? 'Kevlar + Helmet' : enemyArmor === 'kevlar' ? 'Kevlar' : 'Off'}`, 1.6);
 };
+for (const [id, setStyle] of [['glove-ct', value => { gloveCt = value; }], ['glove-t', value => { gloveT = value; }]]) {
+  $(id).onchange = () => {
+    setStyle(gloveStyleId($(id).value));
+    applyGloveSettings();
+    saveSettings();
+  };
+}
 
 $('sfx-enabled').onchange = () => { sfx.setConfig({ enabled: $('sfx-enabled').checked }); saveSettings(); };
 $('sfx-volume').oninput = () => {
@@ -4632,6 +4661,7 @@ async function loadAdditionalMap(definition) {
       for (const file of files.filter(file => file.teamModel)) {
         try {
           const { scene, animations } = await loadLocalWeapon(file.rawBytes, { textureBudget: CS_WORLD_MODEL_TEXTURES });
+          applyGloveStyle(scene, file.teamModel === 'ct' ? gloveCt : gloveT);
           course.teamModels.set(file.teamModel, { scene, native: true, skinned: true,
             animations: Object.fromEntries(animations.map(clip => [clip.name, clip])) });
         } catch { /* Fallback actors remain usable if a team rig is unavailable. */ }

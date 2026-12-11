@@ -28,6 +28,11 @@ const FLOOR_FRICTION = 0.08;
 const MAX_STEP_SPEED = 0.04; // metres per step (4.8 m/s): nothing is thrown faster than this
 const SLEEP_SPEED = 0.0008; // metres per step (0.07 m/s)
 const SLEEP_STEPS = 24;
+// A shot can start the body's collision spheres inside a wall or crate; the solver then has to push them out. Keep a
+// pathological push from turning the corpse into a projectile: it may slide this far from where it died, and rise this
+// far above its death pose, then it stops.
+const MAX_CORPSE_TRAVEL = 1.8; // metres, horizontal
+const MAX_CORPSE_RISE = 0.7; // metres above the death pose
 
 /** Driven bones, parents first; the output has one world quaternion per entry. */
 export const RAGDOLL_BONES = Object.freeze([
@@ -677,6 +682,25 @@ export function createRagdoll(input, world = null) {
     // The pose is read after the shared joints are made exact again (a push may have separated them by millimetres).
     snapPins();
     fitGroups(4, true);
+    // Safety net for a contact that starts deep inside the world: cap the whole body's travel from the death spot.
+    const pelvisAt = P.pelvis * 3;
+    const dx = x[pelvisAt] - origin[0];
+    const dz = x[pelvisAt + 2] - origin[2];
+    const travel = Math.hypot(dx, dz);
+    let shiftX = 0, shiftZ = 0;
+    if (travel > MAX_CORPSE_TRAVEL) {
+      const k = MAX_CORPSE_TRAVEL / travel;
+      shiftX = origin[0] + dx * k - x[pelvisAt];
+      shiftZ = origin[2] + dz * k - x[pelvisAt + 2];
+    }
+    const rise = x[pelvisAt + 1] - (origin[1] + MAX_CORPSE_RISE);
+    const shiftY = rise > 0 ? -rise : 0;
+    if (shiftX || shiftY || shiftZ) {
+      for (let i = 0; i < total; i += 1) {
+        x[i * 3] += shiftX; x[i * 3 + 1] += shiftY; x[i * 3 + 2] += shiftZ;
+        prev[i * 3] += shiftX; prev[i * 3 + 1] += shiftY; prev[i * 3 + 2] += shiftZ;
+      }
+    }
     record();
     if (step >= steps || (calm >= SLEEP_STEPS && time > 0.25)) {
       sim.done = true;

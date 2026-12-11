@@ -20,6 +20,7 @@ import { clampCs2ViewmodelOffset, CS2_VIEWMODEL_FOV, isCounterStrikeMap, sourceV
 import { createGaitTracker } from './anim-gait.mjs';
 import { createCs2Rig, detectCs2Clips, poseCs2Alive, syntheticAnim } from './actor-anim.mjs';
 import { poseRagdoll } from './actor-ragdoll.mjs';
+import { applyGloveStyle, gloveStyleId } from './gloves.mjs';
 import { LONG_DEAD_SECONDS } from './death-clips.mjs';
 
 const poseRotation = new THREE.Euler(0, 0, 0, 'YXZ');
@@ -299,10 +300,10 @@ function weaponModel(parent, definition, firstPerson = false) {
   return weapon;
 }
 
-function useLocalWeapon(weapon, source, firstPerson = false) {
+function useLocalWeapon(weapon, source, firstPerson = false, gloveStyle = 'default') {
   const state = weapon.userData;
   const previous = state.local;
-  if (previous?.source === source) return;
+  if (previous && previous.source === source && previous.gloveStyle === gloveStyle) return;
 
   if (previous) {
     previous.mixer.stopAllAction();
@@ -320,6 +321,7 @@ function useLocalWeapon(weapon, source, firstPerson = false) {
   model.traverse(object => {
     if (object.isLight) object.visible = false;
   });
+  if (firstPerson) applyGloveStyle(model, gloveStyle);
   const clips = Object.fromEntries(Object.keys(clipNames).map(name => [name, findWeaponClip(asset.animations, name)]));
   const eye = model.name === directorHandsAnchor && model.getObjectByName(directorArmBone('Camera'));
   // This wrapper shifts the pack's authored eye origin for older renderers.
@@ -334,7 +336,7 @@ function useLocalWeapon(weapon, source, firstPerson = false) {
   const muzzle = model.getObjectByName('Muzzle') ?? model.getObjectByName('MuzzlePoint') ?? model.getObjectByName('MuzzlePoint_Silencer');
   const muzzleFlash = muzzle && muzzleFlare();
   if (muzzleFlash) muzzle.add(muzzleFlash);
-  state.local = { source, model, clips, eye, cameraOffset, mixer, reloadMagazine, muzzleFlash, action: null };
+  state.local = { source, model, clips, eye, cameraOffset, mixer, reloadMagazine, muzzleFlash, gloveStyle, action: null };
   weapon.add(model);
 }
 
@@ -1355,11 +1357,11 @@ function createScopeView() {
           // and razor-thin solid black edge-to-edge intersecting crosshairs with dynamic movement blur.
           float aperture = smoothstep(0.488, 0.497, radius);
           float rimVignette = smoothstep(0.35, 0.492, radius) * 0.48;
-          float blurWidth = mix(0.00075, 0.0085, clamp(blur, 0.0, 1.0));
-          float coreWidth = mix(0.00055, 0.0022, clamp(blur, 0.0, 1.0));
+          float blurWidth = mix(0.00075, 0.0135, clamp(blur, 0.0, 1.0));
+          float coreWidth = mix(0.00055, 0.0032, clamp(blur, 0.0, 1.0));
           float lineX = 1.0 - smoothstep(coreWidth, coreWidth + blurWidth, stroke.x);
           float lineY = 1.0 - smoothstep(coreWidth, coreWidth + blurWidth, stroke.y);
-          float lineAlpha = max(lineX, lineY) * mix(0.98, 0.58, clamp(blur, 0.0, 1.0));
+          float lineAlpha = max(lineX, lineY) * mix(0.98, 0.46, clamp(blur, 0.0, 1.0));
           float alpha = clamp(max(aperture, max(rimVignette, lineAlpha)), 0.0, 1.0);
           gl_FragColor = vec4(0.0, 0.0, 0.0, alpha);
           return;
@@ -1446,7 +1448,9 @@ function liveBotAnim(ud, pose, index, row, time) {
   return tracker.step(sample, step, ud.gaitAnim ??= {});
 }
 
-export function createView(scene, map, { localWeapons = new Map(), localPlayers = new Map() } = {}) {
+export function createView(scene, map, { localWeapons = new Map(), localPlayers = new Map(), gloveStyles = {} } = {}) {
+  let gloves = { ct: gloveStyleId(gloveStyles.ct), t: gloveStyleId(gloveStyles.t) };
+  const gloveFor = team => gloves[team === 'ct' ? 'ct' : 't'] ?? 'default';
   const weaponAt = (slot, recorded) => map.weapons?.get(slot) ?? (slot >= P250_SLOT ? undefined : recorded ?? localWeapons.get(slot));
   const counterStrike = isCounterStrikeMap(map);
   const worldFov = counterStrike ? counterStrikePovFov : povFov;
@@ -1726,7 +1730,8 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     if (held) {
       const model = held;
       const index = pose.weapon;
-      useLocalWeapon(model, weaponAt(index, pose.weaponAsset), true);
+      useLocalWeapon(model, weaponAt(index, pose.weaponAsset), true,
+        gloveFor(pose.team === 'ct' || pose.team === 't' ? pose.team : map.team));
       const motion = viewmodelMotion(pose, time, !counterStrike);
       const melee = WEAPONS[index].category === 'Melee';
       const local = model.userData.local;
@@ -1826,7 +1831,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     if (scopeLevel) {
       const csgoScope = counterStrike || pose.weapon === AWP_SLOT;
       const moveBlur = csgoScope
-        ? THREE.MathUtils.clamp((pose.grounded === false ? 0.72 : 0) + speed / 4.2, 0, 1)
+        ? THREE.MathUtils.clamp((pose.grounded === false ? 0.88 : 0) + speed / 3.4, 0, 1)
         : 0;
       scopeView.draw(renderer, camera.aspect, pose.weapon === OPERATOR_SLOT || operatorSteady(pose), { csgo: csgoScope, blur: moveBlur });
     }
@@ -2038,6 +2043,9 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
   }
 
   return { draw, dispose, prewarm, warmHotbar, releaseWeaponAsset, releaseTextureSources,
+    setGloveStyles(next) {
+      gloves = { ct: gloveStyleId(next?.ct ?? gloves.ct), t: gloveStyleId(next?.t ?? gloves.t) };
+    },
     // Also true once vertex arrays are released: a restored context can re-upload neither.
     textureSourcesReleased: () => mapTextureSourcesReleased(scene) || Boolean(scene.userData.geometrySources?.released),
     setMirageColorGrade(contrast, saturation) {

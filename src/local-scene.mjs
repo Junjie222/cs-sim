@@ -1696,6 +1696,19 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
   // Lightmapped surfaces get their own copy of each material: one without atlas coordinates would sample the
   // atlas corner.
   const bakedMaterials = new Map()
+  // Some CS2 prop materials keep a detail map in UV1 and their lightmap atlas in UV2 (F_FORCE_UV2). Sampling the
+  // lightmap with UV1 overlays the atlas's rainbow RGBM gutters on those props, so those materials get a second
+  // lightmap texture that reads UV2 instead.
+  let irradiance2
+  const lightMapAt = channel => {
+    if (channel !== 2 || !irradiance) return irradiance
+    if (!irradiance2) {
+      irradiance2 = irradiance.clone()
+      irradiance2.channel = 2
+      irradiance2.needsUpdate = true
+    }
+    return irradiance2
+  }
   const shadowLift = csLighting ? 0 : MAP_LIGHTING[map.id]?.bakedShadowLift ?? 0
   // The atlas's red channel holds the sun's occlusion (1 = shadowed), as CS2 reads it; an override is kept for A/B checks.
   const shadowConvention = globalThis.strafeCsBakedShadow ?? 'occlusion'
@@ -1715,15 +1728,18 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
   // What the CS map is lit with, for the off-screen checks (tools/smoke) and the console.
   if (definition?.external) globalThis.strafeCsBakedLightingInfo = { environment: Boolean(csLighting), occlusion: shadowIsOcclusion,
     sunShadow: Boolean(sunShadow), bicubic: Boolean(sunShadow?.bicubic), rgbm: Boolean(rgbmScale), atlas: Boolean(irradiance) }
-  const bakeMaterial = material => {
+  const bakeMaterial = (material, channel = 1) => {
     if (!material.isMeshStandardMaterial) return material
-    if (!bakedMaterials.has(material)) {
+    const key = `${material.id}:${channel}`
+    if (!bakedMaterials.has(key)) {
       const baked = material.clone()
-      baked.lightMap = irradiance
+      baked.lightMap = lightMapAt(channel)
       bakeLighting(baked, { shadowLift, shadowIsOcclusion, sunShadow, rgbmScale })
-      bakedMaterials.set(material, baked)
+      const cacheKey = baked.customProgramCacheKey
+      baked.customProgramCacheKey = () => `${cacheKey()}:uv${channel}`
+      bakedMaterials.set(key, baked)
     }
-    return bakedMaterials.get(material)
+    return bakedMaterials.get(key)
   }
   let hasGeometry = false
   let hasAuthoredLights = false
@@ -1753,8 +1769,14 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
           shadeCsSurface(material)
         }
       }
-      const baked = definition?.external && irradiance && node.geometry.hasAttribute('uv1') && !node.isSkinnedMesh
-      if (baked) node.material = Array.isArray(node.material) ? node.material.map(bakeMaterial) : bakeMaterial(node.material)
+      const materials = [node.material].flat().filter(Boolean)
+      const forceUv2 = materials.some(material => Boolean(material.userData?.vmat?.IntParams?.F_FORCE_UV2))
+      const lightmapChannel = forceUv2 && node.geometry.hasAttribute('uv2') ? 2 : 1
+      const hasLightmapUv = lightmapChannel === 2 || node.geometry.hasAttribute('uv1')
+      const baked = definition?.external && irradiance && hasLightmapUv && !node.isSkinnedMesh
+      if (baked) node.material = Array.isArray(node.material)
+        ? node.material.map(material => bakeMaterial(material, lightmapChannel))
+        : bakeMaterial(node.material, lightmapChannel)
       // Ladder rungs are too thin for either shadow map; they only leave ghost bars on the wall behind them.
       node.castShadow = castShadows && !(definition?.external && /ladder/i.test(node.name))
       // The atlas carries the sun's shadow for the static world, which is all the static shadow map holds.

@@ -170,6 +170,15 @@ test('the zone decides how the body is hit: head shots snap the head back, body 
   }
 });
 
+test('a pathological push cannot turn a corpse into a projectile', () => {
+  const rest = REST_POSES.idle;
+  const sim = simulateRagdoll(input('idle', { zone: 'head', shot: [1, 0], velocity: [40, 0, 0] }), flatWorld);
+  const final = ragdollParticles(sim, rest, sim.restStep).bones;
+  const travel = Math.hypot(final.pelvis[0] - rest.pelvis[0], final.pelvis[2] - rest.pelvis[2]);
+  assert.ok(travel <= 1.81, `the body slid ${travel.toFixed(2)} m from the death spot`);
+  assert.ok(final.pelvis[1] <= rest.pelvis[1] + 0.71, 'the body did not launch upward');
+});
+
 test('the shot direction, the victim\'s own speed and the stance shape the fall', () => {
   const rest = REST_POSES.idle;
   const final = (extra, pose = 'idle') => {
