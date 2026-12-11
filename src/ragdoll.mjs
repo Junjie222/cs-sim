@@ -683,17 +683,20 @@ export function createRagdoll(input, world = null) {
     snapPins();
     fitGroups(4, true);
     // Safety net for a contact that starts deep inside the world: cap the whole body's travel from the death spot.
-    const pelvisAt = P.pelvis * 3;
-    const dx = x[pelvisAt] - origin[0];
-    const dz = x[pelvisAt + 2] - origin[2];
-    const travel = Math.hypot(dx, dz);
+    let travel = 0, farX = 0, farZ = 0;
+    for (let i = 0; i < total; i += 1) {
+      const dx = x[i * 3] - origin[0];
+      const dz = x[i * 3 + 2] - origin[2];
+      const distance = Math.hypot(dx, dz);
+      if (distance > travel) { travel = distance; farX = dx; farZ = dz; }
+    }
     let shiftX = 0, shiftZ = 0;
     if (travel > MAX_CORPSE_TRAVEL) {
-      const k = MAX_CORPSE_TRAVEL / travel;
-      shiftX = origin[0] + dx * k - x[pelvisAt];
-      shiftZ = origin[2] + dz * k - x[pelvisAt + 2];
+      const k = (travel - MAX_CORPSE_TRAVEL) / travel;
+      shiftX = -farX * k;
+      shiftZ = -farZ * k;
     }
-    const rise = x[pelvisAt + 1] - (origin[1] + MAX_CORPSE_RISE);
+    const rise = x[P.pelvis * 3 + 1] - (origin[1] + MAX_CORPSE_RISE);
     const shiftY = rise > 0 ? -rise : 0;
     if (shiftX || shiftY || shiftZ) {
       for (let i = 0; i < total; i += 1) {

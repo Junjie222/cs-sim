@@ -1771,8 +1771,11 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
       }
       const materials = [node.material].flat().filter(Boolean)
       const forceUv2 = materials.some(material => Boolean(material.userData?.vmat?.IntParams?.F_FORCE_UV2))
-      const lightmapChannel = forceUv2 && node.geometry.hasAttribute('uv2') ? 2 : 1
-      const hasLightmapUv = lightmapChannel === 2 || node.geometry.hasAttribute('uv1')
+      // F_FORCE_UV2 props keep their lightmap in the third UV set. A mesh that has only the detail UV set is
+      // not lightmapped and must keep the live sun; sampling the atlas with the detail UV is the rainbow-box bug.
+      const useUv2 = forceUv2 && node.geometry.hasAttribute('uv2')
+      const lightmapChannel = useUv2 ? 2 : 1
+      const hasLightmapUv = forceUv2 ? useUv2 : node.geometry.hasAttribute('uv1')
       const baked = definition?.external && irradiance && hasLightmapUv && !node.isSkinnedMesh
       if (baked) node.material = Array.isArray(node.material)
         ? node.material.map(material => bakeMaterial(material, lightmapChannel))

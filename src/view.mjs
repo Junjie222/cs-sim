@@ -21,6 +21,8 @@ import { createGaitTracker } from './anim-gait.mjs';
 import { createCs2Rig, detectCs2Clips, poseCs2Alive, syntheticAnim } from './actor-anim.mjs';
 import { poseRagdoll } from './actor-ragdoll.mjs';
 import { applyGloveStyle, gloveStyleId } from './gloves.mjs';
+import { SCOPE_CIRCLE_URL } from './scope-circle.mjs';
+import { SCOPE_LENS_URL } from './scope-lens.mjs';
 import { LONG_DEAD_SECONDS } from './death-clips.mjs';
 
 const poseRotation = new THREE.Euler(0, 0, 0, 'YXZ');
@@ -300,10 +302,10 @@ function weaponModel(parent, definition, firstPerson = false) {
   return weapon;
 }
 
-function useLocalWeapon(weapon, source, firstPerson = false, gloveStyle = 'default') {
+function useLocalWeapon(weapon, source, firstPerson = false, gloveStyle = 'default', gloveTexture = null) {
   const state = weapon.userData;
   const previous = state.local;
-  if (previous && previous.source === source && previous.gloveStyle === gloveStyle) return;
+  if (previous && previous.source === source && previous.gloveStyle === gloveStyle && previous.gloveTexture === gloveTexture) return;
 
   if (previous) {
     previous.mixer.stopAllAction();
@@ -321,7 +323,7 @@ function useLocalWeapon(weapon, source, firstPerson = false, gloveStyle = 'defau
   model.traverse(object => {
     if (object.isLight) object.visible = false;
   });
-  if (firstPerson) applyGloveStyle(model, gloveStyle);
+  if (firstPerson) applyGloveStyle(model, gloveStyle, gloveTexture);
   const clips = Object.fromEntries(Object.keys(clipNames).map(name => [name, findWeaponClip(asset.animations, name)]));
   const eye = model.name === directorHandsAnchor && model.getObjectByName(directorArmBone('Camera'));
   // This wrapper shifts the pack's authored eye origin for older renderers.
@@ -336,7 +338,7 @@ function useLocalWeapon(weapon, source, firstPerson = false, gloveStyle = 'defau
   const muzzle = model.getObjectByName('Muzzle') ?? model.getObjectByName('MuzzlePoint') ?? model.getObjectByName('MuzzlePoint_Silencer');
   const muzzleFlash = muzzle && muzzleFlare();
   if (muzzleFlash) muzzle.add(muzzleFlash);
-  state.local = { source, model, clips, eye, cameraOffset, mixer, reloadMagazine, muzzleFlash, gloveStyle, action: null };
+  state.local = { source, model, clips, eye, cameraOffset, mixer, reloadMagazine, muzzleFlash, gloveStyle, gloveTexture, action: null };
   weapon.add(model);
 }
 
@@ -1342,28 +1344,43 @@ function createScopeView() {
   const scene = new THREE.Scene();
   scene.name = 'OperatorScope';
   const camera = new THREE.Camera();
+  const scopeCircle = typeof document === 'undefined'
+    ? new THREE.Texture()
+    : new THREE.TextureLoader().load(SCOPE_CIRCLE_URL);
+  const scopeLens = typeof document === 'undefined'
+    ? new THREE.Texture()
+    : new THREE.TextureLoader().load(SCOPE_LENS_URL);
+  for (const texture of [scopeCircle, scopeLens]) {
+    texture.colorSpace = THREE.NoColorSpace;
+    texture.minFilter = texture.magFilter = THREE.LinearFilter;
+  }
   const material = new THREE.ShaderMaterial({
-    uniforms: { aspect: { value: 1 }, steady: { value: 0 }, csgo: { value: 0 }, blur: { value: 0 } },
+    uniforms: { aspect: { value: 1 }, steady: { value: 0 }, csgo: { value: 0 }, blur: { value: 0 },
+      scopeCircle: { value: scopeCircle }, scopeLens: { value: scopeLens }, scopeReady: { value: 0 } },
     transparent: true, depthTest: false, depthWrite: false,
     vertexShader: 'varying vec2 screenUv; void main() { screenUv = uv; gl_Position = vec4(position.xy, 0., 1.); }',
-    fragmentShader: `uniform float aspect, steady, csgo, blur;
+    fragmentShader: `uniform float aspect, steady, csgo, blur, scopeReady;
+      uniform sampler2D scopeCircle, scopeLens;
       varying vec2 screenUv;
       void main() {
         vec2 p = (screenUv - 0.5) * vec2(aspect, 1.0);
         float radius = length(p);
         vec2 stroke = abs(p);
         if (csgo > 0.5) {
-          // Authentic CS:GO AWP / sniper scope: full-height black aperture, subtle lens edge vignette,
-          // and razor-thin solid black edge-to-edge intersecting crosshairs with dynamic movement blur.
-          float aperture = smoothstep(0.488, 0.497, radius);
-          float rimVignette = smoothstep(0.35, 0.492, radius) * 0.48;
+          // CS2's own HUD scope ring and lens dirt, plus the thin edge-to-edge crosshairs with movement blur.
+          float procedural = smoothstep(0.488, 0.497, radius);
+          vec2 circleUv = p + 0.5;
+          float aperture = scopeReady > 0.5 ? clamp(texture2D(scopeCircle, circleUv).a * 1.35, 0.0, 1.0) : procedural;
+          float inside = 1.0 - smoothstep(0.44, 0.5, radius);
+          float rimVignette = smoothstep(0.35, 0.492, radius) * 0.30;
           float blurWidth = mix(0.00075, 0.0135, clamp(blur, 0.0, 1.0));
           float coreWidth = mix(0.00055, 0.0032, clamp(blur, 0.0, 1.0));
           float lineX = 1.0 - smoothstep(coreWidth, coreWidth + blurWidth, stroke.x);
           float lineY = 1.0 - smoothstep(coreWidth, coreWidth + blurWidth, stroke.y);
           float lineAlpha = max(lineX, lineY) * mix(0.98, 0.46, clamp(blur, 0.0, 1.0));
           float alpha = clamp(max(aperture, max(rimVignette, lineAlpha)), 0.0, 1.0);
-          gl_FragColor = vec4(0.0, 0.0, 0.0, alpha);
+          vec3 lens = texture2D(scopeLens, circleUv).rgb;
+          gl_FragColor = vec4(lens * 0.85 * inside, max(alpha, inside * 0.14));
           return;
         }
         float aperture = smoothstep(0.421, 0.426, radius);
@@ -1383,12 +1400,15 @@ function createScopeView() {
     material.uniforms.steady.value = Number(steady);
     material.uniforms.csgo.value = csgo ? 1 : 0;
     material.uniforms.blur.value = blur;
+    material.uniforms.scopeReady.value = scopeCircle.image && scopeLens.image ? 1 : 0;
     const { autoClear } = renderer;
     renderer.autoClear = false;
     try { renderer.render(scene, camera); } finally { renderer.autoClear = autoClear; }
   }
   return { draw, dispose() {
     mesh.geometry.dispose();
+    scopeCircle.dispose();
+    scopeLens.dispose();
     material.dispose();
   } };
 }
@@ -1448,9 +1468,11 @@ function liveBotAnim(ud, pose, index, row, time) {
   return tracker.step(sample, step, ud.gaitAnim ??= {});
 }
 
-export function createView(scene, map, { localWeapons = new Map(), localPlayers = new Map(), gloveStyles = {} } = {}) {
+export function createView(scene, map, { localWeapons = new Map(), localPlayers = new Map(), gloveStyles = {}, gloveTextures = {} } = {}) {
   let gloves = { ct: gloveStyleId(gloveStyles.ct), t: gloveStyleId(gloveStyles.t) };
+  let gloveMaps = { ct: gloveTextures.ct ?? null, t: gloveTextures.t ?? null };
   const gloveFor = team => gloves[team === 'ct' ? 'ct' : 't'] ?? 'default';
+  const gloveMapFor = team => gloveMaps[team === 'ct' ? 'ct' : 't'] ?? null;
   const weaponAt = (slot, recorded) => map.weapons?.get(slot) ?? (slot >= P250_SLOT ? undefined : recorded ?? localWeapons.get(slot));
   const counterStrike = isCounterStrikeMap(map);
   const worldFov = counterStrike ? counterStrikePovFov : povFov;
@@ -1730,8 +1752,8 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     if (held) {
       const model = held;
       const index = pose.weapon;
-      useLocalWeapon(model, weaponAt(index, pose.weaponAsset), true,
-        gloveFor(pose.team === 'ct' || pose.team === 't' ? pose.team : map.team));
+      const gloveTeam = pose.team === 'ct' || pose.team === 't' ? pose.team : map.team;
+      useLocalWeapon(model, weaponAt(index, pose.weaponAsset), true, gloveFor(gloveTeam), gloveMapFor(gloveTeam));
       const motion = viewmodelMotion(pose, time, !counterStrike);
       const melee = WEAPONS[index].category === 'Melee';
       const local = model.userData.local;
@@ -2043,8 +2065,9 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
   }
 
   return { draw, dispose, prewarm, warmHotbar, releaseWeaponAsset, releaseTextureSources,
-    setGloveStyles(next) {
+    setGloveStyles(next, textures = {}) {
       gloves = { ct: gloveStyleId(next?.ct ?? gloves.ct), t: gloveStyleId(next?.t ?? gloves.t) };
+      gloveMaps = { ct: textures.ct ?? gloveMaps.ct, t: textures.t ?? gloveMaps.t };
     },
     // Also true once vertex arrays are released: a restored context can re-upload neither.
     textureSourcesReleased: () => mapTextureSourcesReleased(scene) || Boolean(scene.userData.geometrySources?.released),

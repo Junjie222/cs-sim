@@ -14,7 +14,7 @@ import { bindingKeys, loadMovementBindings, mouseButtonInput, movementActionsFor
 import { AIM_ASSIST_PRESETS, botAgentCodeForSlot, botAnimationSnapshot, createMatch, createPracticeLoadout, createPracticeRange, cycleGrenade, ENEMY_ARMOR_MODES, equipWeapon, findAimAssistTarget, FIREFLY_SLOT, KESTREL_SLOT, MAX_PRACTICE_BOTS, P250_SLOT, USP_SLOT, infiniteAmmoEnabled, setInfiniteAmmo, matchSnapshot, placePracticeBot, refreshEnemyArmor, resetRound, respawnAllPracticeTargets, respawnPracticeTarget, respawnPracticeTargets, selectCourseTeam, setEnemyArmor, setMatchSite, shotAim, stepMatch, stepPracticeRange, traceBulletSurface, tracePracticeShot, usesScope, visibleAgentCodes, weaponFor, WEAPONS, weaponReadySeconds, weaponSupportsAimAssist } from './match.mjs';
 import { createRecorder, parseReplay, replayDuration, sampleReplay, TRACER_SECONDS } from './replay.mjs';
 import { createGaitTracker, groundBelow } from './anim-gait.mjs';
-import { applyGloveStyle, GLOVE_STYLES, gloveStyleId } from './gloves.mjs';
+import { GLOVE_STYLES, gloveStyleId } from './gloves.mjs';
 import { applyWeaponLoadout, readPracticeSpawns, readSessionLoadouts, sessionKey, snapshotPracticeSpawns, snapshotWeaponLoadout } from './session-loadout.mjs';
 import { aimWithRecoil, cameraRecoilPitch, cameraWithRecoil, createRecoil, stepRecoil } from './recoil.mjs';
 import { createFrameLog } from './frame-log.mjs';
@@ -165,8 +165,8 @@ const USER_DEFAULT_SETTINGS = Object.freeze({
   aimAssistMagnet: true,
   aimAssistWallbang: false,
   enemyArmor: 'off',
-  gloveCt: 'default',
-  gloveT: 'default',
+  gloveCt: 'hardknuckle',
+  gloveT: 'fingerless',
 });
 
 // Director cosmetic/armory state
@@ -259,8 +259,8 @@ const aimAssistConfig = {
 };
 let enemyArmor = ENEMY_ARMOR_MODES.includes(stored.enemyArmor) ? stored.enemyArmor : USER_DEFAULT_SETTINGS.enemyArmor;
 setEnemyArmor(enemyArmor);
-let gloveCt = gloveStyleId(stored.gloveCt);
-let gloveT = gloveStyleId(stored.gloveT);
+let gloveCt = gloveStyleId(stored.gloveCt) === 'default' ? 'hardknuckle' : gloveStyleId(stored.gloveCt);
+let gloveT = gloveStyleId(stored.gloveT) === 'default' ? 'fingerless' : gloveStyleId(stored.gloveT);
 let csAimAssist = stored.csAimAssist === true;
 selectedAgentCode = typeof stored.agentCode === 'string' ? stored.agentCode : USER_DEFAULT_SETTINGS.agentCode;
 const savedSkins = new Map(Object.entries(stored.weaponSkins ?? {})
@@ -775,12 +775,30 @@ function viewFor(course) {
   return scenes.get(course.id);
 }
 
+const gloveTextureCache = new Map();
+function teamGloveTexture(rig) {
+  let found = null;
+  rig?.scene?.traverse(object => {
+    if (found) return;
+    for (const material of [object.material].flat()) {
+      if (material && /glove/i.test(material.name ?? '') && material.map) { found = material.map; return; }
+    }
+  });
+  return found;
+}
+function gloveTexturesFor(course) {
+  if (!course?.teamModels) return {};
+  if (!gloveTextureCache.has(course.id)) {
+    const textures = {};
+    for (const [team, rig] of course.teamModels) textures[team] = teamGloveTexture(rig);
+    gloveTextureCache.set(course.id, textures);
+  }
+  return gloveTextureCache.get(course.id);
+}
+
 function applyGloveSettings() {
   if (!map) return;
-  if (map.teamModels) {
-    for (const [team, rig] of map.teamModels) applyGloveStyle(rig.scene, team === 'ct' ? gloveCt : gloveT);
-  }
-  viewFor(map)?.setGloveStyles?.({ ct: gloveCt, t: gloveT });
+  viewFor(map)?.setGloveStyles?.({ ct: gloveCt, t: gloveT }, gloveTexturesFor(map));
   needsDraw = true;
 }
 
@@ -968,13 +986,14 @@ async function restoreLocalLibrary(library) {
 
 function installLocalScene(course, scene) {
   scenes.get(course.id)?.dispose();
-  const view = createView(scene, course, { localWeapons, localPlayers, gloveStyles: { ct: gloveCt, t: gloveT } });
+  const view = createView(scene, course, { localWeapons, localPlayers, gloveStyles: { ct: gloveCt, t: gloveT }, gloveTextures: gloveTexturesFor(course) });
   if (course.id === 'local-mirage') applyMirageVideoGrade(view);
   scenes.set(course.id, view);
   maps.set(course.id, course);
 }
 
 function evictMap(id) {
+  gloveTextureCache.delete(id);
   const view = scenes.get(id);
   if (!view) return false;
   view.dispose();
@@ -4661,7 +4680,6 @@ async function loadAdditionalMap(definition) {
       for (const file of files.filter(file => file.teamModel)) {
         try {
           const { scene, animations } = await loadLocalWeapon(file.rawBytes, { textureBudget: CS_WORLD_MODEL_TEXTURES });
-          applyGloveStyle(scene, file.teamModel === 'ct' ? gloveCt : gloveT);
           course.teamModels.set(file.teamModel, { scene, native: true, skinned: true,
             animations: Object.fromEntries(animations.map(clip => [clip.name, clip])) });
         } catch { /* Fallback actors remain usable if a team rig is unavailable. */ }
