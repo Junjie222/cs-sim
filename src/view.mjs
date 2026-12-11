@@ -1802,24 +1802,26 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     const effectsActive = updateShotEffects(pose.tracers, pose.impacts, camera);
     if (effectsActive) stillView?.invalidate();
     const grenades = pose.thrownGrenades ?? [];
-    for (const [grenade, model] of grenadeModels) {
-      if (grenades.includes(grenade)) continue;
+    for (const [id, model] of grenadeModels) {
+      if (grenades.some(grenade => grenade.id === id && grenade.slot === model.userData.grenadeSlot && grenade.age >= 0)) continue;
       model.removeFromParent();
       model.traverse(node => { if (node.isSkinnedMesh) node.skeleton.dispose(); });
-      grenadeModels.delete(grenade);
+      grenadeModels.delete(id);
     }
     for (const grenade of grenades) {
       if (grenade.age < 0) continue;
-      let model = grenadeModels.get(grenade);
+      let model = grenadeModels.get(grenade.id);
       if (!model) {
         const asset = weaponAt(grenade.slot);
         if (!asset) continue;
         model = cloneRig(asset.scene);
-        grenadeModels.set(grenade, model);
+        model.userData.grenadeSlot = grenade.slot;
+        grenadeModels.set(grenade.id, model);
         scene.add(model);
       }
-      model.position.set(grenade.x, grenade.y + .055, grenade.z);
-      model.rotation.set(grenade.age * 9, grenade.age * 5, 0.3);
+      model.position.set(grenade.x, grenade.y + 0.0508, grenade.z);
+      const spinTime = grenade.restedAt ?? grenade.age;
+      model.rotation.set(spinTime * 9, spinTime * 5, 0.3);
     }
     let weatherActive = false;
     if (thumbnailSize) weather.hide();

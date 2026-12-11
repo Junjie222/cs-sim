@@ -13,6 +13,23 @@ const pose = {
   yaw: 0, pitch: 0.2, grounded: true, crouched: false,
 };
 
+test('a saved grenade remains visible after a weapon switch and stops at the end of its trajectory', () => {
+  const take = createRecorder({ mapId: 'local-mirage', tickRate: 128 });
+  const grenade = { id: 0, slot: 37, x: 1, y: 2, z: 3, age: 0.1 };
+  take.capture(pose, [], { weapon: 37, thrownGrenades: [grenade] });
+  grenade.x = 3;
+  grenade.age = 0.108;
+  take.capture(pose, [], { weapon: 0, thrownGrenades: [grenade] });
+  take.capture(pose, [], { weapon: 0 });
+  const saved = parseReplay(JSON.stringify(take.finish()), ['local-mirage']);
+  assert.equal(sampleReplay(saved, 0.5 / 128).thrownGrenades[0].x, 2);
+  assert.equal(sampleReplay(saved, 1 / 128).thrownGrenades[0].slot, 37);
+  assert.equal(sampleReplay(saved, 2 / 128).thrownGrenades, undefined);
+  assert.equal(sampleReplay(saved, 0).thrownGrenades[0].x, 1);
+  const invalid = { ...saved, frames: [{ ...pose, thrownGrenades: [{ ...grenade, slot: 0 }] }] };
+  assert.throws(() => parseReplay(JSON.stringify(invalid), ['local-mirage']), /Invalid combat data/);
+});
+
 test('a runboost teammate is captured, validated and scrubbed independently of the player', () => {
   const teammate = { x: 1, y: 1, z: -4, yaw: Math.PI - 0.2, speed: 0, crouched: true };
   const recorder = createRecorder({ mapId: 'local-mirage', tickRate: 128 });

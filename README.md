@@ -2,7 +2,7 @@
 
 An offline Windows sandbox for recording Source-style movement takes and turning them into clips. Play in practice or bot elimination, then film the take in the built-in editor with a free camera, keyframed camera paths and scene looks (night, dusk, fog, colour grades), and render it straight to an MP4.
 
-cs-sim is an unofficial fan project. The repo and Windows package include only the sandbox's own code and assets. The app reads your local map and weapon packs and operates offline.
+cs-sim is an unofficial fan project. It reads your local map and weapon packs and operates offline. Competitive ground acceleration and grenade flight physics are adapted from [cs2.c](https://github.com/Infatoshi/cs2.c/tree/f871e709705d9fcb00e20cd5d5b0d9c443504396) under the MIT license.
 
 ## Play and record
 

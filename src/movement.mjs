@@ -1,4 +1,6 @@
 import prepared from './prepared-catalog.cjs';
+import { flyGrenade, launchGrenade } from './grenade-flight.mjs';
+import { runningPush, slowOnGround } from './ground-push.mjs';
 
 export const TICK_RATE = 128;
 // One Source unit is one inch (2.54 cm). CS map packs are exported at this scale, so the
@@ -47,7 +49,7 @@ const standardPhysics = Object.freeze({
 
 const standardLoadouts = new Map([[0, 215], [1, 240], [12, 250], [prepared.p250Slot, 240], [prepared.awpSlot, 200], [prepared.deagleSlot, 230], [prepared.uspSlot, 240]].map(([slot, units]) => {
   const runSpeed = units / SOURCE_UNITS_PER_METER;
-  return [slot, Object.freeze({ competitive: true, physics: Object.freeze({
+  return [slot, Object.freeze({ competitive: true, cs2GroundMovement: true, physics: Object.freeze({
     ...standardPhysics, runSpeed, crouchSpeed: runSpeed * 0.34,
   }) })];
 }));
@@ -63,7 +65,7 @@ export function mirageMovement(slot, autoHop = false, overrides = null) {
     runSpeed: settings.physics.runSpeed,
     crouchSpeed: settings.physics.crouchSpeed,
   };
-  return { competitive: true, autoHop: Boolean(autoHop), physics };
+  return { ...settings, autoHop: Boolean(autoHop), physics };
 }
 
 export const MOVEMENT_PRESETS = Object.freeze({
@@ -142,6 +144,7 @@ export function resolvePhysics(physics) {
 const EPSILON = 1e-7;
 const AXES = ['x', 'y', 'z'];
 const CROUCH_BRAKE = 36;
+const STANDS_BELOW = 0.1 / U; // slower than this a Counter-Strike player counts as standing: no friction
 const PIXEL_SURF_GAP = 0.04;
 const PIXEL_SURF_FOLLOW_GAP = 0.2;
 const PIXEL_SURF_FALL_SPEED = 0.5;
@@ -313,25 +316,20 @@ export function supportTravelFraction(player, delta, solids) {
   return sweep(player, delta, height, solids)?.time ?? 1;
 }
 
+function traceGrenade(map, position, delta, radius) {
+  const solids = map.nearbySolids?.(position.x, position.z, radius + Math.hypot(delta.x, delta.z),
+    position.y + Math.min(0, delta.y), position.y + 2 * radius + Math.max(0, delta.y)) ?? map.solids;
+  return sweep(position, delta, 2 * radius, solids, radius);
+}
+
+export function throwGrenade(map, id, slot, player, eyeY, aim) {
+  return launchGrenade({ id, slot, player, eyeY, aim,
+    trace: (position, delta, radius) => traceGrenade(map, position, delta, radius) });
+}
+
 export function stepThrownGrenade(grenade, map) {
-  const radius = 0.055;
-  grenade.vy -= MOVEMENT.gravity * TICK;
-  const delta = { x: grenade.vx * TICK, y: grenade.vy * TICK, z: grenade.vz * TICK };
-  const solids = map.nearbySolids?.(grenade.x, grenade.z, radius + Math.hypot(delta.x, delta.z),
-    grenade.y + Math.min(0, delta.y), grenade.y + 2 * radius + Math.max(0, delta.y)) ?? map.solids;
-  const hit = sweep(grenade, delta, 2 * radius, solids, radius);
-  const way = hit ? hit.time : 1;
-  for (const axis of AXES) grenade[axis] += delta[axis] * way;
-  if (hit) {
-    grenade[`v${hit.axis}`] *= -0.42;
-    const onFloor = hit.axis === 'y' && hit.normal > 0;
-    if (onFloor) {
-      grenade.vx *= 0.75;
-      grenade.vz *= 0.75;
-      if (grenade.vy < 0.45) grenade.vy = 0;
-    }
-  }
-  grenade.age += TICK;
+  grenade.tickCarry ??= 0;
+  flyGrenade(grenade, TICK, (position, delta, radius) => traceGrenade(map, position, delta, radius));
 }
 
 const WALL_GLIDE_OFFSETS = [0.01, 0.025, 0.05, 0.085, 0.12, 0.16];
@@ -567,18 +565,6 @@ function adjustStance(player, crouch, onGround, solids) {
   return !onGround && reachableFloor !== null;
 }
 
-/** Friction of one tick on the ground. */
-function slowOnGround(player, physics, competitive) {
-  const speed = Math.hypot(player.vx, player.vz);
-  if (speed === 0) return;
-  let left = Math.max(0, speed - Math.max(speed, physics.stopSpeed) * physics.friction * TICK);
-  // Crouching while still running fast brakes harder, down to the crouching speed and no further.
-  if (player.crouched && !competitive && left > physics.crouchSpeed) left = Math.max(physics.crouchSpeed, left - CROUCH_BRAKE * TICK);
-  const kept = left / speed;
-  player.vx *= kept;
-  player.vz *= kept;
-}
-
 function wishDirection(player, input) {
   const forward = input.forward ?? 0;
   const strafe = input.strafe ?? 0;
@@ -589,20 +575,34 @@ function wishDirection(player, input) {
   return { x: (-forward * sin + strafe * cos) / magnitude, z: (-forward * cos - strafe * sin) / magnitude, magnitude };
 }
 
-function accelerate(player, input, onGround, crouched, physics, competitive, velocityModifier = 1, step = TICK, speedScale = 1) {
+/** On the ground: the speed missing along the keys, and how much of it this step can give. */
+function groundPush(input, along, reach, crouched, physics, slowed, seconds, cs2GroundMovement, leftover) {
+  const run = physics.runSpeed * ((input.walk ? 0.52 : 1) * slowed);
+  const goal = reach * (crouched ? physics.crouchSpeed : run);
+  // Crouching changes the hull at once here, so a crouched player keeps the plain push and does not start too slowly.
+  // Crouching and walking lower the top speed, but the plain push still comes from the full run speed of the gun, so friction never
+  // holds a crouched or walking player in place.
+  const gain = cs2GroundMovement && !crouched
+    ? runningPush({ goal, along, gunSpeed: physics.runSpeed, acceleration: physics.groundAcceleration, seconds, walking: Boolean(input.walk), leftover })
+    : physics.groundAcceleration * Math.max(goal, reach * physics.runSpeed * slowed) * seconds;
+  return { missing: goal - along, gain };
+}
+
+/** In the air: prestrafe does not count, and a crouched strafe keeps the full run speed for smooth 180s and crouched long jumps. */
+function airPush(input, along, reach, physics, seconds) {
+  const goal = reach * (physics.runSpeed * (input.walk ? 0.52 : 1));
+  return { missing: Math.min(physics.airSpeedCap, goal) - along, gain: physics.airAcceleration * goal * seconds };
+}
+
+function accelerate(player, input, onGround, crouched, physics, velocityModifier, step, speedScale, cs2GroundMovement, excessFriction) {
   const wish = wishDirection(player, input);
   if (!wish) return;
   const along = player.vx * wish.x + player.vz * wish.z;
   const reach = speedScale * Math.min(1, wish.magnitude);
-  // Crouching lowers the wanted speed only on the ground; in the air a crouched strafe keeps the full run speed.
-  // Prestrafe counts on the ground only.
-  const goal = reach * (onGround && crouched ? physics.crouchSpeed : physics.runSpeed * ((input.walk ? 0.52 : 1) * (onGround ? velocityModifier : 1)));
-  const missing = (onGround ? goal : Math.min(physics.airSpeedCap, goal)) - along;
+  const { missing, gain } = onGround
+    ? groundPush(input, along, reach, crouched, physics, velocityModifier, step, cs2GroundMovement, excessFriction)
+    : airPush(input, along, reach, physics, step);
   if (missing <= 0) return;
-  // Crouching and walking lower the top speed, but the push on the ground still comes from the full run speed of the gun, so friction
-  // never holds a crouched or walking player in place.
-  const from = onGround ? Math.max(goal, reach * physics.runSpeed * velocityModifier) : goal;
-  const gain = (onGround ? physics.groundAcceleration : physics.airAcceleration) * from * step;
   const part = Math.min(missing, gain);
   player.vx += part * wish.x;
   player.vz += part * wish.z;
@@ -702,7 +702,7 @@ function touchingSurfWall(position, velocity, height, solids, previous) {
 }
 
 /** Advance one 128 Hz tick. Position is the center of the hull's feet, in meters. */
-export function stepPlayer(player, input, solids, { autoHop = false, physics: customPhysics, competitive = false } = {}) {
+export function stepPlayer(player, input, solids, { autoHop = false, physics: customPhysics, competitive = false, cs2GroundMovement = false } = {}) {
   const physics = customPhysics ? resolvePhysics(customPhysics) : MOVEMENT;
   const events = [];
   const previousYaw = player.yaw;
@@ -758,13 +758,14 @@ export function stepPlayer(player, input, solids, { autoHop = false, physics: cu
   const headTapRecovering = player.surfHeadTapTicks > 0;
   if (headTapRecovering) player.surfHeadTapTicks--;
   const jumped = (onGround && jumpRequested) || surfJump;
+  let excessFriction = 0;
   if (jumped) {
     const jumpbug = landedUncrouching && (releasedCrouch || assistRelease) && player.vy < 0;
     jump(player, jumpbug ? 'jumpbug' : surfJump ? 'jump' : hopEvent(player, physics), events, physics, competitive && !surfHeadTap);
     onGround = false;
   } else if (onGround) {
     player.vy = 0;
-    slowOnGround(player, physics, competitive);
+    excessFriction = slowOnGround(player, physics, { seconds: TICK, crouchBrake: CROUCH_BRAKE, competitive, standsBelow: cs2GroundMovement ? STANDS_BELOW : 0 });
     if (!landedUncrouching) player.ticksSinceLanding++;
   }
 
@@ -783,8 +784,9 @@ export function stepPlayer(player, input, solids, { autoHop = false, physics: cu
   player.airTicks = onGround ? 0 : (player.airTicks ?? 0) + 1;
   const airStrafeAt64 = competitive && !onGround;
   if (!airStrafeAt64 || player.airTicks % 2 === 1) {
-    accelerate(player, input, onGround, player.crouched && (input.crouch || !jumpbugAssist), physics, competitive,
-      velocityModifier, airStrafeAt64 ? 2 * TICK : TICK, 1);
+    accelerate(player, input, onGround, player.crouched && (input.crouch || !jumpbugAssist), physics,
+      velocityModifier, airStrafeAt64 ? 2 * TICK : TICK, 1,
+      cs2GroundMovement, excessFriction);
   }
   if (lockedWall) player[`v${lockedWall.axis}`] = 0;
   // The assist skips ground friction, so cap the assisted slide independently

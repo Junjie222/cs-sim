@@ -9,7 +9,7 @@ import { portalArrival, stepAscender, stepLadder, toggleAscender } from './map-t
 import { loadDirectorCosmeticWeapon, loadDirectorWeapon, preparedKnifeKey, resolveDirectorWeaponFiles } from './director-weapons.mjs';
 import { selectDirectorClipSlices } from './director-clips.mjs';
 import { loadDirectorPlayerModel } from './director-players.mjs';
-import { MOVEMENT_PRESETS, SOURCE_UNITS_PER_METER, STAND_HEIGHT, TICK, TICK_RATE, createPlayer, mirageMovement, resolvePhysics, standingPosition, stepPlayer, stepThrownGrenade, toggleNoclip } from './movement.mjs';
+import { MOVEMENT_PRESETS, SOURCE_UNITS_PER_METER, STAND_HEIGHT, TICK, TICK_RATE, createPlayer, mirageMovement, resolvePhysics, standingPosition, stepPlayer, stepThrownGrenade, throwGrenade, toggleNoclip } from './movement.mjs';
 import { bindingKeys, loadMovementBindings, mouseButtonInput, movementActionsForInput, movementKeyLabel, movementKeyPressed, rebindMovementKey, wheelInput } from './movement-bindings.mjs';
 import { AIM_ASSIST_PRESETS, botAgentCodeForSlot, botAnimationSnapshot, createMatch, createPracticeLoadout, createPracticeRange, cycleGrenade, ENEMY_ARMOR_MODES, equipWeapon, findAimAssistTarget, FIREFLY_SLOT, KESTREL_SLOT, MAX_PRACTICE_BOTS, P250_SLOT, USP_SLOT, infiniteAmmoEnabled, setInfiniteAmmo, matchSnapshot, placePracticeBot, refreshEnemyArmor, resetRound, respawnAllPracticeTargets, respawnPracticeTarget, respawnPracticeTargets, selectCourseTeam, setEnemyArmor, setMatchSite, shotAim, stepMatch, stepPracticeRange, traceBulletSurface, tracePracticeShot, usesScope, visibleAgentCodes, weaponFor, WEAPONS, weaponReadySeconds, weaponSupportsAimAssist } from './match.mjs';
 import { createRecorder, parseReplay, replayDuration, sampleReplay, TRACER_SECONDS } from './replay.mjs';
@@ -90,6 +90,7 @@ const frameLog = createFrameLog();
 const mouseLook = createMouseLook();
 const sfx = createSoundEngine();
 const thrownGrenades = [];
+let nextGrenadeId = 0;
 const strafeTracker = createStrafeTracker();
 const checkpointsByMap = new Map();
 const routePlayback = createRoutePlayback();
@@ -2074,7 +2075,12 @@ function openReplay(take, { saved = false } = {}) {
   if (!targetMap) throw new Error(`Load map "${take.mapId}" before opening this take.`);
   map = take.team ? selectCourseTeam(targetMap, take.team) : targetMap;
   if (targetMap.nativeArmory) {
-    const missingWeapons = [...new Set(take.frames.map(frame => frame.weapon))]
+    const takeWeapons = new Set();
+    for (const frame of take.frames) {
+      takeWeapons.add(frame.weapon);
+      for (const grenade of frame.thrownGrenades ?? []) takeWeapons.add(grenade.slot);
+    }
+    const missingWeapons = [...takeWeapons]
       .filter(slot => targetMap.nativeArmory.entries.has(slot) && !targetMap.weapons.has(slot));
     if (missingWeapons.length) {
       busy = true;
@@ -2260,6 +2266,7 @@ function combatSnapshot(equip = false, inspect = false, tracer, routePose = rout
     weapon: loadout.weapon, skin: equippedSkin(loadout.weapon), shot: Boolean(loadout.shot || loadout.grenadeThrown), reloading: loadout.reloading,
     ...(equip && { equip }), ...(inspect && { inspect }), ...(scopeLevel > 0 && { scoped: true }), ...(tickKeys && { keys: tickKeys }),
     ...(scopeLevel === 2 && { scopeLevel }),
+    ...(thrownGrenades.length > 0 && { thrownGrenades }),
     ...(loadout.shotSecondary && { secondaryShot: true }), ...(tracer && { tracer }),
   };
 }
@@ -2638,12 +2645,8 @@ function advance(yawDelta = 0) {
     const usedWeapon = weaponFor(loadout, loadout.weapon);
     sfx.shot(usedWeapon, secondaryShot, loadout.weapon);
     if (usedWeapon.category === 'Grenade') {
-      const direction = Math.cos(shotPose.pitch);
       if (thrownGrenades.length >= 6) thrownGrenades.shift();
-      thrownGrenades.push({ slot: loadout.weapon, x: player.x, y: crouchView.eyeY - .1, z: player.z,
-        vx: player.vx - Math.sin(shotPose.yaw) * direction * 12,
-        vy: Math.sin(shotPose.pitch) * 12 + 2,
-        vz: player.vz - Math.cos(shotPose.yaw) * direction * 12, age: -.18 });
+      thrownGrenades.push(throwGrenade(map, nextGrenadeId++, loadout.weapon, player, crouchView.eyeY, shotPose));
     } else {
       const shotResult = match?.shot ?? practiceLoadout?.shotTrace ?? null;
       if (shotResult?.hit) {
@@ -2664,8 +2667,7 @@ function advance(yawDelta = 0) {
   }
   for (let i = thrownGrenades.length - 1; i >= 0; i--) {
     const grenade = thrownGrenades[i];
-    if (grenade.age < 0) grenade.age += TICK;
-    else stepThrownGrenade(grenade, map);
+    stepThrownGrenade(grenade, map);
     if (grenade.age > 2.2) thrownGrenades.splice(i, 1);
   }
   if ((loadout.shot && WEAPONS[loadout.weapon].unzoomOnShot) || loadout.reloading || !canMove || loadout.health <= 0) {
@@ -5351,7 +5353,6 @@ function frame(now) {
   }
   const sampled = reviewing ? playbackPose ?? sampleReplay(replay, time) : {
     ...livePose, ...combatSnapshot(), shot: fireAge <= 0.065, fireAge,
-    thrownGrenades,
     deathAge: renderTime - deathAt,
     ...(runnerAnim && { anim: runnerAnim }),
     ...(Number.isFinite(deathAt) && { deathCrouched: Boolean(player.crouched) }),

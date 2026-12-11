@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  createPlayer, stepPlayer, stepThrownGrenade, toggleNoclip, TICK, TICK_RATE, MOVEMENT,
+  createPlayer, stepPlayer, stepThrownGrenade, throwGrenade, toggleNoclip, TICK, TICK_RATE, MOVEMENT,
   PLAYER_RADIUS, STAND_HEIGHT, CROUCH_HEIGHT, AIR_DUCK_LIFT, MOVEMENT_PRESETS, SOURCE_UNITS_PER_METER, mirageMovement,
 } from '../src/movement.mjs';
 
@@ -14,6 +14,33 @@ test('a practice grenade bounces from solid geometry', () => {
   const grenade = { x: 0, y: 1.5, z: 0, vx: 0, vy: 0, vz: -12, age: 0 };
   for (let i = 0; i < 4; i++) stepThrownGrenade(grenade, { solids: [floor, wall] });
   assert.ok(grenade.vz > 0 && grenade.z > wall.z + wall.d / 2);
+});
+
+test('a CS2 throw uses the hull offset, throw pitch, inherited speed and 64 Hz projectile gravity', () => {
+  const map = { solids: [] };
+  const player = { x: 0, y: 0, z: 0, vx: 2, vy: 1, vz: 0 };
+  const aim = { pitch: 0, yaw: 0 };
+  const grenade = throwGrenade(map, 0, 37, player, 1.6, aim);
+  const pitch = Math.PI / 18;
+  assert.ok(Math.abs(grenade.z + 16 * 0.0254 * Math.cos(pitch)) < 1e-9);
+  assert.ok(Math.abs(grenade.vy - (675 * 0.0254 * Math.sin(pitch) + 1.25)) < 1e-9);
+  assert.equal(grenade.vx, 2.5);
+  const obstruction = { x: 0, y: 1.5, z: -0.35, w: 3, h: 3, d: 0.1 };
+  const blocked = throwGrenade({ solids: [obstruction] }, 1, 37, player, 1.6, aim);
+  assert.ok(blocked.z > grenade.z);
+  grenade.age = 0;
+  const { vy, y } = grenade;
+  stepThrownGrenade(grenade, map);
+  assert.equal(grenade.y, y);
+  stepThrownGrenade(grenade, map);
+  assert.ok(Math.abs(grenade.vy - (vy - 320 * 0.0254 / 64)) < 1e-9);
+  assert.ok(Math.abs(grenade.y - (y + (vy + grenade.vy) / 128)) < 1e-9);
+
+  const dropping = { x: 0, y: 0.001, z: 0, vx: 0, vy: -0.1, vz: 0, age: 0 };
+  for (let i = 0; i < 64; i++) stepThrownGrenade(dropping, { solids: [floor] });
+  assert.ok(dropping.restedAt < 0.05);
+  assert.ok(Math.abs(dropping.y) < 1e-9);
+  assert.equal(dropping.vy, 0);
 });
 
 function tick(player, commands = {}, solids = [floor], options) {

@@ -152,6 +152,22 @@ function checkedCombat(combat, tick) {
       yaw: compactAngle(normalizeYaw(yaw), BOT_YAW_LIMIT), speed: compact(speed), crouched,
     };
   }
+  if (combat.thrownGrenades !== undefined) {
+    const grenades = combat.thrownGrenades;
+    if (!Array.isArray(grenades) || grenades.length > 6) throw invalid();
+    const ids = new Set();
+    fields.thrownGrenades = Array.from(grenades, grenade => {
+      const { id, slot, x, y, z, age, restedAt } = grenade ?? {};
+      if (!Number.isSafeInteger(id) || id < 0 || ids.has(id) || !Number.isInteger(slot) ||
+          WEAPONS[slot]?.category !== 'Grenade' || ![x, y, z].every(value => bounded(value, 100000)) ||
+          !bounded(age, 3) || (restedAt !== undefined && (!bounded(restedAt, 3) || restedAt < 0 || restedAt > age))) {
+        throw invalid();
+      }
+      ids.add(id);
+      return { id, slot, x: compact(x), y: compact(y), z: compact(z), age: compact(age),
+        ...(restedAt !== undefined && { restedAt: compact(restedAt) }) };
+    });
+  }
   if (bots !== undefined) {
     if (!Array.isArray(bots) || bots.length > MAX_BOTS) {
       throw invalid();
@@ -774,6 +790,14 @@ export function sampleReplay(replay, seconds) {
   sample.lowerBlend = lerp(lower[index], lower[next]);
   sample.airY = lerp(air[index], air[next]);
   if (replay.mapProps) sample.mapProps = sampledMapProps(replay.mapProps, tick);
+  if (blend > 0 && a.thrownGrenades && b.thrownGrenades) {
+    sample.thrownGrenades = a.thrownGrenades.map(grenade => {
+      const nextGrenade = b.thrownGrenades.find(other => other.id === grenade.id && other.slot === grenade.slot);
+      if (!nextGrenade) return grenade;
+      return { ...grenade, x: lerp(grenade.x, nextGrenade.x), y: lerp(grenade.y, nextGrenade.y),
+        z: lerp(grenade.z, nextGrenade.z), age: lerp(grenade.age, nextGrenade.age) };
+    });
+  }
   if (sample.skin === undefined && replay.weaponSkins?.[a.weapon] !== undefined) sample.skin = replay.weaponSkins[a.weapon];
   if (blend > 0 && a.boostTeammate && b.boostTeammate) {
     const from = a.boostTeammate;
