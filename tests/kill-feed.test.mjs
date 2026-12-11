@@ -98,11 +98,12 @@ test('opponents get random handles that are stable per seed, distinct from each 
 });
 
 test('weapons get Counter-Strike 2 icons, and every icon the feed can name exists', () => {
-  const named = [['AK-47'], ['Glock-18'], ['AWP'], ['Desert Eagle'], ['Karambit'], ['M9 Bayonet'], ['T Default Knife'], ['CT Default Knife'],
+  const named = [['AK-47'], ['Glock-18'], ['USP-S'], ['AWP'], ['Desert Eagle'], ['Karambit'], ['M9 Bayonet'], ['T Default Knife'], ['CT Default Knife'],
     ['Butterfly Knife'], ['HE Grenade'], ['Flashbang'], ['Smoke Grenade'], ['Molotov'], ['Decoy Grenade'], ['P250'],
     ['Vandal'], ['Phantom'], ['Sheriff'], ['Operator'], ['Ghost'], ['Reaver Karambit', 'Melee'], ['Something New', 'Sniper'], ['Unknown']];
   for (const [name, category] of named) assert.ok(KILL_FEED_ICONS[weaponIconId({ name, category })], name);
   assert.equal(weaponIconId({ name: 'AK-47' }), 'ak47');
+  assert.equal(weaponIconId({ name: 'USP-S' }), 'usp_silencer');
   assert.equal(weaponIconId({ name: 'Reaver Karambit', category: 'Melee' }), 'knife_karambit');
   assert.equal(weaponIconId({ name: 'Mystery', category: 'Sniper' }), 'awp');
   for (const id of ['icon_headshot', 'penetrate', 'noscope', 'smoke_kill', 'blind_kill', 'inairkill', 'icon_suicide']) assert.ok(KILL_FEED_ICONS[id], id);

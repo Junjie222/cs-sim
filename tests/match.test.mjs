@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  AIM_ASSIST_PRESETS, aimAssistSlowdown, applyAimAssist, AWP_SLOT, BOT_FALL_SECONDS, createMatch, createPracticeLoadout, createPracticeRange, DEAGLE_SLOT, equipWeapon, findAimAssistTarget, FIREFLY_SLOT, infiniteAmmoEnabled, MAP_SITES, matchSnapshot, OPERATOR_SLOT,
-  P250_SLOT, cycleGrenade, placePracticeBot, resetRound, respawnAllPracticeTargets, respawnPracticeTarget, respawnPracticeTargets, selectCourseTeam, setInfiniteAmmo, setMatchSite, shotAim, stepMatch, stepPracticeLoadout, stepPracticeRange, tracePracticeShot, visibleAgentCodes, weaponFor, weaponReadySeconds, weaponSupportsAimAssist, WEAPONS,
+  AIM_ASSIST_PRESETS, aimAssistSlowdown, applyAimAssist, AWP_SLOT, BOT_FALL_SECONDS, createMatch, createPracticeLoadout, createPracticeRange, DEAGLE_SLOT, ENEMY_ARMOR_MODES, equipWeapon, findAimAssistTarget, FIREFLY_SLOT, infiniteAmmoEnabled, MAP_SITES, matchSnapshot, OPERATOR_SLOT,
+  P250_SLOT, USP_SLOT, cycleGrenade, placePracticeBot, refreshEnemyArmor, resetRound, respawnAllPracticeTargets, respawnPracticeTarget, respawnPracticeTargets, selectCourseTeam, setEnemyArmor, setInfiniteAmmo, setMatchSite, shotAim, stepMatch, stepPracticeLoadout, stepPracticeRange, tracePracticeShot, visibleAgentCodes, weaponFor, weaponReadySeconds, weaponSupportsAimAssist, WEAPONS,
 } from '../src/match.mjs';
 import { TICK_RATE } from '../src/movement.mjs';
 
@@ -54,6 +54,12 @@ test('team selection swaps the player and opposing bot spawn groups', () => {
   assert.equal(selectCourseTeam(map, 't').matchSpawns[1], ct);
 });
 
+test('Counter-Terrorist practice starts with the USP-S and Terrorists keep the Glock-18', () => {
+  const weapons = new Map([[USP_SLOT, {}]]);
+  assert.equal(createPracticeLoadout({ id: 'local-mirage', team: 'ct', weapons }).sidearmWeapon, USP_SLOT);
+  assert.equal(createPracticeLoadout({ id: 'local-mirage', team: 't', weapons }).sidearmWeapon, 1);
+});
+
 test('Mirage uses authentic CS2 AK-47 (30/90) and Glock-18 (20/120) weapon specs without affecting Valorant maps', () => {
   const mirage = { id: 'local-mirage', spawn: player, solids: [ground] };
   const range = createPracticeRange(mirage);
@@ -64,13 +70,34 @@ test('Mirage uses authentic CS2 AK-47 (30/90) and Glock-18 (20/120) weapon specs
   assert.equal(weaponFor(range, 1).name, 'Glock-18');
   assert.equal(range.ammo, 20);
   assert.equal(range.reserve, 120);
+  assert.equal(weaponFor(range, 1).damage, 30);
+  assert.equal(weaponFor(range, 1).headDamage, 120);
+  assert.equal(weaponFor(range, 1).legDamage, 22);
+  assert.equal(weaponFor(range, 1).armorRatio, 0.94);
   assert.equal(equipWeapon(range, P250_SLOT), false);
   mirage.weapons = new Map([[P250_SLOT, {}]]);
   assert.equal(equipWeapon(range, P250_SLOT), true);
   assert.equal(weaponFor(range, range.weapon).name, 'P250');
   assert.equal(range.sidearmWeapon, P250_SLOT);
   assert.equal(range.ammo, 13);
-  assert.equal(range.reserve, 26);
+  assert.equal(range.reserve, 39);
+  assert.equal(weaponFor(range, P250_SLOT).damage, 38);
+  assert.equal(weaponFor(range, P250_SLOT).headDamage, 152);
+  assert.equal(weaponFor(range, P250_SLOT).legDamage, 28);
+  assert.equal(weaponFor(range, P250_SLOT).armorRatio, 1.28);
+  assert.equal(equipWeapon(range, USP_SLOT), false);
+  mirage.weapons.set(USP_SLOT, {});
+  assert.equal(equipWeapon(range, USP_SLOT), true);
+  const usp = weaponFor(range, range.weapon);
+  assert.equal(usp.name, 'USP-S');
+  assert.equal(range.weapon, USP_SLOT);
+  assert.equal(range.sidearmWeapon, USP_SLOT);
+  assert.equal(range.ammo, 12);
+  assert.equal(range.reserve, 24);
+  assert.equal(usp.damage, 35);
+  assert.equal(usp.headDamage, 140);
+  assert.equal(usp.legDamage, 26);
+  assert.equal(usp.armorRatio, 1.01);
   assert.equal(equipWeapon(range, AWP_SLOT), false);
   mirage.weapons.set(AWP_SLOT, {});
   assert.equal(equipWeapon(range, AWP_SLOT), true);
@@ -81,7 +108,9 @@ test('Mirage uses authentic CS2 AK-47 (30/90) and Glock-18 (20/120) weapon specs
   assert.equal(range.ammo, 5);
   assert.equal(range.reserve, 10);
   assert.equal(awp.headDamage, 460);
-  assert.equal(awp.legDamage, 86);
+  assert.equal(awp.legDamage, 115);
+  assert.equal(awp.armorRatio, 1.95);
+  assert.equal(awp.oneShot, true);
   assert.deepEqual(awp.zoom, [2.05, 8.52]);
   assert.deepEqual(awp.zoomFov, [40, 10]);
   assert.equal(awp.unzoomOnShot, true);
@@ -97,7 +126,8 @@ test('Mirage uses authentic CS2 AK-47 (30/90) and Glock-18 (20/120) weapon specs
   assert.equal(range.ammo, 7);
   assert.equal(range.reserve, 21);
   assert.equal(deagle.headDamage, 207);
-  assert.equal(deagle.legDamage, 40);
+  assert.equal(deagle.legDamage, 39);
+  assert.equal(deagle.armorRatio, 1.864);
   equipWeapon(range, 0);
   assert.equal(range.sidearmWeapon, DEAGLE_SLOT);
 
@@ -942,6 +972,58 @@ test('aim assist smoothly pulls camera toward visible enemy head or chest and ig
   applyAimAssist(blockedMatch, blockedPose, AIM_ASSIST_PRESETS.lock);
   assert.equal(blockedPose.yaw, offAim.yaw);
   assert.equal(blockedPose.pitch, offAim.pitch);
+});
+
+test('aim assist auto picks the bone under the crosshair: head when aiming head, chest when aiming chest', () => {
+  const match = createMatch(arena());
+  for (const bot of match.bots.slice(5)) Object.assign(bot, { alive: false, health: 0 });
+  const headPitch = Math.atan2(1.85 - 1.62, 18);
+  const chestPitch = Math.atan2(1.38 - 1.62, 18);
+  const head = findAimAssistTarget(match, { ...player, yaw: 0, pitch: headPitch }, AIM_ASSIST_PRESETS.cinematic);
+  const chest = findAimAssistTarget(match, { ...player, yaw: 0, pitch: chestPitch }, AIM_ASSIST_PRESETS.cinematic);
+  assert.equal(head?.bone, 'head');
+  assert.equal(chest?.bone, 'chest');
+  // An explicit bone still wins over the auto choice.
+  const forcedChest = findAimAssistTarget(match, { ...player, yaw: 0, pitch: headPitch },
+    { ...AIM_ASSIST_PRESETS.cinematic, target: 'chest' });
+  assert.equal(forcedChest?.bone, 'chest');
+});
+
+test('enemy armour stops a USP-S headshot until it is turned off, and the AWP still one-shots any zone', () => {
+  const map = { id: 'local-mirage', spawn: player, solids: [ground],
+    weapons: new Map([[USP_SLOT, {}], [AWP_SLOT, {}]]) };
+  const range = createPracticeRange(map);
+  placePracticeBot(range, { x: 0, y: 0, z: -9, yaw: Math.PI });
+  const headAim = { ...player, pitch: Math.atan2(1.85 - 1.62, 18), grounded: true, vx: 0, vz: 0 };
+  const legAim = { ...player, pitch: Math.atan2(0.3 - 1.62, 18), grounded: true, vx: 0, vz: 0,
+    scoped: true, scopeLevel: 1 };
+
+  // Off: USP-S one-taps the head.
+  setEnemyArmor('off');
+  refreshEnemyArmor(range.bots);
+  equipWeapon(range, USP_SLOT);
+  stepPracticeRange(range, headAim, { fire: true, firePressed: true }, false);
+  assert.equal(range.bots[0].health, 0, 'USP-S headshot kills an unarmoured target');
+
+  // Kevlar + helmet: the same headshot is no longer lethal.
+  respawnPracticeTarget(range, 0, { force: true });
+  setEnemyArmor('helmet');
+  refreshEnemyArmor(range.bots);
+  equipWeapon(range, USP_SLOT);
+  range.tick += Math.ceil(0.5 * TICK_RATE);
+  stepPracticeRange(range, headAim, { fire: true, firePressed: true }, false);
+  assert.ok(range.bots[0].health > 0 && range.bots[0].health < 100, 'helmet reduces a USP-S headshot');
+
+  // AWP legs are not armoured and the oneShot rule makes any hit lethal.
+  respawnPracticeTarget(range, 0, { force: true });
+  refreshEnemyArmor(range.bots);
+  equipWeapon(range, AWP_SLOT);
+  range.tick += Math.ceil(1.6 * TICK_RATE);
+  stepPracticeRange(range, legAim, { fire: true, firePressed: true }, false);
+  assert.equal(range.shotTrace?.hitZone, 'leg');
+  assert.equal(range.bots[0].health, 0, 'AWP one-shots a leg even through a helmet');
+  setEnemyArmor('off');
+  assert.equal(ENEMY_ARMOR_MODES.includes('helmet'), true);
 });
 
 test('aim assist bullet magnetism and air accuracy turn near-miss airborne shots into headshots without shooting through walls', () => {

@@ -11,7 +11,7 @@ import { selectDirectorClipSlices } from './director-clips.mjs';
 import { loadDirectorPlayerModel } from './director-players.mjs';
 import { MOVEMENT_PRESETS, SOURCE_UNITS_PER_METER, STAND_HEIGHT, TICK, TICK_RATE, createPlayer, mirageMovement, resolvePhysics, standingPosition, stepPlayer, stepThrownGrenade, toggleNoclip } from './movement.mjs';
 import { bindingKeys, loadMovementBindings, mouseButtonInput, movementActionsForInput, movementKeyLabel, movementKeyPressed, rebindMovementKey, wheelInput } from './movement-bindings.mjs';
-import { AIM_ASSIST_PRESETS, botAgentCodeForSlot, botAnimationSnapshot, createMatch, createPracticeLoadout, createPracticeRange, cycleGrenade, equipWeapon, findAimAssistTarget, FIREFLY_SLOT, KESTREL_SLOT, MAX_PRACTICE_BOTS, P250_SLOT, infiniteAmmoEnabled, setInfiniteAmmo, matchSnapshot, placePracticeBot, resetRound, respawnAllPracticeTargets, respawnPracticeTarget, respawnPracticeTargets, selectCourseTeam, setMatchSite, shotAim, stepMatch, stepPracticeRange, traceBulletSurface, tracePracticeShot, usesScope, visibleAgentCodes, weaponFor, WEAPONS, weaponReadySeconds, weaponSupportsAimAssist } from './match.mjs';
+import { AIM_ASSIST_PRESETS, botAgentCodeForSlot, botAnimationSnapshot, createMatch, createPracticeLoadout, createPracticeRange, cycleGrenade, ENEMY_ARMOR_MODES, equipWeapon, findAimAssistTarget, FIREFLY_SLOT, KESTREL_SLOT, MAX_PRACTICE_BOTS, P250_SLOT, USP_SLOT, infiniteAmmoEnabled, setInfiniteAmmo, matchSnapshot, placePracticeBot, refreshEnemyArmor, resetRound, respawnAllPracticeTargets, respawnPracticeTarget, respawnPracticeTargets, selectCourseTeam, setEnemyArmor, setMatchSite, shotAim, stepMatch, stepPracticeRange, traceBulletSurface, tracePracticeShot, usesScope, visibleAgentCodes, weaponFor, WEAPONS, weaponReadySeconds, weaponSupportsAimAssist } from './match.mjs';
 import { createRecorder, parseReplay, replayDuration, sampleReplay, TRACER_SECONDS } from './replay.mjs';
 import { createGaitTracker, groundBelow } from './anim-gait.mjs';
 import { applyWeaponLoadout, readPracticeSpawns, readSessionLoadouts, sessionKey, snapshotPracticeSpawns, snapshotWeaponLoadout } from './session-loadout.mjs';
@@ -160,9 +160,10 @@ const USER_DEFAULT_SETTINGS = Object.freeze({
   aimAssist: true,
   aimAssistStrength: 0.65,
   aimAssistFov: 12,
-  aimAssistTarget: 'head',
+  aimAssistTarget: 'auto',
   aimAssistMagnet: true,
   aimAssistWallbang: false,
+  enemyArmor: 'off',
 });
 
 // Director cosmetic/armory state
@@ -238,14 +239,23 @@ if ((stored.hudRevision ?? 0) < HUD_REVISION) {
 let lobbyMode = ['practice', 'match'].includes(stored.lobbyMode) ? stored.lobbyMode : USER_DEFAULT_SETTINGS.lobbyMode;
 let botSite = ['auto', 'a', 'b', 'c', 'roam'].includes(stored.botSite) ? stored.botSite : USER_DEFAULT_SETTINGS.botSite;
 let crosshairConfig = { ...CROSSHAIR_PRESETS['val-pro'], ...(stored.crosshair ?? {}) };
+// Old profiles stored a fixed head/chest bone. Move them to the new automatic choice once; after this revision a
+// deliberate Head or Chest selection is kept.
+const AIM_ASSIST_TARGET_REVISION = 1;
+const aimAssistTargetRevision = (stored.aimAssistTargetRevision ?? 0) >= AIM_ASSIST_TARGET_REVISION
+  ? stored.aimAssistTargetRevision : AIM_ASSIST_TARGET_REVISION;
+const storedAimTarget = (stored.aimAssistTargetRevision ?? 0) >= AIM_ASSIST_TARGET_REVISION
+  ? stored.aimAssistTarget : 'auto';
 const aimAssistConfig = {
   enabled: stored.aimAssist ?? USER_DEFAULT_SETTINGS.aimAssist,
   strength: Number.isFinite(stored.aimAssistStrength) ? Math.max(0, Math.min(1, stored.aimAssistStrength)) : USER_DEFAULT_SETTINGS.aimAssistStrength,
   fov: Number.isFinite(stored.aimAssistFov) ? Math.max(2, Math.min(90, stored.aimAssistFov)) : USER_DEFAULT_SETTINGS.aimAssistFov,
-  target: stored.aimAssistTarget === 'chest' ? 'chest' : USER_DEFAULT_SETTINGS.aimAssistTarget,
+  target: ['auto', 'head', 'chest'].includes(storedAimTarget) ? storedAimTarget : USER_DEFAULT_SETTINGS.aimAssistTarget,
   magnet: stored.aimAssistMagnet ?? USER_DEFAULT_SETTINGS.aimAssistMagnet,
   wallbang: Boolean(stored.aimAssistWallbang ?? USER_DEFAULT_SETTINGS.aimAssistWallbang),
 };
+let enemyArmor = ENEMY_ARMOR_MODES.includes(stored.enemyArmor) ? stored.enemyArmor : USER_DEFAULT_SETTINGS.enemyArmor;
+setEnemyArmor(enemyArmor);
 let csAimAssist = stored.csAimAssist === true;
 selectedAgentCode = typeof stored.agentCode === 'string' ? stored.agentCode : USER_DEFAULT_SETTINGS.agentCode;
 const savedSkins = new Map(Object.entries(stored.weaponSkins ?? {})
@@ -315,6 +325,7 @@ $('sfx-volume').value = Number.isFinite(stored.sfxVolume) ? stored.sfxVolume : U
 $('fake-score-ally').value = Number.isFinite(stored.fakeScoreAlly) ? stored.fakeScoreAlly : USER_DEFAULT_SETTINGS.fakeScoreAlly;
 $('fake-score-enemy').value = Number.isFinite(stored.fakeScoreEnemy) ? stored.fakeScoreEnemy : USER_DEFAULT_SETTINGS.fakeScoreEnemy;
 $('fake-armor').value = ['0', '25', '50'].includes(String(stored.fakeArmor)) ? String(stored.fakeArmor) : String(USER_DEFAULT_SETTINGS.fakeArmor);
+$('enemy-armor').value = enemyArmor;
 $('fake-money').value = Number.isFinite(stored.fakeMoney) ? stored.fakeMoney : USER_DEFAULT_SETTINGS.fakeMoney;
 $('fake-player-name').value = typeof stored.fakePlayerName === 'string' && stored.fakePlayerName.trim() ? stored.fakePlayerName : USER_DEFAULT_SETTINGS.fakePlayerName;
 $('clean-rec-hud').checked = stored.cleanRecHud ?? USER_DEFAULT_SETTINGS.cleanRecHud;
@@ -700,8 +711,10 @@ function settingsSnapshot() {
     aimAssistStrength: aimAssistConfig.strength,
     aimAssistFov: aimAssistConfig.fov,
     aimAssistTarget: aimAssistConfig.target,
+    aimAssistTargetRevision,
     aimAssistMagnet: aimAssistConfig.magnet,
     aimAssistWallbang: Boolean(aimAssistConfig.wallbang),
+    enemyArmor,
   };
 }
 
@@ -1409,12 +1422,17 @@ function knifeSearchText(name, type = '') {
   return (words + aliases).replace(/[^\p{L}\p{N}]/gu, '');
 }
 
+function defaultSidearm(fallback) {
+  if (map.team === 'ct' && map.weapons?.has(USP_SLOT)) return USP_SLOT;
+  return map.weapons?.has(1) ? 1 : fallback;
+}
+
 function restorePracticeLoadout(placed = practiceSpawns[sessionKey(map, 'practice')] ?? []) {
   const loadout = createPracticeRange(map, createPracticeLoadout(map, csKnifeSlot));
   const saved = sessionLoadouts[sessionKey(map, 'practice')];
   const primary = map.weapons?.has(0) ? 0 : practicePrimary;
   applyWeaponLoadout(loadout, saved ?? {
-    primaryWeapon: primary, sidearmWeapon: map.weapons?.has(1) ? 1 : practiceSidearm,
+    primaryWeapon: primary, sidearmWeapon: defaultSidearm(practiceSidearm),
     weapon: map.weapons?.size ? primary : practiceWeapon,
   }, weaponAvailable);
   for (const { x, y, z, yaw, scanBaseYaw } of placed) placePracticeBot(loadout, { x, y, z, yaw: scanBaseYaw ?? yaw });
@@ -1425,7 +1443,7 @@ function restoreMatchWeapons() {
   const saved = sessionLoadouts[sessionKey(map, 'match')];
   applyWeaponLoadout(match, saved ?? {
     primaryWeapon: map.weapons?.has(0) ? 0 : matchPrimary,
-    sidearmWeapon: map.weapons?.has(1) ? 1 : matchSidearm,
+    sidearmWeapon: defaultSidearm(matchSidearm),
     weapon: map.weapons?.has(0) ? 0 : matchWeapon,
   }, weaponAvailable);
 }
@@ -3052,7 +3070,8 @@ $('aim-assist-fov').oninput = () => {
   saveSettings();
 };
 $('aim-assist-target').onchange = () => {
-  aimAssistConfig.target = $('aim-assist-target').value === 'chest' ? 'chest' : 'head';
+  const value = $('aim-assist-target').value;
+  aimAssistConfig.target = ['head', 'chest'].includes(value) ? value : 'auto';
   syncAimAssistControls();
   saveSettings();
 };
@@ -3065,6 +3084,12 @@ $('aim-assist-wallbang').onchange = () => {
   aimAssistConfig.wallbang = $('aim-assist-wallbang').checked;
   syncAimAssistControls();
   saveSettings();
+};
+$('enemy-armor').onchange = () => {
+  enemyArmor = setEnemyArmor($('enemy-armor').value);
+  refreshEnemyArmor(match?.bots ?? practiceLoadout?.bots);
+  saveSettings();
+  toast(`Enemy armour: ${enemyArmor === 'helmet' ? 'Kevlar + Helmet' : enemyArmor === 'kevlar' ? 'Kevlar' : 'Off'}`, 1.6);
 };
 
 $('sfx-enabled').onchange = () => { sfx.setConfig({ enabled: $('sfx-enabled').checked }); saveSettings(); };
@@ -4470,7 +4495,7 @@ function preparedLayers(files, model) {
 }
 
 // Keep a playable native loadout ready; read each additional model only when it is needed.
-const CS_STARTING_ARMORY = Object.freeze([0, 1, FIREFLY_SLOT, 34, 35]);
+const CS_STARTING_ARMORY = Object.freeze([0, 1, USP_SLOT, FIREFLY_SLOT, 34, 35]);
 const CS_WORLD_MODEL_TEXTURES = { maxPixels: 10 * 1024 ** 2, maxColorSize: 1024, maxNormalSize: 512, maxDataSize: 512 };
 const CS_HELD_MODEL_TEXTURES = { maxPixels: 22 * 1024 ** 2, maxColorSize: 2048, maxNormalSize: 2048, maxDataSize: 1024 };
 const CS_SPARE_WEAPON_MODELS = 2;

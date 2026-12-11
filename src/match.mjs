@@ -8,14 +8,15 @@ export const KESTREL_SLOT = 17;
 export const P250_SLOT = prepared.p250Slot;
 export const AWP_SLOT = prepared.awpSlot;
 export const DEAGLE_SLOT = prepared.deagleSlot;
+export const USP_SLOT = prepared.uspSlot;
 export const MAX_PRACTICE_BOTS = 9;
 export const BOT_FALL_SECONDS = 1.2;
 
 export const AIM_ASSIST_PRESETS = Object.freeze({
-  off: Object.freeze({ enabled: false, strength: 0, fov: 10, target: 'head', magnet: false }),
-  subtle: Object.freeze({ enabled: true, strength: 0.35, fov: 7, target: 'head', magnet: true }),
-  cinematic: Object.freeze({ enabled: true, strength: 0.65, fov: 12, target: 'head', magnet: true }),
-  lock: Object.freeze({ enabled: true, strength: 1, fov: 20, target: 'head', magnet: true }),
+  off: Object.freeze({ enabled: false, strength: 0, fov: 10, target: 'auto', magnet: false }),
+  subtle: Object.freeze({ enabled: true, strength: 0.35, fov: 7, target: 'auto', magnet: true }),
+  cinematic: Object.freeze({ enabled: true, strength: 0.65, fov: 12, target: 'auto', magnet: true }),
+  lock: Object.freeze({ enabled: true, strength: 1, fov: 20, target: 'auto', magnet: true }),
 });
 
 export const ALLY_AGENT_POOL = Object.freeze([
@@ -138,13 +139,16 @@ export const WEAPONS = Object.freeze([
     automatic: false, zoom: [2.05, 8.52], zoomFov: [40, 10], unzoomOnShot: true },
   { name: 'Desert Eagle', category: 'Pistol', magazine: 7, reserve: 21,
     damage: 53, range: 80, interval: 0.225, reload: 2.2, ready: 1, automatic: false },
+  { name: 'USP-S', category: 'Pistol', magazine: 12, reserve: 24,
+    damage: 35, headDamage: 140, legDamage: 26, armorRatio: 1.01,
+    range: 45, interval: 0.17, reload: 2.2, equip: 0.65, ready: 0.75, automatic: false },
 ].map(weapon => {
   const category = weapon.pellets ? 'Shotgun' : weapon.category;
   const recoilRecovery = weapon.recoilRecovery ?? categoryRecovery[category] ??
     (category === 'Sniper' && weapon.zoom ? 0.45 : weapon.automatic ? 0.34 : 0.28);
   const hitzone = VALORANT_HITZONE_DAMAGE[weapon.name];
-  const headDamage = hitzone?.head ?? weapon.damage;
-  const legDamage = hitzone?.leg ?? weapon.damage;
+  const headDamage = hitzone?.head ?? weapon.headDamage ?? weapon.damage;
+  const legDamage = hitzone?.leg ?? weapon.legDamage ?? weapon.damage;
   return Object.freeze({ ...weapon, headDamage, legDamage, recoilRecovery });
 }));
 
@@ -161,31 +165,44 @@ const CS_WEAPON_SPECS = Object.freeze({
   0: Object.freeze({
     ...WEAPONS[0],
     name: 'AK-47', magazine: 30, reserve: 90,
-    damage: 36, headDamage: 144, legDamage: 27,
+    damage: 36, headDamage: 144, legDamage: 27, armorRatio: 1.55,
     interval: 0.1, reload: 2.43, automatic: true,
   }),
   1: Object.freeze({
     ...WEAPONS[1],
     name: 'Glock-18', magazine: 20, reserve: 120,
-    damage: 28, headDamage: 112, legDamage: 21,
-    interval: 0.15, reload: 2.2, automatic: false,
+    damage: 30, headDamage: 120, legDamage: 22, armorRatio: 0.94,
+    interval: 0.15, reload: 2.3, automatic: false,
   }),
   12: Object.freeze({
     ...WEAPONS[12],
     name: 'Karambit',
   }),
+  [P250_SLOT]: Object.freeze({
+    ...WEAPONS[P250_SLOT],
+    name: 'P250', magazine: 13, reserve: 39,
+    damage: 38, headDamage: 152, legDamage: 28, armorRatio: 1.28,
+    interval: 0.15, reload: 2.2, ready: 0.85, automatic: false,
+  }),
   [AWP_SLOT]: Object.freeze({
     ...WEAPONS[AWP_SLOT],
     name: 'AWP', magazine: 5, reserve: 10,
-    damage: 115, headDamage: 460, legDamage: 86,
+    damage: 115, headDamage: 460, legDamage: 115, armorRatio: 1.95, oneShot: true,
     interval: 1.455, reload: 3.666667, equip: 0.9, ready: 0.9,
     zoom: [2.05, 8.52], zoomFov: [40, 10], unzoomOnShot: true,
   }),
   [DEAGLE_SLOT]: Object.freeze({
     ...WEAPONS[DEAGLE_SLOT],
     name: 'Desert Eagle', magazine: 7, reserve: 21,
-    damage: 53, headDamage: 207, legDamage: 40,
+    damage: 53, headDamage: 207, legDamage: 39, armorRatio: 1.864,
     interval: 0.225, reload: 2.2, ready: 1,
+  }),
+  [USP_SLOT]: Object.freeze({
+    ...WEAPONS[USP_SLOT],
+    name: 'USP-S', category: 'Pistol', magazine: 12, reserve: 24,
+    damage: 35, headDamage: 140, legDamage: 26, armorRatio: 1.01,
+    range: 45, interval: 0.17, reload: 2.2, equip: 0.65, ready: 0.75,
+    automatic: false, recoilRecovery: 0.26,
   }),
 });
 const MAP_WEAPON_SPECS = Object.freeze(Object.fromEntries(prepared.counterStrikeMapIds.map(id => [id, CS_WEAPON_SPECS])));
@@ -733,6 +750,14 @@ export function traceBulletSurface(map, pose, range = MAX_RANGE) {
   return { from, to: entryPos, impact: true, normal: first.enterNormal, impacts };
 }
 
+/** The older, rounding way, for bots and for weapons without a row in the table. Only for a covered place with armour left. */
+function plainHitDamage(damage, armorRatio, armor) {
+  const through = Math.round(damage * armorRatio * 0.5);
+  const price = Math.max(0, damage - through) / 2;
+  if (armor >= price) return { health: through, loss: price };
+  return { health: Math.max(0, Math.round(damage - 2 * armor)), loss: armor };
+}
+
 function shoot(match, actor, team, yaw, pitch, damage, range = MAX_RANGE, { headDamage = damage, legDamage = damage, melee = false, penetrate = !melee, weapon = null } = {}) {
   const from = eyes(actor);
   const vector = direction(yaw, pitch);
@@ -823,9 +848,19 @@ function shoot(match, actor, team, yaw, pitch, damage, range = MAX_RANGE, { head
     if (enemyHit) {
       const rawDamage = melee ? damage : (hitZone === 'head' ? headDamage : hitZone === 'leg' ? legDamage : damage);
       const effectiveScale = (penetratedWalls > 0 || penetratedBodies > 0) ? Math.max(profile.minScale, penScale) : 1;
-      const appliedDamage = (penetratedWalls > 0 || penetratedBodies > 0)
+      let appliedDamage = (penetratedWalls > 0 || penetratedBodies > 0)
         ? Math.max(1, Math.round(rawDamage * effectiveScale))
         : rawDamage;
+      // CS2 kevlar: an armoured torso or helmeted head takes weapon armour-ratio × 0.5 of the damage to health,
+      // and the vest loses the blocked share. Legs are never armoured. The AWP's oneShot makes any hit lethal.
+      const armored = !melee && hitZone !== 'leg' && (hitZone === 'head' ? Boolean(target.helmet) : true);
+      if (armored && (target.armor ?? 0) > 0) {
+        const armorRatio = Number.isFinite(weapon?.armorRatio) ? weapon.armorRatio : 0.5;
+        const taken = plainHitDamage(appliedDamage, armorRatio, target.armor);
+        appliedDamage = taken.health;
+        target.armor = Math.max(0, target.armor - taken.loss);
+      }
+      if (weapon?.oneShot) appliedDamage = Math.max(appliedDamage, target.health);
       let killed = false;
       if (target === match.player && match.playerInvulnerable) {
         target.health = 100;
@@ -969,8 +1004,10 @@ export function findAimAssistTarget(world, pose, options = {}, { maxRange = 95, 
   if (!world?.bots?.length || !options?.enabled) return null;
   const fovDeg = Number.isFinite(options.fov) ? Math.max(1, Math.min(90, options.fov)) : 12;
   const fovRad = (fovDeg * Math.PI) / 180;
+  const auto = !options.target || options.target === 'auto';
   const preferredBone = options.target === 'chest' ? 'chest' : 'head';
   const fallbackBone = preferredBone === 'chest' ? 'head' : 'chest';
+  const bones = auto ? ['head', 'chest'] : [preferredBone, fallbackBone];
   const wallbang = Boolean(options.wallbang);
   const profile = penetrationProfile(WEAPONS[world.weapon ?? 0]);
   const from = [pose.x, eyeY ?? pose.eyeY ?? pose.y + (pose.crouched ? 1.02 : 1.62), pose.z];
@@ -981,8 +1018,7 @@ export function findAimAssistTarget(world, pose, options = {}, { maxRange = 95, 
 
   for (const bot of world.bots) {
     if (!bot.alive || bot.health <= 0 || bot.team === 0) continue;
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const bone = attempt === 0 ? preferredBone : fallbackBone;
+    for (const bone of bones) {
       const point = aimBonePoint(bot, bone);
       const dx = point[0] - from[0];
       const dy = point[1] - from[1];
@@ -994,8 +1030,11 @@ export function findAimAssistTarget(world, pose, options = {}, { maxRange = 95, 
       if (angle > fovRad) continue;
       const access = aimPointAccess(world, from, point, bot, { wallbang, maxWalls: profile.maxWalls });
       if (!access.ok) continue;
+      // Auto picks whichever bone is actually under the crosshair, so aiming at the body stays a body shot and
+      // aiming at the head stays a headshot. A tiny chest penalty keeps a dead-centre tie on the head.
       // Prefer direct-sightline targets slightly over enemies behind walls at similar crosshair angle.
-      const score = angle + (attempt === 1 ? 0.015 : 0) + (access.throughWall ? 0.12 : 0) + dist * 0.0004;
+      const score = angle + (auto && bone === 'chest' ? 0.0015 : 0) + (!auto && bone === fallbackBone ? 0.015 : 0)
+        + (access.throughWall ? 0.12 : 0) + dist * 0.0004;
       if (score < bestScore) {
         bestScore = score;
         best = {
@@ -1010,7 +1049,7 @@ export function findAimAssistTarget(world, pose, options = {}, { maxRange = 95, 
           targetPitch: Math.max(-1.53, Math.min(1.53, Math.atan2(dy, Math.hypot(dx, dz)))),
         };
       }
-      break;
+      if (!auto) break;
     }
   }
   return best;
@@ -1843,9 +1882,35 @@ const BOT_ROLE_START_DELAY = Object.freeze({
   lurker: 145,
 });
 
+export const ENEMY_ARMOR_MODES = Object.freeze(['off', 'kevlar', 'helmet']);
+let enemyArmorMode = 'off';
+
+/** How much kevlar (and whether a helmet) every enemy target carries. Off keeps the old 100 HP target. */
+export function setEnemyArmor(mode) {
+  enemyArmorMode = ENEMY_ARMOR_MODES.includes(mode) ? mode : 'off';
+  return enemyArmorMode;
+}
+
+export function enemyArmorModeValue() {
+  return enemyArmorMode;
+}
+
+function armorFields(mode = enemyArmorMode) {
+  if (mode === 'helmet') return { armor: 100, helmet: true };
+  if (mode === 'kevlar') return { armor: 100, helmet: false };
+  return { armor: 0, helmet: false };
+}
+
+/** Applies the current enemy armour setting to bots that already exist, for a live settings change. */
+export function refreshEnemyArmor(bots) {
+  for (const bot of bots ?? []) {
+    if (bot?.team === 1) Object.assign(bot, armorFields());
+  }
+}
+
 function newBot(spawn, id, team = id < 4 ? 0 : 1, roleIndex = id) {
   const role = BOT_ROLES[((roleIndex % BOT_ROLES.length) + BOT_ROLES.length) % BOT_ROLES.length];
-  return {
+  const bot = {
     ...spawn, id, team, role,
     moveSpeed: BOT_ROLE_SPEED[role] ?? 4.75,
     startDelayTicks: BOT_ROLE_START_DELAY[role] ?? 24,
@@ -1886,6 +1951,8 @@ function newBot(spawn, id, team = id < 4 ? 0 : 1, roleIndex = id) {
     siteWatchYaw: spawn.yaw ?? (team === 0 ? 0 : Math.PI),
     siteShiftAt: 0,
   };
+  if (team === 1) Object.assign(bot, armorFields());
+  return bot;
 }
 
 export function createPracticeLoadout(map, preferredMelee) {
@@ -1898,7 +1965,8 @@ export function createPracticeLoadout(map, preferredMelee) {
   const defaultKnife = map?.weapons?.has(teamKnife) ? teamKnife : FIREFLY_SLOT;
   const availableMelee = Number.isInteger(preferredMelee) && map?.weapons?.has(preferredMelee) && WEAPONS[preferredMelee]?.melee;
   const meleeWeapon = availableMelee ? preferredMelee : defaultKnife;
-  const loadout = { inventory, weapon: 0, primaryWeapon: 0, sidearmWeapon: 1, meleeWeapon, grenadeWeapon: null,
+  const sidearmWeapon = map?.team === 'ct' && map?.weapons?.has(USP_SLOT) ? USP_SLOT : 1;
+  const loadout = { inventory, weapon: 0, primaryWeapon: 0, sidearmWeapon, meleeWeapon, grenadeWeapon: null,
     tick: 0, fireWasHeld: false, shot: false, shotSecondary: false };
   publishWeapon(loadout);
   return loadout;
@@ -1918,6 +1986,7 @@ export function placePracticeBot(range, point) {
 function newPracticeTarget(range, point, id) {
   const bot = newBot(point, id);
   bot.team = 1;
+  Object.assign(bot, armorFields());
   bot.fireAt = range.tick + Math.ceil(0.42 * TICK_RATE);
   return bot;
 }

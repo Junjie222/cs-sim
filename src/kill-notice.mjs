@@ -72,21 +72,29 @@ export const noticeTotalSeconds = local => noticeLifetime(local) + NOTICE_FADE_O
 // Player names. Opponents (and the bots that killed you) are random handles; the player's own name is never one.
 
 const HANDLES = [
-  'Vortex', 'n0tion', 'frostbyte', 'krillz', 'Sinister', 'mAgnus', 'tr1ckshot', 'Lunar', 'Havoc', 'pixel', 'Zephyr', 'rav3n',
-  'Kestrel', 'stxrm', 'Obsidian', 'jinx', 'Mirage_', 'ph4ntom', 'Cobalt', 'drift', 'Nyx', 'slyfox', 'Wraith', 'b1tter',
-  'Echo', 'Fenrir', 'quasar', 'Lynx', 'ZeroCool', 'molten', 'Atlas', 'rift', 'Specter', 'kodiak', 'Halcyon', 'v0id',
-  'Jackal', 'nomad', 'Riot_', 'solaris', 'Talon', 'whisper', 'Onyx', 'z3ro', 'Maverick', 'cipher', 'Banshee', 'flux',
-  'Dagger', 'kyro', 'Tundra', 'rogue', 'Ember', 'blaze', 'Cypher_', 'ghost', 'Apex', 'smokey', 'Lotus', 'hexx',
-  'Orbit', 'ricochet', 'Valkyrie', 'tilt', 'Zenith', 'ashen', 'Marauder', 'nitro', 'Pyro', 'static', 'Reaper', 'k1ng',
-  'Falcon', 'sh4de', 'Titan', 'glitch', 'Viper_', 'moonlit', 'Brawler', 'swift', 'Octane', 'daze', 'Nebula', 'crux',
-  'Sable', 'ripley', 'Warlock', 'frag', 'Hydra', 'bishop', 'Inferno_', 'tempo', 'Sentinel', 'quill', 'Rook', 'dusk',
-  'Paladin', 'neon', 'Gambit', 'ozone', 'Radiant', 'clutch', 'Bolt', 'ivory', 'Oracle', 'flicker', 'Saber', 'mosaic',
-  'Typhoon', 'pulse', 'Corsair', 'axiom', 'Nightfall', 'bravo', 'Spartan', 'prism', 'Anvil', 'ninja', 'Cinder', 'lotus',
-  'Rampage', 'tango', 'Harbinger', 'wisp', 'Zodiac', 'gravel', 'Mythic', 'ranger', 'Torque', 'sparks', 'Vandal_', 'oasis',
-  'Kraken', 'lowkey', 'Iron', 'vesper', 'Tempest', 'halo', 'Basilisk', 'nimbus', 'Raptor', 'sonic', 'Cascade', 'trace',
-  'Jester', 'bounty', 'Phoenix_', 'ricky', 'Mantis', 'echoes', 'Goliath', 'dash', 'Argon', 'lucky', 'Condor', 'nacho',
-  'Tarantula', 'pogo', 'Bandit_', 'grim', 'Ironside', 'mochi', 'Cobra', 'peaches', 'Gunner', 'sleet', 'Stallion', 'tofu',
-  'Hunter', 'razor', 'Bruiser', 'sundown', 'Lancer', 'butter', 'Rhino', 'scout', 'Vector_', 'jolt', 'Cadet', 'rumble',
+  'Vortex', 'n0tion', 'frostbyte', 'krillz', 'Sinister', 'mAgnus', 'tr1ckshot', 'Lunar',
+  'Havoc', 'pixel', 'Zephyr', 'rav3n', 'Kestrel', 'stxrm', 'Obsidian', 'jinx',
+  'Mirage_', 'ph4ntom', 'Cobalt', 'drift', 'Nyx', 'slyfox', 'Wraith', 'b1tter',
+  'Echo', 'Fenrir', 'quasar', 'Lynx', 'ZeroCool', 'molten', 'Atlas', 'rift',
+  'Specter', 'kodiak', 'Halcyon', 'v0id', 'Jackal', 'nomad', 'Riot_', 'solaris',
+  'Talon', 'whisper', 'Onyx', 'z3ro', 'Maverick', 'cipher', 'Banshee', 'flux',
+  'Dagger', 'kyro', 'Tundra', 'rogue', 'Ember', 'blaze', 'Cypher_', 'ghost',
+  'Apex', 'smokey', 'Lotus', 'hexx', 'Orbit', 'ricochet', 'Valkyrie', 'tilt',
+  'Zenith', 'ashen', 'Marauder', 'nitro', 'Pyro', 'static', 'Reaper', 'k1ng',
+  'Falcon', 'sh4de', 'Titan', 'glitch', 'Viper_', 'moonlit', 'Brawler', 'swift',
+  'Octane', 'daze', 'Nebula', 'crux', 'Sable', 'ripley', 'Warlock', 'frag',
+  'Hydra', 'bishop', 'Inferno_', 'tempo', 'Sentinel', 'quill', 'Rook', 'dusk',
+  'Paladin', 'neon', 'Gambit', 'ozone', 'Radiant', 'clutch', 'Bolt', 'ivory',
+  'Oracle', 'flicker', 'Saber', 'mosaic', 'Typhoon', 'pulse', 'Corsair', 'axiom',
+  'Nightfall', 'bravo', 'Spartan', 'prism', 'Anvil', 'ninja', 'Cinder', 'lotus',
+  'Rampage', 'tango', 'Harbinger', 'wisp', 'Zodiac', 'gravel', 'Mythic', 'ranger',
+  'Torque', 'sparks', 'Vandal_', 'oasis', 'Kraken', 'lowkey', 'Iron', 'vesper',
+  'Tempest', 'halo', 'Basilisk', 'nimbus', 'Raptor', 'sonic', 'Cascade', 'trace',
+  'Jester', 'bounty', 'Phoenix_', 'ricky', 'Mantis', 'echoes', 'Goliath', 'dash',
+  'Argon', 'lucky', 'Condor', 'nacho', 'Tarantula', 'pogo', 'Bandit_', 'grim',
+  'Ironside', 'mochi', 'Cobra', 'peaches', 'Gunner', 'sleet', 'Stallion', 'tofu',
+  'Hunter', 'razor', 'Bruiser', 'sundown', 'Lancer', 'butter', 'Rhino', 'scout',
+  'Vector_', 'jolt', 'Cadet', 'rumble',
 ];
 const PLAYER_NAMES = Object.freeze([...new Map(HANDLES.map(name => [name.toLowerCase(), name])).values()]);
 
@@ -151,7 +159,7 @@ export function takeNameBook(replay, ownName) {
 // Weapon icons: Counter-Strike 2's own `panorama/images/icons/equipment` art, by the name the app gives the weapon.
 
 const WEAPON_ICONS = Object.freeze({
-  'ak-47': 'ak47', 'glock-18': 'glock', 'p250': 'p250', 'awp': 'awp', 'desert eagle': 'deagle',
+  'ak-47': 'ak47', 'glock-18': 'glock', 'usp-s': 'usp_silencer', 'p250': 'p250', 'awp': 'awp', 'desert eagle': 'deagle',
   'karambit': 'knife_karambit', 'm9 bayonet': 'knife_m9_bayonet', 'butterfly knife': 'knife_butterfly',
   't default knife': 'knife_t', 'ct default knife': 'knife',
   'he grenade': 'hegrenade', 'flashbang': 'flashbang', 'smoke grenade': 'smokegrenade', 'decoy grenade': 'decoy',

@@ -6,7 +6,7 @@ import { mountCosmeticPart } from './cosmetic-components.mjs';
 import { setMirageColorGrade } from './local-scene.mjs';
 import { createLutPass, setCsDebugView, useSceneToneMapping } from './cs-look.mjs';
 import { CROUCH_HEIGHT, SOURCE_UNITS_PER_METER, STAND_HEIGHT } from './movement.mjs';
-import { BOT_FALL_SECONDS, botAgentCodeForSlot, AWP_SLOT, DEAGLE_SLOT, FIREFLY_SLOT, KESTREL_SLOT, OPERATOR_SLOT, P250_SLOT, operatorSteady, usesScope, weaponEquipSeconds, WEAPONS } from './match.mjs';
+import { BOT_FALL_SECONDS, botAgentCodeForSlot, AWP_SLOT, DEAGLE_SLOT, FIREFLY_SLOT, KESTREL_SLOT, OPERATOR_SLOT, P250_SLOT, USP_SLOT, operatorSteady, usesScope, weaponEquipSeconds, WEAPONS } from './match.mjs';
 import { TRACER_SECONDS } from './replay.mjs';
 import { createDepthOfFieldPass } from './depth-of-field.mjs';
 import { createMotionBlurPass } from './motion-blur.mjs';
@@ -278,7 +278,7 @@ function weaponModel(parent, definition, firstPerson = false) {
     parent.add(weapon);
     return weapon;
   }
-  if (category === 'Melee' || category === 'Grenade' || definition === WEAPONS[P250_SLOT] || definition === WEAPONS[AWP_SLOT] || definition === WEAPONS[DEAGLE_SLOT]) {
+  if (category === 'Melee' || category === 'Grenade' || definition === WEAPONS[P250_SLOT] || definition === WEAPONS[AWP_SLOT] || definition === WEAPONS[DEAGLE_SLOT] || definition === WEAPONS[USP_SLOT]) {
     weapon.userData = { flash: new THREE.Object3D(), fallback };
     parent.add(weapon);
     return weapon;

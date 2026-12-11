@@ -2,7 +2,7 @@ const { constants, readFileSync } = require('node:fs');
 const { open, readdir, realpath, rename, stat, writeFile } = require('node:fs/promises');
 const { createHash } = require('node:crypto');
 const path = require('node:path');
-const { maps, addedFirearms, weaponCodeToSlot, agentCatalog, skinDisplayNames, meleeDisplayNames, butterflyCombVariant, p250Slot, awpSlot, deagleSlot, mirageEquipment } = require('./prepared-catalog.cjs');
+const { maps, addedFirearms, weaponCodeToSlot, agentCatalog, skinDisplayNames, meleeDisplayNames, butterflyCombVariant, p250Slot, awpSlot, deagleSlot, uspSlot, mirageEquipment } = require('./prepared-catalog.cjs');
 const { selectClipRanges } = require('./director-clip-data.cjs');
 
 const directorProject = ['Director'];
@@ -457,7 +457,7 @@ async function readPreparedMapLayers(root, scene, map = maps[0], suppliedManifes
 }
 
 const mapAudioActions = ['fire', 'secondary', 'equip', 'reload', 'hit', 'zoomIn', 'zoomOut'];
-const mapArmorySlots = new Set([0, 1, 12, p250Slot, awpSlot, deagleSlot, ...mirageEquipment.map(item => item.slot)]);
+const mapArmorySlots = new Set([0, 1, 12, p250Slot, awpSlot, deagleSlot, uspSlot, ...mirageEquipment.map(item => item.slot)]);
 const wavHeader = Buffer.from('RIFF', 'ascii');
 const waveFormat = Buffer.from('WAVE', 'ascii');
 const isWavBuffer = bytes => {
