@@ -9,9 +9,18 @@ import {
   applySceneLook, DEFAULT_LOOK, fogRange, gradeIsNeutral, LOOK_PRESETS, lookForPreset, normalizeLook, sceneLookIsNeutral,
 } from '../src/editor-look.mjs';
 import { bakeLighting } from '../src/local-scene.mjs';
-import { normalizeTakeEdit } from '../src/take-edit.mjs';
+import { normalizeTakeEdit, placeTrimMark } from '../src/take-edit.mjs';
 import { createRecorder, parseReplay } from '../src/replay.mjs';
 import { sizedVideoBitrate, videoBitrate, videoSize, VIDEO_SIZE_TARGETS } from '../src/video.mjs';
+
+test('re-marking outside a saved selection honours the playhead and resets only the conflicting edge', () => {
+  const mark = (edge, time, start, end) => placeTrimMark(edge, time, start, end, 29, 128);
+  assert.deepEqual(mark('out', 2.5, 12, 12 + 1 / 128), { trimIn: 0, trimOut: 2.5 });
+  assert.deepEqual(mark('in', 0.5, 0, 2.5), { trimIn: 0.5, trimOut: 2.5 });
+  assert.deepEqual(mark('in', 15, 0.5, 2.5), { trimIn: 15, trimOut: 29 });
+  assert.deepEqual(mark('out', 0, 15, 29), { trimIn: 0, trimOut: 1 / 128 });
+  assert.deepEqual(mark('in', 29, 0, 1), { trimIn: 29 - 1 / 128, trimOut: 29 });
+});
 
 const close = (actual, expected, epsilon = 1e-6) =>
   assert.ok(Math.abs(actual - expected) <= epsilon, `${actual} should be within ${epsilon} of ${expected}`);

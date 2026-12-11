@@ -77,17 +77,18 @@ export function captureSkin(model, bones) {
 }
 
 const rigIds = new WeakMap();
+let nextRigId = 1;
 const rigId = rig => {
   if (!rig) return 0;
-  if (!rigIds.has(rig)) rigIds.set(rig, rigIds.size + 1);
+  if (!rigIds.has(rig)) rigIds.set(rig, nextRigId++);
   return rigIds.get(rig);
 };
-const round = (value, digits) => (Number.isFinite(value) ? value.toFixed(digits) : 'n');
 /** Everything the fall depends on, as a string (equal strings give identical simulations). */
 function keyOf(input, rig) {
   const a = input.anim;
-  const gait = a ? [a.fwd, a.left, a.crouch, a.phase % 1, a.air ? 1 : 0, a.airTime, a.height, a.ladder ? 1 : 0, a.ladderPhase, a.ladderAngle, a.walk ? 1 : 0].map(v => round(Number(v) || 0, 3)).join(',') : '-';
-  return [rigId(rig), round(input.x, 3), round(input.y, 3), round(input.z, 3), round(input.yaw, 4), input.zone, input.crouched ? 1 : 0, round(input.bulletYaw, 3), input.index | 0, gait].join('|');
+  const gait = a ? [a.fwd, a.left, a.speed, a.vy, a.crouch, a.phase, a.walk, a.air, a.jumped, a.airTime, a.height,
+    a.landAge, a.riding, a.ladder, a.ladderPhase, a.ladderAngle, a.ladderBack].join(',') : '-';
+  return [rigId(rig), input.x, input.y, input.z, input.yaw, input.zone, input.crouched ? 1 : 0, input.bulletYaw, input.index, gait].join('|');
 }
 
 function cacheFor(world) {
@@ -107,14 +108,18 @@ export function poseRagdoll(local, death, world, poseAlive) {
   const bones = local.ragdollBones ??= findRagdollBones(model);
   if (!bones) return null;
   let state = local.ragdoll;
-  const key = keyOf(death, local.source);
+  const key = keyOf(death, local.source ?? model);
   if (!state || state.key !== key) {
     // The living pose the fall starts from, and the simulation (cached per death).
     poseAlive(death.anim);
-    model.updateWorldMatrix(true, true);
     const cache = cacheFor(world);
     let sim = cache.get(key);
     if (sim) { cache.delete(key); cache.set(key, sim); } else {
+      // SkinnedMesh refreshes its inverse bind transform in updateMatrixWorld only.
+      // A seek can move the actor between renders. Stale transforms offset the skin
+      // from its bones and turn that displacement into oversized collision capsules.
+      model.parent?.updateWorldMatrix(true, false);
+      model.updateMatrixWorld(true);
       sim = createRagdoll({ ...simulationInput(death, captureRest(bones)), skin: captureSkin(model, bones) }, world);
       cache.set(key, sim);
       if (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value);
@@ -140,7 +145,7 @@ function simulationInput(death, rest) {
   const fwd = a?.fwd ?? 0, side = a?.left ?? 0;
   return {
     rest, zone: death.zone, index: death.index,
-    velocity: [forward[0] * fwd + left[0] * side, 0, forward[1] * fwd + left[1] * side],
+    velocity: [forward[0] * fwd + left[0] * side, a?.air ? a.vy ?? 0 : 0, forward[1] * fwd + left[1] * side],
     shot: Number.isFinite(death.bulletYaw) ? [-Math.sin(death.bulletYaw), -Math.cos(death.bulletYaw)] : null,
     facing: forward, floorY: death.y,
   };

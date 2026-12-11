@@ -241,6 +241,18 @@ test('teammate / old callers get a forward-moving synthetic gait from the speed 
   assert.deepEqual(Object.keys(weights()), ['run_n']);
 });
 
+test('a repeated pose costs no mixer updates until the weights, clip time or bones change', () => {
+  const { rig, updates } = setup();
+  const gait = anim({ fwd: RUN, phase: 0.2 });
+  for (let i = 0; i < 10; i++) poseCs2Alive(rig, gait);
+  assert.equal(updates.count, 1);
+  poseCs2Alive(rig, { ...gait, phase: 0.6 });
+  poseCs2Alive(rig, { ...gait, phase: 0.6, crouch: 0.5 });
+  rig.invalidate();
+  poseCs2Alive(rig, { ...gait, phase: 0.6, crouch: 0.5 });
+  assert.equal(updates.count, 4);
+});
+
 test('after the bones were posed from outside the mixer, invalidate() makes the next pose rewrite every bone', () => {
   const { rig, pelvis } = setup();
   const walk = anim({ fwd: RUN, phase: 2.2 });

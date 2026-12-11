@@ -141,16 +141,22 @@ export function createCs2Rig(mixer, animations, flags) {
     commit() {
       if (total <= 0) rig.addSeconds('idle', 1, 0);
       const scale = 1 / total;
+      let changed = stale;
       for (const entry of list) {
         if (entry.stamp === stamp) {
+          const weight = entry.weight * scale;
+          if (entry.live && entry.action.time === entry.time && entry.action.getEffectiveWeight() === weight) continue;
           entry.action.time = entry.time;
-          entry.action.setEffectiveWeight(entry.weight * scale);
+          entry.action.setEffectiveWeight(weight);
           entry.live = true;
+          changed = true;
         } else if (entry.live) {
           entry.action.setEffectiveWeight(0);
           entry.live = false;
+          changed = true;
         }
       }
+      if (!changed) return;
       if (stale) {
         // Poison the last write of every property (the next update fills the other slot) so the mixer applies all of them.
         const last = mixer._accuIndex;

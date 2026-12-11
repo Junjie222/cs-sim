@@ -32,6 +32,7 @@ import { createNameBook, takeNameBook, weaponIconId } from './kill-notice.mjs';
 import { isTypingTarget, keymap } from './editor-keys.mjs';
 import { createEditorSettings } from './editor-settings.mjs';
 import { createReplayEditor } from './replay-editor.mjs';
+import { placeTrimMark } from './take-edit.mjs';
 import { createEditorShell } from './editor-shell.mjs';
 import { autosaveName, createAutosaver, parseAutosaveName } from './take-autosave.mjs';
 import { DEFAULT_LOOK, lookForMotionBlur, normalizeLook } from './editor-look.mjs';
@@ -1033,7 +1034,7 @@ let graphicsWarmupRun = 0;
 
 function scheduleMapGraphicsWarmup(course) {
   cancelGraphicsWarmup();
-  if (!course || course.nativeArmory || warmedMapCourses.has(course)) return;
+  if (!course || warmedMapCourses.has(course)) return;
   const run = ++graphicsWarmupRun;
   const current = () => run === graphicsWarmupRun && atMenu && maps.get(chosenMap().id) === course && !warmedMapCourses.has(course);
   pendingGraphicsWarmup = setTimeout(async () => {
@@ -1581,6 +1582,12 @@ function markerLimit(events) {
   return [...byPosition.values()];
 }
 
+function updatePlayhead() {
+  elements.clock.firstElementChild.textContent = clock(time);
+  elements.seek.value = time;
+  editorShell?.movePlayhead(time);
+}
+
 function updateTimeline() {
   noteTakeEdit();
   const duration = replay ? replayDuration(replay) : 0;
@@ -1592,6 +1599,7 @@ function updateTimeline() {
   } else elements.clock.textContent = `${clock(time)} / ${clock(duration)}`;
   elements.seek.value = Math.min(time, duration);
   elements.play.classList.toggle('is-playing', playing);
+  elements.play.setAttribute('aria-pressed', String(playing));
   elements.play.setAttribute('aria-label', playing ? 'Pause' : 'Play');
   const hasTake = reviewing && duration > 0;
   const inPct = hasTake ? Math.max(0, Math.min(100, (trimIn / duration) * 100)) : 0;
@@ -2705,7 +2713,7 @@ function advance(yawDelta = 0) {
     motionBlurCut = true;
   }
   stepRunnerGait(events);
-  const snap = combatSnapshot(equipped, inspected, tracer, playedPose);
+  const snap = recorder || moveRecorder ? combatSnapshot(equipped, inspected, tracer, playedPose) : null;
   if (recorder) {
     recorder.capture(gameplayPose(), events, snap);
     recordedTicks += 1;
@@ -3965,19 +3973,22 @@ document.addEventListener('keydown', event => {
   if (event.repeat && !event.code.startsWith('Arrow')) return;
   handled();
 });
-elements.seek.oninput = () => { playing = false; time = Number(elements.seek.value); motionBlurCut = true; updateTimeline(); };
-$('mark-in').onclick = () => {
+elements.seek.oninput = () => {
+  const wasPlaying = playing;
+  playing = false;
+  time = Number(elements.seek.value);
+  motionBlurCut = true;
+  if (wasPlaying) updateTimeline();
+  else updatePlayhead();
+};
+function markAtPlayhead(edge) {
   if (!replay) return;
-  trimIn = Math.min(time, trimOut - 1 / replay.tickRate);
+  ({ trimIn, trimOut } = placeTrimMark(edge, time, trimIn, trimOut, replayDuration(replay), replay.tickRate));
   motionBlurCut = true;
   updateTimeline();
-};
-$('mark-out').onclick = () => {
-  if (!replay) return;
-  trimOut = Math.max(time, trimIn + 1 / replay.tickRate);
-  motionBlurCut = true;
-  updateTimeline();
-};
+}
+$('mark-in').onclick = () => markAtPlayhead('in');
+$('mark-out').onclick = () => markAtPlayhead('out');
 // One click to a frag clip: the marks wrap every kill in the take, and the playhead waits at the in mark.
 $('trim-kills').onclick = () => {
   if (!replay) return;
@@ -4134,7 +4145,7 @@ let lastHudState = '';
 function refreshReviewOverlays(pose) {
   const guide = $('frame-guide');
   const settings = exportSettings();
-  const stageAspect = stage.clientWidth / Math.max(1, stage.clientHeight);
+  const stageAspect = stageWidth / Math.max(1, stageHeight);
   const aspect = settings.width / settings.height;
   guide.hidden = aspect >= stageAspect - 0.01;
   if (!guide.hidden) guide.style.width = `${(100 * aspect / stageAspect).toFixed(2)}%`;
@@ -4143,8 +4154,8 @@ function refreshReviewOverlays(pose) {
   hud.hidden = state.speed === null && state.keys === null && !state.crosshair && !state.killFeed && !state.caption;
   if (hud.hidden) return;
   // The HUD covers the exported framing, at the same proportions the render uses.
-  const cssHeight = stage.clientHeight;
-  const cssWidth = Math.min(stage.clientWidth, cssHeight * aspect);
+  const cssHeight = stageHeight;
+  const cssWidth = Math.min(stageWidth, cssHeight * aspect);
   const ratio = window.devicePixelRatio || 1;
   const w = Math.max(1, Math.round(cssWidth * ratio));
   const h = Math.max(1, Math.round(cssHeight * ratio));
@@ -5120,6 +5131,7 @@ let lastCamera;
 let lastDrawMode;
 let lastViewTime;
 let fpsWasRunning = false;
+let stageWidth = 0, stageHeight = 0;
 new ResizeObserver(() => { resized = true; }).observe(stage);
 
 const ALLY_INITIALS = ['J', 'S', 'O', 'V', 'K'];
@@ -5264,11 +5276,15 @@ function frame(now) {
     return;
   }
   releaseMapTextureSources();
-  if (resized && stage.clientWidth && stage.clientHeight) {
+  if (resized) {
+    stageWidth = stage.clientWidth;
+    stageHeight = stage.clientHeight;
+  }
+  if (resized && stageWidth && stageHeight) {
     const scale = Number($('render-scale').value);
     const pixelRatio = performanceMode ? 1 : Math.min(2, window.devicePixelRatio || 1);
     renderer.setPixelRatio(pixelRatio);
-    renderer.setSize(Math.max(1, Math.round(stage.clientWidth * scale)), Math.max(1, Math.round(stage.clientHeight * scale)), false);
+    renderer.setSize(Math.max(1, Math.round(stageWidth * scale)), Math.max(1, Math.round(stageHeight * scale)), false);
     resized = false;
     needsDraw = true;
   }
@@ -5323,7 +5339,8 @@ function frame(now) {
     for (const cue of cuesBetween(soundCuesFor(replay), time, candidate)) sfx.playCue(cue, cueWeapon(cue.slot));
     time = candidate;
     if (time >= trimOut) playing = false;
-    if (!playing || now - lastHudUpdate >= 50) updateTimeline();
+    if (!playing) updateTimeline();
+    else if (now - lastHudUpdate >= 50) updatePlayhead();
   }
   const camera = reviewing ? elements.camera.value : 'pov';
   if (reviewing && reviewDetails && replayEditor.step(elapsed)) needsDraw = true;
@@ -5333,6 +5350,7 @@ function frame(now) {
   const reviewBlurConsecutive = reviewing && playing && lastReviewDrawTime !== null &&
     viewTime > lastReviewDrawTime && viewTime - lastReviewDrawTime < 0.1;
   const updateHud = needsDraw || now - lastHudUpdate >= 50;
+  if (!redraw && !updateHud) return;
   const alpha = running && previousPose ? Math.max(0, Math.min(1, accumulator / TICK)) : 1;
   const lerp = (from, to) => from + (to - from) * alpha;
   const fireAge = renderTime - shotAt;
@@ -5414,7 +5432,6 @@ function frame(now) {
   if (reviewing && reviewDetails) refreshReviewOverlays(pose);
   else if (!$('frame-guide').hidden || !$('review-hud').hidden) $('frame-guide').hidden = $('review-hud').hidden = true;
 
-  if (!redraw && !updateHud) return;
   if (redraw) {
     const renderStart = performance.now();
     renderer.info.reset();
@@ -5423,6 +5440,10 @@ function frame(now) {
     let drawMode = camera;
     if (reviewing) {
       const choice = replayEditor.cameraFor(viewTime);
+      if (camera === 'path' && choice.override) {
+        replayEditor.refreshCameraFov(choice.override.fov);
+        editorShell?.syncCameraFov();
+      }
       drawMode = choice.mode;
       // Changing camera starts the motion blur afresh instead of smearing between the two cameras.
       if (drawMode !== lastDrawMode) pose.motionBlurReset = true;

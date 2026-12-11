@@ -377,10 +377,10 @@ function impulses(zone, b, index, hint) {
     }
   };
   const spread = (hint - 0.5) * 0.9; // a little sideways variation per victim
-  const everything = NAMES;
-  give(everything, 0.25);
+  // Let the unsupported limbs trail the torso instead of translating the whole body together.
+  give(NAMES, 0.25);
   if (zone === 'head') {
-    give(['head', 'headTop', 'headFront', 'neck', 'neckH'], 2.6, 0.9, spread);
+    give(['head', 'headTop', 'headFront', 'neck', 'neckH'], 2.6, 0.3, spread);
     give(['chest', 'shL', 'shR', 'spine2'], 1.1);
     give(['waistL', 'waistU', 'pelvis', 'hipL', 'hipR'], 0.5);
   } else if (zone === 'leg') {
@@ -390,10 +390,10 @@ function impulses(zone, b, index, hint) {
     give(['pelvis', 'waistL', 'waistU'], 1.1);
     give(['chest', 'shL', 'shR', 'spine2'], 0.4);
   } else {
-    give(['chest', 'spine2', 'shL', 'shR', 'waistU'], 2.7, 0.5, spread);
+    give(['chest', 'spine2', 'shL', 'shR', 'waistU'], 2.4, 0.15, spread);
     give(['waistL', 'pelvis', 'hipL', 'hipR'], 1.1);
     give(['neck', 'neckH', 'head', 'headTop', 'headFront'], 1, 0, 0);
-    give(['elbowL', 'handL', 'tipL', 'elbowR', 'handR', 'tipR'], 1.5);
+    give(['elbowL', 'elbowR'], 0.65);
   }
   return dv;
 }
@@ -415,6 +415,7 @@ function impulses(zone, b, index, hint) {
 export function createRagdoll(input, world = null) {
   const model = buildModel(input.rest, input.skin);
   const { base, links, groups, pairs, hinges } = model;
+  const angular = Object.values(model.angular);
   const total = model.count;
   const flatten = list => Float64Array.from(list.flatMap(([i, j, low, high]) => [i, j, low, high ?? low]));
   const linkData = flatten(links), pairData = flatten(pairs.map(([i, j, sum]) => [i, j, sum, Infinity]));
@@ -437,7 +438,7 @@ export function createRagdoll(input, world = null) {
   const rotation = groups.map(() => [0, 0, 0, 1]);
   const centre = groups.map(() => [0, 0, 0]);
   const origin = base[P.pelvis];
-  let reach = [], reachX = Infinity, reachZ = Infinity;
+  let reach = [], reachX = Infinity, reachZ = Infinity, reachLow = Infinity, reachHigh = -Infinity;
   const planeY = input.floorY ?? Math.min(...base.map(p => p[1])) - 0.02;
   let flat = !world?.solids;
   let grid = buildGrid([]);
@@ -449,15 +450,17 @@ export function createRagdoll(input, world = null) {
       lowY = Math.min(lowY, x[i * 3 + 1]); highY = Math.max(highY, x[i * 3 + 1]);
       lowZ = Math.min(lowZ, x[i * 3 + 2]); highZ = Math.max(highZ, x[i * 3 + 2]);
     }
+    const margin = 0.7;
     if (world?.solids) {
       const cx = (lowX + highX) / 2, cz = (lowZ + highZ) / 2;
-      if (Math.hypot(cx - reachX, cz - reachZ) > 1.2) {
-        reach = world.solids(cx, cz, 2.8, lowY - 1.2, highY + 1.5) ?? [];
+      if (Math.hypot(cx - reachX, cz - reachZ) > 1.2 || lowY - margin < reachLow || highY + margin > reachHigh) {
+        reachLow = lowY - 1.5;
+        reachHigh = highY + 1.5;
+        reach = world.solids(cx, cz, 2.8, reachLow, reachHigh) ?? [];
         reachX = cx; reachZ = cz;
       }
       flat = reach.length === 0;
     }
-    const margin = 0.7;
     const candidates = [];
     for (const solid of reach) {
       const top = solid.y + solid.h / 2;
@@ -468,7 +471,7 @@ export function createRagdoll(input, world = null) {
       if (solid.h >= MIN_THICKNESS || solid.landingEdges) { candidates.push(solid); continue; }
       candidates.push({ x: solid.x, y: top - MIN_THICKNESS / 2, z: solid.z, w: solid.w, h: MIN_THICKNESS, d: solid.d });
     }
-    grid = buildGrid(candidates);
+    grid = buildGrid(candidates, lowX - margin, lowZ - margin, highX + margin, highZ + margin);
   };
 
   const steps = Math.ceil(REST_SECONDS / STEP);
@@ -634,7 +637,7 @@ export function createRagdoll(input, world = null) {
     const damping = Math.pow(AIR_DAMPING * (1 - 0.2 * fade * fade * fade), 1 / SUBSTEPS);
     start.set(x);
     const graceLeft = Math.max(0, 1 - time / GRACE_SECONDS);
-    if (step % 6 === 1) solidsNear();
+    if (step % 6 === 0 && world?.solids) solidsNear();
     for (let sub = 0; sub < SUBSTEPS; sub += 1) {
       for (const [child, parent, friction] of JOINT_PARENTS) {
         // Joint friction: a limb loses part of its motion relative to the part it hangs from.
@@ -663,7 +666,7 @@ export function createRagdoll(input, world = null) {
       for (let it = 0; it < ITERATIONS; it += 1) {
         for (const fold of model.folds) solveFold(fold, x);
         for (const hinge of hinges) solveHinge(hinge, x, carried);
-        for (const joint of Object.values(model.angular)) solveAngular(joint, x, rotation, groups);
+        for (const joint of angular) solveAngular(joint, x, rotation, groups);
         for (const hip of model.hips) solveHip(hip, x, rotation);
         for (const ankle of model.ankles) solveAnkle(ankle, x, carried);
         for (let n = 0; n < pairData.length; n += 4) solveDistance(x, pairData[n], pairData[n + 1], pairData[n + 2], pairData[n + 3]);
@@ -699,6 +702,8 @@ export function createRagdoll(input, world = null) {
     const rise = x[P.pelvis * 3 + 1] - (origin[1] + MAX_CORPSE_RISE);
     const shiftY = rise > 0 ? -rise : 0;
     if (shiftX || shiftY || shiftZ) {
+      // record() reads the fitted centre, which must move with the corrected particles this step.
+      for (const c of centre) { c[0] += shiftX; c[1] += shiftY; c[2] += shiftZ; }
       for (let i = 0; i < total; i += 1) {
         x[i * 3] += shiftX; x[i * 3 + 1] += shiftY; x[i * 3 + 2] += shiftZ;
         prev[i * 3] += shiftX; prev[i * 3 + 1] += shiftY; prev[i * 3 + 2] += shiftZ;
@@ -845,13 +850,8 @@ function solveHinge(hinge, x, carried) {
 
 // World collision ---------------------------------------------------------------------------------------------
 const CELL = 0.5, PAD = 0.2;
-/** A uniform grid over the boxes near the body, so a sphere only tests the boxes around it. */
-function buildGrid(solids) {
-  let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
-  for (const solid of solids) {
-    minX = Math.min(minX, solid.x - solid.w / 2); maxX = Math.max(maxX, solid.x + solid.w / 2);
-    minZ = Math.min(minZ, solid.z - solid.d / 2); maxZ = Math.max(maxZ, solid.z + solid.d / 2);
-  }
+/** Index only the body's swept neighbourhood. A map-wide slab still has its exact original collision faces. */
+function buildGrid(solids, minX, minZ, maxX, maxZ) {
   if (!solids.length) return { solids, nx: 0, nz: 0, minX: 0, minZ: 0, cells: [] };
   minX -= PAD; minZ -= PAD; maxX += PAD; maxZ += PAD;
   const nx = Math.max(1, Math.ceil((maxX - minX) / CELL)), nz = Math.max(1, Math.ceil((maxZ - minZ) / CELL));
@@ -919,8 +919,9 @@ function collide(x, prev, spheres, grid, planeY, usePlane, friction, fade, probe
         ax += dx / d * push; ay += dy / d * push; az += dz / d * push;
         nx = dx / d; ny = dy / d; nz = dz / d;
       } else {
-        // Centre inside the box: leave through the nearest face (the top is preferred, as a floor).
-        const up = (solid.y + hy + radius - qy) * 0.25, down = qy - (solid.y - hy) + radius;
+        // Prefer the top for shallow floor contacts only. A wall must not lift a buried limb onto its roof.
+        const depth = solid.y + hy - qy;
+        const up = (depth + radius) * (depth < 0.15 ? 0.25 : 1), down = qy - (solid.y - hy) + radius;
         const left = qx - (solid.x - hx) + radius, right = solid.x + hx + radius - qx, front = qz - (solid.z - hz) + radius, back = solid.z + hz + radius - qz;
         const best = Math.min(up, down, left, right, front, back);
         nx = ny = nz = 0;
@@ -936,11 +937,27 @@ function collide(x, prev, spheres, grid, planeY, usePlane, friction, fade, probe
     if (usePlane && py + ay < planeY + radius) { ay += planeY + radius - (py + ay); touched = true; nx = 0; ny = 1; nz = 0; }
     if (!touched) continue;
     if (probe) { const depth = Math.hypot(ax, ay, az); deepest = Math.max(deepest, depth); probe[s] = Math.min(radius - 0.004, depth + 0.002); continue; }
+    // Resolve deep wall overlaps over several iterations without injecting sideways velocity.
+    // Floor support has to counter the full limb constraints on each solver pass.
+    const correction2 = ax * ax + az * az;
+    if (correction2 > 0.02 ** 2) {
+      const scale = 0.02 / Math.sqrt(correction2);
+      ax *= scale; az *= scale;
+    }
     for (let k = 0; k < 4; k += 1) {
       const weight = w[o + k];
       if (weight === 0) continue;
       const at = idx[o + k] * 3, share = weight / ww;
       x[at] += ax * share; x[at + 1] += ay * share; x[at + 2] += az * share;
+      // A capsule can catch a stair edge before touching the adjacent tile's top.
+      // Don't turn that compound correction into fresh momentum for the entire torso.
+      if ((ny > 0 && correction2 > 1e-10) || correction2 > 0.012 ** 2) {
+        const outgoing = (x[at] - prev[at]) * nx + (x[at + 1] - prev[at + 1]) * ny + (x[at + 2] - prev[at + 2]) * nz;
+        const excess = Math.min(outgoing, (ax * nx + ay * ny + az * nz) * share);
+        if (excess > 0) {
+          prev[at] += excess * nx; prev[at + 1] += excess * ny; prev[at + 2] += excess * nz;
+        }
+      }
       if (friction) {
         // Friction: slow the motion along the surface.
         const vx = x[at] - prev[at], vy = x[at + 1] - prev[at + 1], vz = x[at + 2] - prev[at + 2];

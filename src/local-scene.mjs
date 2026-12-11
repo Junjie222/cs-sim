@@ -1822,7 +1822,7 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
     if (importedSun && importedSun.intensity > 0) configureImportedSun(scene, importedSun, model, havenMeshes, map)
     bakeStaticSkins(model)
     compactSharedGeometry(model)
-    batchStaticMap(model, { multiDraw, materialGroups })
+    scene.userData.staticVisibility = batchStaticMap(model, { multiDraw, materialGroups })
     scene.userData.geometrySources = releaseGeometryAfterUpload(model)
     if (csLighting) {
       // CS2 material inputs (roughness, specular flags, occlusion, overlay blend modes), then the debug views over them.

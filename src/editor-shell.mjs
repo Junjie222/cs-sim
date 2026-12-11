@@ -201,21 +201,32 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, redraw = () =>
     select.addEventListener('change', () => syncSegments());
     return { strip, select, buttons, plate };
   });
+  function positionSegment({ plate, chosen }) {
+    if (chosen?.offsetWidth) {
+      plate.style.width = `${chosen.offsetWidth}px`;
+      plate.style.transform = `translateX(${chosen.offsetLeft}px)`;
+      plate.hidden = false;
+    } else plate.hidden = !chosen;
+  }
+  const segmentResize = new ResizeObserver(entries => {
+    for (const entry of entries) positionSegment(segments.find(segment => segment.strip === entry.target));
+  });
+  for (const { strip } of segments) segmentResize.observe(strip);
   function syncSegments() {
-    for (const { strip, select, buttons, plate } of segments) {
-      let chosen;
+    for (const segment of segments) {
+      const { strip, select, buttons } = segment;
+      if (segment.value === select.value && segment.disabled === select.disabled) continue;
+      segment.value = select.value;
+      segment.disabled = select.disabled;
+      segment.chosen = null;
       for (const button of buttons) {
-        const on = button.dataset.value === select.value;
-        if (on) chosen = button;
+        const on = button.dataset.value === segment.value;
+        if (on) segment.chosen = button;
         button.setAttribute('aria-checked', String(on));
         button.disabled = select.disabled;
       }
       strip.classList.toggle('is-disabled', select.disabled);
-      if (chosen?.offsetWidth) {
-        plate.style.width = `${chosen.offsetWidth}px`;
-        plate.style.transform = `translateX(${chosen.offsetLeft}px)`;
-        plate.hidden = false;
-      } else plate.hidden = !chosen;
+      positionSegment(segment);
     }
   }
 
@@ -502,9 +513,10 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, redraw = () =>
   }
 
   // ── Ruler: labelled ticks spaced for the timeline's width ──
+  let timelineWidth = 0;
   function refreshRuler(duration) {
     const ruler = $('ed-ruler');
-    const width = ruler.clientWidth;
+    const width = timelineWidth;
     const key = `${duration}|${width}`;
     if (key === rulerKey) return;
     rulerKey = key;
@@ -524,17 +536,36 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, redraw = () =>
     }
     ruler.replaceChildren(...labels);
   }
-  new ResizeObserver(() => { rulerKey = ''; update(); }).observe($('timeline'));
+  // Reading clientWidth after moving the playhead forced layout of the whole editor every refresh.
+  // The ruler, path and seek markers all use the same usable width, excluding the track gutters.
+  new ResizeObserver(([entry]) => {
+    timelineWidth = entry.contentRect.width;
+    update();
+  }).observe($('timeline'));
 
   // ── Every refresh: what the frame shows of the editor's state ──
   let lastTimeline = { time: 0, duration: 0, trimIn: 0, trimOut: 0, playing: false, hasTake: false };
+  function movePlayhead(time) {
+    lastTimeline.time = time;
+    const { duration, hasTake } = lastTimeline;
+    setVar($('timeline'), '--ed-t', duration > 0 ? String(Math.min(1, Math.max(0, time / duration))) : '0');
+    const current = formatSeconds(time);
+    for (const item of $('cam-key-list').children) {
+      item.classList.toggle('is-current', hasTake && item.firstElementChild?.textContent === current);
+    }
+  }
+  function syncCameraFov() {
+    const camera = $('camera').value;
+    const fov = camera === 'free' || camera === 'path' ? `${$('cam-fov-val').textContent} field of view` : '';
+    setText($('ed-cam-label').querySelector('.ed-cam-label-fov'), fov);
+  }
   function update(state = lastTimeline) {
     lastTimeline = state;
     if (!inEditor()) return;
     layout();
     const { time, duration, trimIn, trimOut, hasTake } = state;
     const area = $('timeline');
-    setVar(area, '--ed-t', duration > 0 ? String(Math.min(1, Math.max(0, time / duration))) : '0');
+    movePlayhead(time);
     area.classList.toggle('has-take', hasTake);
     refreshRuler(hasTake ? duration : 0);
     setText($('ed-mark-in-row').querySelector('.ed-ol-time'), formatSeconds(hasTake ? trimIn : 0));
@@ -554,12 +585,7 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, redraw = () =>
     const label = $('ed-cam-label');
     label.hidden = !hasTake;
     setText(label.querySelector('.ed-cam-label-name'), CAMERA_NAMES[camera] ?? camera);
-    const fov = camera === 'free' || camera === 'path' ? `${$('cam-fov-val').textContent} field of view` : '';
-    setText(label.querySelector('.ed-cam-label-fov'), fov);
-    // The key in the outliner that sits under the playhead.
-    for (const item of $('cam-key-list').children) {
-      item.classList.toggle('is-current', hasTake && item.firstElementChild?.textContent === formatSeconds(time));
-    }
+    syncCameraFov();
     $('ed-undo').disabled = $('ed-redo').disabled = $('play').disabled;
     if (!$('play').disabled) {
       $('ed-undo').disabled = !editor.canUndo;
@@ -571,8 +597,8 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, redraw = () =>
     const low = Math.min(...lefts);
     const high = Math.max(...lefts);
     const spanned = hasTake && lefts.length > 1;
-    setVar(lanes, '--span-a', spanned ? `${(low / 100 * area.clientWidth).toFixed(1)}px` : '0px');
-    setVar(lanes, '--span-w', spanned ? `${((high - low) / 100 * area.clientWidth).toFixed(1)}px` : '0px');
+    setVar(lanes, '--span-a', spanned ? `${(low / 100 * timelineWidth).toFixed(1)}px` : '0px');
+    setVar(lanes, '--span-w', spanned ? `${((high - low) / 100 * timelineWidth).toFixed(1)}px` : '0px');
     syncSegments();
     syncRanges();
   }
@@ -582,5 +608,5 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, redraw = () =>
   showTab(tab);
   applyTracks();
 
-  return { update, setHighlights, syncSegments, showTab, get highlights() { return highlightRows; } };
+  return { update, movePlayhead, setHighlights, syncCameraFov, syncSegments, showTab, get highlights() { return highlightRows; } };
 }

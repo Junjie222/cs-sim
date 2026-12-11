@@ -215,6 +215,34 @@ test('the corpse stops at walls and does not fall through ledges', () => {
   assert.ok(lowest(final) > -1.05 && final.pelvis[1] > -1.01, 'rests on one of the two floors');
 });
 
+test('a fall alongside a wall queries the next floor even with almost no horizontal travel', () => {
+  const wall = { x: 0.39, y: 0.9, z: 0, w: 0.6, h: 1.8, d: 8 };
+  const lower = slab(-2.6, 1);
+  let foundLower = false;
+  const sim = simulateRagdoll(input('idle', { shot: [1, 0] }), {
+    solids(x, z, radius, low) {
+      if (low > -2.6) return [wall];
+      foundLower = true;
+      return [wall, lower];
+    },
+  });
+  assert.ok(foundLower);
+  const settled = everyBone(sim, REST_POSES.idle, sim.restStep);
+  assert.ok(lowest(settled) >= -2.605 && lowest(settled) < -2.5);
+});
+
+test('initial wall overlap resolves without a visible launch or a one-frame jump', () => {
+  const wall = { x: 0.39, y: 0.9, z: 0, w: 0.6, h: 1.8, d: 8 };
+  const sim = simulateRagdoll(input('idle', { shot: [1, 0] }), { solids: () => [slab(0, 1), wall] });
+  for (let step = 1; step < sim.recorded; step++) {
+    const offset = step * 3;
+    const pelvis = sim.pelvis.subarray(offset, offset + 3);
+    assert.ok(dist(pelvis, sim.pelvis.subarray(offset - 3, offset)) < 0.055);
+    assert.ok(pelvis[1] < sim.pelvis[1] + 0.06);
+    assert.ok(Math.hypot(pelvis[0] - sim.pelvis[0], pelvis[2] - sim.pelvis[2]) < 0.5);
+  }
+});
+
 test('limbs and the spine stay inside human joint ranges and the knees and elbows only bend one way', () => {
   for (const [pose, extra] of SCENARIOS) {
     const rest = REST_POSES[pose];

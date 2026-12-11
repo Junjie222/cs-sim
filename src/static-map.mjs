@@ -208,6 +208,7 @@ function hasRigidWeights(geometry) {
 
 export function batchStaticMap(model, { multiDraw = false, materialGroups = false } = {}) {
   const batches = new Map()
+  const batchBounds = new Map()
   const materialBatches = new Map()
   const nativeUses = new Map()
   const overlays = []
@@ -288,7 +289,7 @@ export function batchStaticMap(model, { multiDraw = false, materialGroups = fals
       group?.setSource(mesh, instance, source)
     }
     mesh.computeBoundingSphere()
-    installBatch(model, mesh, entries)
+    installBatch(model, mesh, entries, batchBounds)
   }
 
   for (const entries of batches.values()) {
@@ -298,7 +299,7 @@ export function batchStaticMap(model, { multiDraw = false, materialGroups = fals
     const mesh = new InstancedMesh(first.geometry, first.material, remaining.length)
     for (const [index, source] of remaining.entries()) mesh.setMatrixAt(index, local.multiplyMatrices(rootInverse, source.matrixWorld))
     mesh.computeBoundingSphere()
-    installBatch(model, mesh, remaining)
+    installBatch(model, mesh, remaining, batchBounds)
   }
 
   // The prepared map stays at this world transform for the entire session.
@@ -308,9 +309,43 @@ export function batchStaticMap(model, { multiDraw = false, materialGroups = fals
     node.matrixAutoUpdate = false
     node.matrixWorldAutoUpdate = false
   })
+  // A single material batch can span the entire map. Three still binds its shader and
+  // uploads the draw list even when no individual part is in the shot. Test the original
+  // boxes first, before the geometry sources are released. Only static leaf meshes qualify.
+  model.traverseVisible(mesh => {
+    if (!mesh.isMesh || mesh.children.length || !mesh.frustumCulled || mesh.isInstancedMesh ||
+        mesh.isBatchedMesh || mesh.isSkinnedMesh || mesh.morphTargetInfluences || !mesh.geometry.boundingBox) return
+    batchBounds.set(mesh, [worldBox(mesh)])
+  })
+  const hidden = []
+  return {
+    cull(frustum) {
+      for (const [mesh, boxes] of batchBounds) {
+        if (!mesh.visible || !mesh.frustumCulled) continue
+        let visible = false
+        for (const box of boxes) {
+          if (frustum.intersectsBox(box)) { visible = true; break }
+        }
+        if (!visible) {
+          hidden.push(mesh)
+          mesh.visible = false
+        }
+      }
+    },
+    restore() {
+      for (const mesh of hidden) mesh.visible = true
+      hidden.length = 0
+    },
+  }
 }
 
-function installBatch(model, mesh, sources) {
+function worldBox(mesh) {
+  // Give the GPU's float32 instance transform a small margin at the frustum edge.
+  return mesh.geometry.boundingBox.clone().applyMatrix4(mesh.matrixWorld).expandByScalar(0.01)
+}
+
+function installBatch(model, mesh, sources, batchBounds) {
+  batchBounds.set(mesh, sources.map(worldBox))
   const first = sources[0]
   mesh.name = first.name ? `${first.name} (batch)` : 'Static batch'
   mesh.layers.mask = first.layers.mask

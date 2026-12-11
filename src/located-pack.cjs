@@ -6,7 +6,7 @@ const { maps, addedFirearms, weaponCodeToSlot, agentCatalog, skinDisplayNames, m
 const { selectClipRanges } = require('./director-clip-data.cjs');
 
 const directorProject = ['Director'];
-const directorPreview = ['.local', 'preview', 'app'];
+const directorPreview = ['preview', 'app'];
 const megabyte = 1024 ** 2;
 const weaponFiles = [
   ['source-pov/pov-manifest.json', 16 * megabyte],
@@ -186,15 +186,26 @@ async function directorCheckoutRoot(documents) {
   return exactPath(path.join(await realpath(documents), ...directorProject));
 }
 
+async function directorDataRoot(documents) {
+  // The project data directory can live on another disk via a junction. Resolve that root
+  // once, then keep exactPath checks for every subdirectory and individual pack file.
+  const checkout = await directorCheckoutRoot(documents);
+  const data = await realpath(path.join(checkout, '.local'));
+  if (path.basename(data) !== '.local' || path.basename(path.dirname(data)) !== path.basename(checkout)) {
+    throw new Error('Unexpected Director data directory.');
+  }
+  return data;
+}
+
 async function directorAssetRoot(documents) {
-  return exactPath(path.join(await directorCheckoutRoot(documents), ...directorPreview));
+  return exactPath(path.join(await directorDataRoot(documents), ...directorPreview));
 }
 
 // Index the documented pack layouts once per request. Only selected maps transfer scene bytes.
 async function mapLocations(documents) {
   const source = await exactPath(path.join(await realpath(documents), 'cs-sim', 'maps')).catch(() => null);
-  const checkout = await directorCheckoutRoot(documents).catch(() => null);
-  const preview = checkout && await exactPath(path.join(checkout, ...directorPreview)).catch(() => null);
+  const data = await directorDataRoot(documents).catch(() => null);
+  const preview = data && await exactPath(path.join(data, ...directorPreview)).catch(() => null);
   const locations = new Map(maps.map(map => [map.code, []]));
   function add(code, root, directory) {
     const entries = locations.get(code);
@@ -204,7 +215,7 @@ async function mapLocations(documents) {
   }
   for (const map of maps) {
     add(map.code, source, map.code);
-    if (map.directory) add(map.code, map.fromCheckout ? checkout : preview, map.directory);
+    if (map.directory) add(map.code, map.fromCheckout ? data && path.dirname(data) : preview, map.directory);
   }
   if (preview) {
     const folders = async directory => {
@@ -316,7 +327,7 @@ async function readPreparedMap(documents, map, armorySlots = null, lightmap = tr
 async function readHavenExtras(documents, root, directory) {
   const [spawnManifest, stone] = await Promise.all([
     inspectFile(root, `${directory}/haven.scene.json`, megabyte).then(readBoundedFile).catch(() => null),
-    directorCheckoutRoot(documents).then(checkout => inspectFile(checkout, havenStoneFile, 16 * megabyte))
+    directorDataRoot(documents).then(data => inspectFile(path.dirname(data), havenStoneFile, 16 * megabyte))
       .then(readBoundedFile).then(file => ({ ...file, relativePath: havenStoneTransferName })).catch(() => null),
   ]);
   return [spawnManifest, stone].filter(Boolean);

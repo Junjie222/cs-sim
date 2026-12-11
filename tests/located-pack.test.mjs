@@ -494,6 +494,21 @@ test('lists and pins checkout-level Lotus and Summit map packs while retaining t
   assert.deepEqual((await readDirectorMap(documents, 'local-abyss')).map(row => row.relativePath), [`${abyss}/scene.glb`]);
 });
 
+test('a moved Director data root can be a junction while links inside it remain invalid', async t => {
+  const { documents } = await fixture(t);
+  const checkout = path.join(documents, ...parts.slice(0, 4));
+  const data = path.join(documents, 'external-storage', 'Director', '.local');
+  const root = path.join(data, 'preview', 'app');
+  for (const relativePath of ['packs/haven-20261023/maps/Triad/scene.glb', ...weaponPaths]) await put(root, relativePath);
+  await mkdir(checkout, { recursive: true });
+  await symlink(data, path.join(checkout, '.local'), process.platform === 'win32' ? 'junction' : 'dir');
+  assert.equal(await findDirectorPack(documents), root);
+  const outside = path.join(documents, 'external-storage', 'other');
+  await put(outside, 'scene.glb');
+  await symlink(outside, path.join(root, 'packs', 'haven-20261023', 'maps', 'Ascent'), process.platform === 'win32' ? 'junction' : 'dir');
+  assert.deepEqual(await listDirectorMaps(documents), ['local-haven']);
+});
+
 test('does not discover an incomplete pack or an outside directory link', async t => {
   const { documents, root } = await fixture(t);
   const haven = 'packs/haven-20261023/maps/Triad/scene.glb';

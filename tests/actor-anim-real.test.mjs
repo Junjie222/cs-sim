@@ -68,6 +68,33 @@ async function loadTeam(team) {
 }
 
 for (const team of ['ct', 't']) {
+  test(`de_mirage ${team}.glb: a direct seek to a moving actor's death gives the same fall as drawing its last living frame`, async t => {
+    const rig = await loadTeam(team)
+    if (rig.skip) return t.skip(rig.skip)
+    const actor = new THREE.Group()
+    actor.add(rig.scene)
+    const death = { x: -21, y: 0, z: -17, yaw: -2.38, zone: 'head', index: 0, bulletYaw: 0.75,
+      anim: syntheticAnim({}, 3, 0, 0.8), elapsed: 1.15 }
+    const alive = anim => poseCs2Alive(rig.rig, anim)
+    const fall = drawnAtDeath => {
+      const local = { model: rig.scene }
+      rig.rig.invalidate()
+      alive(death.anim)
+      actor.rotation.y = death.yaw
+      actor.position.set(death.x - 0.4, death.y - 0.13, death.z + 0.35)
+      actor.updateMatrixWorld(true)
+      actor.position.set(death.x, death.y, death.z)
+      if (drawnAtDeath) actor.updateMatrixWorld(true)
+      // Use an independent world to force a new capture, bypassing the per-death cache.
+      poseRagdoll(local, death, {}, alive)
+      return local.ragdoll.out
+    }
+    const continuous = fall(true), sought = fall(false)
+    assert.ok(continuous.pelvis[1] < 0.35, 'the pelvis settles close to the floor')
+    assert.deepEqual(sought.pelvis, continuous.pelvis)
+    assert.deepEqual(sought.quats, continuous.quats)
+  })
+
   test(`de_mirage ${team}.glb: the corpse ragdoll of the real rig stays on the floor, starts in the alive pose, rests and is scrub-safe`, async t => {
     const rig = await loadTeam(team)
     if (rig.skip) return t.skip(rig.skip)

@@ -2,6 +2,7 @@
 // usage: node tools/smoke/editor-smoke.mjs <take.json> <output dir> [--render]
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import assert from 'node:assert/strict';
 import { launchApp, sleep } from './app-session.mjs';
 
 const [takePath, outDir] = process.argv.slice(2);
@@ -20,6 +21,9 @@ try {
   await sleep(2500);
   results.editorOpenMs = Date.now() - openStarted;
   await shot('02-editor-pov');
+  // A saved take may open on a very short selection, or with a path already present.
+  await evaluate(`document.getElementById('trim-reset').click(), document.getElementById('cam-key-clear').click(), true`);
+  await setValue('seek', 0, 'input');
 
   // Free cam: switch with the hotkey, fly back and up, then look around with a right-drag.
   await tap('Digit2');
@@ -33,6 +37,7 @@ try {
   await shot('03-free-cam');
 
   // Two camera keys a second apart, then preview the path.
+  await setValue('cam-fov', 72, 'input');
   await tap('KeyK');
   await setValue('seek', 1.5, 'input');
   await tap('KeyD', 700);
@@ -60,6 +65,15 @@ try {
   await sleep(600);
   results.pathMode = await evaluate(`document.getElementById('camera').value`);
   await shot('04-camera-path');
+  assert.equal(results.pathMode, 'path');
+  assert.equal(results.draggedKey[1], '00:01.25');
+  await setValue('cam-fov', 81, 'input');
+  results.detachedFov = await evaluate(`window.strafeEditorCamera().fov`);
+  assert.equal(results.detachedFov, 81);
+  await tap('Digit5');
+  await sleep(250);
+  results.pathFov = await evaluate(`document.getElementById('cam-fov').valueAsNumber`);
+  assert.equal(results.pathFov, 72);
 
   // Clear the path, then undo and redo it.
   const keyCount = () => evaluate(`document.getElementById('cam-key-count').textContent`);
@@ -104,6 +118,7 @@ try {
   await tap('KeyN');
   await sleep(300);
   results.nPauses = (await evaluate(playLabel)) === idle;
+  assert.ok(results.nPlays && results.nPauses);
   results.tabs = await evaluate(`[...document.querySelectorAll('.ed-tabs [role=tab]')].map(tab => tab.textContent.trim())`);
   results.topButtons = await evaluate(`['play-cine', 'cam-toggle'].map(id => { const b = document.getElementById(id); return b && !b.disabled; })`);
   // A middle click keys the camera at the playhead and hands over to the free cam.
@@ -156,6 +171,8 @@ try {
     await waitFor(`/Saved|canceled|Error|failed|exceeds|No video/i.test(document.getElementById('status').textContent) && document.getElementById('progress-box').hidden`, 600_000, 'render');
     results.renderMs = Date.now() - renderStarted;
     results.renderStatus = await evaluate(`document.getElementById('status').textContent`);
+    assert.match(results.renderStatus, /Saved/);
+    assert.match(results.summary, /120 frames/);
     // One second around the take's first shot, so the render carries game sound.
     const recorded = JSON.parse(await fs.readFile(takePath, 'utf8'));
     const shotTick = recorded.frames.findIndex(frame => frame.shot);
@@ -176,9 +193,10 @@ try {
       await evaluate(`document.getElementById('video').click(), true`);
       await waitFor(`/Saved|canceled|Error|failed|exceeds|No video/i.test(document.getElementById('status').textContent) && document.getElementById('progress-box').hidden`, 600_000, 'sound render');
       results.soundRenderStatus = await evaluate(`document.getElementById('status').textContent`);
+      assert.match(results.soundRenderStatus, /Saved/);
       results.blendSummary = await evaluate(`document.getElementById('video-summary').textContent`);
     }
-    // The burned-in overlays across the take's first kill: caption, crosshair and kill feed in first person.
+    // The burned-in overlays across the take's first kill: crosshair and kill feed in first person.
     const take = JSON.parse(await fs.readFile(takePath, 'utf8'));
     const killTick = take.frames.findIndex((frame, index) => index > 0 &&
       frame.bots?.some((bot, b) => bot[5] === 0 && take.frames[index - 1].bots?.[b]?.[5] > 0));
@@ -190,8 +208,6 @@ try {
       await setValue('video-fade-in', '0');
       await setValue('video-fade-out', '0');
       await evaluate(`(() => {
-        const caption = document.getElementById('video-caption');
-        caption.value = 'smoke caption'; caption.dispatchEvent(new Event('input')); caption.dispatchEvent(new Event('change'));
         for (const id of ['video-crosshair', 'video-killfeed']) { const box = document.getElementById(id); box.checked = true; box.dispatchEvent(new Event('change')); }
         const seek = document.getElementById('seek');
         seek.value = '${at + 1}'; seek.dispatchEvent(new Event('input')); document.getElementById('mark-out').click();
@@ -202,6 +218,7 @@ try {
       await evaluate(`document.getElementById('video').click(), true`);
       await waitFor(`/Saved|canceled|Error|failed|exceeds|No video/i.test(document.getElementById('status').textContent) && document.getElementById('progress-box').hidden`, 600_000, 'overlay render');
       results.overlayRenderStatus = await evaluate(`document.getElementById('status').textContent`);
+      assert.match(results.overlayRenderStatus, /Saved/);
     }
     const videos = (await fs.readdir(saveDir)).filter(name => /\.(mp4|webm)$/.test(name));
     results.videos = await Promise.all(videos.map(async name => ({ name, bytes: (await fs.stat(path.join(saveDir, name))).size })));
@@ -216,4 +233,5 @@ try {
   await fs.writeFile(path.join(outDir, 'results.json'), JSON.stringify(results, null, 2));
   console.log(JSON.stringify(results, null, 2));
   await app.close();
+  if (results.error || results.consoleErrors.length) process.exitCode = 1;
 }

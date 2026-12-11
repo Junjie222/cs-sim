@@ -227,6 +227,50 @@ test('bot gait is derived from the bot rows and the crouch mask', () => {
   assert.equal(sampleReplay(replay, secondsOf(160)).botAnim[0], null);
 });
 
+test('impact lookup preserves order and ages across backwards seeks and round boundaries', () => {
+  const take = recorder();
+  for (let i = 0; i < 60; i++) {
+    const tracer = { start: [0, 0, 0], end: [i, 0, 0], impacts: [{ kind: 'wall', pos: [i, 0, 0] }] };
+    take.capture({ ...stand, teleport: i === 25 || i === 50 }, [], [0, 8, 25, 40].includes(i) ? { tracer } : {});
+  }
+  const replay = roundTrip(take);
+  const at = i => sampleReplay(replay, secondsOf(i)).impacts?.map(ev => [ev.pos[0], ev.age * TICK_RATE]);
+  assert.equal(at(51), undefined);
+  assert.deepEqual(at(43), [[40, 3], [25, 18]]);
+  assert.deepEqual(at(10), [[8, 2], [0, 10]]);
+  assert.deepEqual(at(25), [[25, 0]]);
+});
+
+test('a running bot carries momentum to the last living sample without borrowing another life or a teleport', () => {
+  const take = recorder();
+  for (let i = 0; i < 42; i++) {
+    const alive = i < 20 || i >= 22;
+    // Positions are stored to millimetres. Use exact millimetre steps.
+    const z = i < 22 ? -0.032 * i : i < 32 ? 15 + 0.016 * (i - 22) : -30;
+    take.capture({ ...stand, teleport: i === 32 }, [], { bots: [[0, 0, z, 0, 0, alive ? 100 : 0, false]] });
+  }
+  const replay = roundTrip(take);
+  const at = i => sampleReplay(replay, secondsOf(i));
+  near(at(20).botDeathAnim[0].fwd, 0.032 * TICK_RATE);
+  near(at(19).botSpeeds[0], 0.032 * TICK_RATE);
+  near(at(22).botAnim[0].fwd, -0.016 * TICK_RATE);
+  near(at(31).botAnim[0].fwd, -0.016 * TICK_RATE);
+  near(at(32).botSpeeds[0], 0);
+  assert.deepEqual(at(21).botDeathAnim[0], at(19).botAnim[0]);
+});
+
+test('recording mid-fall preserves the physics clock beyond the legacy animation limit', () => {
+  const take = recorder();
+  const bots = [[0, 0, 0, 0, 0, 0, false]];
+  for (let i = 0; i < 10; i++) take.capture(stand, [], { bots, botDeathAges: [BOT_FALL_SECONDS], botDeathElapsed: [1.75 + i / TICK_RATE] });
+  const replay = roundTrip(take);
+  assert.equal(replay.frames[1].botDeathElapsed, undefined);
+  near(sampleReplay(replay, secondsOf(5)).botDeathElapsed[0], 1.75 + 5 / TICK_RATE);
+  assert.equal(sampleReplay(replay, 0).botDeathAges[0], BOT_FALL_SECONDS);
+  replay.frames[0].botDeathElapsed = [-1];
+  assert.throws(() => parseReplay(JSON.stringify(replay), MAPS));
+});
+
 test('bot deaths expose an uncapped clock, the stance at death and the bullet yaw', () => {
   const live = [0, 0, 0, 0, 0, 100, false];
   const dead = [0, 0, 0, 0, 0, 0, false];

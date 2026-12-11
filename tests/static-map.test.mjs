@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { Bone, BoxGeometry, BufferAttribute, BufferGeometry, Group, Matrix4, Mesh, MeshStandardMaterial, ShaderLib, Skeleton, SkinnedMesh, Texture, Vector3, Vector4 } from 'three'
+import { Bone, BoxGeometry, BufferAttribute, BufferGeometry, Frustum, Group, Matrix4, Mesh, MeshStandardMaterial, PerspectiveCamera, ShaderLib, Skeleton, SkinnedMesh, Texture, Vector3, Vector4 } from 'three'
 import { bakeStaticSkins, batchStaticMap, compactSharedGeometry, releaseGeometryAfterUpload } from '../src/static-map.mjs'
 import { sortOpaqueDraws } from '../src/static-map-materials.mjs'
 
@@ -12,6 +12,32 @@ function place(parent, geometry, material, x, y = 0, z = 0) {
   parent.add(mesh)
   return mesh
 }
+
+test('camera culling tests the parts of a map-wide batch and restores visibility between views', () => {
+  const root = new Group()
+  const material = new MeshStandardMaterial()
+  const geometry = new BoxGeometry()
+  for (const x of [-100, -99, 99, 100]) place(root, geometry, material, x, 0, -5)
+  const hidden = place(root, geometry, material, 0, 0, -5)
+  hidden.visible = false
+  const visibility = batchStaticMap(root, { multiDraw: true })
+  const batch = root.children.find(mesh => mesh.isBatchedMesh)
+  const camera = new PerspectiveCamera(70, 1, 0.1, 200)
+  const viewAt = x => {
+    camera.position.x = x
+    camera.updateMatrixWorld()
+    visibility.cull(new Frustum().setFromProjectionMatrix(new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)))
+    const visible = batch.visible
+    visibility.restore()
+    assert.equal(batch.visible, true)
+    assert.equal(hidden.visible, false)
+    return visible
+  }
+  assert.equal(viewAt(0), false)
+  assert.equal(viewAt(100), true)
+  assert.equal(viewAt(-100), true)
+  assert.equal(viewAt(0), false)
+})
 
 test('near opaque copies share one draw while retaining their world transforms and material', () => {
   const root = new Group()

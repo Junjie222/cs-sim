@@ -17,7 +17,8 @@ import { createRoutePreview } from './route-preview.mjs';
 import { applySceneLook, createGradePass, DEFAULT_LOOK, gradeIsNeutral } from './editor-look.mjs';
 import { disposeMapTextureSources, disposePreparedMapBitmap, mapTextureSourcesReleased, releaseUploadedMapTextureSources } from './map-textures.mjs';
 import { clampCs2ViewmodelOffset, CS2_VIEWMODEL_FOV, isCounterStrikeMap, sourceVerticalFov, viewmodelMotion, VIEWMODEL_PRESETS, weaponFireKick } from './viewmodel-motion.mjs';
-import { createGaitTracker } from './anim-gait.mjs';
+import { createGaitTracker, groundBelow } from './anim-gait.mjs';
+import { RAGDOLL_BONES } from './ragdoll.mjs';
 import { createCs2Rig, detectCs2Clips, poseCs2Alive, syntheticAnim } from './actor-anim.mjs';
 import { poseRagdoll } from './actor-ragdoll.mjs';
 import { applyGloveStyle, gloveStyleId } from './gloves.mjs';
@@ -905,9 +906,12 @@ function poseCs2Actor(actor, local, pose, stance, swing, speed, extra) {
     // The corpse is a ragdoll that starts from the pose of the last living moment; the actor itself stays where it died.
     death.yaw = pose.yaw;
     death.x = pose.x; death.y = pose.y; death.z = pose.z;
-    actor.rotation.y = pose.yaw;
-    actor.updateWorldMatrix(true, false);
-    const posed = poseRagdoll(local, death, extra.world, anim => poseCs2Alive(rig, anim ?? syntheticAnim(local.synthAnim ??= {}, 0, death.crouched ? 1 : 0, 0)));
+    // Preserve the body's ladder alignment, including when seeking directly into a fall.
+    actor.rotation.set(0, pose.yaw + rig.bodyYaw, 0);
+    const posed = poseRagdoll(local, death, extra.world, anim => {
+      poseCs2Alive(rig, anim ?? syntheticAnim(local.synthAnim ??= {}, 0, death.crouched ? 1 : 0, 0));
+      actor.rotation.y = pose.yaw + rig.bodyYaw;
+    });
     if (posed) rig.invalidate(); // the bones now hold the ragdoll: the mixer must rewrite them when the actor lives again
     else if (posed === null) {
       // A rig without the full skeleton cannot ragdoll: it keeps its pose and tips over.
@@ -1516,31 +1520,66 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
   const inverseViewRotation = new THREE.Quaternion();
   const lightTarget = new THREE.Vector3();
   let sceneKey;
+  let dynamicShadows = false;
   const staticShadows = [];
   scene.traverse(object => {
     if (object.shadow?.autoUpdate === false) staticShadows.push(object.shadow);
+    else if (object.castShadow && object.shadow) dynamicShadows = true;
     if (counterStrike && object.isDirectionalLight && object.castShadow) sceneKey ??= object;
   });
   let shadowRenderer;
   let shadowRenderInfo;
   const playerModel = actorModel(0xa1ad76);
   const bots = Array.from({ length: 9 }, (_, index) => actorModel(index < 4 ? 0x578785 : 0xb26352, { botGlow: true }));
+  const contacts = [['pelvis', 0.98], ['spine_2', 0.9], ['head_0', 0.62], ['ankle_L', 0.52], ['ankle_R', 0.52]]
+    .map(([name, scale]) => [RAGDOLL_BONES.indexOf(name), scale]);
   const contactShadows = new THREE.InstancedMesh(
     new THREE.PlaneGeometry(1.05, 1.05).rotateX(-Math.PI / 2),
     new THREE.MeshBasicMaterial({ map: getContactShadowTexture(), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1 }),
-    11,
+    (bots.length + 1) * contacts.length,
   );
   contactShadows.name = 'ActorContactShadows';
   contactShadows.frustumCulled = false;
   contactShadows.visible = false;
   const shadowTransform = new THREE.Object3D();
+  const contactPoint = new THREE.Vector3();
   scene.add(playerModel, ...bots, contactShadows);
   let teammateModel;
   const blockers = map.nearbySolids ? null : map.solids.map(solid => setBox(new THREE.Box3(), solid));
   // The boxes corpses fall onto (the same movement solids the players collide with).
   const ragdollWorld = { solids: (x, z, radius, low, high) => map.nearbySolids?.(x, z, radius, low, high)
     ?? (map.solids ?? []).filter(solid => Math.abs(solid.x - x) < radius + solid.w / 2 && Math.abs(solid.z - z) < radius + solid.d / 2 && solid.y + solid.h / 2 >= low && solid.y - solid.h / 2 <= high) };
+  // The baked shadows don't contain actors. Keep soft contacts under the actual settling bones,
+  // even when they land on different steps. Reuse the transforms once the body is at rest.
+  function addFallShadows(actor, count) {
+    const local = actor.userData.localActor;
+    const state = local?.ragdoll;
+    if (!state) return count;
+    if (state.shadowTime !== state.time) {
+      state.shadowTime = state.time;
+      const [x, y, z] = state.out.pelvis;
+      const solids = ragdollWorld.solids(x, z, 1.6, y - 2, y + 1);
+      state.shadows ??= contacts.map(() => new THREE.Matrix4());
+      state.shadowCount = 0;
+      for (const [index, size] of contacts) {
+        local.ragdollBones[index].getWorldPosition(contactPoint);
+        const { x, y, z } = contactPoint;
+        const floor = groundBelow(solids, x, y, z, 0.02);
+        if (floor === null || y - floor >= 0.55) continue;
+        const scale = size * (1 - THREE.MathUtils.smoothstep(y - floor, 0.18, 0.55));
+        shadowTransform.position.set(x, floor + 0.012, z);
+        shadowTransform.scale.set(scale, 1, scale);
+        shadowTransform.updateMatrix();
+        state.shadows[state.shadowCount++].copy(shadowTransform.matrix);
+      }
+    }
+    for (let i = 0; i < state.shadowCount; i++) contactShadows.setMatrixAt(count++, state.shadows[i]);
+    return count;
+  }
   const scratchBox = new THREE.Box3();
+  const viewFrustum = new THREE.Frustum();
+  const viewProjection = new THREE.Matrix4();
+  const staticVisibility = scene.userData.staticVisibility;
 
   // `mode` is 'pov', 'follow', 'wide', or 'free'. Free mode places the camera at pose.cameraOverride:
   // { x, y, z, yaw, pitch, roll, fov } with fov as a Source (4:3 horizontal) field of view.
@@ -1552,6 +1591,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     try {
       drawScene(renderer, pose, mode, time, thumbnailSize);
     } finally {
+      staticVisibility?.restore();
       renderer.toneMappingExposure = baseExposure;
     }
     if (csLut && !thumbnailSize) (lutPass ??= createLutPass(csLut)).render(renderer);
@@ -1645,6 +1685,16 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
         playerModel.position.y += fall * 0.19;
       }
     }
+    // Skinned mesh bounds are stale after posing. Cull the entire rig only when its full range of
+    // motion is outside the shot, including held items, the possible slide and a drop to a lower floor.
+    // A fresh shadow map also needs geometry behind the camera.
+    const cameraOnly = renderer.isWebGLRenderer && !dynamicShadows && !staticShadows.some(shadow => shadow.needsUpdate);
+    const cullActors = cameraOnly && map.teamModels;
+    if (cameraOnly && (staticVisibility || cullActors)) {
+      camera.updateMatrixWorld();
+      viewFrustum.setFromProjectionMatrix(viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+      staticVisibility?.cull(viewFrustum);
+    }
     for (const [index, model] of bots.entries()) {
       const row = pose.bots?.[index];
       model.visible = Boolean(row);
@@ -1704,13 +1754,23 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
             ud.gaitTime = null;
             const elapsed = pose.botDeathElapsed?.[index] ?? (deathAge >= BOT_FALL_SECONDS - 1e-6 ? LONG_DEAD_SECONDS : deathAge);
             // The pose the fall starts from: the take's own gait data of the last living tick, else what the view saw last (live).
-            if (ud.lastAnim) { ud.deathAnim = ud.lastAnim; ud.lastAnim = null; }
+            if (pose.botDeathAnim) ud.deathAnim = pose.botDeathAnim[index] ?? null;
+            else if (ud.lastAnim) ud.deathAnim = ud.lastAnim;
+            ud.lastAnim = null;
             extra.death = fillDeath(ud.deathInput ??= {}, elapsed, deathZone, pose.botDeathCrouched?.[index], index, pose.botDeathYaws?.[index],
-              pose.botDeathAnim?.[index] ?? ud.deathAnim);
+              ud.deathAnim);
           } else {
             extra.anim = pose.botAnim ? pose.botAnim[index] ?? null : liveBotAnim(ud, pose, index, row, time);
             ud.deathAnim = null;
             if (extra.anim) ud.lastAnim = Object.assign(ud.lastAnim ?? {}, extra.anim);
+          }
+          if (cullActors) {
+            const reach = defeated ? 2.6 : 2;
+            scratchBox.min.set(row[0] - reach, row[1] - (defeated ? 7 : 0.6), row[2] - reach);
+            scratchBox.max.set(row[0] + reach, row[1] + (defeated ? 3.5 : 2.6), row[2] + reach);
+            model.visible = viewFrustum.intersectsBox(scratchBox);
+            // Keep live gait and falls advancing off camera. A take can reconstruct either on demand.
+            if (!model.visible && (!defeated || pose.botDeathAnim)) continue;
           }
         }
         poseActor(model, { x: row[0], y: row[1], z: row[2], yaw: row[3], pitch: row[4],
@@ -1727,6 +1787,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
         model.userData.prevX = null;
         model.userData.smoothedSpeed = 0;
         model.userData.gaitTime = null;
+        model.userData.lastAnim = model.userData.deathAnim = null;
       }
     }
     const teammate = pose.boostTeammate;
@@ -1781,7 +1842,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       model.position.x -= 0.05 * inspect;
       poseWeapon(model, pose, time);
     }
-    let shadowCount = 0;
+    let shadowCount = playerModel.visible && dead ? addFallShadows(playerModel, 0) : 0;
     if (playerModel.visible && !dead) {
       shadowTransform.position.set(x, y + 0.015, z);
       shadowTransform.scale.set(1, 1, 1);
@@ -1790,7 +1851,11 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     }
     for (const [index, model] of bots.entries()) {
       const row = pose.bots?.[index];
-      if (!model.visible || !row || row[5] <= 0) continue;
+      if (!model.visible || !row) continue;
+      if (row[5] <= 0) {
+        shadowCount = addFallShadows(model, shadowCount);
+        continue;
+      }
       shadowTransform.position.set(row[0], row[1] + 0.015, row[2]);
       shadowTransform.scale.set(1, 1, 1);
       shadowTransform.updateMatrix();

@@ -329,17 +329,25 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   $('cam-view').onchange = () => { if ($('cam-view').value) setMode($('cam-view').value); };
   $('cam-handheld').oninput = () => { remember('handheld'); handheld = $('cam-handheld').valueAsNumber; refreshCameraControls(); changed(); };
   $('cam-fov').oninput = () => {
+    // Switching out of a path refreshes the controls. Keep the actual slider input across that refresh.
+    const fov = $('cam-fov').valueAsNumber;
     if (mode() === 'path') setMode('free', { fromPath: true });
     ensureFree();
-    free.fov = $('cam-fov').valueAsNumber;
+    free.fov = fov;
     refreshCameraControls();
     changed();
   };
   $('cam-speed').oninput = () => { free.speed = $('cam-speed').valueAsNumber; refreshCameraControls(); };
 
+  function refreshCameraFov(fov) {
+    const rounded = Math.round(fov);
+    if ($('cam-fov').valueAsNumber !== rounded) $('cam-fov').value = String(rounded);
+    const label = `${rounded}°`;
+    if ($('cam-fov-val').textContent !== label) $('cam-fov-val').textContent = label;
+  }
   function refreshCameraControls() {
-    $('cam-fov').value = String(Math.round(free.fov));
-    $('cam-fov-val').textContent = `${Math.round(free.fov)}°`;
+    const path = mode() === 'path' && keys.length ? sampleCameraPath(keys, currentTime(), interpolation) : null;
+    refreshCameraFov(path?.fov ?? free.fov);
     $('cam-speed').value = String(free.speed);
     $('cam-speed-val').textContent = `${free.speed.toFixed(free.speed < 2 ? 2 : 1)} m/s`;
     $('cam-handheld').value = String(handheld);
@@ -551,7 +559,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   function hasEdit() { return keys.length > 0 || look.preset !== 'default' || handheld > 0; }
 
   return {
-    cameraFor, step, loadTake, snapshot, hasEdit, refreshEnabled, refreshKeys, refreshCameraControls, undo, redo,
+    cameraFor, step, loadTake, snapshot, hasEdit, refreshEnabled, refreshKeys, refreshCameraControls, refreshCameraFov, undo, redo,
     /** Whether this Ctrl chord is a fly key (Ctrl held down in the free cam) rather than a shortcut. */
     flyChord: event => (event.ctrlKey || event.metaKey) && chordFor(event) === 'fly',
     /** The free cam's pose (a copy), for checks and the debug hook. */

@@ -199,6 +199,16 @@ function checkedCombat(combat, tick) {
       return compact(age);
     });
   }
+  // The legacy fall clock stops before the physics simulation does. Keep the full clock at take start.
+  if (tick === 0 && combat.botDeathElapsed !== undefined) {
+    const elapsed = combat.botDeathElapsed;
+    if (!Array.isArray(elapsed) || elapsed.length !== bots?.length) throw invalid();
+    fields.botDeathElapsed = Array.from(elapsed, (age, i) => {
+      if (age === null && bots[i][5] > 0) return null;
+      if (bots[i][5] !== 0 || !Number.isFinite(age) || age < 0) throw invalid();
+      return compact(Math.min(age, LONG_DEAD_SECONDS));
+    });
+  }
   if (combat.botDeathZones !== undefined) {
     const zones = combat.botDeathZones;
     if (!Array.isArray(zones) || zones.length !== bots?.length) throw invalid();
@@ -441,18 +451,6 @@ export function replayDuration(replay) {
   return (replay.frames.length - 1) / replay.tickRate;
 }
 
-function botDeathAgeAt(replay, index, tick, bot) {
-  const first = Math.max(0, index - Math.ceil(BOT_FALL_SECONDS * replay.tickRate));
-  for (let frame = index; frame > first; frame--) {
-    if (replay.frames[frame - 1].bots?.[bot]?.[5] !== 0) {
-      return Math.min(BOT_FALL_SECONDS, (tick - frame) / replay.tickRate);
-    }
-  }
-  if (first > 0) return BOT_FALL_SECONDS;
-  const initialAge = replay.frames[0].botDeathAges?.[bot] ?? BOT_FALL_SECONDS;
-  return Math.min(BOT_FALL_SECONDS, initialAge + tick / replay.tickRate);
-}
-
 function weaponTimingFor(replay) {
   const cached = weaponTimings.get(replay);
   if (cached) return cached;
@@ -462,6 +460,8 @@ function weaponTimingFor(replay) {
   const equipTicks = new Int32Array(replay.frames.length);
   const inspectTicks = new Int32Array(replay.frames.length);
   const deathTicks = new Int32Array(replay.frames.length);
+  const impactTicks = new Int32Array(replay.frames.length);
+  let impactTick = -1;
   let weapon = replay.frames[0].weapon;
   let skin = replay.frames[0].skin === undefined ? replay.weaponSkins?.[weapon] : replay.frames[0].skin;
   let shotTick = -1;
@@ -495,10 +495,13 @@ function weaponTimingFor(replay) {
       if (deathTick < 0) deathTick = tick;
     } else deathTick = -1;
     deathTicks[tick] = deathTick;
+    if (frame.teleport) impactTick = -1;
+    if (frame.tracer?.impacts?.length) impactTick = tick;
+    impactTicks[tick] = impactTick;
     drawCuts[tick] = Number(Boolean(drawCut));
   }
 
-  const timing = { shotTicks, reloadTicks, equipTicks, inspectTicks, deathTicks, drawCuts };
+  const timing = { shotTicks, reloadTicks, equipTicks, inspectTicks, deathTicks, impactTicks, drawCuts };
   weaponTimings.set(replay, timing);
   return timing;
 }
@@ -642,7 +645,7 @@ function animTrackFor(replay) {
 
 /**
  * Gait and death bookkeeping for every bot row, precomputed once per replay. Velocity is the position change over a
- * +-0.05 s window (the same window botSpeeds uses), ignoring windows that span a death, teleport or respawn.
+ * +-0.05 s window clipped to one uninterrupted life, so the last living pose retains its momentum.
  * `deathStart` is the (possibly fractional or negative) tick a bot's current death began; takes that open on a dead
  * bot start from its recorded capped age, or from a long time ago when that age is saturated. Null without bots.
  */
@@ -658,12 +661,6 @@ function botTrackFor(replay) {
   }
   const dt = 1 / tickRate;
   const radius = Math.max(1, Math.round(tickRate * 0.05));
-  const teleportAt = new Int32Array(count);
-  let lastTeleport = -1;
-  for (let i = 0; i < count; i++) {
-    if (frames[i].teleport) lastTeleport = i;
-    teleportAt[i] = lastTeleport;
-  }
   const tracker = createGaitTracker();
   const out = {};
   const rows = Array.from({ length: bots }, (_, bot) => {
@@ -676,6 +673,7 @@ function botTrackFor(replay) {
     };
     tracker.reset();
     let alive = false, deathStart = NaN, deathCrouched = 0;
+    let segmentStart = 0, segmentEnd = -1;
     for (let i = 0; i < count; i++) {
       const frame = frames[i];
       const bits = frame.botCrouch ?? 0;
@@ -686,11 +684,11 @@ function botTrackFor(replay) {
           let start = i;
           if (i === 0) {
             const age = frame.botDeathAges?.[bot] ?? BOT_FALL_SECONDS;
-            start = -(age >= BOT_FALL_SECONDS - 1e-6 ? LONG_DEAD_SECONDS : age) * tickRate;
+            start = -(frame.botDeathElapsed?.[bot] ?? (age >= BOT_FALL_SECONDS - 1e-6 ? LONG_DEAD_SECONDS : age)) * tickRate;
           }
           deathStart = start;
           deathCrouched = crouched;
-          if (i > 0 && alive) row.deathAnims.set(start, botGaitAt(row, i - 1));
+          if (alive && !frame.teleport) row.deathAnims.set(start, botGaitAt(row, i - 1));
         }
         row.deathStart[i] = deathStart;
         row.deathCrouched[i] = deathCrouched;
@@ -699,16 +697,24 @@ function botTrackFor(replay) {
         alive = false;
         continue;
       }
-      const first = Math.max(0, i - radius), last = Math.min(count - 1, i + radius);
+      if (i > segmentEnd) {
+        segmentStart = segmentEnd = i;
+        while (segmentEnd + 1 < count) {
+          const next = frames[segmentEnd + 1], to = next.bots?.[bot], from = frames[segmentEnd].bots[bot];
+          if (next.teleport || !(to?.[5] > 0) || Math.hypot(to[0] - from[0], to[2] - from[2]) > BOT_MOVE_LIMIT) break;
+          segmentEnd++;
+        }
+      }
+      const first = Math.max(segmentStart, i - radius), last = Math.min(segmentEnd, i + radius);
       const from = frames[first].bots?.[bot], to = frames[last].bots?.[bot];
       let vx = 0, vz = 0;
-      if (last > first && from?.[5] > 0 && to?.[5] > 0 && teleportAt[last] <= first) {
+      if (last > first) {
         const span = (last - first) * dt;
         vx = (to[0] - from[0]) / span;
         vz = (to[2] - from[2]) / span;
         if (Math.hypot(vx, vz) > BOT_SPEED_LIMIT) vx = vz = 0;
       }
-      tracker.step({ vx, vz, yaw: state[3], y: state[1], crouched: Boolean(crouched), teleport: !alive || Boolean(frame.teleport) }, dt, out);
+      tracker.step({ vx, vz, yaw: state[3], y: state[1], crouched: Boolean(crouched), teleport: i === segmentStart }, dt, out);
       alive = true;
       row.fwd[i] = out.fwd;
       row.left[i] = out.left;
@@ -829,7 +835,7 @@ export function sampleReplay(replay, seconds) {
     }
   }
 
-  const { shotTicks, reloadTicks, equipTicks, inspectTicks, deathTicks, drawCuts } = weaponTimingFor(replay);
+  const { shotTicks, reloadTicks, equipTicks, inspectTicks, deathTicks, impactTicks, drawCuts } = weaponTimingFor(replay);
   if (deathTicks[index] >= 0) {
     sample.deathAge = (tick - deathTicks[index]) / replay.tickRate;
     // How the runner died: the stance from the death tick, the zone and bullet yaw only when the take recorded them.
@@ -840,6 +846,7 @@ export function sampleReplay(replay, seconds) {
     // The gait data of the last living tick: the pose the runner's ragdoll starts from.
     const before = Math.max(0, deathTicks[index] - 1);
     sample.deathAnim = runnerAnimAt(replay, before, before, 0, before, replay.frames[before], replay.frames[before]);
+    sample.deathAnim.vy = replay.frames[before].vy ?? 0;
   }
   sample.anim = runnerAnimAt(replay, tick, index, blend, next, a, sample);
   const lastShotTick = shotTicks[index];
@@ -868,7 +875,7 @@ export function sampleReplay(replay, seconds) {
   }
   // Collect persistent surface impacts within the current round (stopping at any round-restart teleport cut).
   const firstImpactTick = Math.max(0, Math.floor(tick - REPLAY_IMPACT_SECONDS * replay.tickRate));
-  for (let shotTick = index; shotTick >= firstImpactTick; shotTick -= 1) {
+  for (let shotTick = impactTicks[index]; shotTick >= firstImpactTick; shotTick = impactTicks[shotTick - 1]) {
     const frame = replay.frames[shotTick];
     if (frame.tracer?.impacts?.length) {
       const age = (tick - shotTick) / replay.tickRate;
@@ -878,16 +885,22 @@ export function sampleReplay(replay, seconds) {
         list.push({ ...ev, age });
       }
     }
-    if (shotTick > firstImpactTick && frame.teleport) break;
+    if (shotTick === 0 || frame.teleport || sample.impacts?.length >= 128) break;
   }
 
   if (a.bots) {
     const botTrack = botTrackFor(replay);
     if (a.bots.some(row => row[5] === 0)) {
-      sample.botDeathAges = a.bots.map((row, i) => row[5] === 0 ? botDeathAgeAt(replay, index, tick, i) : null);
       if (a.botDeathZones) sample.botDeathZones = a.botDeathZones;
       // Uncapped seconds since death, the stance at death and the killing bullet's yaw (null when unknown).
       sample.botDeathElapsed = a.bots.map((row, i) => row[5] === 0 ? (tick - botTrack.rows[i].deathStart[index]) / replay.tickRate : null);
+      sample.botDeathAges = sample.botDeathElapsed.map((age, i) => {
+        if (age === null) return null;
+        const start = botTrack.rows[i].deathStart[index];
+        // The initial capped age is optional in legacy takes (including takes edited in place).
+        if (start <= 0) return Math.min(BOT_FALL_SECONDS, (replay.frames[0].botDeathAges?.[i] ?? BOT_FALL_SECONDS) + tick / replay.tickRate);
+        return Math.min(BOT_FALL_SECONDS, age);
+      });
       sample.botDeathCrouched = a.bots.map((row, i) => row[5] === 0 ? botTrack.rows[i].deathCrouched[index] === 1 : null);
       sample.botDeathYaws = a.bots.map((row, i) => row[5] === 0 ? a.botDeathYaws?.[i] ?? null : null);
       // The gait data of the last living tick of each corpse (the pose its ragdoll starts from), null when the take opens on a corpse.
@@ -897,14 +910,6 @@ export function sampleReplay(replay, seconds) {
     const start = Math.max(0, Math.ceil(tick - SHOT_FLASH_SECONDS * replay.tickRate));
     const recent = replay.frames.slice(start, index + 1);
     // Evaluate gait from the take so a seek or shutter subsample has the same pose as continuous playback.
-    const radius = Math.max(1, Math.round(replay.tickRate * 0.05));
-    const first = Math.max(0, index - radius);
-    const last = Math.min(lastTick, index + radius);
-    sample.botSpeeds = a.bots.map((row, i) => {
-      const from = replay.frames[first].bots?.[i], to = replay.frames[last].bots?.[i];
-      if (!from?.[5] || !to?.[5] || !row[5] || last === first) return 0;
-      return Math.min(6, Math.hypot(to[0] - from[0], to[2] - from[2]) * replay.tickRate / (last - first));
-    });
     sample.bots = a.bots.map((row, botIndex) => {
       const next = b.bots?.[botIndex];
       const jumped = !next || b.teleport || Math.hypot(next[0] - row[0], next[2] - row[2]) > 3.5;
@@ -916,6 +921,7 @@ export function sampleReplay(replay, seconds) {
       ];
     });
     sample.botAnim = a.bots.map((row, i) => botAnimAt(botTrack.rows[i], row, b, i, index, blend));
+    sample.botSpeeds = sample.botAnim.map(anim => Math.min(6, anim?.speed ?? 0));
   }
   return sample;
 }

@@ -264,6 +264,49 @@ test('the live view remembers the pose of the last living tick of a bot and the 
   assert.ok(bot().userData.localActor.ragdoll.key.includes('|'), 'the ragdoll is keyed by its inputs');
 });
 
+test('a seek to a take that starts dead never borrows a later running pose or another team rig', () => {
+  const { bot, draw } = createCs2View({ skeleton: true });
+  const initial = deadPose(0.2, { botDeathAnim: [null] });
+  draw(initial);
+  const original = boneDump(bot());
+  const sim = bot().userData.localActor.ragdoll.sim;
+  draw({ ...base, bots: [[3, 1, -4, 0.5, 0, 100, false]], botAnim: [fakeAnim({ fwd: RUN, speed: RUN, phase: 0.4 })] }, 10);
+  draw(initial);
+  assert.equal(boneDump(bot()), original);
+  assert.equal(bot().userData.localActor.ragdoll.sim, sim);
+  draw({ ...initial, team: 't' });
+  assert.notEqual(bot().userData.localActor.ragdoll.sim, sim);
+});
+
+test('an off-camera bot retains live gait and reappears in the correct pose after a camera turn', () => {
+  const { view, bot } = createCs2View({ skeleton: true });
+  const webgl = { ...renderer, isWebGLRenderer: true };
+  const pose = { ...base, bots: [[0, 0, 10, 0, 0, 100, false]], botVelocities: [[0, -RUN]] };
+  view.draw(webgl, pose, 'pov', 1);
+  view.draw(webgl, pose, 'pov', 1.05);
+  assert.equal(bot().visible, false);
+  assert.ok(bot().userData.lastAnim.speed > 5);
+  view.draw(webgl, { ...pose, yaw: Math.PI }, 'pov', 1.1);
+  assert.equal(bot().visible, true);
+  assert.ok(weightsOf(bot()).run_n[0] > 0.98);
+});
+
+test('a fallen bot casts contacts on its supporting floor and keeps the same shadows after a seek', () => {
+  const world = new THREE.Scene();
+  const teamModels = new Map([['t', cs2Rig('t-rig', { skeleton: true })]]);
+  const view = createView(world, { solids: [{ ...floor, y: 0.5 }], teamModels });
+  const shadows = world.getObjectByName('ActorContactShadows');
+  const at = elapsed => {
+    view.draw(renderer, deadPose(elapsed), 'pov', elapsed);
+    return Array.from(shadows.instanceMatrix.array.slice(0, 16 * shadows.count));
+  };
+  const settled = at(4);
+  assert.ok(shadows.count >= 2);
+  for (let i = 0; i < shadows.count; i++) near(settled[16 * i + 13], 1.012);
+  assert.notDeepEqual(at(0.1), settled);
+  assert.deepEqual(at(4), settled);
+});
+
 test('a settled corpse is not re-posed: the mixer and the bones are untouched while its inputs repeat', () => {
   const { bot, draw } = createCs2View({ skeleton: true });
   draw(deadPose(10), 1);
@@ -308,6 +351,23 @@ test('the runner dies as a ragdoll too (zone, stance, bullet) and is no longer t
   draw({ ...base, anim: fakeAnim() }, 4);
   assert.deepEqual(Object.keys(weightsOf(runner())), ['idle']);
   assert.equal(runner().position.y, 0);
+});
+
+test('a runner falling from a ladder keeps the body facing and airborne momentum survives a seek', () => {
+  const { runner, draw } = createCs2View({ skeleton: true });
+  const ladder = fakeAnim({ ladder: true, ladderAngle: 45, ladderPhase: 0.15, ladderBack: false });
+  draw({ ...base, anim: ladder }, 1);
+  const yaw = runner().rotation.y;
+  near(yaw, -Math.PI / 4);
+  draw({ ...base, health: 0, deathAge: 0, deathAnim: ladder }, 1.1);
+  near(runner().rotation.y, yaw);
+  const airborne = vy => {
+    draw({ ...base, health: 0, deathAge: 0.06, deathAnim: fakeAnim({ air: true, jumped: true, airTime: 0.2, height: 1, vy }) }, 2);
+    return worldPelvis(runner()).y;
+  };
+  assert.ok(airborne(3) > airborne(-3) + 0.05);
+  draw({ ...base, health: 0, deathAge: 0.12, deathAnim: ladder }, 1.22);
+  near(runner().rotation.y, yaw);
 });
 
 test('a rig without the full skeleton cannot ragdoll: it keeps its pose and tips over like a box actor', () => {
