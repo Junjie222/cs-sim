@@ -282,6 +282,7 @@ test('bot deaths expose an uncapped clock, the stance at death and the bullet ya
       botCrouch: (i === 100 ? 0 : i > 100 && i < 110 ? 1 : 0) | (i >= 300 ? 2 : 0),
       ...((first || second) && { botDeathZones: [first ? 'body' : null, second ? 'head' : null] }),
       ...((first || second) && { botDeathYaws: [first ? -2 : null, second ? 3 : null] }),
+      ...((first || second) && { botDeathPitches: [first ? 0.21 : null, second ? -0.3 : null] }),
     });
   }
   const replay = roundTrip(take);
@@ -301,6 +302,9 @@ test('bot deaths expose an uncapped clock, the stance at death and the bullet ya
   near(second.botDeathElapsed[1], 20 / TICK_RATE, 1e-4);
   assert.deepEqual(second.botDeathCrouched, [false, true]);
   assert.deepEqual(second.botDeathYaws, [-2, 3]);
+  assert.deepEqual(second.botDeathPitches, [0.21, -0.3]);
+  assert.equal(replay.frames[301].botDeathPitches, undefined);
+  assert.deepEqual(sampleReplay(replay, secondsOf(105)).botDeathPitches, [0.21, null]);
   // The gait data of the last living tick travels with the death: the pose the corpse ragdoll starts from (a pure function of the take).
   const gait = sampleReplay(replay, secondsOf(99)).botAnim[0];
   assert.deepEqual(start.botDeathAnim[0], long.botDeathAnim[0], 'the same object content however late it is read');
@@ -340,10 +344,11 @@ test('runner deaths report stance, zone and bullet yaw; older takes fall back to
   const take = recorder();
   list.forEach((frame, i) => take.capture(frame, [], {
     health: i >= 25 ? 0 : 100,
-    ...(i >= 25 && { deathZone: 'head', deathYaw: 2.5 }),
+    ...(i >= 25 && { deathZone: 'head', deathYaw: 2.5, deathPitch: -0.18 }),
   }));
   const raw = take.finish();
   assert.equal(raw.frames[25].deathZone, 'head');
+  assert.equal(raw.frames[26].deathPitch, undefined);
   assert.equal(raw.frames[26].deathZone, undefined); // only the first health 0 frame carries it
   const replay = parseReplay(JSON.stringify(raw), MAPS);
   const alive = sampleReplay(replay, secondsOf(24));
@@ -351,6 +356,7 @@ test('runner deaths report stance, zone and bullet yaw; older takes fall back to
   assert.equal(alive.deathCrouched, undefined);
   const dead = sampleReplay(replay, secondsOf(28));
   assert.deepEqual([dead.deathZone, dead.deathYaw, dead.deathCrouched], ['head', 2.5, true]);
+  assert.equal(dead.deathPitch, -0.18);
   near(dead.deathAge, 3 / TICK_RATE, 1e-9);
   assert.equal(alive.deathAnim, undefined);
   assert.deepEqual(dead.deathAnim, sampleReplay(replay, secondsOf(27)).deathAnim, 'the runner ragdoll starts from the last living tick of the take');
@@ -406,6 +412,7 @@ test('malformed animation fields are rejected while recording and while loading'
     { botCrouch: 1.5 }, { botCrouch: -1 }, { botCrouch: 512 }, { botCrouch: 4 }, { botCrouch: '1' },
     { botDeathYaws: [null] }, { botDeathYaws: [1, null] }, { botDeathYaws: [null, 'x'] }, { botDeathYaws: [null, NaN] },
     { botDeathYaws: [null, 1e9] }, { botDeathYaws: 5 },
+    { botDeathPitches: [null, 2] }, { botDeathPitches: [0, null] }, { health: 0, deathPitch: -2 },
     { health: 100, deathZone: 'head' }, { health: 0, deathZone: 'arm' }, { health: 0, deathYaw: 'x' }, { health: 0, deathYaw: NaN },
     { deathYaw: 1 }, { health: 0, deathZone: 1 },
   ]) {

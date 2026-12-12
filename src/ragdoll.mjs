@@ -367,13 +367,13 @@ function hash(value) {
   return (h >>> 0) / 4294967296;
 }
 
-/** Velocity changes (m/s) the killing shot gives each particle; `b` is the bullet's horizontal direction. */
+/** Velocity changes (m/s) along the impact vector, with a small horizontal variation. */
 function impulses(zone, b, index, hint) {
   const dv = Array.from({ length: COUNT }, () => [0, 0, 0]);
   const give = (names, along, upward = 0, side = 0) => {
     for (const name of names) {
       const v = dv[P[name]];
-      v[0] += b[0] * along - b[2] * side; v[1] += upward; v[2] += b[2] * along + b[0] * side;
+      v[0] += b[0] * along - b[2] * side; v[1] += upward + b[1] * along; v[2] += b[2] * along + b[0] * side;
     }
   };
   const spread = (hint - 0.5) * 0.9; // a little sideways variation per victim
@@ -401,6 +401,7 @@ function impulses(zone, b, index, hint) {
 /**
  * Starts the simulation of one death (nothing is simulated until `advance` / `sampleRagdoll` asks for it). `input`:
  *   rest      world pose of the driven bones at the moment of death: { bone: [x, y, z, qx, qy, qz, qw] }
+ *   shotPitch optional vertical impact angle in radians (positive up)
  *   velocity  [vx, vy, vz] m/s of the victim (default 0)
  *   zone      'head' | 'body' | 'leg'
  *   shot      the bullet's travel direction as [x, z] (horizontal), or null when unknown
@@ -437,7 +438,18 @@ export function createRagdoll(input, world = null) {
     drift[0] = along * b[0] - across * b[2];
     drift[2] = along * b[2] + across * b[0];
   }
-  const dv = impulses(input.zone, b, input.index ?? 0, hash((input.index ?? 0) * 7919 + 13));
+  // Give the rigid groups a common translation in addition to the local reaction.
+  // Otherwise a swinging head can return to the starting point as the hips land.
+  const pitch = input.shot ? input.shotPitch ?? 0 : 0;
+  const direction = [b[0] * Math.cos(pitch), Math.max(-0.65, Math.min(0.35, Math.sin(pitch))), b[2] * Math.cos(pitch)];
+  const dv = impulses(input.zone, direction, input.index ?? 0, hash((input.index ?? 0) * 7919 + 13));
+  if (input.shot) {
+    const carry = input.zone === 'head' ? 0.5 : 0.35;
+    for (const name of GROUP_PARTICLES) {
+      const v = dv[P[name]];
+      for (let k = 0; k < 3; k++) v[k] += direction[k] * carry;
+    }
+  }
   const push = Array.from({ length: total }, (_, i) => dv[i] ?? [0, 0, 0]);
   for (const [index, representative] of model.skinParticles) push[index] = dv[representative];
   for (let i = 0; i < total; i += 1) {

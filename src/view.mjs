@@ -1439,11 +1439,12 @@ export function createRenderer(canvas, pixelRatio = 1, { antialias = true } = {}
 }
 
 /** Fills a victim record for the corpse ragdoll (the same scratch object is reused every frame); `anim` is the gait data of the last living moment. */
-function fillDeath(out, elapsed, zone, crouched, index, bulletYaw, anim) {
+function fillDeath(out, elapsed, zone, crouched, index, bulletYaw, anim, bulletPitch) {
   out.elapsed = elapsed;
   out.zone = zone ?? 'body';
   out.crouched = Boolean(crouched);
   out.index = index;
+  out.bulletPitch = bulletPitch ?? 0;
   out.bulletYaw = Number.isFinite(bulletYaw) ? bulletYaw : NaN;
   out.anim = anim ?? null;
   return out;
@@ -1689,7 +1690,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       const runnerExtra = playerModel.userData.poseExtra ??= { anim: null, death: null, world: ragdollWorld };
       runnerExtra.anim = pose.anim ?? null;
       runnerExtra.death = dead && playerModel.userData.localActor?.cs2
-        ? fillDeath(playerModel.userData.deathInput ??= {}, pose.deathAge ?? LONG_DEAD_SECONDS, pose.deathZone, pose.deathCrouched ?? crouched, 0, pose.deathYaw, pose.deathAnim) : null;
+        ? fillDeath(playerModel.userData.deathInput ??= {}, pose.deathAge ?? LONG_DEAD_SECONDS, pose.deathZone, pose.deathCrouched ?? crouched, 0, pose.deathYaw, pose.deathAnim, pose.deathPitch) : null;
       poseActor(playerModel, pose, time, speed, runnerExtra);
       if (!playerModel.userData.localActor?.cs2) {
         playerModel.rotation.z = fall * 1.45;
@@ -1769,7 +1770,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
             else if (ud.lastAnim) ud.deathAnim = ud.lastAnim;
             ud.lastAnim = null;
             extra.death = fillDeath(ud.deathInput ??= {}, elapsed, deathZone, pose.botDeathCrouched?.[index], index, pose.botDeathYaws?.[index],
-              ud.deathAnim);
+              ud.deathAnim, pose.botDeathPitches?.[index]);
           } else {
             extra.anim = pose.botAnim ? pose.botAnim[index] ?? null : liveBotAnim(ud, pose, index, row, time);
             ud.deathAnim = null;

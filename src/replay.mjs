@@ -232,6 +232,20 @@ function checkedCombat(combat, tick) {
     });
     if (checked.some(yaw => yaw !== null)) fields.botDeathYaws = checked;
   }
+  if (combat.botDeathPitches !== undefined) {
+    const pitches = combat.botDeathPitches;
+    if (!Array.isArray(pitches) || pitches.length !== bots?.length) throw invalid();
+    const checked = Array.from(pitches, (pitch, i) => {
+      if (pitch === null) return null;
+      if (!bounded(pitch, Math.PI / 2) || bots[i][5] !== 0) throw invalid();
+      return compactAngle(pitch, BOT_PITCH_LIMIT);
+    });
+    if (checked.some(pitch => pitch !== null)) fields.botDeathPitches = checked;
+  }
+  if (combat.deathPitch != null) {
+    if (fields.health !== 0 || !bounded(combat.deathPitch, Math.PI / 2)) throw invalid();
+    fields.deathPitch = compactAngle(combat.deathPitch, BOT_PITCH_LIMIT);
+  }
   // The runner's killing blow, stored on the health 0 frame (the recorder keeps only the first one).
   for (const field of ['deathZone', 'deathYaw']) {
     if (combat[field] === undefined || combat[field] === null) continue;
@@ -356,6 +370,13 @@ export function createRecorder({ mapId, sceneSha256, checkpointId = null, tickRa
       if (frames[tick - 1]?.health === 0) {
         delete frame.deathZone;
         delete frame.deathYaw;
+        delete frame.deathPitch;
+      }
+      // The impact angle belongs to the transition, not every subsequent dead frame.
+      if (frame.botDeathPitches) {
+        const pitches = frame.botDeathPitches;
+        for (let i = 0; i < pitches.length; i++) if (frames[tick - 1]?.bots?.[i]?.[5] === 0) pitches[i] = null;
+        if (pitches.every(pitch => pitch === null)) delete frame.botDeathPitches;
       }
       frames.push(frame);
       propRecorder?.capture(tick);
@@ -843,6 +864,7 @@ export function sampleReplay(replay, seconds) {
     sample.deathCrouched = Boolean(dead.crouched);
     sample.deathZone = dead.deathZone ?? null;
     sample.deathYaw = dead.deathYaw ?? null;
+    sample.deathPitch = dead.deathPitch ?? null;
     // The gait data of the last living tick: the pose the runner's ragdoll starts from.
     const before = Math.max(0, deathTicks[index] - 1);
     sample.deathAnim = runnerAnimAt(replay, before, before, 0, before, replay.frames[before], replay.frames[before]);
@@ -902,7 +924,9 @@ export function sampleReplay(replay, seconds) {
         return Math.min(BOT_FALL_SECONDS, age);
       });
       sample.botDeathCrouched = a.bots.map((row, i) => row[5] === 0 ? botTrack.rows[i].deathCrouched[index] === 1 : null);
-      sample.botDeathYaws = a.bots.map((row, i) => row[5] === 0 ? a.botDeathYaws?.[i] ?? null : null);
+      const impactFrame = i => replay.frames[Math.max(0, botTrack.rows[i].deathStart[index])];
+      sample.botDeathYaws = a.bots.map((row, i) => row[5] === 0 ? impactFrame(i).botDeathYaws?.[i] ?? a.botDeathYaws?.[i] ?? null : null);
+      sample.botDeathPitches = a.bots.map((row, i) => row[5] === 0 ? impactFrame(i).botDeathPitches?.[i] ?? null : null);
       // The gait data of the last living tick of each corpse (the pose its ragdoll starts from), null when the take opens on a corpse.
       sample.botDeathAnim = a.bots.map((row, i) => row[5] === 0 ? botTrack.rows[i].deathAnims.get(botTrack.rows[i].deathStart[index]) ?? null : null);
     }

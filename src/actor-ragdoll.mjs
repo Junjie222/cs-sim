@@ -88,7 +88,7 @@ function keyOf(input, rig) {
   const a = input.anim;
   const gait = a ? [a.fwd, a.left, a.speed, a.vy, a.crouch, a.phase, a.walk, a.air, a.jumped, a.airTime, a.height,
     a.landAge, a.riding, a.ladder, a.ladderPhase, a.ladderAngle, a.ladderBack].join(',') : '-';
-  return [rigId(rig), input.x, input.y, input.z, input.yaw, input.zone, input.crouched ? 1 : 0, input.bulletYaw, input.index, gait].join('|');
+  return [rigId(rig), input.x, input.y, input.z, input.yaw, input.zone, input.crouched ? 1 : 0, input.bulletYaw, input.bulletPitch, input.index, gait].join('|');
 }
 
 function cacheFor(world) {
@@ -146,6 +146,7 @@ function simulationInput(death, rest) {
   return {
     rest, zone: death.zone, index: death.index,
     velocity: [forward[0] * fwd + left[0] * side, a?.air ? a.vy ?? 0 : 0, forward[1] * fwd + left[1] * side],
+    shotPitch: death.bulletPitch ?? 0,
     shot: Number.isFinite(death.bulletYaw) ? [-Math.sin(death.bulletYaw), -Math.cos(death.bulletYaw)] : null,
     facing: forward, floorY: death.y,
   };

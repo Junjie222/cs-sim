@@ -156,10 +156,11 @@ test('the zone decides how the body is hit: head shots snap the head back, body 
   const shotOf = zone => simulateRagdoll(input('idle', { zone, shot: SHOT_NEG_Z }), flatWorld);
   const head = shotOf('head'), body = shotOf('body'), leg = shotOf('leg');
   // a head shot: the head leaves far ahead of the pelvis; a body shot pushes the pelvis much more than a head shot does
-  assert.ok(displacement(head, 'head_0', at, rest) > 2 * displacement(head, 'pelvis', at, rest), 'head snaps back');
-  assert.ok(displacement(body, 'pelvis', at, rest) > 1.5 * displacement(head, 'pelvis', at, rest), 'a body shot moves the trunk more');
+  // Measure local reactions relative to the translating body.
+  assert.ok(displacement(head, 'head_0', at, rest) - displacement(head, 'pelvis', at, rest) > 0.16, 'head snaps back');
+  assert.ok(displacement(body, 'pelvis', at, rest) - displacement(head, 'pelvis', at, rest) > 0.05, 'a body shot moves the trunk more');
   // a leg shot: the head hardly moves, the hit leg (bot 0: the right one) kicks out, the other one does not
-  assert.ok(displacement(leg, 'head_0', at, rest) < 0.12);
+  assert.ok(displacement(leg, 'head_0', at, rest) < displacement(leg, 'pelvis', at, rest) - 0.09);
   assert.ok(displacement(leg, 'ankle_R', at, rest) > 0.2 && displacement(leg, 'ankle_L', at, rest) < 0.1, 'the right leg buckles');
   const odd = simulateRagdoll(input('idle', { zone: 'leg', shot: SHOT_NEG_Z, index: 1 }), flatWorld);
   assert.ok(displacement(odd, 'ankle_L', at, rest) > 0.2 && displacement(odd, 'ankle_R', at, rest) < 0.1, 'odd bots are hit in the left leg');
@@ -168,6 +169,30 @@ test('the zone decides how the body is hit: head shots snap the head back, body 
     const final = ragdollParticles(sim, rest, sim.restStep).bones;
     assert.ok(rest.pelvis[2] - final.pelvis[2] > 0.3, 'the corpse ends up further along the shot');
   }
+});
+
+test('the upper body travels with the impact through landing from all four directions', () => {
+  const rest = REST_POSES.idle;
+  for (const zone of ['head', 'body', 'leg']) {
+    for (const shot of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const sim = createRagdoll(input('idle', { zone, shot }), flatWorld).advance(120);
+      for (const step of [36, 60, 120]) {
+        const bones = everyBone(sim, rest, step);
+        for (const name of ['pelvis', 'spine_3', 'head_0']) {
+          const [dx, , dz] = minus(bones[name], rest[name]);
+          assert.ok(dx * shot[0] + dz * shot[1] > (name === 'head_0' && zone === 'leg' ? 0.15 : 0.35),
+            `${zone} ${shot} step ${step} ${name}`);
+        }
+      }
+    }
+  }
+});
+
+test('vertical impact changes the trajectory without launching a body', () => {
+  const height = shotPitch => createRagdoll(input('idle', { shotPitch }), flatWorld).advance(15).pelvis[46];
+  const up = height(0.5), down = height(-0.5);
+  assert.ok(up > height(0) && down < height(0) && up - down > 0.1);
+  assert.ok(up < REST_POSES.idle.pelvis[1]);
 });
 
 test('a pathological push cannot turn a corpse into a projectile', () => {
@@ -192,9 +217,8 @@ test('the shot direction, the victim\'s own speed and the stance shape the fall'
   // no recorded shot: the body falls away from where it looks (the standing rig faces -z, so it falls onto +z)
   assert.ok(shift(final({ shot: null, facing: [0, -1] }))[1] > 0.3);
   // a running victim keeps part of its speed
-  const walking = shift(final({ zone: 'body', shot: shotFromFront }));
-  const running = shift(final({ zone: 'body', shot: shotFromFront, velocity: [0, 0, -5.7] }, 'run'), 'run');
-  assert.ok(running[1] > 0.3 && running[1] < walking[1] - 0.08, 'running into the shot shortens the knockback without reversing it');
+  const travel = vz => createRagdoll(input('run', { velocity: [0, 0, vz] }), flatWorld).advance(30).pelvis[92] - REST_POSES.run.pelvis[2];
+  assert.ok(travel(-5.7) > 0.3 && travel(-5.7) < travel(0) - 0.07, 'opposing speed reduces travel before contact');
   // a crouching victim starts lower
   assert.ok(simulateRagdoll(input('crouch'), flatWorld).pelvis[1] < simulateRagdoll(input('idle'), flatWorld).pelvis[1] - 0.2);
   void rest;
