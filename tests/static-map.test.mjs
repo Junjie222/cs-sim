@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { Bone, BoxGeometry, BufferAttribute, BufferGeometry, Frustum, Group, Matrix4, Mesh, MeshStandardMaterial, PerspectiveCamera, ShaderLib, Skeleton, SkinnedMesh, Texture, Vector3, Vector4 } from 'three'
+import { Bone, BoxGeometry, BufferAttribute, BufferGeometry, Frustum, Group, Matrix4, Mesh, MeshStandardMaterial, PerspectiveCamera, PlaneGeometry, ShaderLib, Skeleton, SkinnedMesh, Texture, Vector3, Vector4 } from 'three'
 import { bakeStaticSkins, batchStaticMap, compactSharedGeometry, releaseGeometryAfterUpload } from '../src/static-map.mjs'
 import { sortOpaqueDraws } from '../src/static-map-materials.mjs'
 
@@ -123,6 +123,21 @@ test('materials with different normal maps keep separate batches', () => {
   place(root, new BoxGeometry(4, 1, 1), make(new Texture()), 12)
   batchStaticMap(root, { multiDraw: true, materialGroups: true })
   assert.equal(root.children.filter(node => node.isBatchedMesh).length, 0)
+})
+
+test('transparent decals batch by material and cell while glass stays individual', () => {
+  const root = new Group()
+  const geometry = new PlaneGeometry()
+  const material = new MeshStandardMaterial({ name: 'sanddecal01', transparent: true })
+  place(root, geometry, material, 1)
+  place(root, geometry, material, 2)
+  const glass = place(root, geometry, new MeshStandardMaterial({ transparent: true }), 3)
+  batchStaticMap(root)
+  const batches = root.children.filter(node => node.isBatchedMesh)
+  assert.equal(batches.length, 1)
+  assert.equal(batches[0].instanceCount, 2)
+  assert.equal(batches[0].sortObjects, true)
+  assert.equal(glass.parent, root)
 })
 
 test('distant repeats stay in separate cullable batches and sorted or reflected meshes stay untouched', () => {

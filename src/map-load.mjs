@@ -107,8 +107,11 @@ export async function prepareLocalMap(definition, manifest, model, {
   const teamSpawns = resolveTeamSpawns(teams, course.nearbySolids);
   if (teamSpawns) course.teamSpawns = teamSpawns;
   if (traversal) course.traversal = traversal;
+  // materialGroups stays off: its multi-map shader saved ~17 draws on Mirage but cost ~40% of the frame
+  // (118 -> 68 FPS in a match) because every merged draw samples up to eight albedo maps. Simpler per-material
+  // shaders are faster on this renderer.
   const scene = createLocalWorldFromModel(course, geometry, { castShadows: Boolean(authored),
-    terrainBase, sourceColors, multiDraw, materialGroups: true, sky, fog, emissive, sun, irradiance, skyPanorama, environment, bakedLighting });
+    terrainBase, sourceColors, multiDraw, sky, fog, emissive, sun, irradiance, skyPanorama, environment, bakedLighting });
   attachMapProps(course, scene, props);
   return { course, scene };
 }

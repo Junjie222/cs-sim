@@ -3,14 +3,14 @@
 // viewmodel gives the authored glove instead of an invented tint; the bare support arm is coloured to match so the
 // exposed fingers read as part of the glove.
 export const GLOVE_STYLES = Object.freeze([
-  Object.freeze({ id: 'default', name: 'Default' }),
+  Object.freeze({ id: 'bare', name: 'Bare hands' }),
+  Object.freeze({ id: 'default', name: 'Default gloves' }),
 ]);
 const STYLE_BY_ID = new Map(GLOVE_STYLES.map(style => [style.id, style]));
 const patched = new WeakMap();
-const HARDKNUCKLE_TINT = 0x14181c;
 
 export function gloveStyleId(value) {
-  return STYLE_BY_ID.has(value) ? value : 'default';
+  return STYLE_BY_ID.has(value) ? value : 'bare';
 }
 
 function entryFor(material) {
@@ -23,7 +23,7 @@ function entryFor(material) {
   return entry;
 }
 
-function applyMaterial(material, style, texture) {
+function applyMaterial(material, style, texture, skin) {
   if (!material || typeof material.name !== 'string') return material;
   const isGlove = /glove/i.test(material.name);
   const isArm = /bare_arm/i.test(material.name);
@@ -32,21 +32,16 @@ function applyMaterial(material, style, texture) {
   const next = entry.clone;
   // Start from the authored material every time so Default restores its texture and tint exactly.
   next.copy(entry.original);
-  if (style === 'hardknuckle') {
-    if (isGlove) {
-      next.map = texture ?? null;
-      next.color?.setHex(0xffffff);
-      next.roughness = 0.62;
-      next.metalness = 0.02;
-    } else {
-      next.map = null;
-      next.color?.setHex(HARDKNUCKLE_TINT);
-      next.roughness = 0.72;
-      next.metalness = 0.01;
-    }
-  } else if (style === 'fingerless') {
-    if (isGlove && texture) next.map = texture;
-    if (isGlove) next.color?.setHex(0xffffff);
+  if (style === 'bare' && isGlove) {
+    // Use the exposed support-arm skin, not a borrowed glove texture: the first-person glove mesh has its own UVs
+    // and a team-rig glove texture renders black on it.
+    next.map = skin.map ?? null;
+    next.normalMap = null;
+    next.roughnessMap = null;
+    next.metalnessMap = null;
+    next.color?.setHex(skin.color);
+    next.roughness = 0.72;
+    next.metalness = 0.0;
   }
   next.needsUpdate = true;
   return next;
@@ -56,18 +51,27 @@ function applyMaterial(material, style, texture) {
 export function applyGloveStyle(model, styleId, texture = null) {
   if (!model) return;
   const style = gloveStyleId(styleId);
+  const skin = { map: null, color: 0xc79a7d };
+  model.traverse(object => {
+    if (!object.isMesh) return;
+    for (const material of Array.isArray(object.material) ? object.material : [object.material]) {
+      if (!/bare_arm/i.test(material?.name ?? '')) continue;
+      if (material.map) skin.map = material.map;
+      if (material.color?.isColor) skin.color = material.color.getHex();
+    }
+  });
   model.traverse(object => {
     if (!object.isMesh) return;
     if (Array.isArray(object.material)) {
       let changed = false;
       const materials = object.material.map(material => {
-        const next = applyMaterial(material, style, texture);
+        const next = applyMaterial(material, style, texture, skin);
         changed ||= next !== material;
         return next;
       });
       if (changed) object.material = materials;
     } else {
-      const next = applyMaterial(object.material, style, texture);
+      const next = applyMaterial(object.material, style, texture, skin);
       if (next !== object.material) object.material = next;
     }
   });

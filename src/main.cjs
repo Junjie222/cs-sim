@@ -343,8 +343,8 @@ app.whenReady().then(() => {
     title: `cs-sim ${app.getVersion()}`, width: 1440, height: 960, minWidth: 840, minHeight: 690,
     backgroundColor: '#15171a',
     ...(smoke && { show: false, focusable: false, skipTaskbar: true }),
-    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), sandbox: true,
-      ...(smoke && { offscreen: true, backgroundThrottling: false }) },
+    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), sandbox: true, backgroundThrottling: false,
+      ...(smoke && { offscreen: true }) },
   });
   // Smoke windows stay silent too: their previews and music never play through the speakers.
   if (smoke) {

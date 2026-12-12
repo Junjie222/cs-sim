@@ -167,8 +167,8 @@ const USER_DEFAULT_SETTINGS = Object.freeze({
   aimAssistMagnet: true,
   aimAssistWallbang: false,
   enemyArmor: 'off',
-  gloveCt: 'default',
-  gloveT: 'default',
+  gloveCt: 'bare',
+  gloveT: 'bare',
 });
 
 // Director cosmetic/armory state

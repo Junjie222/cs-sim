@@ -56,22 +56,8 @@ let bulletHoleTex;
 let impactPuffTex;
 let contactShadowTex;
 
-// Upgrade Three.js r187's 5-tap PCF shadow disk to a smooth 16-tap rotated Vogel disk so shadows are crisp and free of dither noise.
-const FIVE_TAP_PCF = `shadow = (
-					texture( shadowMap, vec3( shadowCoord.xy + vogelDiskSample( 0, 5, phi ) * radius, shadowCoord.z ) ) +
-					texture( shadowMap, vec3( shadowCoord.xy + vogelDiskSample( 1, 5, phi ) * radius, shadowCoord.z ) ) +
-					texture( shadowMap, vec3( shadowCoord.xy + vogelDiskSample( 2, 5, phi ) * radius, shadowCoord.z ) ) +
-					texture( shadowMap, vec3( shadowCoord.xy + vogelDiskSample( 3, 5, phi ) * radius, shadowCoord.z ) ) +
-					texture( shadowMap, vec3( shadowCoord.xy + vogelDiskSample( 4, 5, phi ) * radius, shadowCoord.z ) )
-				) * 0.2;`;
-const SIXTEEN_TAP_PCF = `shadow = 0.0;
-				for ( int i = 0; i < 16; i ++ ) {
-					shadow += texture( shadowMap, vec3( shadowCoord.xy + vogelDiskSample( i, 16, phi ) * radius, shadowCoord.z ) );
-				}
-				shadow *= 0.0625;`;
-if (THREE.ShaderChunk?.shadowmap_pars_fragment?.includes(FIVE_TAP_PCF)) {
-  THREE.ShaderChunk.shadowmap_pars_fragment = THREE.ShaderChunk.shadowmap_pars_fragment.replace(FIVE_TAP_PCF, SIXTEEN_TAP_PCF);
-}
+// Three's default 5-tap PCF is deliberate: the 16-tap Vogel upgrade used to be here, but it cost roughly 40% of the
+// frame time on Nuke (142 -> 100 FPS in the same view) for a subtle shadow gain.
 
 function getBulletHoleTexture() {
   if (bulletHoleTex) return bulletHoleTex;
