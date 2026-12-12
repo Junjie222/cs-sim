@@ -108,7 +108,7 @@ export async function prepareLocalMap(definition, manifest, model, {
   if (teamSpawns) course.teamSpawns = teamSpawns;
   if (traversal) course.traversal = traversal;
   const scene = createLocalWorldFromModel(course, geometry, { castShadows: Boolean(authored),
-    terrainBase, sourceColors, multiDraw, sky, fog, emissive, sun, irradiance, skyPanorama, environment, bakedLighting });
+    terrainBase, sourceColors, multiDraw, materialGroups: true, sky, fog, emissive, sun, irradiance, skyPanorama, environment, bakedLighting });
   attachMapProps(course, scene, props);
   return { course, scene };
 }

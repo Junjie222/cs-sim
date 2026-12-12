@@ -83,7 +83,7 @@ test('VRF LayerOcclusion and ContrastBrightness', () => {
   close(contrastBrightness(0.6, 2, 0.5), 0.35);
 });
 
-test('the surface patch compiles in every hook it needs and leaves merged batches alone', () => {
+test('the surface patch compiles in every hook it needs and patches compatible merged batches', () => {
   const environment = material({ ShaderName: 'csgo_environment.vfx' }, { roughnessMap: new THREE.Texture() });
   const features = patchCsSurface(environment, { minRoughness: 0.3 });
   assert.equal(environment.roughnessMap, null);
@@ -106,7 +106,8 @@ test('the surface patch compiles in every hook it needs and leaves merged batche
   assert.ok(compile(decal).fragment.includes('vec3 csFactor = 2.0 * mix( vec3( 0.5 )'));
   const merged = material({ ShaderName: 'csgo_complex.vfx' });
   merged.customProgramCacheKey = () => 'x:static-maps-3';
-  assert.equal(patchCsSurface(merged), undefined);
+  assert.deepEqual(patchCsSurface(merged), { roughness: 'normal-alpha' });
+  assert.equal(merged.roughnessMap, null);
 });
 
 test('the baked sun shadow layer: B-spline taps at LOD 0, centroid atlas coordinates, RGBM irradiance', () => {

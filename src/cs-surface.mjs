@@ -107,7 +107,9 @@ const overlayBlending = {
 export function patchCsSurface(material, sun) {
   if (!material?.isMeshStandardMaterial || material.userData.csSurface !== undefined) return material.userData?.csSurface;
   const key = material.customProgramCacheKey();
-  const features = !/:static-maps-\d+$/.test(key) ? csSurfaceFeatures(material, sun) : undefined;
+  // A static-map multi-material batch is only built from sources with the same CS2 feature key, so the first
+  // source's surface patch applies to every instance in the batch.
+  const features = csSurfaceFeatures(material, sun);
   material.userData.csSurface = features ?? null;
   if (!features) return undefined;
 

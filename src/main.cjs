@@ -330,7 +330,9 @@ app.whenReady().then(() => {
 
   // STRAFE_SMOKE=1 renders off screen in a window that can never take focus, for automated checks that
   // must not disturb whoever is using the computer. It never starts the cursor guard.
-  const smoke = !app.isPackaged && process.env.STRAFE_SMOKE === '1';
+  // STRAFE_PERF=1 keeps the smoke save folder and input stubs but shows the real window at full frame rate.
+  const perf = process.env.STRAFE_PERF === '1';
+  const smoke = !app.isPackaged && process.env.STRAFE_SMOKE === '1' && !perf;
   const window = new BrowserWindow({
     title: `cs-sim ${app.getVersion()}`, width: 1440, height: 960, minWidth: 840, minHeight: 690,
     backgroundColor: '#15171a',

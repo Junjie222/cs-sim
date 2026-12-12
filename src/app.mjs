@@ -437,6 +437,11 @@ const weaponAvailable = (slot, course = map) => mapExclusiveArmory(course)
 
 sfx.setConfig({ enabled: $('sfx-enabled').checked, volume: $('sfx-volume').valueAsNumber });
 window.__strafeAudio = () => sfx.getLoadedAudioStats();
+// Read-only perf hook for automated FPS work: the live renderer, scene and rolling frame log.
+window.__strafePerf = () => {
+  const view = map && viewFor(map);
+  return { renderer, scene: view?.scene, camera: view?.camera, frustum: view?.frustum, raycast: view?.raycast?.bind(view), frameLog, map: map?.name };
+};
 // CS map debug render modes (cs-look.mjs): 'lightmap-shadow', 'irradiance', 'roughness', 'metalness', 'normals' or 'off'.
 // Moves the baked-shadow B-spline taps (texels of the sun-shadow layer; VRF's CS2 value is -1) for checks against CS2.
 window.strafeCsShadowTapShift = shift => {

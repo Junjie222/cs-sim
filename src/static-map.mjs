@@ -1,10 +1,12 @@
-import { BatchedMesh, BufferAttribute, InstancedMesh, Matrix4, Mesh, Object3D, Vector3 } from 'three'
-import { collectOverlayBounds, multiMapMaterial, orderedMapGroups } from './static-map-materials.mjs'
+import { BatchedMesh, Box3, BufferAttribute, InstancedMesh, Matrix4, Mesh, Object3D, Vector3 } from 'three'
+import { collectOverlayBounds, multiMapMaterial, sourceMaterialKey } from './static-map-materials.mjs'
 
 const CELL_SIZE = 16
 // A guard against a malformed pack, not a budget: the supplied maps batch 45-170 MiB in total,
 // and the page gives that memory back once the renderer has uploaded it (see below).
 const MAX_BATCH_GEOMETRY_BYTES = 384 * 1024 ** 2
+// WebGL2 guarantees 16 fragment samplers; leave room for the map, normal/roughness/AO and the shadow bindings.
+const MAX_ALBEDO_MAPS = 8
 const NORMAL_TOLERANCE = 1e-6
 const SPARSE_VERTEX_USE = 0.9
 
@@ -123,8 +125,52 @@ export function releaseGeometryAfterUpload(model) {
   return state
 }
 
-function instanceTransformIsSupported(matrix) {
-  const [x0, x1, x2, , y0, y1, y2, , z0, z1, z2] = matrix.elements
+const MATERIAL_KEY_SKIP = new Set(['uuid', 'name', 'version', 'id', '_listeners', 'userData'])
+const materialKeys = new WeakMap()
+
+// Two materials with the same program, textures, colours and surface settings are the same draw. CS2 exports often
+// clone one authored material per draw, which turns one batch into dozens of identical ones. This key is deliberately
+// conservative: unknown objects fall back to their type only, so a field that could affect the shader can never make
+// two visibly different materials look identical.
+function materialContentKey(material) {
+  if (!material || material.isShaderMaterial || material.isRawShaderMaterial || Array.isArray(material)) return null
+  const cached = materialKeys.get(material)
+  if (cached) return cached
+  const parts = [material.type, material.customProgramCacheKey?.() ?? '']
+  for (const [name, value] of Object.entries(material)) {
+    if (MATERIAL_KEY_SKIP.has(name) || typeof value === 'function') continue
+    if (value?.isTexture) parts.push(`${name}:tex:${value.uuid}`)
+    else if (value?.isColor) parts.push(`${name}:col:${value.getHexString()}`)
+    else if (value?.isVector2 || value?.isVector3 || value?.isVector4 || value?.isMatrix3 || value?.isMatrix4) {
+      parts.push(`${name}:${value.toArray().join(',')}`)
+    } else if (value === null || ['number', 'string', 'boolean'].includes(typeof value)) parts.push(`${name}:${value}`)
+    else if (value?.isMaterial) parts.push(`${name}:material:${value.uuid}`)
+  }
+  // CS2's authored surface data changes the patched shader; it must take part in identity.
+  const vmat = material.userData?.vmat
+  if (vmat) parts.push(`vmat:${JSON.stringify(vmat, (key, value) => typeof value === 'function' ? String(value) : value)}`)
+  const key = parts.join('|')
+  materialKeys.set(material, key)
+  return key
+}
+
+/** Replaces duplicate static materials with one shared instance so batching can merge their draws. */
+export function dedupeStaticMaterials(model) {
+  const canonical = new Map()
+  let merged = 0
+  model.traverse(mesh => {
+    if (!mesh.isMesh || mesh.isSkinnedMesh || mesh.isInstancedMesh || mesh.isBatchedMesh || Array.isArray(mesh.material)) return
+    const material = mesh.material
+    const key = materialContentKey(material)
+    if (!key) return
+    const first = canonical.get(key)
+    if (!first) canonical.set(key, material)
+    else if (first !== material) { mesh.material = first; merged++ }
+  })
+  return { merged, materials: canonical.size }
+}
+
+function instanceTransformIsSupported(matrix) {  const [x0, x1, x2, , y0, y1, y2, , z0, z1, z2] = matrix.elements
   const determinant = matrix.determinant()
   if (!Number.isFinite(determinant) || determinant <= 0) return false
 
@@ -207,22 +253,28 @@ function hasRigidWeights(geometry) {
 }
 
 export function batchStaticMap(model, { multiDraw = false, materialGroups = false } = {}) {
+  const deduped = dedupeStaticMaterials(model)
+  const debug = { meshes: 0, valid: 0, keys: new Set(), created: 0 }
   const batches = new Map()
   const batchBounds = new Map()
   const materialBatches = new Map()
-  const nativeUses = new Map()
   const overlays = []
+  const separatorIds = []
   const center = new Vector3()
   const local = new Matrix4()
   model.updateWorldMatrix(true, true)
   const rootInverse = new Matrix4().copy(model.matrixWorld).invert()
 
   model.traverseVisible(mesh => {
+    const sourceKey = multiDraw && materialGroups && mesh.isMesh && !Array.isArray(mesh.material) ? sourceMaterialKey(mesh.material) : null
+    if (mesh.isMesh && !Array.isArray(mesh.material)) {
+      const material = mesh.material
+      // Masked surfaces (murals, foliage) are the ones whose position in the opaque draw order matters. Transparent
+      // decals run in a separate pass and must not fragment the opaque batches.
+      if (material.alphaTest > 0) separatorIds.push(material.id)
+    }
     if (multiDraw && materialGroups && mesh.isMesh) {
       collectOverlayBounds(mesh, overlays)
-      for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
-        if (!material.transparent) nativeUses.set(material, (nativeUses.get(material) ?? 0) + 1)
-      }
     }
     if (!mesh.isMesh || mesh === model || mesh.isInstancedMesh || mesh.isSkinnedMesh || mesh.children.length ||
         mesh.morphTargetInfluences || !mesh.frustumCulled || Array.isArray(mesh.material) ||
@@ -241,9 +293,16 @@ export function batchStaticMap(model, { multiDraw = false, materialGroups = fals
     if (multiDraw) {
       const layout = Object.entries(geometry.attributes).sort(([a], [b]) => a.localeCompare(b)).map(([name, attribute]) =>
         `${name}:${attribute.array.constructor.name}:${attribute.itemSize}:${attribute.normalized}:${attribute.gpuType ?? ''}`)
-      const groupKey = [materialKey, Boolean(geometry.index), ...layout].join(':')
-      if (!materialBatches.has(groupKey)) materialBatches.set(groupKey, [])
-      materialBatches.get(groupKey).push(mesh)
+      // Materials that differ only in their albedo map share a source key; one multi-map batch can vary the map per
+      // instance. The NUL separator keeps the key's JSON punctuation out of the layout slice.
+      const groupKey = [sourceKey ?? materialKey, Boolean(geometry.index), ...layout].join('\u0001')
+      let entries = materialBatches.get(groupKey)
+      if (!entries) { entries = []; entries.layout = layout.join(':'); materialBatches.set(groupKey, entries) }
+      entries.push(mesh)
+      if (materialGroups) {
+        debug.meshes += 1
+        if (sourceKey) { debug.valid += 1; debug.keys.add(sourceKey) }
+      }
     }
     const key = [geometry.id, cell, materialKey].join(':')
     let batch = batches.get(key)
@@ -254,15 +313,55 @@ export function batchStaticMap(model, { multiDraw = false, materialGroups = fals
     batch.push(mesh)
   })
 
-  const drawGroups = materialGroups ? orderedMapGroups(materialBatches, nativeUses, overlays) : materialBatches.values()
+  // Split every source-key group at masked / transparent materials so their native draw order survives, and never
+  // fold a mesh that shares a depth plane with an authored overlay into a wider batch.
+  const overlayBox = new Box3()
+  const touchesOverlay = mesh => {
+    overlayBox.copy(mesh.geometry.boundingBox).applyMatrix4(mesh.matrixWorld)
+    for (const overlay of overlays) if (overlayBox.intersectsBox(overlay)) return true
+    return false
+  }
+  const drawGroups = []
+  for (const meshes of materialBatches.values()) {
+    if (meshes.length < 2) continue
+    const sorted = meshes.slice().sort((a, b) => a.material.id - b.material.id)
+    let segment = [sorted[0]]
+    for (let i = 1; i < sorted.length; i += 1) {
+      const previous = sorted[i - 1].material.id, next = sorted[i].material.id
+      if (separatorIds.some(id => id > previous && id < next)) { drawGroups.push(segment); segment = [] }
+      segment.push(sorted[i])
+    }
+    if (segment.length) drawGroups.push(segment)
+  }
+  const safeGroups = []
+  for (const segment of drawGroups) {
+    // The multi-map shader needs one sampler per albedo; keep every batch within the fragment sampler budget while
+    // preserving the native material order.
+    let chunk = [], maps = new Set()
+    const chunks = []
+    for (const mesh of segment) {
+      const map = mesh.material.map
+      if (maps.size === MAX_ALBEDO_MAPS && !maps.has(map)) { chunks.push(chunk); chunk = []; maps = new Set() }
+      maps.add(map); chunk.push(mesh)
+    }
+    if (chunk.length) chunks.push(chunk)
+    for (const part of chunks) {
+      let batch = []
+      for (const mesh of part) {
+        if (touchesOverlay(mesh)) {
+          if (batch.length) safeGroups.push(batch)
+          safeGroups.push([mesh])
+          batch = []
+        } else batch.push(mesh)
+      }
+      if (batch.length) safeGroups.push(batch)
+    }
+  }
+  safeGroups.sort((a, b) => a[0].material.id - b[0].material.id)
   let batchGeometryBytes = 0
-  for (const entries of drawGroups) {
+  for (const entries of safeGroups) {
     if (entries.length < 2) continue
     const geometries = new Set(entries.map(mesh => mesh.geometry))
-    // Small same-material groups can share a draw, while identical copies can
-    // still use the spatial instancing path below.
-    if (entries.length < 4 && (geometries.size === 1 ||
-        entries.some(source => source.material !== entries[0].material))) continue
     let vertices = 0
     let indices = 0
     let bytes = 0
@@ -290,6 +389,7 @@ export function batchStaticMap(model, { multiDraw = false, materialGroups = fals
     }
     mesh.computeBoundingSphere()
     installBatch(model, mesh, entries, batchBounds)
+    debug.created += 1
   }
 
   for (const entries of batches.values()) {
@@ -312,14 +412,25 @@ export function batchStaticMap(model, { multiDraw = false, materialGroups = fals
   // A single material batch can span the entire map. Three still binds its shader and
   // uploads the draw list even when no individual part is in the shot. Test the original
   // boxes first, before the geometry sources are released. Only static leaf meshes qualify.
+  const detailName = /decal|overlay|poster|mural|stain|graph|paint|floater|sticker/i
+  const details = []
   model.traverseVisible(mesh => {
     if (!mesh.isMesh || mesh.children.length || !mesh.frustumCulled || mesh.isInstancedMesh ||
-        mesh.isBatchedMesh || mesh.isSkinnedMesh || mesh.morphTargetInfluences || !mesh.geometry.boundingBox) return
+        mesh.isBatchedMesh || mesh.isSkinnedMesh || mesh.morphTargetInfluences) return
+    if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox()
     batchBounds.set(mesh, [worldBox(mesh)])
+    const material = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material
+    if (!material?.transparent || !detailName.test(material.name || '')) return
+    if (!mesh.geometry.boundingSphere) mesh.geometry.computeBoundingSphere()
+    const sphere = mesh.geometry.boundingSphere
+    details.push({ mesh, center: sphere.center.clone().applyMatrix4(mesh.matrixWorld),
+      radius: sphere.radius * mesh.matrixWorld.getMaxScaleOnAxis() })
   })
   const hidden = []
   return {
-    cull(frustum) {
+    deduped,
+    debug: { meshes: debug.meshes, valid: debug.valid, uniqueKeys: debug.keys.size, created: debug.created, groups: materialBatches.size, overlays: overlays.length },
+    cull(frustum, camera, detailLimit = Infinity) {
       for (const [mesh, boxes] of batchBounds) {
         if (!mesh.visible || !mesh.frustumCulled) continue
         let visible = false
@@ -329,6 +440,16 @@ export function batchStaticMap(model, { multiDraw = false, materialGroups = fals
         if (!visible) {
           hidden.push(mesh)
           mesh.visible = false
+        }
+      }
+      // Decals are tiny at distance; skipping far ones removes state changes without touching nearby detail.
+      if (Number.isFinite(detailLimit) && camera) {
+        for (const detail of details) {
+          if (!detail.mesh.visible) continue
+          if (detail.center.distanceTo(camera) - detail.radius > detailLimit) {
+            hidden.push(detail.mesh)
+            detail.mesh.visible = false
+          }
         }
       }
     },

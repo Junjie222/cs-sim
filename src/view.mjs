@@ -1705,7 +1705,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     if (cameraOnly && (staticVisibility || cullActors)) {
       camera.updateMatrixWorld();
       viewFrustum.setFromProjectionMatrix(viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
-      staticVisibility?.cull(viewFrustum);
+      staticVisibility?.cull(viewFrustum, camera.position, pose.playback ? Infinity : 32);
     }
     for (const [index, model] of bots.entries()) {
       const row = pose.bots?.[index];
@@ -2174,6 +2174,17 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     },
     /** The camera of the last drawn frame, as a free-camera pose. */
     cameraState: () => ({ ...lastCamera }),
+    camera,
+    frustum: viewFrustum,
     scene,
+    raycast(x, y) {
+      const ray = new THREE.Raycaster();
+      ray.setFromCamera(new THREE.Vector2(x, y), camera);
+      return ray.intersectObjects(scene.children, true).slice(0, 6).map(hit => ({
+        name: hit.object.name, type: hit.object.type, material: hit.object.material?.name || hit.object.material?.type || '',
+        batchId: hit.batchId, point: hit.point.toArray(),
+        color: hit.object.isBatchedMesh && Number.isInteger(hit.batchId) ? hit.object.getColorAt(hit.batchId, new THREE.Vector4()).toArray() : null,
+      }));
+    },
   };
 }
