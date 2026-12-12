@@ -380,9 +380,9 @@ function impulses(zone, b, index, hint) {
   // Let the unsupported limbs trail the torso instead of translating the whole body together.
   give(NAMES, 0.25);
   if (zone === 'head') {
-    give(['head', 'headTop', 'headFront', 'neck', 'neckH'], 2.6, 0.3, spread);
-    give(['chest', 'shL', 'shR', 'spine2'], 1.1);
-    give(['waistL', 'waistU', 'pelvis', 'hipL', 'hipR'], 0.5);
+    give(['head', 'headTop', 'headFront', 'neck', 'neckH'], 3.5, 0.3, spread);
+    give(['chest', 'shL', 'shR', 'spine2'], 1.95);
+    give(['waistL', 'waistU', 'pelvis', 'hipL', 'hipR'], 0.8);
   } else if (zone === 'leg') {
     const side = index % 2 === 0 ? 'R' : 'L';
     give(['hip' + side, 'knee' + side, 'ankle' + side, 'ball' + side], 2.4, 0.2, spread * 0.5);
@@ -391,7 +391,7 @@ function impulses(zone, b, index, hint) {
     give(['chest', 'shL', 'shR', 'spine2'], 0.4);
   } else {
     give(['chest', 'spine2', 'shL', 'shR', 'waistU'], 2.4, 0.15, spread);
-    give(['waistL', 'pelvis', 'hipL', 'hipR'], 1.1);
+    give(['waistL', 'pelvis', 'hipL', 'hipR'], 1.4);
     give(['neck', 'neckH', 'head', 'headTop', 'headFront'], 1, 0, 0);
     give(['elbowL', 'elbowR'], 0.65);
   }
@@ -428,11 +428,20 @@ export function createRagdoll(input, world = null) {
   const shot = input.shot ?? mulXZ(input.facing ?? [0, -1], -1);
   const horizontal = Math.hypot(shot[0], shot[1]) || 1;
   const b = [shot[0] / horizontal, 0, shot[1] / horizontal];
+  // A full sprint could reverse the hit or carry the body almost entirely sideways.
+  // Limit inherited motion in shot space, leaving vertical motion and contacts alone.
+  const drift = velocity.map(component => component * MOMENTUM);
+  if (input.shot && (b[0] || b[2])) {
+    const along = Math.max(-0.34, Math.min(1.5, drift[0] * b[0] + drift[2] * b[2]));
+    const across = Math.max(-0.48, Math.min(0.48, drift[2] * b[0] - drift[0] * b[2]));
+    drift[0] = along * b[0] - across * b[2];
+    drift[2] = along * b[2] + across * b[0];
+  }
   const dv = impulses(input.zone, b, input.index ?? 0, hash((input.index ?? 0) * 7919 + 13));
   const push = Array.from({ length: total }, (_, i) => dv[i] ?? [0, 0, 0]);
   for (const [index, representative] of model.skinParticles) push[index] = dv[representative];
   for (let i = 0; i < total; i += 1) {
-    for (let k = 0; k < 3; k += 1) prev[i * 3 + k] -= (velocity[k] * MOMENTUM + push[i][k]) * dt;
+    for (let k = 0; k < 3; k += 1) prev[i * 3 + k] -= (drift[k] + push[i][k]) * dt;
   }
 
   const rotation = groups.map(() => [0, 0, 0, 1]);

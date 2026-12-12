@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { directorArmBone, directorHandsAnchor } from '../src/director-clips.mjs';
 import { createView } from '../src/view.mjs';
 import { sourceVerticalFov } from '../src/viewmodel-motion.mjs';
-import { AWP_SLOT, BOT_FALL_SECONDS, FIREFLY_SLOT, OPERATOR_SLOT } from '../src/match.mjs';
+import { AWP_SLOT, BOT_FALL_SECONDS, FIREFLY_SLOT, OPERATOR_SLOT, USP_SLOT } from '../src/match.mjs';
 
 const map = { solids: [] };
 const pose = { x: 0, y: 0, z: 0, vx: 0, vz: 0, yaw: 0, pitch: 0, grounded: true, health: 100, weapon: 0 };
@@ -580,6 +580,29 @@ test('first-person models render in a dedicated lit pass and preserve map fog an
   assert.equal(frames[3][3].position.y, 1.25);
   assert.equal(frames[3][3].fov, 62);
   assert.equal(frames[5][3].fov, 65);
+});
+
+test('legacy USP-S follows the animated hand without the baked cant or a change to the source pack', () => {
+  const asset = localWeapon('usp');
+  const socket = new THREE.Group(), held = new THREE.Group(), mesh = new THREE.Group();
+  socket.name = 'wpn';
+  socket.rotation.z = 0.32;
+  held.name = 'Weapon_HeldModel';
+  held.rotation.x = 0.24;
+  held.position.set(0, -0.014, -0.012);
+  mesh.name = 'Weapon_weapon_pist_usp_silencer';
+  socket.add(held);
+  held.add(mesh);
+  asset.firstPerson = { scene: socket, animations: [] };
+  asset.cameraSpace = true;
+  const view = createView(new THREE.Scene(), { ...map, id: 'local-mirage', weapons: new Map([[USP_SLOT, asset]]) });
+  view.draw(renderer, { ...pose, weapon: USP_SLOT }, 'pov', 0);
+  const copy = renderer.viewmodels.getObjectByName(held.name);
+  assert.ok(copy.quaternion.equals(new THREE.Quaternion()));
+  assert.equal(copy.position.length(), 0);
+  assert.ok(copy.parent.quaternion.equals(socket.quaternion));
+  assert.equal(held.rotation.x, 0.24);
+  view.dispose();
 });
 
 test('Counter-Strike uses separate Source world and weapon lenses and restores the camera-space rig origin', () => {

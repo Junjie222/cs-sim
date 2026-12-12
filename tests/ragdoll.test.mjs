@@ -194,10 +194,25 @@ test('the shot direction, the victim\'s own speed and the stance shape the fall'
   // a running victim keeps part of its speed
   const walking = shift(final({ zone: 'body', shot: shotFromFront }));
   const running = shift(final({ zone: 'body', shot: shotFromFront, velocity: [0, 0, -5.7] }, 'run'), 'run');
-  assert.ok(running[1] < walking[1] - 1, `a runner slides on along his own direction: ${running[1]} vs ${walking[1]}`);
+  assert.ok(running[1] > 0.3 && running[1] < walking[1] - 0.08, 'running into the shot shortens the knockback without reversing it');
   // a crouching victim starts lower
   assert.ok(simulateRagdoll(input('crouch'), flatWorld).pelvis[1] < simulateRagdoll(input('idle'), flatWorld).pelvis[1] - 0.2);
   void rest;
+});
+
+test('a sprint into or across a hit cannot overpower the initial knockback', () => {
+  const rest = REST_POSES.run;
+  for (const zone of ['head', 'body', 'leg']) {
+    for (const [x, z] of [[1, 0], [-1, 0], [0, 1], [0, -1], [0.6, -0.8]]) {
+      for (const velocity of [[-5.7 * x, 0, -5.7 * z], [-5.7 * z, 0, 5.7 * x]]) {
+        const sim = createRagdoll(input('run', { zone, shot: [x, z], velocity }), flatWorld).advance(18);
+        const [dx, , dz] = minus(everyBone(sim, rest, 18).pelvis, rest.pelvis);
+        const along = dx * x + dz * z, across = dz * x - dx * z;
+        assert.ok(along > 0.09 && along > Math.abs(across), `${zone}: along ${along}, across ${across}`);
+        if (velocity[0] * x + velocity[2] * z === 0) assert.ok(across > 0.03, 'retain some strafe motion');
+      }
+    }
+  }
 });
 
 test('the corpse stops at walls and does not fall through ledges', () => {

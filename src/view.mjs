@@ -321,6 +321,17 @@ function useLocalWeapon(weapon, source, firstPerson = false, gloveStyle = 'defau
 
   const asset = (firstPerson && source.firstPerson) || source;
   const model = cloneRig(asset.scene);
+  // Older USP-S packs baked a 0.24 rad "level" adjustment around the socket's
+  // forward axis. That rolls the mesh out of the animated grip. Restore the
+  // authored socket space only on that export, leaving newer rigs alone.
+  if (firstPerson && model.getObjectByName('Weapon_weapon_pist_usp_silencer')) {
+    const held = model.getObjectByName('Weapon_HeldModel');
+    if (held?.parent?.name === 'wpn' && Math.abs(held.rotation.x - 0.24) < 1e-5 &&
+        Math.abs(held.rotation.y) + Math.abs(held.rotation.z) < 1e-5) {
+      held.quaternion.identity();
+      held.position.set(0, 0, 0);
+    }
+  }
   model.traverse(object => {
     if (object.isLight) object.visible = false;
   });
