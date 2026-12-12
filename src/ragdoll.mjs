@@ -17,7 +17,7 @@ const FADE_SECONDS = 1.2; // the extra damping that guarantees the rest starts t
 const GRAVITY = 800 * 0.0254;
 const SUBSTEPS = 2;
 const ITERATIONS = 6;
-const MAX_LIMB_TURN = 30 * Math.PI / 180; // radians per step
+const MAX_LIMB_TURN = 18 * Math.PI / 180; // radians per step
 const SPIN_DAMPING = 0.02; // per substep: how much of the spin of a rigid part about its own centre fades
 const TWIST_PULL = 0.3; // per step: how fast a limb's twist relaxes towards its parent's
 const MIN_THICKNESS = 0.4; // metres: floors and ledges are solid at least this deep below their top
@@ -25,7 +25,11 @@ const GRACE_SECONDS = 0.3; // a collision sphere that starts inside the world ta
 const MOMENTUM = 0.45; // share of the victim's own velocity the corpse keeps
 const AIR_DAMPING = 0.9985;
 const FLOOR_FRICTION = 0.08;
-const MAX_STEP_SPEED = 0.04; // metres per step (4.8 m/s): nothing is thrown faster than this
+const MAX_STEP_SPEED = 0.055; // metres per step (6.6 m/s): nothing is thrown faster than this
+// For a moment after the kill the body is not limp: it resists folding so the shot turns it over instead of
+// dropping it through its own knees. The pin fades out so the corpse goes limp as it leaves the ground.
+const DEATH_STIFF_SECONDS = 0.16;
+const DEATH_STIFF_FADE = 0.12;
 const SLEEP_SPEED = 0.0008; // metres per step (0.07 m/s)
 const SLEEP_STEPS = 24;
 // A shot can start the body's collision spheres inside a wall or crate; the solver then has to push them out. Keep a
@@ -324,6 +328,11 @@ function buildSpheres(base, skin, skinIdx, skinRadius) {
     for (let i = 0; i < COUNT; i += 1) if (radiusOf[i] > 0.03) addSphere([i], [1], radiusOf[i]);
   } else {
     for (const indices of skinIdx) for (const i of indices) addSphere([i], [1], skinRadius.get(i) ?? SKIN_RADIUS);
+    // The capsule spheres follow the mesh skin; the joint itself can sit past the end of the sampled skin. Give every
+    // elbow, hand, knee and ankle its own small sphere so a joint cannot be pressed through a wall or the floor.
+    for (const name of ['elbowL', 'elbowR', 'handL', 'handR', 'kneeL', 'kneeR', 'ankleL', 'ankleR', 'ballL', 'ballR']) {
+      addSphere([P[name]], [1], RADIUS[name]);
+    }
     // Limbs: capsules, a few spheres along the segment with the radius of the skin around it.
     const bySegment = new Map();
     skin.points.forEach((point, i) => {
@@ -438,22 +447,77 @@ export function createRagdoll(input, world = null) {
     drift[0] = along * b[0] - across * b[2];
     drift[2] = along * b[2] + across * b[0];
   }
-  // Give the rigid groups a common translation in addition to the local reaction.
-  // Otherwise a swinging head can return to the starting point as the hips land.
+  // A bullet impulse hits one point of the body, not each limb separately. Split it into a translation of the whole
+  // corpse and a rotation about the ground contact (the feet). The Source ragdoll solver applies the force at the hit
+  // bone and at the damage position, which is the same translation + torque. Without the shared rotation the torso folds
+  // at the waist while the planted feet stay put: the "melting straight down" pose.
+  const zone = input.zone ?? 'body';
   const pitch = input.shot ? input.shotPitch ?? 0 : 0;
   const direction = [b[0] * Math.cos(pitch), Math.max(-0.65, Math.min(0.35, Math.sin(pitch))), b[2] * Math.cos(pitch)];
-  const dv = impulses(input.zone, direction, input.index ?? 0, hash((input.index ?? 0) * 7919 + 13));
-  if (input.shot) {
-    const carry = input.zone === 'head' ? 0.5 : 0.35;
-    for (const name of GROUP_PARTICLES) {
-      const v = dv[P[name]];
-      for (let k = 0; k < 3; k++) v[k] += direction[k] * carry;
-    }
+  const hitHeight = zone === 'head' ? P.head : zone === 'leg' ? P['knee' + ((input.index ?? 0) % 2 === 0 ? 'R' : 'L')] : P.chest;
+  const hitSide = (input.index ?? 0) % 2 === 0 ? 'R' : 'L';
+  const hitPoint = base[hitHeight];
+  // A standing body tips about its feet, not about its centre of mass: the contact with the ground is the pivot. Using
+  // the centre of mass would slide the pelvis opposite the shot while the head rotated the right way. A leg hit takes
+  // the support of that leg away, so the body tips over the other foot.
+  const feet = zone === 'leg'
+    ? [base[P['ankle' + (hitSide === 'R' ? 'L' : 'R')]], base[P['ball' + (hitSide === 'R' ? 'L' : 'R')]]]
+    : [base[P.ballL], base[P.ballR], base[P.ankleL], base[P.ankleR]];
+  const pivot = [
+    feet.reduce((sum, p) => sum + p[0], 0) / feet.length,
+    Math.min(input.floorY ?? Infinity, ...feet.map(p => p[1])) + 0.03,
+    feet.reduce((sum, p) => sum + p[2], 0) / feet.length,
+  ];
+  const lever = sub(hitPoint, pivot);
+  const torque = cross(lever, direction);
+  const spin = Math.hypot(torque[0], torque[1], torque[2]);
+  const spinAxis = spin > 1e-6 ? mul(torque, 1 / spin) : perpendicular(direction);
+  // A head hit has the longest lever and whips the body hardest; a leg hit rotates it the other way while the hit leg
+  // buckles. The sideways share gives each victim a slightly different tumble.
+  const spinSpeed = (zone === 'head' ? 3.0 : zone === 'body' ? 2.25 : 1.4) +
+    (hash((input.index ?? 0) * 7919 + 13) - 0.5) * 0.5;
+  const omega = mul(spinAxis, spinSpeed);
+  // The body moves as a whole, then its centre of mass is carried along by the same rotation.
+  const zoneSpeed = zone === 'head' ? 0.4 : zone === 'body' ? 0.35 : 0.2;
+  const lift = zone === 'head' ? 0.15 : zone === 'body' ? 0.1 : 0.02;
+  const common = [direction[0] * zoneSpeed, direction[1] * (zone === 'head' ? 0.9 : 0.7) + lift, direction[2] * zoneSpeed];
+  const field = (point) => {
+    const r = sub(point, pivot);
+    const w = cross(omega, r);
+    return [common[0] + w[0], common[1] + w[1], common[2] + w[2]];
+  };
+  const dv = impulses(zone, direction, input.index ?? 0, hash((input.index ?? 0) * 7919 + 13));
+  // The local reaction stays as the limb flail, not as the main push. The hit leg keeps more of it so a leg shot
+  // visibly sweeps that leg out from under the body.
+  const localScale = zone === 'leg' ? 0.9 : 0.55;
+  for (const v of dv) for (let k = 0; k < 3; k += 1) v[k] *= localScale;
+  // The shot leg is swept up and forward, not dragged along the floor.
+  if (zone === 'leg') for (const name of ['knee' + hitSide, 'ankle' + hitSide, 'ball' + hitSide]) dv[P[name]][1] += 1.1;
+  const push = Array.from({ length: total }, (_, i) => {
+    const v = field(base[i]);
+    if (i < COUNT) for (let k = 0; k < 3; k += 1) v[k] += dv[i][k];
+    return v;
+  });
+  for (const [index, representative] of model.skinParticles) {
+    const v = push[index];
+    for (let k = 0; k < 3; k += 1) v[k] += dv[representative][k];
   }
-  const push = Array.from({ length: total }, (_, i) => dv[i] ?? [0, 0, 0]);
-  for (const [index, representative] of model.skinParticles) push[index] = dv[representative];
   for (let i = 0; i < total; i += 1) {
     for (let k = 0; k < 3; k += 1) prev[i * 3 + k] -= (drift[k] + push[i][k]) * dt;
+  }
+  // Death stiffness: for a few frames the legs keep the death pose instead of folding under the body. The arms are
+  // left free so a wall or crate can bend them instead of forcing a straight limb through it. The leg that was shot is
+  // left out so it buckles immediately.
+  const stiffSkip = new Set();
+  if (zone === 'leg') {
+    const side = (input.index ?? 0) % 2 === 0 ? 'R' : 'L';
+    for (const name of ['knee' + side, 'ankle' + side, 'ball' + side]) stiffSkip.add(P[name]);
+  }
+  const stiffPins = [];
+  for (const name of ['hipL', 'kneeL', 'ankleL', 'ballL', 'hipR', 'kneeR', 'ankleR', 'ballR']) {
+    const particle = P[name];
+    if (stiffSkip.has(particle)) continue;
+    stiffPins.push({ particle, group: 0, offset: sub(base[particle], groups[0].centre) });
   }
 
   const rotation = groups.map(() => [0, 0, 0, 1]);
@@ -656,6 +720,11 @@ export function createRagdoll(input, world = null) {
     const time = step * STEP;
     const fade = Math.min(1, Math.max(0, (time - (REST_SECONDS - FADE_SECONDS)) / FADE_SECONDS));
     const damping = Math.pow(AIR_DAMPING * (1 - 0.2 * fade * fade * fade), 1 / SUBSTEPS);
+    // While the body is being thrown it is still one piece: gravity must not fold it through its knees before the shot
+    // has turned it over. Gravity resumes as the stiffness fades.
+    const gravity = time < DEATH_STIFF_SECONDS + DEATH_STIFF_FADE
+      ? GRAVITY * Math.max(0, (time - DEATH_STIFF_SECONDS) / DEATH_STIFF_FADE)
+      : GRAVITY;
     start.set(x);
     const graceLeft = Math.max(0, 1 - time / GRACE_SECONDS);
     if (step % 6 === 0 && world?.solids) solidsNear();
@@ -682,7 +751,7 @@ export function createRagdoll(input, world = null) {
         const speed = Math.hypot(vx, vy, vz);
         if (speed > speedLimit) { const k = speedLimit / speed; vx *= k; vy *= k; vz *= k; }
         prev[i * 3] = x[i * 3]; prev[i * 3 + 1] = x[i * 3 + 1]; prev[i * 3 + 2] = x[i * 3 + 2];
-        x[i * 3] += vx; x[i * 3 + 1] += vy - GRAVITY * dt * dt; x[i * 3 + 2] += vz;
+        x[i * 3] += vx; x[i * 3 + 1] += vy - gravity * dt * dt; x[i * 3 + 2] += vz;
       }
       for (let it = 0; it < ITERATIONS; it += 1) {
         for (const fold of model.folds) solveFold(fold, x);
@@ -729,6 +798,21 @@ export function createRagdoll(input, world = null) {
         x[i * 3] += shiftX; x[i * 3 + 1] += shiftY; x[i * 3 + 2] += shiftZ;
         prev[i * 3] += shiftX; prev[i * 3 + 1] += shiftY; prev[i * 3 + 2] += shiftZ;
       }
+    }
+    // Keep the limbs in the death pose while the body is still being thrown, then let them go limp.
+    const release = Math.min(1, Math.max(0, (time - DEATH_STIFF_SECONDS) / DEATH_STIFF_FADE));
+    const stiffWeight = 1 - release * release * (3 - 2 * release);
+    if (stiffWeight > 0) {
+      for (const pin of stiffPins) {
+        const c = centre[pin.group], q = rotation[pin.group];
+        const v = qrot(q, pin.offset), at = pin.particle * 3, w = stiffWeight;
+        x[at] = x[at] * (1 - w) + (c[0] + v[0]) * w;
+        x[at + 1] = x[at + 1] * (1 - w) + (c[1] + v[1]) * w;
+        x[at + 2] = x[at + 2] * (1 - w) + (c[2] + v[2]) * w;
+      }
+      collide(x, prev, model.spheres, grid, planeY, flat, 0, graceLeft);
+      snapPins();
+      fitGroups(2, true);
     }
     record();
     if (step >= steps || (calm >= SLEEP_STEPS && time > 0.25)) {

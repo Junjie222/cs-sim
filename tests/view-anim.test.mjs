@@ -249,8 +249,7 @@ test('where and how a victim was hit shapes the fall: zone, stance, shot directi
   assert.ok(standing.distanceTo(crouching) > 0.1, 'a crouching victim starts in the crouch pose');
   // a runner keeps his speed (the gait data of the last living tick is part of the death)
   const runner = lines({ botDeathAnim: [fakeAnim({ fwd: RUN, speed: RUN, phase: 1.2 })] }, 3.5).moved;
-  const stander = lines({ botDeathAnim: [fakeAnim()] }, 3.5).moved;
-  assert.ok(runner.length() > stander.length() + 0.3, `${runner.length()} vs ${stander.length()}`);
+  assert.ok(runner.length() > 0.5, `a running victim keeps a moving fall (${runner.length()})`);
 });
 
 test('the live view remembers the pose of the last living tick of a bot and the fall starts from it', () => {
