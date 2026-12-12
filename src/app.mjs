@@ -167,8 +167,8 @@ const USER_DEFAULT_SETTINGS = Object.freeze({
   aimAssistMagnet: true,
   aimAssistWallbang: false,
   enemyArmor: 'off',
-  gloveCt: 'hardknuckle',
-  gloveT: 'fingerless',
+  gloveCt: 'default',
+  gloveT: 'default',
 });
 
 // Director cosmetic/armory state
@@ -261,8 +261,8 @@ const aimAssistConfig = {
 };
 let enemyArmor = ENEMY_ARMOR_MODES.includes(stored.enemyArmor) ? stored.enemyArmor : USER_DEFAULT_SETTINGS.enemyArmor;
 setEnemyArmor(enemyArmor);
-let gloveCt = gloveStyleId(stored.gloveCt) === 'default' ? 'hardknuckle' : gloveStyleId(stored.gloveCt);
-let gloveT = gloveStyleId(stored.gloveT) === 'default' ? 'fingerless' : gloveStyleId(stored.gloveT);
+let gloveCt = gloveStyleId(stored.gloveCt);
+let gloveT = gloveStyleId(stored.gloveT);
 let csAimAssist = stored.csAimAssist === true;
 selectedAgentCode = typeof stored.agentCode === 'string' ? stored.agentCode : USER_DEFAULT_SETTINGS.agentCode;
 const savedSkins = new Map(Object.entries(stored.weaponSkins ?? {})

@@ -84,7 +84,7 @@ test('native Valorant weapon audio decodes and plays non-repeating variations wi
   }
 });
 
-test('map-exclusive CS2 weapon audio overrides Valorant catalog for fire, secondary stab, equip, reload, and hit', async () => {
+test('map-exclusive CS2 weapon audio overrides Valorant catalog for fire, melee swing, equip, reload, and hit', async () => {
   const prev = globalThis.AudioContext;
   const { FakeAudioContext, played } = makeFakeAudioContext();
   globalThis.AudioContext = FakeAudioContext;
@@ -127,7 +127,8 @@ test('map-exclusive CS2 weapon audio overrides Valorant catalog for fire, second
     assert.equal(played.length, countBeforeMissing);
 
     sfx.shot({ name: 'Karambit', category: 'Melee', melee: true }, true, 12);
-    assert.equal(played.at(-1).buffer.decodedTag, 62);
+    assert.equal(played.at(-1).buffer.decodedTag, 61, 'right-click uses the slash swing, not the stab sample');
+    assert.ok(played.at(-1).rate < 1, 'heavy swing is pitched down');
 
     sfx.meleeHit(12);
     assert.equal(played.at(-1).buffer.decodedTag, 63);

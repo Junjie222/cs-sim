@@ -1,4 +1,10 @@
 const { app, BrowserWindow, dialog, net, protocol, session, shell } = require('electron');
+// Ask Windows to render the game with the discrete GPU instead of the iGPU on hybrid laptops/desktops.
+app.commandLine.appendSwitch('force_high_performance_gpu');
+// Unlock the compositor's refresh-rate cap; the in-app FPS overlay should show the real frame rate rather than the
+// monitor's 60/75 Hz refresh. Tearing is possible on displays without adaptive sync.
+app.commandLine.appendSwitch('disable-gpu-vsync');
+app.commandLine.appendSwitch('disable-frame-rate-limit');
 const { access, mkdir, open, rename, rm, writeFile } = require('node:fs/promises');
 const { randomUUID } = require('node:crypto');
 const path = require('node:path');

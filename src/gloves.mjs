@@ -4,8 +4,6 @@
 // exposed fingers read as part of the glove.
 export const GLOVE_STYLES = Object.freeze([
   Object.freeze({ id: 'default', name: 'Default' }),
-  Object.freeze({ id: 'hardknuckle', name: 'Hardknuckle' }),
-  Object.freeze({ id: 'fingerless', name: 'Fingerless' }),
 ]);
 const STYLE_BY_ID = new Map(GLOVE_STYLES.map(style => [style.id, style]));
 const patched = new WeakMap();

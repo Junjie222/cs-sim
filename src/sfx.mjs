@@ -203,7 +203,16 @@ export function createSoundEngine() {
     },
     shot(weapon, secondary = false, slot = null) {
       if (!weapon) return;
-      playBank(banksFor(secondary ? 'secondary' : 'fire', weapon, slot));
+      const melee = Boolean(weapon.melee || weapon.category === 'Melee');
+      if (melee && secondary) {
+        // A knife right-click is still a swing. The map's "secondary" knife sample is the flesh stab, so use the
+        // slash bank at the heavy-swing pitch; meleeHit plays the impact only when the blade connects.
+        const banks = banksFor('fire', weapon, slot);
+        for (const bank of banks) bank.rate = 0.84;
+        playBank(banks);
+      } else {
+        playBank(banksFor(secondary ? 'secondary' : 'fire', weapon, slot));
+      }
     },
     equip(weapon, slot = null) {
       playBank(banksFor('equip', weapon, slot));

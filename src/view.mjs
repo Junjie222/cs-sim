@@ -909,10 +909,31 @@ function followLeftPalm(local) {
  * `extra.death` the victim data { elapsed (real seconds since the kill), zone, crouched, index, bulletYaw, anim (gait data of the last
  * living tick) } of a dead actor, `extra.world` the boxes its corpse falls onto.
  */
+function setActorWeaponsVisible(local, visible) {
+  const model = local?.model;
+  if (!model) return;
+  model.traverse(object => {
+    if (!object.isMesh) return;
+    const weapon = /weapon|rifle|pistol|smg|sniper/i.test(object.name) ||
+      /weapon|rifle|pistol|smg|sniper/i.test(object.parent?.name ?? '');
+    if (!weapon) return;
+    if (visible) {
+      if (object.userData.deadWeaponVisible !== undefined) {
+        object.visible = object.userData.deadWeaponVisible;
+        delete object.userData.deadWeaponVisible;
+      }
+    } else if (object.userData.deadWeaponVisible === undefined) {
+      object.userData.deadWeaponVisible = object.visible;
+      object.visible = false;
+    }
+  });
+}
+
 function poseCs2Actor(actor, local, pose, stance, swing, speed, extra) {
   const rig = local.cs2;
   const death = extra?.death;
   if (local.weaponSocket) local.weaponSocket.visible = !death;
+  setActorWeaponsVisible(local, !death);
   if (death) {
     // The corpse is a ragdoll that starts from the pose of the last living moment; the actor itself stays where it died.
     death.yaw = pose.yaw;
