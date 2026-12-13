@@ -171,11 +171,34 @@ test('the zone decides how the body is hit: head shots snap the head back, body 
   assert.ok(lift(leg, 'ankle_R') > 0.05 && lift(leg, 'ankle_R') > lift(leg, 'ankle_L') + 0.03, 'the right leg buckles');
   const odd = simulateRagdoll(input('idle', { zone: 'leg', shot: SHOT_NEG_Z, index: 1 }), flatWorld);
   assert.ok(lift(odd, 'ankle_L') > 0.05 && lift(odd, 'ankle_L') > lift(odd, 'ankle_R') + 0.03, 'odd bots are hit in the left leg');
+  const left = simulateRagdoll(input('idle', { zone: 'leg', shot: SHOT_NEG_Z, hitPoint: rest.leg_lower_L.slice(0, 3) }), flatWorld);
+  assert.ok(lift(left, 'ankle_L') > lift(left, 'ankle_R') + 0.03, 'recorded knee contact overrides bot index');
   // the whole body travels the way the bullet went
   for (const sim of [head, body, leg]) {
     const final = ragdollParticles(sim, rest, sim.restStep).bones;
     assert.ok(rest.pelvis[2] - final.pelvis[2] > 0.3, 'the corpse ends up further along the shot');
   }
+});
+
+test('the hands separate and fall away from the chest during the initial reaction', () => {
+  for (const zone of ['head', 'body', 'leg']) {
+    const sim = createRagdoll(input('idle', { zone }), flatWorld);
+    sim.advance(36);
+    const pose = everyBone(sim, REST_POSES.idle, 36);
+    assert.ok((pose.hand_L[1] + pose.hand_R[1]) / 2 < pose.spine_3[1] - 0.18, zone);
+    assert.ok(dist(pose.hand_L, pose.hand_R) > 0.39, zone);
+  }
+});
+
+test('airborne impacts fall immediately and do not pivot around a distant floor', () => {
+  const fall = floorY => {
+    const sim = createRagdoll(input('air', { airborne: true, floorY }));
+    sim.advance(15);
+    return everyBone(sim, REST_POSES.air, 15);
+  };
+  const pose = fall(-4);
+  assert.deepEqual(pose, fall(-10));
+  assert.ok(pose.pelvis[1] < REST_POSES.air.pelvis[1] - 0.06);
 });
 
 test('the upper body travels with the impact through landing from all four directions', () => {

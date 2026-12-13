@@ -60,7 +60,7 @@ async function loadTeam(team) {
       return min
     }
     const worldY = name => bone(name).getWorldPosition(new THREE.Vector3()).y
-    return { rig, mixer, lowest, worldY, flags, scene, bones: name => scene.getObjectByName(name) }
+    return { rig, clips, mixer, lowest, worldY, flags, scene, bones: name => scene.getObjectByName(name) }
   } finally {
     globalThis.createImageBitmap = saved.bitmap
     if (saved.self === undefined) delete globalThis.self
@@ -103,11 +103,17 @@ for (const team of ['ct', 't']) {
     const base = { zone: 'body', crouched: false, index: 0, yaw: 0.4, bulletYaw: 0.4 + Math.PI, x: 0, y: 0, z: 0 }
     for (const [label, extra] of [['standing body', {}], ['standing head', { zone: 'head' }], ['leg', { zone: 'leg', index: 1 }], ['crouched', { crouched: true, anim: syntheticAnim({}, 0, 1, 0) }],
       ['running', { anim: syntheticAnim({}, 5.7, 0, 0.3) }], ['from behind', { bulletYaw: 0.4 }]]) {
-      const local = { model: rig.scene, cs2: rig.rig }
+      const local = { model: rig.scene, cs2: rig.rig, source: { animations: rig.clips } }
       rig.scene.rotation.y = 0.4
       const death = { ...base, anim: null, ...extra }
       const at = elapsed => { death.elapsed = elapsed; if (poseRagdoll(local, death, floor, alive)) rig.rig.invalidate(); return rig.lowest() }
       const start = at(0)
+      const fingers = local.ragdoll.grip
+      assert.ok(fingers.some(({ from, to }) => from.angleTo(to) > 0.1))
+      at(0.25)
+      for (const { bone, to } of fingers) near(bone.quaternion.angleTo(to), 0, 0.001)
+      at(0)
+      for (const { bone, from } of fingers) near(bone.quaternion.angleTo(from), 0, 0.001)
       assert.ok(Math.abs(start) < 0.05, `${label}: the fall starts on the floor (${start})`) // (a running stride has a foot off the ground)
       let worst = Infinity
       for (const seconds of [0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1, 1.5, 2, 2.5, 3.2]) worst = Math.min(worst, at(seconds))

@@ -874,6 +874,7 @@ function shoot(match, actor, team, yaw, pitch, damage, range = MAX_RANGE, { head
             match.playerDeathZone = hitZone ?? 'body';
             match.playerDeathYaw = wrapYaw(yaw);
             match.playerDeathPitch = pitch;
+            match.playerDeathPoint = pointAt(from, vector, cand.distance);
           }
         } else if (target.health === 0) {
           target.alive = false;
@@ -885,6 +886,7 @@ function shoot(match, actor, team, yaw, pitch, damage, range = MAX_RANGE, { head
           target.deathCrouched = Boolean(target.crouched);
           target.deathYaw = wrapYaw(yaw);
           target.deathPitch = pitch;
+          target.deathPoint = pointAt(from, vector, cand.distance);
           killed = true;
         }
         if (actor === match.player && target.health === 0) {
@@ -2458,6 +2460,7 @@ export function resetRound(match, preferredMelee = match.meleeWeapon) {
   match.winner = null;
   match.health = 100;
   match.playerDeathZone = match.playerDeathYaw = match.playerDeathPitch = null;
+  match.playerDeathPoint = null;
   match.playerKills = 0;
   match.lastKill = null;
   match.lastKills = [];
@@ -3400,6 +3403,8 @@ export function botAnimationSnapshot(match) {
     ...(anyDead && { botDeathCrouched: bots.map(bot => bot.alive ? null : Boolean(bot.deathCrouched)) }),
     ...(anyDead && { botDeathYaws: bots.map(bot => bot.alive ? null : (bot.deathYaw ?? null)) }),
     ...(anyDead && { botDeathPitches: bots.map(bot => bot.alive ? null : (bot.deathPitch ?? null)) }),
+    ...(anyDead && { botDeathPoints: bots.map(bot => bot.alive ? null : (bot.deathPoint ?? null)) }),
+    ...(dead && match.playerDeathPoint && { deathPoint: match.playerDeathPoint }),
     ...(dead && Number.isFinite(match.playerDeathPitch) && { deathPitch: match.playerDeathPitch }),
     ...(dead && match.playerDeathZone && { deathZone: match.playerDeathZone }),
     ...(dead && Number.isFinite(match.playerDeathYaw) && { deathYaw: match.playerDeathYaw }),

@@ -62,6 +62,13 @@ function compactAngle(value, limit) {
 
 function checkedCombat(combat, tick) {
   const invalid = () => new Error(`Invalid combat data at replay frame ${tick}.`);
+  function checkedPoint(point) {
+    if (!Array.isArray(point) || point.length !== 3) throw invalid();
+    return Array.from(point, coordinate => {
+      if (!bounded(coordinate, 101000)) throw invalid();
+      return compact(coordinate);
+    });
+  }
   if (!combat || typeof combat !== 'object') {
     throw invalid();
   }
@@ -116,13 +123,6 @@ function checkedCombat(combat, tick) {
   }
   if (combat.tracer !== undefined) {
     const { start, end, impact, impacts } = combat.tracer ?? {};
-    const checkedPoint = point => {
-      if (!Array.isArray(point) || point.length !== 3) throw invalid();
-      return Array.from(point, coordinate => {
-        if (!bounded(coordinate, 101000)) throw invalid();
-        return compact(coordinate);
-      });
-    };
     if (impact !== undefined && typeof impact !== 'boolean') throw invalid();
     let checkedImpacts;
     if (impacts !== undefined) {
@@ -241,6 +241,19 @@ function checkedCombat(combat, tick) {
       return compactAngle(pitch, BOT_PITCH_LIMIT);
     });
     if (checked.some(pitch => pitch !== null)) fields.botDeathPitches = checked;
+  }
+  if (combat.botDeathPoints !== undefined) {
+    const points = combat.botDeathPoints;
+    if (!Array.isArray(points) || points.length !== bots?.length) throw invalid();
+    fields.botDeathPoints = Array.from(points, (point, i) => {
+      if (point === null) return null;
+      if (bots[i][5] !== 0) throw invalid();
+      return checkedPoint(point);
+    });
+  }
+  if (combat.deathPoint != null) {
+    if (fields.health !== 0) throw invalid();
+    fields.deathPoint = checkedPoint(combat.deathPoint);
   }
   if (combat.deathPitch != null) {
     if (fields.health !== 0 || !bounded(combat.deathPitch, Math.PI / 2)) throw invalid();
@@ -371,12 +384,14 @@ export function createRecorder({ mapId, sceneSha256, checkpointId = null, tickRa
         delete frame.deathZone;
         delete frame.deathYaw;
         delete frame.deathPitch;
+        delete frame.deathPoint;
       }
       // The impact angle belongs to the transition, not every subsequent dead frame.
-      if (frame.botDeathPitches) {
-        const pitches = frame.botDeathPitches;
-        for (let i = 0; i < pitches.length; i++) if (frames[tick - 1]?.bots?.[i]?.[5] === 0) pitches[i] = null;
-        if (pitches.every(pitch => pitch === null)) delete frame.botDeathPitches;
+      for (const key of ['botDeathPitches', 'botDeathPoints']) {
+        const values = frame[key];
+        if (!values) continue;
+        for (let i = 0; i < values.length; i++) if (frames[tick - 1]?.bots?.[i]?.[5] === 0) values[i] = null;
+        if (values.every(value => value === null)) delete frame[key];
       }
       frames.push(frame);
       propRecorder?.capture(tick);
@@ -865,6 +880,7 @@ export function sampleReplay(replay, seconds) {
     sample.deathZone = dead.deathZone ?? null;
     sample.deathYaw = dead.deathYaw ?? null;
     sample.deathPitch = dead.deathPitch ?? null;
+    sample.deathPoint = dead.deathPoint ?? null;
     // The gait data of the last living tick: the pose the runner's ragdoll starts from.
     const before = Math.max(0, deathTicks[index] - 1);
     sample.deathAnim = runnerAnimAt(replay, before, before, 0, before, replay.frames[before], replay.frames[before]);
@@ -927,6 +943,17 @@ export function sampleReplay(replay, seconds) {
       const impactFrame = i => replay.frames[Math.max(0, botTrack.rows[i].deathStart[index])];
       sample.botDeathYaws = a.bots.map((row, i) => row[5] === 0 ? impactFrame(i).botDeathYaws?.[i] ?? a.botDeathYaws?.[i] ?? null : null);
       sample.botDeathPitches = a.bots.map((row, i) => row[5] === 0 ? impactFrame(i).botDeathPitches?.[i] ?? null : null);
+      sample.botDeathPoints = a.bots.map((row, i) => {
+        if (row[5] !== 0) return null;
+        const frame = impactFrame(i);
+        if (frame.botDeathPoints?.[i]) return frame.botDeathPoints[i];
+        // Older takes carry the player's impacts. Only associate an unambiguous
+        // contact near this victim on the death tick, never a wall or a later shot.
+        const hits = frame.tracer?.impacts?.filter(({ kind, pos }) =>
+          (kind === 'flesh' || kind === 'headshot') && Math.hypot(pos[0] - row[0], pos[2] - row[2]) < 0.45 &&
+          pos[1] >= row[1] && pos[1] <= row[1] + 2);
+        return hits?.length === 1 ? hits[0].pos : null;
+      });
       // The gait data of the last living tick of each corpse (the pose its ragdoll starts from), null when the take opens on a corpse.
       sample.botDeathAnim = a.bots.map((row, i) => row[5] === 0 ? botTrack.rows[i].deathAnims.get(botTrack.rows[i].deathStart[index]) ?? null : null);
     }

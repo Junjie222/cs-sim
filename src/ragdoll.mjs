@@ -377,7 +377,7 @@ function hash(value) {
 }
 
 /** Velocity changes (m/s) along the impact vector, with a small horizontal variation. */
-function impulses(zone, b, index, hint) {
+function impulses(zone, b, side, hint) {
   const dv = Array.from({ length: COUNT }, () => [0, 0, 0]);
   const give = (names, along, upward = 0, side = 0) => {
     for (const name of names) {
@@ -393,7 +393,6 @@ function impulses(zone, b, index, hint) {
     give(['chest', 'shL', 'shR', 'spine2'], 1.95);
     give(['waistL', 'waistU', 'pelvis', 'hipL', 'hipR'], 0.8);
   } else if (zone === 'leg') {
-    const side = index % 2 === 0 ? 'R' : 'L';
     give(['hip' + side, 'knee' + side, 'ankle' + side, 'ball' + side], 2.4, 0.2, spread * 0.5);
     give(['knee' + side], 0.8);
     give(['pelvis', 'waistL', 'waistU'], 1.1);
@@ -415,7 +414,9 @@ function impulses(zone, b, index, hint) {
  *   zone      'head' | 'body' | 'leg'
  *   shot      the bullet's travel direction as [x, z] (horizontal), or null when unknown
  *   facing    [x, z] direction the victim faces (used when the shot is unknown)
- *   index     bot index (picks the hit leg and a bit of variation)
+ *   hitPoint  world-space impact position, when recorded
+ *   airborne  unsupported at the time of death
+ *   index     bot index (variation and fallback when the hit leg is unknown)
  *   skin      optional { points: [[x, y, z]...], owner: [bone index...] }: points of the mesh in the alive pose and the driven bone each belongs to;
  *             they give the collision shape (without it the joints themselves collide)
  *   floorY    height of the ground under the victim (a plane below everything when no world is given)
@@ -454,16 +455,28 @@ export function createRagdoll(input, world = null) {
   const zone = input.zone ?? 'body';
   const pitch = input.shot ? input.shotPitch ?? 0 : 0;
   const direction = [b[0] * Math.cos(pitch), Math.max(-0.65, Math.min(0.35, Math.sin(pitch))), b[2] * Math.cos(pitch)];
-  const hitHeight = zone === 'head' ? P.head : zone === 'leg' ? P['knee' + ((input.index ?? 0) % 2 === 0 ? 'R' : 'L')] : P.chest;
-  const hitSide = (input.index ?? 0) % 2 === 0 ? 'R' : 'L';
-  const hitPoint = base[hitHeight];
+  const contact = input.hitPoint && length(sub(input.hitPoint, base[P.pelvis])) < 1.6 ? input.hitPoint : null;
+  let hitSide = (input.index ?? 0) % 2 === 0 ? 'R' : 'L';
+  if (contact && zone === 'leg') {
+    const distance = side => {
+      const knee = base[P['knee' + side]];
+      const closest = end => {
+        const axis = sub(end, knee), delta = sub(contact, knee);
+        const t = Math.max(0, Math.min(1, dot(delta, axis) / Math.max(1e-9, dot(axis, axis))));
+        return length(sub(delta, mul(axis, t)));
+      };
+      return Math.min(closest(base[P['hip' + side]]), closest(base[P['ankle' + side]]));
+    };
+    hitSide = distance('L') < distance('R') ? 'L' : 'R';
+  }
+  const hitPoint = contact ?? base[zone === 'head' ? P.head : zone === 'leg' ? P['knee' + hitSide] : P.chest];
   // A standing body tips about its feet, not about its centre of mass: the contact with the ground is the pivot. Using
   // the centre of mass would slide the pelvis opposite the shot while the head rotated the right way. A leg hit takes
   // the support of that leg away, so the body tips over the other foot.
   const feet = zone === 'leg'
     ? [base[P['ankle' + (hitSide === 'R' ? 'L' : 'R')]], base[P['ball' + (hitSide === 'R' ? 'L' : 'R')]]]
     : [base[P.ballL], base[P.ballR], base[P.ankleL], base[P.ankleR]];
-  const pivot = [
+  const pivot = input.airborne ? base[P.pelvis] : [
     feet.reduce((sum, p) => sum + p[0], 0) / feet.length,
     Math.min(input.floorY ?? Infinity, ...feet.map(p => p[1])) + 0.03,
     feet.reduce((sum, p) => sum + p[2], 0) / feet.length,
@@ -476,9 +489,9 @@ export function createRagdoll(input, world = null) {
   // buckles. The sideways share gives each victim a slightly different tumble.
   const spinSpeed = (zone === 'head' ? 3.0 : zone === 'body' ? 2.25 : 1.4) +
     (hash((input.index ?? 0) * 7919 + 13) - 0.5) * 0.5;
-  const omega = mul(spinAxis, spinSpeed);
+  const omega = mul(spinAxis, spinSpeed * Math.min(1, spin / 0.25));
   // The body moves as a whole, then its centre of mass is carried along by the same rotation.
-  const zoneSpeed = zone === 'head' ? 0.4 : zone === 'body' ? 0.35 : 0.2;
+  const zoneSpeed = input.airborne ? 1.8 : zone === 'head' ? 0.4 : zone === 'body' ? 0.35 : 0.2;
   const lift = zone === 'head' ? 0.15 : zone === 'body' ? 0.1 : 0.02;
   const common = [direction[0] * zoneSpeed, direction[1] * (zone === 'head' ? 0.9 : 0.7) + lift, direction[2] * zoneSpeed];
   const field = (point) => {
@@ -486,7 +499,7 @@ export function createRagdoll(input, world = null) {
     const w = cross(omega, r);
     return [common[0] + w[0], common[1] + w[1], common[2] + w[2]];
   };
-  const dv = impulses(zone, direction, input.index ?? 0, hash((input.index ?? 0) * 7919 + 13));
+  const dv = impulses(zone, direction, hitSide, hash((input.index ?? 0) * 7919 + 13));
   // The local reaction stays as the limb flail, not as the main push. The hit leg keeps more of it so a leg shot
   // visibly sweeps that leg out from under the body.
   const localScale = zone === 'leg' ? 0.9 : 0.55;
@@ -502,6 +515,20 @@ export function createRagdoll(input, world = null) {
     const v = push[index];
     for (let k = 0; k < 3; k += 1) v[k] += dv[representative][k];
   }
+  // The shoulders take the impact. Unsupported forearms retain their old motion
+  // instead of inheriting the full rotation about the feet. Let the grip separate
+  // along the actor's shoulder line, independent of camera or shot direction.
+  const shoulderLine = unit(sub(base[P.shL], base[P.shR]));
+  for (const side of ['L', 'R']) {
+    const outward = side === 'L' ? 1 : -1;
+    for (const part of ['elbow', 'hand', 'tip']) {
+      const v = push[P[part + side]];
+      const elbow = part === 'elbow';
+      for (let k = 0; k < 3; k++) {
+        v[k] = v[k] * (elbow ? 0.72 : 0.42) + shoulderLine[k] * outward * (elbow ? 0.65 : 1.15);
+      }
+    }
+  }
   for (let i = 0; i < total; i += 1) {
     for (let k = 0; k < 3; k += 1) prev[i * 3 + k] -= (drift[k] + push[i][k]) * dt;
   }
@@ -510,11 +537,10 @@ export function createRagdoll(input, world = null) {
   // left out so it buckles immediately.
   const stiffSkip = new Set();
   if (zone === 'leg') {
-    const side = (input.index ?? 0) % 2 === 0 ? 'R' : 'L';
-    for (const name of ['knee' + side, 'ankle' + side, 'ball' + side]) stiffSkip.add(P[name]);
+    for (const name of ['knee' + hitSide, 'ankle' + hitSide, 'ball' + hitSide]) stiffSkip.add(P[name]);
   }
   const stiffPins = [];
-  for (const name of ['hipL', 'kneeL', 'ankleL', 'ballL', 'hipR', 'kneeR', 'ankleR', 'ballR']) {
+  for (const name of input.airborne ? [] : ['hipL', 'kneeL', 'ankleL', 'ballL', 'hipR', 'kneeR', 'ankleR', 'ballR']) {
     const particle = P[name];
     if (stiffSkip.has(particle)) continue;
     stiffPins.push({ particle, group: 0, offset: sub(base[particle], groups[0].centre) });
@@ -722,7 +748,7 @@ export function createRagdoll(input, world = null) {
     const damping = Math.pow(AIR_DAMPING * (1 - 0.2 * fade * fade * fade), 1 / SUBSTEPS);
     // While the body is being thrown it is still one piece: gravity must not fold it through its knees before the shot
     // has turned it over. Gravity resumes as the stiffness fades.
-    const gravity = time < DEATH_STIFF_SECONDS + DEATH_STIFF_FADE
+    const gravity = !input.airborne && time < DEATH_STIFF_SECONDS + DEATH_STIFF_FADE
       ? GRAVITY * Math.max(0, (time - DEATH_STIFF_SECONDS) / DEATH_STIFF_FADE)
       : GRAVITY;
     start.set(x);
@@ -751,7 +777,8 @@ export function createRagdoll(input, world = null) {
         const speed = Math.hypot(vx, vy, vz);
         if (speed > speedLimit) { const k = speedLimit / speed; vx *= k; vy *= k; vz *= k; }
         prev[i * 3] = x[i * 3]; prev[i * 3 + 1] = x[i * 3 + 1]; prev[i * 3 + 2] = x[i * 3 + 2];
-        x[i * 3] += vx; x[i * 3 + 1] += vy - gravity * dt * dt; x[i * 3 + 2] += vz;
+        const acceleration = i >= P.elbowL && i <= P.tipR ? GRAVITY : gravity;
+        x[i * 3] += vx; x[i * 3 + 1] += vy - acceleration * dt * dt; x[i * 3 + 2] += vz;
       }
       for (let it = 0; it < ITERATIONS; it += 1) {
         for (const fold of model.folds) solveFold(fold, x);

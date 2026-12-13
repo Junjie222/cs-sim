@@ -99,6 +99,7 @@ test('the live snapshot of a kill passes the recorder and comes back out of the 
   }
   const replay = parseReplay(JSON.stringify(recorder.finish()), ['harbor']);
   const sample = sampleReplay(replay, 3 / TICK_RATE);
+  assert.ok(sample.botDeathPoints[4].every((v, i) => Math.abs(v - match.bots[4].deathPoint[i]) < 0.001));
   assert.equal(sample.botDeathCrouched[4], true);
   assert.equal(sample.botDeathCrouched[0], null);
   assert.ok(Math.abs(sample.botDeathYaws[4] - yaw) < 0.001);

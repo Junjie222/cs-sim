@@ -88,7 +88,7 @@ function keyOf(input, rig) {
   const a = input.anim;
   const gait = a ? [a.fwd, a.left, a.speed, a.vy, a.crouch, a.phase, a.walk, a.air, a.jumped, a.airTime, a.height,
     a.landAge, a.riding, a.ladder, a.ladderPhase, a.ladderAngle, a.ladderBack].join(',') : '-';
-  return [rigId(rig), input.x, input.y, input.z, input.yaw, input.zone, input.crouched ? 1 : 0, input.bulletYaw, input.bulletPitch, input.index, gait].join('|');
+  return [rigId(rig), input.x, input.y, input.z, input.yaw, input.zone, input.crouched ? 1 : 0, input.bulletYaw, input.bulletPitch, input.hitPoint, input.index, gait].join('|');
 }
 
 function cacheFor(world) {
@@ -112,6 +112,20 @@ export function poseRagdoll(local, death, world, poseAlive) {
   if (!state || state.key !== key) {
     // The living pose the fall starts from, and the simulation (cached per death).
     poseAlive(death.anim);
+    // The solver drives the arms, but the living clip still curls the fingers
+    // around the grip. Sample only the hand channels of the rig's relaxed pose.
+    const relaxed = local.source?.animations?.death_chest_a;
+    const grip = [];
+    if (relaxed) {
+      const byName = new Map();
+      model.traverse(node => { if (node.isBone) byName.set(node.name, node); });
+      for (const track of relaxed.tracks) {
+        const match = /^(finger_\w+)\.quaternion$/.exec(track.name);
+        const bone = match && byName.get(match[1]);
+        if (!bone) continue;
+        grip.push({ bone, from: bone.quaternion.clone(), to: new THREE.Quaternion().fromArray(track.values).normalize() });
+      }
+    }
     const cache = cacheFor(world);
     let sim = cache.get(key);
     if (sim) { cache.delete(key); cache.set(key, sim); } else {
@@ -119,12 +133,14 @@ export function poseRagdoll(local, death, world, poseAlive) {
       // A seek can move the actor between renders. Stale transforms offset the skin
       // from its bones and turn that displacement into oversized collision capsules.
       model.parent?.updateWorldMatrix(true, false);
+      // Size the hand collision capsules for extended fingers at landing.
+      for (const { bone, to } of grip) bone.quaternion.copy(to);
       model.updateMatrixWorld(true);
       sim = createRagdoll({ ...simulationInput(death, captureRest(bones)), skin: captureSkin(model, bones) }, world);
       cache.set(key, sim);
       if (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value);
     }
-    state = local.ragdoll = { key, sim, time: -1, out: { pelvis: [0, 0, 0], quats: new Float32Array(RAGDOLL_BONES.length * 4) } };
+    state = local.ragdoll = { key, sim, grip, time: -1, out: { pelvis: [0, 0, 0], quats: new Float32Array(RAGDOLL_BONES.length * 4) } };
   }
   const { sim } = state;
   const seconds = Math.max(0, death.elapsed);
@@ -135,6 +151,10 @@ export function poseRagdoll(local, death, world, poseAlive) {
   state.time = time;
   sampleRagdoll(sim, seconds, state.out);
   apply(bones, state.out);
+  const release = THREE.MathUtils.smoothstep(seconds, 0.025, 0.21);
+  for (const { bone, from, to } of state.grip) {
+    bone.quaternion.slerpQuaternions(from, to, release);
+  }
   return true;
 }
 
@@ -144,7 +164,7 @@ function simulationInput(death, rest) {
   const a = death.anim;
   const fwd = a?.fwd ?? 0, side = a?.left ?? 0;
   return {
-    rest, zone: death.zone, index: death.index,
+    rest, zone: death.zone, index: death.index, airborne: Boolean(a?.air), hitPoint: death.hitPoint,
     velocity: [forward[0] * fwd + left[0] * side, a?.air ? a.vy ?? 0 : 0, forward[1] * fwd + left[1] * side],
     shotPitch: death.bulletPitch ?? 0,
     shot: Number.isFinite(death.bulletYaw) ? [-Math.sin(death.bulletYaw), -Math.cos(death.bulletYaw)] : null,
