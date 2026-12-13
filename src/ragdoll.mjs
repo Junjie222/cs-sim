@@ -86,11 +86,12 @@ const GROUPS = [
 const GROUP_BONES = { lower: ['pelvis', 'spine_0'], upper: ['spine_1', 'spine_2', 'spine_3', 'clavicle_L', 'clavicle_R'], head: ['neck_0', 'head_0'] };
 // Swinging bones: [bone, from particle, to particle]; the bone's orientation follows the from -> to direction.
 const LIMBS = [
+  ['hand_L', P.handL, P.tipL], ['hand_R', P.handR, P.tipR],
   ['arm_upper_L', P.shL, P.elbowL], ['arm_lower_L', P.elbowL, P.handL], ['leg_upper_L', P.hipL, P.kneeL], ['leg_lower_L', P.kneeL, P.ankleL], ['ankle_L', P.ankleL, P.ballL],
   ['arm_upper_R', P.shR, P.elbowR], ['arm_lower_R', P.elbowR, P.handR], ['leg_upper_R', P.hipR, P.kneeR], ['leg_lower_R', P.kneeR, P.ankleR], ['ankle_R', P.ankleR, P.ballR],
 ];
-// Bones that simply keep their rest orientation relative to their parent bone (hands and feet).
-const FOLLOWERS = ['hand_L', 'hand_R', 'ball_L', 'ball_R'];
+// Toes follow the foot. Wrists move with the palm collision particles.
+const FOLLOWERS = ['ball_L', 'ball_R'];
 
 // ---------------------------------------------------------------------------------------------------- small vector maths
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -175,7 +176,12 @@ export function buildModel(rest, skin) {
   for (const side of ['L', 'R']) {
     link(P['hip' + side], P['knee' + side]); link(P['knee' + side], P['ankle' + side]); link(P['ankle' + side], P['ball' + side]);
     link(P['sh' + side], P['elbow' + side]); link(P['elbow' + side], P['hand' + side]);
-    link(P['hand' + side], P['tip' + side]); link(P['elbow' + side], P['tip' + side]);
+    // Keep the palm length fixed but allow contact to flex the wrist up to
+    // 40 degrees. The elbow-to-tip chord shortens as the wrist bends.
+    const elbow = P['elbow' + side], hand = P['hand' + side], tip = P['tip' + side];
+    const a = dist(elbow, hand), b = dist(hand, tip);
+    link(hand, tip);
+    links.push([elbow, tip, Math.sqrt(a * a + b * b + 2 * a * b * Math.cos(40 * RAD)), a + b]);
   }
   const groups = GROUPS.map((definition, g) => {
     const group = { ...definition, points: [...definition.points, ...skinIdx[g]], weights: [...definition.weights, ...skinIdx[g].map(() => SKIN_WEIGHT)] };
@@ -583,6 +589,14 @@ export function createRagdoll(input, world = null) {
       candidates.push({ x: solid.x, y: top - MIN_THICKNESS / 2, z: solid.z, w: solid.w, h: MIN_THICKNESS, d: solid.d });
     }
     grid = buildGrid(candidates, lowX - margin, lowZ - margin, highX + margin, highZ + margin);
+    // Anticipate a wall across the knee's arc before a fast turn puts the
+    // joint inside it. A floor below the hip should not restrict the swing.
+    for (const hip of model.hips) {
+      const at = hip.hip * 3, reach = hip.length + radiusOf[hip.knee] + 0.15;
+      hip.nearWall = candidates.some(box => !box.landingEdges && box.y + box.h / 2 > x[at + 1] &&
+        box.y - box.h / 2 < x[at + 1] + reach && Math.abs(box.x - x[at]) < box.w / 2 + reach &&
+        Math.abs(box.z - x[at + 2]) < box.d / 2 + reach);
+    }
   };
 
   const steps = Math.ceil(REST_SECONDS / STEP);
@@ -783,7 +797,7 @@ export function createRagdoll(input, world = null) {
       for (let it = 0; it < ITERATIONS; it += 1) {
         for (const fold of model.folds) solveFold(fold, x);
         for (const hinge of hinges) solveHinge(hinge, x, carried);
-        for (const joint of angular) solveAngular(joint, x, rotation, groups);
+        for (const joint of angular) solveAngular(joint, x, rotation, groups, prev);
         for (const hip of model.hips) solveHip(hip, x, rotation);
         for (const ankle of model.ankles) solveAnkle(ankle, x, carried);
         for (let n = 0; n < pairData.length; n += 4) solveDistance(x, pairData[n], pairData[n + 1], pairData[n + 2], pairData[n + 3]);
@@ -859,7 +873,7 @@ const mulXZ = (a, s) => [a[0] * s, a[1] * s];
 
 const RAD = Math.PI / 180;
 /** Keeps a child group's orientation within a bend / twist range of its parent's about a shared pivot (the child is rotated about it). */
-function solveAngular(joint, x, rotation, groups) {
+function solveAngular(joint, x, rotation, groups, prev) {
   const qc = rotation[joint.child], qp = rotation[joint.parent];
   let rel = qnorm(qmul(qc, qinv(qp)));
   if (rel[3] < 0) rel = [-rel[0], -rel[1], -rel[2], -rel[3]];
@@ -885,7 +899,16 @@ function solveAngular(joint, x, rotation, groups) {
   const px = x[joint.pivot * 3], py = x[joint.pivot * 3 + 1], pz = x[joint.pivot * 3 + 2];
   for (const i of groups[joint.child].points) {
     const v = qrot(delta, [x[i * 3] - px, x[i * 3 + 1] - py, x[i * 3 + 2] - pz]);
-    x[i * 3] = px + v[0]; x[i * 3 + 1] = py + v[1]; x[i * 3 + 2] = pz + v[2];
+    // A neck or spine limit arrests rotation. Project out only the velocity
+    // added past zero by the correction, preserving tangential motion.
+    const at = i * 3;
+    const dx = px + v[0] - x[at], dy = py + v[1] - x[at + 1], dz = pz + v[2] - x[at + 2];
+    x[at] = px + v[0]; x[at + 1] = py + v[1]; x[at + 2] = pz + v[2];
+    const outgoing = (x[at] - prev[at]) * dx + (x[at + 1] - prev[at + 1]) * dy + (x[at + 2] - prev[at + 2]) * dz;
+    if (outgoing > 0) {
+      const share = Math.min(1, outgoing / (dx * dx + dy * dy + dz * dz));
+      prev[at] += share * dx; prev[at + 1] += share * dy; prev[at + 2] += share * dz;
+    }
   }
   rotation[joint.child] = qnorm(qmul(delta, qc));
 }
@@ -897,7 +920,7 @@ function solveHip(hip, x, rotation) {
   const v = [x[hip.knee * 3] - x[hip.hip * 3], x[hip.knee * 3 + 1] - x[hip.hip * 3 + 1], x[hip.knee * 3 + 2] - x[hip.hip * 3 + 2]];
   const current = length(v);
   if (current < 1e-6) return;
-  const len = hip.length; // the thigh keeps its length: the knee is put exactly on the cone's edge
+  const len = hip.nearWall ? current : hip.length;
   const vd = dot(v, down) / current, vf = dot(v, forward) / current, vo = dot(v, outward) / current;
   const angle = Math.acos(Math.max(-1, Math.min(1, vd)));
   const flat = Math.hypot(vf, vo);
@@ -908,7 +931,10 @@ function solveHip(hip, x, rotation) {
   if (angle <= edge) return;
   const edgeDir = add(mul(down, Math.cos(edge)), mul(add(mul(forward, cf), mul(outward, so)), Math.sin(edge)));
   // (part of the way per pass: the pelvis turns quickly and the thigh follows it, it is not snapped round)
-  const dir = unit(add(mul(unit(v), 0.65), mul(edgeDir, 0.35)));
+  // Two hip passes run per contact pass. A trapped knee needs enough
+  // clearance for the wall solver to undo the turn before it crosses a face.
+  const fraction = hip.nearWall ? Math.min(0.35, 0.006 / (current * (angle - edge))) : 0.35;
+  const dir = unit(add(mul(unit(v), 1 - fraction), mul(edgeDir, fraction)));
   x[hip.knee * 3] = x[hip.hip * 3] + dir[0] * len; x[hip.knee * 3 + 1] = x[hip.hip * 3 + 1] + dir[1] * len; x[hip.knee * 3 + 2] = x[hip.hip * 3 + 2] + dir[2] * len;
 }
 
@@ -1070,9 +1096,9 @@ function collide(x, prev, spheres, grid, planeY, usePlane, friction, fade, probe
     if (!touched) continue;
     if (probe) { const depth = Math.hypot(ax, ay, az); deepest = Math.max(deepest, depth); probe[s] = Math.min(radius - 0.004, depth + 0.002); continue; }
     // Resolve deep wall overlaps over several iterations without injecting sideways velocity.
-    // Floor support has to counter the full limb constraints on each solver pass.
+    // Knees need the full correction to counter the hip and hinge constraints.
     const correction2 = ax * ax + az * az;
-    if (correction2 > 0.02 ** 2) {
+    if (correction2 > 0.02 ** 2 && idx[o] !== P.kneeL && idx[o] !== P.kneeR) {
       const scale = 0.02 / Math.sqrt(correction2);
       ax *= scale; az *= scale;
     }

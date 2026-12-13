@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { Quaternion } from 'three';
 import { createRagdoll, RAGDOLL_BONES, RAGDOLL_PARENTS, ragdollParticles, ragdollSettled, REST_SECONDS, sampleRagdoll, simulateRagdoll, STEP } from '../src/ragdoll.mjs';
 import { REST_POSES } from './cs2-fixture.mjs';
 
@@ -190,6 +191,21 @@ test('the hands separate and fall away from the chest during the initial reactio
   }
 });
 
+test('both wrists flex independently of the forearms without flipping on contact', () => {
+  const sim = simulateRagdoll(input('idle'));
+  for (const side of ['L', 'R']) {
+    const wrist = step => {
+      const q = name => new Quaternion().fromArray(sim.quats,
+        4 * (step * RAGDOLL_BONES.length + RAGDOLL_BONES.indexOf(name + side))).normalize();
+      return q('arm_lower_').invert().multiply(q('hand_'));
+    };
+    const start = wrist(0);
+    let peak = 0;
+    for (let step = 1; step < sim.recorded; step++) peak = Math.max(peak, start.angleTo(wrist(step)));
+    assert.ok(peak > Math.PI / 12 && peak < Math.PI / 3, side);
+  }
+});
+
 test('airborne impacts fall immediately and do not pivot around a distant floor', () => {
   const fall = floorY => {
     const sim = createRagdoll(input('air', { airborne: true, floorY }));
@@ -286,6 +302,21 @@ test('the corpse stops at walls and does not fall through ledges', () => {
   const dropped = simulateRagdoll(input('idle', { zone: 'body', shot: [1, 0], velocity: [4, 0, 0] }), ledge);
   const final = ragdollParticles(dropped, rest, dropped.restStep).bones;
   assert.ok(lowest(final) > -1.05 && final.pelvis[1] > -1.01, 'rests on one of the two floors');
+});
+
+test('a sideways fall keeps both knees inside the room and the head settles after landing', () => {
+  for (const gap of [0.35, 0.55, 0.75, 1.1]) {
+    const wall = { x: gap + 0.15, y: 1, z: 0, w: 0.3, h: 2, d: 10 };
+    const sim = simulateRagdoll(input('idle', { shot: [1, 0], velocity: [3, 0, 0] }),
+      { solids: () => [slab(0, 1), wall] });
+    const head = [];
+    for (let step = 0; step < sim.recorded; step++) {
+      const bones = everyBone(sim, REST_POSES.idle, step);
+      assert.ok(Math.max(bones.leg_lower_L[0], bones.leg_lower_R[0]) < gap, `knee crossed wall at ${gap} m, step ${step}`);
+      if (step * STEP >= 1.2) head.push(bones.head_0[0]);
+    }
+    assert.ok(Math.max(...head) - Math.min(...head) < 0.12, `head rebounded at ${gap} m`);
+  }
 });
 
 test('a fall alongside a wall queries the next floor even with almost no horizontal travel', () => {
