@@ -181,6 +181,19 @@ test('the zone decides how the body is hit: head shots snap the head back, body 
   }
 });
 
+test('grounded head impacts tip the chest past the hips before the pelvis lands', () => {
+  for (const pose of ['idle', 'run']) {
+    for (const shot of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const sim = createRagdoll(input(pose, { zone: 'head', shot }), flatWorld);
+      const { pelvis, spine_3: chest } = everyBone(sim, REST_POSES[pose], Math.round(0.35 / STEP));
+      const [dx, dy, dz] = minus(chest, pelvis);
+      const tilt = Math.atan2(dx * shot[0] + dz * shot[1], dy) * 180 / Math.PI;
+      assert.ok(pelvis[1] > 0.5, 'measure the lean before landing');
+      assert.ok(tilt > 35 && tilt < 85, `${pose} ${shot} tilted ${tilt} degrees`);
+    }
+  }
+});
+
 test('the hands separate and fall away from the chest during the initial reaction', () => {
   for (const zone of ['head', 'body', 'leg']) {
     const sim = createRagdoll(input('idle', { zone }), flatWorld);

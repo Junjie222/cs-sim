@@ -525,14 +525,16 @@ export function createRagdoll(input, world = null) {
   // instead of inheriting the full rotation about the feet. Let the grip separate
   // along the actor's shoulder line, independent of camera or shot direction.
   const shoulderLine = unit(sub(base[P.shL], base[P.shR]));
+  const highImpact = zone === 'head' && !input.airborne;
   for (const side of ['L', 'R']) {
     const outward = side === 'L' ? 1 : -1;
     for (const part of ['elbow', 'hand', 'tip']) {
       const v = push[P[part + side]];
       const elbow = part === 'elbow';
       for (let k = 0; k < 3; k++) {
-        v[k] = v[k] * (elbow ? 0.72 : 0.42) + shoulderLine[k] * outward * (elbow ? 0.65 : 1.15);
+        v[k] = v[k] * (elbow ? 0.72 : 0.42) + shoulderLine[k] * outward * (elbow ? 0.65 : 1.15) * (highImpact ? 1.2 : 1);
       }
+      if (highImpact) v[1] -= 0.4;
     }
   }
   for (let i = 0; i < total; i += 1) {
@@ -758,6 +760,12 @@ export function createRagdoll(input, world = null) {
   }
   function oneStep(step) {
     const time = step * STEP;
+    // A high impact tips the supported body over its feet. Two fit passes
+    // discard much of that rotation on each substep, especially at the hips.
+    // Converge the fit during the tip and resume normal damping for landing.
+    const tipping = highImpact && time < 0.45;
+    const fitPasses = tipping ? 5 : 2;
+    const spinLoss = tipping ? 0.008 : SPIN_DAMPING;
     const fade = Math.min(1, Math.max(0, (time - (REST_SECONDS - FADE_SECONDS)) / FADE_SECONDS));
     const damping = Math.pow(AIR_DAMPING * (1 - 0.2 * fade * fade * fade), 1 / SUBSTEPS);
     // While the body is being thrown it is still one piece: gravity must not fold it through its knees before the shot
@@ -783,7 +791,7 @@ export function createRagdoll(input, world = null) {
         cx /= weightSum; cy /= weightSum; cz /= weightSum;
         for (let n = 0; n < count; n += 1) {
           const at = idx[n] * 3;
-          prev[at] += (x[at] - prev[at] - cx) * SPIN_DAMPING; prev[at + 1] += (x[at + 1] - prev[at + 1] - cy) * SPIN_DAMPING; prev[at + 2] += (x[at + 2] - prev[at + 2] - cz) * SPIN_DAMPING;
+          prev[at] += (x[at] - prev[at] - cx) * spinLoss; prev[at + 1] += (x[at + 1] - prev[at + 1] - cy) * spinLoss; prev[at + 2] += (x[at + 2] - prev[at + 2] - cz) * spinLoss;
         }
       }
       for (let i = 0; i < total; i += 1) {
@@ -806,7 +814,7 @@ export function createRagdoll(input, world = null) {
         // The bones keep their length: after the pushes of the joint limits and the floor, the limbs are stretched back along their new direction.
         for (let n = 0; n < linkData.length; n += 4) solveDistance(x, linkData[n], linkData[n + 1], linkData[n + 2], linkData[n + 3]);
         snapPins();
-        fitGroups(2, true);
+        fitGroups(fitPasses, true);
       }
     }
     // Sleeping: the corpse stops simulating (and from then on is a constant) once it hardly moves.
@@ -853,7 +861,7 @@ export function createRagdoll(input, world = null) {
       }
       collide(x, prev, model.spheres, grid, planeY, flat, 0, graceLeft);
       snapPins();
-      fitGroups(2, true);
+      fitGroups(fitPasses, true);
     }
     record();
     if (step >= steps || (calm >= SLEEP_STEPS && time > 0.25)) {
