@@ -195,6 +195,7 @@ export function createOcclusionCuller(cullEntries) {
   let unsupported = false;
   let frameIndex = 0;
   let queryCursor = 0;
+  const pendingQueries = [];
   let lastCulledClusters = 0;
   let lastCulledMeshes = 0;
   let lastIssuedQueries = 0;
@@ -214,21 +215,21 @@ export function createOcclusionCuller(cullEntries) {
     return resources;
   }
 
-  function pollNode(gl, node) {
-    if (!node.pending || !node.query) return;
-    if (!gl.getQueryParameter(node.query, gl.QUERY_RESULT_AVAILABLE)) return;
-    const passed = gl.getQueryParameter(node.query, gl.QUERY_RESULT);
-    node.pending = false;
-    node.occluded = !node.discard && (passed === false || passed === 0);
-  }
-
   function pollQueries(gl) {
-    for (let i = 0; i < clusters.length; i += 1) {
-      const c = clusters[i];
-      pollNode(gl, c);
-      const children = c.children;
-      for (let j = 0; j < children.length; j += 1) pollNode(gl, children[j]);
+    // Poll in submission order. When the GPU is behind, one availability
+    // check suffices and later queries can keep their previous visibility.
+    let done = 0;
+    while (done < pendingQueries.length) {
+      const node = pendingQueries[done];
+      if (!gl.getQueryParameter(node.query, gl.QUERY_RESULT_AVAILABLE)) break;
+      node.pending = false;
+      if (!node.discard) {
+        const passed = gl.getQueryParameter(node.query, gl.QUERY_RESULT);
+        node.occluded = passed === false || passed === 0;
+      }
+      done++;
     }
+    if (done) pendingQueries.splice(0, done);
   }
 
   function resetVisibility() {
@@ -342,6 +343,7 @@ export function createOcclusionCuller(cullEntries) {
       gl.endQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE);
       node.discard = false;
       node.pending = true;
+      pendingQueries.push(node);
       node.lastTestedFrame = frameIndex;
       issued += 1;
       return issued < MAX_QUERIES_PER_FRAME;
@@ -389,6 +391,7 @@ export function createOcclusionCuller(cullEntries) {
   }
 
   function dispose() {
+    pendingQueries.length = 0;
     if (glContext) {
       const deleteNode = node => {
         if (node.query) {

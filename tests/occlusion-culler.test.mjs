@@ -77,6 +77,42 @@ test('buildOcclusionClusters groups room-sized meshes and keeps huge structural 
   assert.equal(alwaysEntries[0], entries[1]);
 });
 
+test('defer later queries while GPU is busy and discard stale results when disabled', () => {
+  const entries = [-12, 12].map(x => {
+    const box = new Box3(new Vector3(x, 0, -30), new Vector3(x + 2, 3, -26));
+    return { mesh: new Mesh(), boxes: [box], unionBox: box };
+  });
+  const culler = createOcclusionCuller(entries);
+  const camera = new PerspectiveCamera(70, 1, 0.1, 200);
+  camera.updateMatrixWorld();
+  const frustum = new Frustum().setFromProjectionMatrix(camera.projectionMatrix);
+  const { gl, renderer } = makeMockWebGL2(() => false);
+  const begin = (enabled = true) => culler.beginFrame(renderer, camera, frustum, enabled);
+  begin();
+  begin();
+  culler.issueQueries(renderer, camera);
+  const issued = culler.stats().issuedQueries;
+  assert.ok(issued >= 2);
+  const read = gl.getQueryParameter;
+  let polls = 0;
+  let ready = false;
+  gl.getQueryParameter = (q, param) => {
+    if (param === gl.QUERY_RESULT_AVAILABLE) {
+      polls++;
+      return ready;
+    }
+    return read(q, param);
+  };
+  begin();
+  assert.equal(polls, 1);
+  begin(false);
+  ready = true;
+  const { clusters } = begin();
+  assert.equal(polls, 1 + issued);
+  assert.ok(clusters.every(c => !c.occluded && c.children.every(child => !child.occluded)));
+  culler.dispose();
+});
+
 test('createOcclusionCuller culls occluded sub-clusters and restores visibility when samples pass', () => {
   const box = new Box3(new Vector3(-2, 0, -30), new Vector3(2, 3, -26));
   const entry = { mesh: new Mesh(), boxes: [box], unionBox: box };

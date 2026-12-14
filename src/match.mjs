@@ -1342,6 +1342,8 @@ function buildWallSlide(stepDirect) {
  * plus crisp single-floor grid mode for flat arenas / tests.
  */
 function createNavigation(map, world, worldIndex) {
+  // Short ramp landings on Vertigo can hide a blocking step between ordinary samples.
+  const walkSubstep = map.id === 'local-vertigo' ? 0.115 : WALK_SUBSTEP;
   const allSpawns = [map.spawn, ...(map.matchSpawns?.flat() ?? []), ...(map.checkpoints ?? [])]
     .filter(p => p && Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z));
   const flatArena = !map.nearbySolids && world.length <= 24 &&
@@ -1504,7 +1506,7 @@ function createNavigation(map, world, worldIndex) {
       if (targetY !== undefined && Math.abs(y - targetY) > BOT_STEP_HEIGHT + 0.15) return null;
       return { y, bidirectional: Math.abs(y - fromY) <= BOT_STEP_HEIGHT + 0.01 };
     }
-    const steps = Math.max(1, Math.ceil(dist / WALK_SUBSTEP));
+    const steps = Math.max(1, Math.ceil(dist / walkSubstep));
     let curY = fromY;
     let maxRise = 0;
     let maxDrop = 0;
@@ -1526,12 +1528,21 @@ function createNavigation(map, world, worldIndex) {
     };
   }
 
+  // Route smoothing repeatedly tests the same short spans across a static
+  // layout. A drop may be one-way, and moving endpoints must always be swept.
+  const staticSpans = new Map();
   function travel(from, to) {
     const fromY = from.y ?? map.spawn.y;
     const toY = to.y;
     const dist = horizontalDistance(from, to);
     if (toY !== undefined && Math.abs(toY - fromY) > dist * 1.15 + BOT_MAX_DROP + 0.35) return false;
-    return traceWalk(from.x, fromY, from.z, to.x, to.z, toY) !== null;
+    const fixed = nodes[from.index] === from && nodes[to.index] === to;
+    const key = fixed ? from.index * NAV_MAX_NODES + to.index : -1;
+    const cached = fixed ? staticSpans.get(key) : undefined;
+    if (cached !== undefined) return cached;
+    const clear = traceWalk(from.x, fromY, from.z, to.x, to.z, toY) !== null;
+    if (fixed && staticSpans.size < 32768) staticSpans.set(key, clear);
+    return clear;
   }
 
   const tryStep = buildWallSlide((from, tx, tz) => {
@@ -1818,7 +1829,8 @@ function route(nav, from, target, avoidPoints = null) {
           const adx = edge.x - ap.x;
           const adz = edge.z - ap.z;
           const adSq = adx * adx + adz * adz;
-          if (adSq < 12.96) edgeCost += (3.6 - Math.sqrt(adSq)) * 1.45;
+          if (ap.blocked && adSq < 1) edgeCost += 30;
+          else if (adSq < 12.96) edgeCost += (3.6 - Math.sqrt(adSq)) * 1.45;
         }
       }
       const tentativeG = gU + edgeCost;
@@ -3000,7 +3012,12 @@ function botMove(match, bot, target) {
   }
 
   // Strict route budget & failure backoff: prevents round-2+ multi-level A* stalls (e.g. Nuke 3 FPS lock).
-  const wantsPlan = match.tick >= bot.planAt || (!bot.path.length && match.tick >= (bot.minPlanAt ?? 0));
+  // Keep a valid approach to a fixed site. Replanning from a stair mid-turn
+  // can snap the start node back to the landing the bot just left.
+  const vertigo = match.map.id === 'local-vertigo';
+  const followingSite = vertigo && siteSpot && bot.plannedSite === siteSpot &&
+    bot.path.length && !bot.patrolGoal && !recentSeen;
+  const wantsPlan = !followingSite && (match.tick >= bot.planAt || (!bot.path.length && match.tick >= (bot.minPlanAt ?? 0)));
   if (wantsPlan && (match.routesThisTick ?? 0) < MAX_ROUTES_PER_TICK) {
     let goal;
     if (siteSpot) {
@@ -3021,6 +3038,8 @@ function botMove(match, bot, target) {
       goal = bot.patrolGoal ?? bot.tacticalGoal ?? (recentSight ? bot.lastSeenPos : target);
     }
     const avoid = squadAvoidPoints(match, bot);
+    if (match.tick < bot.blockedUntil) avoid.push(bot.blockedPoint);
+    bot.plannedSite = goal === siteSpot ? siteSpot : null;
     match.routesThisTick = (match.routesThisTick ?? 0) + 1;
     bot.path = goal ? route(match.nav, bot, goal, avoid) : [];
     if (!bot.path.length) {
@@ -3041,7 +3060,7 @@ function botMove(match, bot, target) {
 
   while (bot.path.length > 0) {
     const wp = bot.path[0];
-    const threshold = bot.path.length > 1 ? 0.42 : 0.24;
+    const threshold = bot.path.length > 1 ? (vertigo ? 0.045 : 0.42) : 0.24;
     if (horizontalDistance(bot, wp) < threshold && Math.abs((wp.y ?? bot.y) - bot.y) < 0.9) {
       bot.path.shift();
     } else {
@@ -3104,6 +3123,11 @@ function botMove(match, bot, target) {
     if (steppedBase && !crowdedAt(match, bot, steppedBase, BOT_MIN_SEPARATION * 0.96)) {
       destination = steppedBase;
     } else if (!steppedAdj && !steppedBase) {
+      if (vertigo) {
+        // Discourage the failed corner for this bot only, without closing a narrow route.
+        bot.blockedPoint = { x: point.x, z: point.z, blocked: true };
+        bot.blockedUntil = match.tick + TICK_RATE * 4;
+      }
       bot.replanFailCount = Math.min(6, (bot.replanFailCount ?? 0) + 1);
       const backoff = Math.min(96, 18 * bot.replanFailCount);
       bot.minPlanAt = Math.max(bot.minPlanAt ?? 0, match.tick + backoff);

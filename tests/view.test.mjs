@@ -14,6 +14,24 @@ const renderer = {
   clearDepth() {},
 };
 
+test('prewarm finishes ready shader bindings before the first frame and respects cancellation', async () => {
+  const view = createView(new THREE.Scene(), map);
+  const events = [];
+  const gpu = {
+    async compileAsync() { events.push('compile'); },
+    info: { programs: [
+      { isReady: () => false, getUniforms: () => assert.fail('still compiling') },
+      { isReady: () => true, getUniforms: () => events.push('bindings') },
+    ] },
+  };
+  assert.equal(await view.prewarm(gpu, { uploadTextures: false }), true);
+  assert.deepEqual(events, ['compile', 'bindings']);
+  events.length = 0;
+  assert.equal(await view.prewarm(gpu, { cancelled: () => true }), false);
+  assert.deepEqual(events, ['compile']);
+  view.dispose();
+});
+
 test('the optional bot overlay draws living AI after the viewmodel and skips thumbnails', () => {
   const world = new THREE.Scene();
   const view = createView(world, map);

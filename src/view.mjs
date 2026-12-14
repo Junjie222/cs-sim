@@ -2152,8 +2152,18 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       for (const [bot, vis] of mountedTeamBots) bot.visible = vis
     }
     if (cancelled()) return false
-    if (!uploadTextures) return true
     let sliceStart = performance.now()
+    // Three defers uniform and attribute discovery until a program's first draw.
+    // Finish that work here so the first visible frame doesn't wait on the driver.
+    for (const program of renderer.info?.programs ?? []) {
+      if (program.isReady?.() === false) continue
+      program.getUniforms?.()
+      if (performance.now() - sliceStart < budgetMs) continue
+      await new Promise(resolve => setTimeout(resolve, 0))
+      if (cancelled()) return false
+      sliceStart = performance.now()
+    }
+    if (!uploadTextures) return true
     for (const texture of sceneTextures()) {
       if (texture.isRenderTargetTexture || texture.isVideoTexture) continue
       renderer.initTexture(texture)

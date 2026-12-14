@@ -713,6 +713,24 @@ test('bots navigate around cover and complete a round without player firing', ()
   assert.deepEqual(match.score, score);
 });
 
+test('route smoothing reuses directed static spans but still probes moving endpoints', () => {
+  const solids = [{ x: 0, y: -0.5, z: 0, w: 14, h: 1, d: 14 }];
+  let queries = 0;
+  const spawn = { x: 0, y: 0, z: 0 };
+  const { nav } = createMatch({
+    spawn, solids, matchSpawns: [-4, 4].map(z => (z < 0 ? [-4, -2, 2, 4] : [-4, -2, 0, 2, 4]).map(x => ({ x, y: 0, z }))),
+    nearbySolids() { queries++; return solids; },
+  });
+  const a = nav.nodes[0], b = a.edges[0];
+  assert.equal(nav.travel(a, b), true);
+  const first = queries;
+  assert.equal(nav.travel(a, b), true);
+  assert.equal(queries, first);
+  assert.equal(nav.travel(b, a), true);
+  assert.ok(queries > first);
+  assert.equal(nav.travel(a, { ...b, x: 15 }), false);
+});
+
 test('bots navigate multi-elevation ramps via spatial navgraph and emit combat tracers', () => {
   const lower = { x: 0, y: -0.5, z: 6, w: 18, h: 1, d: 14 };
   const step1 = { x: 0, y: -0.3, z: -1.5, w: 10, h: 1, d: 3 };

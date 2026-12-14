@@ -54,6 +54,7 @@ for (let tick = 0; tick < 4 * TICK_RATE; tick++) {
 }
 assert.ok(climbed && climber.grounded && Math.abs(climber.y - ladder.landing[1]) < 0.2, 'upper landing');
 
+const stalled = [];
 for (const side of ['ct', 't']) {
   const map = selectCourseTeam(course, side);
   const match = createMatch(map, { includeAllies: false, targetSite: 'roam' });
@@ -74,4 +75,24 @@ for (const side of ['ct', 't']) {
   const moved = match.bots.map((bot, i) => distance(bot, start[i]));
   assert.ok(moved.every(d => d > 0.5), `${side} bot travel ${moved}`);
   console.log(side, 'passed', tour.zones, 'bot travel in metres', moved.map(d => d.toFixed(1)));
+  // Isolate navigation from combat. A bot holding a sightline during a fight
+  // can legitimately pause before reaching its site.
+  const observer = createPlayer({ ...map.spawn, x: map.spawn.x + 500 });
+  for (const targetSite of ['a', 'b']) {
+    const round = createMatch(map, { includeAllies: false, targetSite, navigationSource: match });
+    const arrived = new Map();
+    for (let tick = 1; tick <= 40 * TICK_RATE && arrived.size < 5; tick++) {
+      stepMatch(round, observer, {}, { playerInvulnerable: true });
+      for (const bot of round.bots) {
+        if (arrived.has(bot.id) || !bot.siteArrived) continue;
+        assert.ok(distance(bot, bot.siteSpot) < 1.5 && Math.abs(bot.y - bot.siteSpot.y) < 1.2);
+        arrived.set(bot.id, tick / TICK_RATE);
+      }
+    }
+    console.log(side, targetSite, 'arrivals', arrived.size, 'last arrival', Math.max(...arrived.values()));
+    for (const bot of round.bots) {
+      if (!arrived.has(bot.id)) stalled.push({ side, targetSite, id: bot.id, x: bot.x, y: bot.y, z: bot.z });
+    }
+  }
 }
+assert.deepEqual(stalled, [], 'bots stalled en route to their assigned site');
