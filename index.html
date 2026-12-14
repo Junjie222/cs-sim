@@ -731,8 +731,10 @@
             <label class="check" title="Halves map texture memory and turns off antialiasing. Uses about 400 MB less RAM on Mirage. Reloads the app."><input id="performance-mode" type="checkbox"> Performance mode (less RAM, reloads)</label>
             <div class="row">
               <label class="check"><input id="show-fps" type="checkbox" checked> Show FPS</label>
+              <button id="run-benchmark" type="button" title="Walk the map with 5 live bots and measure Avg / 1% Low FPS">Run benchmark</button>
               <button id="save-fps-log" type="button" disabled>Save FPS CSV</button>
             </div>
+            <p id="benchmark-summary" class="fine-print" hidden></p>
             <div class="divider"></div>
             <label class="check"><input id="sfx-enabled" type="checkbox" checked> Sound effects</label>
             <label class="look" for="sfx-volume"><span>Volume</span><input id="sfx-volume" type="range" min="0" max="1" step="0.05" value="0.55"><output id="sfx-volume-val">55%</output></label>

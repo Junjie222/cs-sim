@@ -101,7 +101,7 @@ export function createSoundEngine() {
   function banksFor(action, weapon, slot) {
     const banks = [];
     const isMelee = Boolean(weapon?.melee || weapon?.category === 'Melee');
-    const mapBank = Number.isInteger(slot) ? mapAudioSlots.get(slot) : undefined;
+    const mapBank = Number.isInteger(slot) ? mapAudioSlots.get(slot) ?? mapAudioSlots.get(weapon?.fallbackSlot) : undefined;
     if (mapBank) {
       const name = action === 'secondary' && !mapBank.secondary?.length ? 'fire' : action;
       const gainScale = { fire: isMelee ? 0.85 : 0.78, secondary: isMelee ? 0.85 : 0.78, zoomIn: 0.55, zoomOut: 0.55 }[name] ?? 0.72;

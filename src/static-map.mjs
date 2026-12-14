@@ -1,7 +1,10 @@
-import { BatchedMesh, Box3, BufferAttribute, InstancedMesh, Matrix4, Mesh, Object3D, Vector3 } from 'three'
+import { BatchedMesh, Box3, BufferAttribute, BufferGeometry, InstancedMesh, Matrix3, Matrix4, Mesh, Object3D, Vector3 } from 'three'
+import { createOcclusionCuller } from './occlusion-culler.mjs'
 import { collectOverlayBounds, multiMapMaterial, sourceMaterialKey } from './static-map-materials.mjs'
 
-const CELL_SIZE = 16
+const CELL_SIZE = 24
+const MERGE_CELL_XZ = 44
+const MERGE_CELL_Y = 12
 // A guard against a malformed pack, not a budget: the supplied maps batch 45-170 MiB in total,
 // and the page gives that memory back once the renderer has uploaded it (see below).
 const MAX_BATCH_GEOMETRY_BYTES = 384 * 1024 ** 2
@@ -10,13 +13,20 @@ const MAX_ALBEDO_MAPS = 8
 const NORMAL_TOLERANCE = 1e-6
 const SPARSE_VERTEX_USE = 0.9
 
-function plainStaticGeometry(geometry) {
+function plainStaticGeometry(geometry, { allowInterleaved = false } = {}) {
   const position = geometry.getAttribute('position')
-  if (!geometry.index || !position || position.isInterleavedBufferAttribute || geometry.groups.length ||
+  if (!geometry.index || !position || (!allowInterleaved && position.isInterleavedBufferAttribute) || geometry.groups.length ||
       geometry.drawRange.start !== 0 || geometry.drawRange.count !== Infinity ||
       Object.keys(geometry.morphAttributes).length) return false
   return Object.values(geometry.attributes).every(attribute =>
-    !attribute.isInterleavedBufferAttribute && attribute.count === position.count)
+    (allowInterleaved || !attribute.isInterleavedBufferAttribute) && attribute.count === position.count)
+}
+
+function attrBufferInfo(attribute) {
+  if (attribute.isInterleavedBufferAttribute) {
+    return { array: attribute.data.array, stride: attribute.data.stride, offset: attribute.offset }
+  }
+  return { array: attribute.array, stride: attribute.itemSize, offset: 0 }
 }
 
 function geometryLayout(geometry) {
@@ -46,7 +56,7 @@ export function compactSharedGeometry(model) {
   let verticesBefore = 0
   let verticesAfter = 0
   for (const geometry of geometries) {
-    if (excluded.has(geometry) || !plainStaticGeometry(geometry)) continue
+    if (excluded.has(geometry) || !plainStaticGeometry(geometry, { allowInterleaved: true })) continue
     const index = geometry.index.array
     const count = geometry.getAttribute('position').count
     pass++
@@ -71,11 +81,13 @@ export function compactSharedGeometry(model) {
     }
     for (const [name, source] of Object.entries(geometry.attributes)) {
       const { itemSize } = source
-      const values = new source.array.constructor(used * itemSize)
+      const { array: srcArray, stride, offset } = attrBufferInfo(source)
+      const values = new srcArray.constructor(used * itemSize)
       for (let vertex = 0; vertex < used; vertex++) {
-        const from = order[vertex] * itemSize
+        const from = order[vertex] * stride + offset
+        const to = vertex * itemSize
         for (let component = 0; component < itemSize; component++) {
-          values[vertex * itemSize + component] = source.array[from + component]
+          values[to + component] = srcArray[from + component]
         }
       }
       const attribute = new BufferAttribute(values, itemSize, source.normalized)
@@ -132,18 +144,21 @@ export function releaseGeometryAfterUpload(model) {
 
 const MATERIAL_KEY_SKIP = new Set(['uuid', 'name', 'version', 'id', '_listeners', 'userData'])
 const materialKeys = new WeakMap()
+const materialTintlessKeys = new WeakMap()
 
 // Two materials with the same program, textures, colours and surface settings are the same draw. CS2 exports often
 // clone one authored material per draw, which turns one batch into dozens of identical ones. This key is deliberately
 // conservative: unknown objects fall back to their type only, so a field that could affect the shader can never make
 // two visibly different materials look identical.
-function materialContentKey(material) {
+function materialContentKey(material, { ignoreColor = false } = {}) {
   if (!material || material.isShaderMaterial || material.isRawShaderMaterial || Array.isArray(material)) return null
-  const cached = materialKeys.get(material)
+  const cache = ignoreColor ? materialTintlessKeys : materialKeys
+  const cached = cache.get(material)
   if (cached) return cached
   const parts = [material.type, material.customProgramCacheKey?.() ?? '']
   for (const [name, value] of Object.entries(material)) {
     if (MATERIAL_KEY_SKIP.has(name) || typeof value === 'function') continue
+    if (ignoreColor && name === 'color') continue
     if (value?.isTexture) parts.push(`${name}:tex:${value.uuid}`)
     else if (value?.isColor) parts.push(`${name}:col:${value.getHexString()}`)
     else if (value?.isVector2 || value?.isVector3 || value?.isVector4 || value?.isMatrix3 || value?.isMatrix4) {
@@ -155,7 +170,7 @@ function materialContentKey(material) {
   const vmat = material.userData?.vmat
   if (vmat) parts.push(`vmat:${JSON.stringify(vmat, (key, value) => typeof value === 'function' ? String(value) : value)}`)
   const key = parts.join('|')
-  materialKeys.set(material, key)
+  cache.set(material, key)
   return key
 }
 
@@ -177,7 +192,8 @@ export function dedupeStaticMaterials(model) {
   return { merged, materials: canonical.size }
 }
 
-function instanceTransformIsSupported(matrix) {  const [x0, x1, x2, , y0, y1, y2, , z0, z1, z2] = matrix.elements
+function instanceTransformIsSupported(matrix) {
+  const [x0, x1, x2, , y0, y1, y2, , z0, z1, z2] = matrix.elements
   const determinant = matrix.determinant()
   if (!Number.isFinite(determinant) || determinant <= 0) return false
 
@@ -259,15 +275,232 @@ function hasRigidWeights(geometry) {
   return true
 }
 
-export function batchStaticMap(model, { multiDraw = false, materialGroups = false } = {}) {
+function mergeStaticGroup(entries, rootInverse, tintFoldCache = null) {
+  const firstGeo = entries[0].geometry
+  const attrNames = Object.keys(firstGeo.attributes)
+  const indexed = Boolean(firstGeo.index)
+  let totalVerts = 0
+  let totalIndices = 0
+  const firstColor = entries[0].material?.color
+  let needsTintFold = false
+  for (let e = 0; e < entries.length; e += 1) {
+    const geo = entries[e].geometry
+    if (Boolean(geo.index) !== indexed ||
+        geo.drawRange.start !== 0 || geo.drawRange.count !== Infinity) return null
+    const pos = geo.getAttribute('position')
+    if (!pos) return null
+    for (let a = 0; a < attrNames.length; a += 1) {
+      const attr = geo.getAttribute(attrNames[a])
+      if (!attr || attr.count !== pos.count) return null
+    }
+    const c = entries[e].material?.color
+    if (firstColor && c && (c.r !== firstColor.r || c.g !== firstColor.g || c.b !== firstColor.b)) {
+      needsTintFold = true
+    }
+    totalVerts += pos.count
+    if (indexed) totalIndices += geo.index.count
+  }
+
+  const merged = new BufferGeometry()
+  const outArrays = new Map()
+  const existingColorAttr = firstGeo.getAttribute('color')
+  const colorItemSize = existingColorAttr ? existingColorAttr.itemSize : 3
+  for (let a = 0; a < attrNames.length; a += 1) {
+    const name = attrNames[a]
+    if (needsTintFold && name === 'color') continue
+    const sample = firstGeo.getAttribute(name)
+    const transformedVec = name === 'position' || name === 'normal' || name === 'tangent'
+    const ArrayCtor = transformedVec ? Float32Array : attrBufferInfo(sample).array.constructor
+    const dst = new ArrayCtor(totalVerts * sample.itemSize)
+    outArrays.set(name, {
+      dst,
+      itemSize: sample.itemSize,
+      normalized: transformedVec ? false : sample.normalized,
+      gpuType: transformedVec ? undefined : sample.gpuType,
+    })
+  }
+  const foldedColors = needsTintFold ? new Float32Array(totalVerts * colorItemSize) : null
+  const outIndex = indexed ? new (totalVerts > 65535 ? Uint32Array : Uint16Array)(totalIndices) : null
+
+  const local = new Matrix4()
+  const normalMat = new Matrix3()
+  const vec = new Vector3()
+  let vertOffset = 0
+  let indexOffset = 0
+  for (let e = 0; e < entries.length; e += 1) {
+    const source = entries[e]
+    const geo = source.geometry
+    const count = geo.getAttribute('position').count
+    local.multiplyMatrices(rootInverse, source.matrixWorld)
+    normalMat.getNormalMatrix(local)
+    const me = local.elements
+    const identity =
+      me[0] === 1 && me[1] === 0 && me[2] === 0 && me[3] === 0 &&
+      me[4] === 0 && me[5] === 1 && me[6] === 0 && me[7] === 0 &&
+      me[8] === 0 && me[9] === 0 && me[10] === 1 && me[11] === 0 &&
+      me[12] === 0 && me[13] === 0 && me[14] === 0 && me[15] === 1
+
+    for (let a = 0; a < attrNames.length; a += 1) {
+      const name = attrNames[a]
+      if (needsTintFold && name === 'color') continue
+      const src = geo.getAttribute(name)
+      const { dst, itemSize } = outArrays.get(name)
+      const base = vertOffset * itemSize
+      const { array: sa, stride, offset } = attrBufferInfo(src)
+      const contiguous = !src.isInterleavedBufferAttribute && !src.normalized
+      if (name === 'position') {
+        if (identity && contiguous && sa instanceof Float32Array) {
+          dst.set(sa, base)
+        } else {
+          for (let i = 0; i < count; i += 1) {
+            const j = i * 3
+            if (src.normalized) vec.set(src.getX(i), src.getY(i), src.getZ(i))
+            else {
+              const si = i * stride + offset
+              vec.set(sa[si], sa[si + 1], sa[si + 2])
+            }
+            if (!identity) vec.applyMatrix4(local)
+            dst[base + j] = vec.x
+            dst[base + j + 1] = vec.y
+            dst[base + j + 2] = vec.z
+          }
+        }
+      } else if (name === 'normal') {
+        if (identity && contiguous && sa instanceof Float32Array) {
+          dst.set(sa, base)
+        } else {
+          for (let i = 0; i < count; i += 1) {
+            const j = i * 3
+            if (src.normalized) vec.set(src.getX(i), src.getY(i), src.getZ(i))
+            else {
+              const si = i * stride + offset
+              vec.set(sa[si], sa[si + 1], sa[si + 2])
+            }
+            if (!identity) vec.applyMatrix3(normalMat).normalize()
+            dst[base + j] = vec.x
+            dst[base + j + 1] = vec.y
+            dst[base + j + 2] = vec.z
+          }
+        }
+      } else if (name === 'tangent') {
+        if (identity && contiguous && sa instanceof Float32Array) {
+          dst.set(sa, base)
+        } else {
+          for (let i = 0; i < count; i += 1) {
+            const j = i * itemSize
+            if (src.normalized) {
+              vec.set(src.getX(i), src.getY(i), src.getZ(i))
+              if (!identity) vec.transformDirection(local)
+              dst[base + j] = vec.x
+              dst[base + j + 1] = vec.y
+              dst[base + j + 2] = vec.z
+              if (itemSize === 4) dst[base + j + 3] = src.getW(i)
+            } else {
+              const si = i * stride + offset
+              vec.set(sa[si], sa[si + 1], sa[si + 2])
+              if (!identity) vec.transformDirection(local)
+              dst[base + j] = vec.x
+              dst[base + j + 1] = vec.y
+              dst[base + j + 2] = vec.z
+              if (itemSize === 4) dst[base + j + 3] = sa[si + 3]
+            }
+          }
+        }
+      } else if (!src.isInterleavedBufferAttribute) {
+        dst.set(sa, base)
+      } else {
+        for (let i = 0; i < count; i += 1) {
+          const si = i * stride + offset
+          const di = base + i * itemSize
+          for (let c = 0; c < itemSize; c += 1) dst[di + c] = sa[si + c]
+        }
+      }
+    }
+    if (foldedColors) {
+      const matColor = source.material?.color
+      const cr = matColor ? matColor.r : 1
+      const cg = matColor ? matColor.g : 1
+      const cb = matColor ? matColor.b : 1
+      const srcCol = source.material.vertexColors && geo.getAttribute('color')
+      const base = vertOffset * colorItemSize
+      if (srcCol) {
+        for (let i = 0; i < count; i += 1) {
+          const di = base + i * colorItemSize
+          foldedColors[di] = srcCol.getX(i) * cr
+          foldedColors[di + 1] = srcCol.getY(i) * cg
+          foldedColors[di + 2] = srcCol.getZ(i) * cb
+          if (colorItemSize === 4) foldedColors[di + 3] = srcCol.getW(i)
+        }
+      } else {
+        for (let i = 0; i < count; i += 1) {
+          const di = base + i * colorItemSize
+          foldedColors[di] = cr
+          foldedColors[di + 1] = cg
+          foldedColors[di + 2] = cb
+          if (colorItemSize === 4) foldedColors[di + 3] = 1
+        }
+      }
+    }
+    if (indexed) {
+      const si = geo.index.array
+      for (let i = 0; i < si.length; i += 1) outIndex[indexOffset + i] = si[i] + vertOffset
+      indexOffset += si.length
+    }
+    vertOffset += count
+  }
+
+  for (const [name, { dst, itemSize, normalized, gpuType }] of outArrays) {
+    const attr = new BufferAttribute(dst, itemSize, normalized)
+    if (gpuType !== undefined) attr.gpuType = gpuType
+    merged.setAttribute(name, attr)
+  }
+  if (foldedColors) merged.setAttribute('color', new BufferAttribute(foldedColors, colorItemSize, false))
+  if (outIndex) merged.setIndex(new BufferAttribute(outIndex, 1))
+  merged.computeBoundingBox()
+  merged.computeBoundingSphere()
+
+  let material = entries[0].material
+  if (needsTintFold) {
+    const tintKey = materialContentKey(material, { ignoreColor: true })
+    let shared = tintFoldCache?.get(tintKey)
+    if (!shared) {
+      shared = material.clone()
+      // Preserve custom onBeforeCompile / userData patches (baked lightmap, CS2 surface uniforms)
+      // because Three's Material.clone() drops onBeforeCompile and shallow-copies userData.
+      shared.onBeforeCompile = material.onBeforeCompile
+      shared.customProgramCacheKey = material.customProgramCacheKey
+      shared.userData = { ...material.userData }
+      shared.color?.setRGB(1, 1, 1)
+      shared.vertexColors = true
+      tintFoldCache?.set(tintKey, shared)
+    }
+    material = shared
+  }
+  const mesh = new Mesh(merged, material)
+  mesh.userData.staticMerged = true
+  return mesh
+}
+
+export function batchStaticMap(model, { multiDraw = false, materialGroups = false, mergeStatic = false } = {}) {
   const deduped = dedupeStaticMaterials(model)
-  const debug = { meshes: 0, valid: 0, keys: new Set(), created: 0, transparent: 0 }
+  const debug = { meshes: 0, valid: 0, keys: new Set(), created: 0, merged: 0, transparent: 0 }
   const batches = new Map()
   const batchBounds = new Map()
   const materialBatches = new Map()
   const overlays = []
   const separatorIds = []
   const detailName = /decal|overlay|poster|mural|stain|graph|paint|floater|sticker/i
+  // Decals/overlays are batched per cell AND distance-culled past 32m.
+  const isDetailMaterial = material => Boolean(material?.transparent) && (
+    detailName.test(material.name || '') ||
+    /csgo_static_overlay/i.test(material.userData?.vmat?.ShaderName || '') ||
+    /parking|arrow|stripe|scuff|logo|caustic|decal|sign|grime|dirt/i.test(material.name || '')
+  )
+  // Static glass/windows batch per cell to remove redundant draw calls, but never distance-cull.
+  const isGlassMaterial = material => Boolean(material?.transparent) && (
+    /csgo_glass/i.test(material.userData?.vmat?.ShaderName || '') ||
+    /glass|window/i.test(material.name || '')
+  )
   const center = new Vector3()
   const local = new Matrix4()
   model.updateWorldMatrix(true, true)
@@ -298,11 +531,19 @@ export function batchStaticMap(model, { multiDraw = false, materialGroups = fals
     geometry.boundingBox.getCenter(center).applyMatrix4(mesh.matrixWorld)
     const cell = [center.x, center.y, center.z].map(value => Math.floor(value / CELL_SIZE)).join(',')
     const materialKey = [mesh.material.id, mesh.layers.mask, mesh.renderOrder, mesh.castShadow, mesh.receiveShadow].join(':')
-    if (multiDraw) {
+    if (multiDraw || mergeStatic) {
       const layout = geometryLayout(geometry)
+      // When merging static geometry, fold materials that differ only by baseColorFactor tint into one
+      // shared material with per-vertex colors (cuts Nuke's 521 materials down to ~269 with zero shader cost).
+      const tintless = mergeStatic && !materialGroups && !mesh.material.alphaTest && mesh.material.color?.isColor
+        ? materialContentKey(mesh.material, { ignoreColor: true })
+        : null
+      const baseKey = sourceKey ?? (tintless
+        ? `${tintless}:${mesh.layers.mask}:${mesh.renderOrder}:${mesh.castShadow}:${mesh.receiveShadow}`
+        : materialKey)
       // Materials that differ only in their albedo map share a source key; one multi-map batch can vary the map per
       // instance. The NUL separator keeps the key's JSON punctuation out of the layout slice.
-      const groupKey = [sourceKey ?? materialKey, Boolean(geometry.index), ...layout].join('\u0001')
+      const groupKey = [baseKey, Boolean(geometry.index), ...layout].join('\u0001')
       let entries = materialBatches.get(groupKey)
       if (!entries) { entries = []; entries.layout = layout.join(':'); materialBatches.set(groupKey, entries) }
       entries.push(mesh)
@@ -335,13 +576,43 @@ export function batchStaticMap(model, { multiDraw = false, materialGroups = fals
     let segment = [sorted[0]]
     for (let i = 1; i < sorted.length; i += 1) {
       const previous = sorted[i - 1].material.id, next = sorted[i].material.id
-      if (separatorIds.some(id => id > previous && id < next)) { drawGroups.push(segment); segment = [] }
+      if (materialGroups && separatorIds.some(id => id > previous && id < next)) { drawGroups.push(segment); segment = [] }
       segment.push(sorted[i])
     }
     if (segment.length) drawGroups.push(segment)
   }
   const safeGroups = []
+  const groupSpanBox = new Box3()
+  const groupSpanSize = new Vector3()
+  const memberBox = new Box3()
+  const memberCenter = new Vector3()
   for (const segment of drawGroups) {
+    // When merging single-material static geometry, keep compact materials as one single draw call,
+    // and split map-spanning materials into room/floor-sized spatial cells so occlusion culling
+    // can discard hidden rooms and lower floors without fragmenting local surfaces.
+    if (mergeStatic && !materialGroups) {
+      groupSpanBox.makeEmpty()
+      for (let i = 0; i < segment.length; i += 1) {
+        memberBox.copy(segment[i].geometry.boundingBox).applyMatrix4(segment[i].matrixWorld)
+        groupSpanBox.union(memberBox)
+      }
+      groupSpanBox.getSize(groupSpanSize)
+      if (groupSpanSize.x > MERGE_CELL_XZ || groupSpanSize.z > MERGE_CELL_XZ || groupSpanSize.y > MERGE_CELL_Y) {
+        const byCell = new Map()
+        for (let i = 0; i < segment.length; i += 1) {
+          const mesh = segment[i]
+          mesh.geometry.boundingBox.getCenter(memberCenter).applyMatrix4(mesh.matrixWorld)
+          const cellKey = `${Math.floor(memberCenter.x / MERGE_CELL_XZ)},${Math.floor(memberCenter.y / MERGE_CELL_Y)},${Math.floor(memberCenter.z / MERGE_CELL_XZ)}`
+          let bucket = byCell.get(cellKey)
+          if (!bucket) byCell.set(cellKey, bucket = [])
+          bucket.push(mesh)
+        }
+        for (const bucket of byCell.values()) safeGroups.push(bucket)
+      } else {
+        safeGroups.push(segment)
+      }
+      continue
+    }
     // The multi-map shader needs one sampler per albedo; keep every batch within the fragment sampler budget while
     // preserving the native material order.
     let chunk = [], maps = new Set()
@@ -366,25 +637,55 @@ export function batchStaticMap(model, { multiDraw = false, materialGroups = fals
   }
   safeGroups.sort((a, b) => a[0].material.id - b[0].material.id)
   let batchGeometryBytes = 0
+  const tintFoldCache = new Map()
   for (const entries of safeGroups) {
     if (entries.length < 2) continue
     const geometries = new Set(entries.map(mesh => mesh.geometry))
+    let uniqueBytes = 0
     let vertices = 0
     let indices = 0
-    let bytes = 0
     for (const geometry of geometries) {
       vertices += geometry.getAttribute('position').count
       indices += geometry.index?.count ?? 0
       for (const attribute of Object.values(geometry.attributes)) {
         const array = attribute.isInterleavedBufferAttribute ? attribute.data.array : attribute.array
-        bytes += attribute.count * attribute.itemSize * array.BYTES_PER_ELEMENT
+        uniqueBytes += attribute.count * attribute.itemSize * array.BYTES_PER_ELEMENT
       }
     }
-    // Batching copies position/UV/normal/index buffers; the sources are dropped once every
-    // mesh using them has joined a batch. Meshes beyond the guard still instance spatially.
-    bytes += indices * 4
-    if (batchGeometryBytes + bytes > MAX_BATCH_GEOMETRY_BYTES) continue
-    batchGeometryBytes += bytes
+    uniqueBytes += indices * 4
+    // Static single-material map geometry is far faster as one plain merged Mesh than a BatchedMesh:
+    // zero per-frame perObjectFrustumCulled JS work, zero batching texture binds/fetches, and one native DrawIndexed.
+    if (mergeStatic && !materialGroups) {
+      let mergedVerts = 0
+      let mergedIndices = 0
+      let mergedBytes = 0
+      for (const source of entries) {
+        const geo = source.geometry
+        mergedVerts += geo.getAttribute('position').count
+        mergedIndices += geo.index?.count ?? 0
+        for (const attribute of Object.values(geo.attributes)) {
+          const array = attribute.isInterleavedBufferAttribute ? attribute.data.array : attribute.array
+          mergedBytes += attribute.count * attribute.itemSize * array.BYTES_PER_ELEMENT
+        }
+      }
+      mergedBytes += mergedIndices * (mergedVerts > 65535 ? 4 : 2)
+      // Leave heavily instanced high-poly props to InstancedMesh so VRAM stays compact.
+      const blowsUpMemory = mergedBytes > uniqueBytes * 2 && mergedBytes > 2 * 1024 * 1024
+      if (!blowsUpMemory && batchGeometryBytes + mergedBytes <= MAX_BATCH_GEOMETRY_BYTES) {
+        const merged = mergeStaticGroup(entries, rootInverse, tintFoldCache)
+        if (merged) {
+          batchGeometryBytes += mergedBytes
+          installBatch(model, merged, entries, batchBounds)
+          debug.merged += 1
+          continue
+        }
+      }
+      // A BatchedMesh fallback has one material and cannot restore per-source tints.
+      if (blowsUpMemory || entries.some(mesh => mesh.material !== entries[0].material)) continue
+    }
+    if (!multiDraw) continue
+    if (batchGeometryBytes + uniqueBytes > MAX_BATCH_GEOMETRY_BYTES) continue
+    batchGeometryBytes += uniqueBytes
     const group = materialGroups ? multiMapMaterial(entries) : null
     const mesh = new BatchedMesh(entries.length, vertices, indices, group?.material ?? entries[0].material)
     mesh.sortObjects = false
@@ -415,20 +716,25 @@ export function batchStaticMap(model, { multiDraw = false, materialGroups = fals
   const transparentGroups = new Map()
   model.traverseVisible(mesh => {
     const material = Array.isArray(mesh.material) ? null : mesh.material
-    if (!mesh.isMesh || !material?.transparent || material.transmission > 0 ||
-        !detailName.test(material.name || '') || mesh.children.length || !mesh.frustumCulled ||
+    const batchableTrans = isDetailMaterial(material) || (mergeStatic && isGlassMaterial(material))
+    if (!mesh.isMesh || !batchableTrans || material.transmission > 0 ||
+        mesh.children.length || !mesh.frustumCulled ||
         mesh.isInstancedMesh || mesh.isBatchedMesh || mesh.isSkinnedMesh || mesh.morphTargetInfluences ||
         mesh.customDepthMaterial || mesh.customDistanceMaterial ||
         mesh.onBeforeRender !== Object3D.prototype.onBeforeRender ||
         mesh.onAfterRender !== Object3D.prototype.onAfterRender) return
     const geometry = mesh.geometry
-    if (!plainStaticGeometry(geometry)) return
+    if (!plainStaticGeometry(geometry, { allowInterleaved: mergeStatic })) return
     const instanceMatrix = local.multiplyMatrices(rootInverse, mesh.matrixWorld)
     if (!instanceTransformIsSupported(instanceMatrix)) return
     if (!geometry.boundingBox) geometry.computeBoundingBox()
     geometry.boundingBox.getCenter(center).applyMatrix4(mesh.matrixWorld)
     const cell = [center.x, center.y, center.z].map(value => Math.floor(value / CELL_SIZE)).join(',')
-    const key = [material.id, cell, Boolean(geometry.index), ...geometryLayout(geometry)].join('\u0001')
+    const detailKey = mergeStatic && material.color?.isColor
+      ? materialContentKey(material, { ignoreColor: true }) ?? material.id
+      : material.id
+    const key = [detailKey, cell, mesh.layers.mask, mesh.renderOrder, mesh.castShadow, mesh.receiveShadow,
+      Boolean(geometry.index), ...geometryLayout(geometry)].join('\u0001')
     let entries = transparentGroups.get(key)
     if (!entries) transparentGroups.set(key, entries = [])
     entries.push(mesh)
@@ -447,6 +753,17 @@ export function batchStaticMap(model, { multiDraw = false, materialGroups = fals
     }
     bytes += indices * 4
     if (batchGeometryBytes + bytes > MAX_BATCH_GEOMETRY_BYTES) continue
+    if (mergeStatic) {
+      const merged = mergeStaticGroup(entries, rootInverse, tintFoldCache)
+      if (merged) {
+        batchGeometryBytes += bytes
+        installBatch(model, merged, entries, batchBounds)
+        if (isDetailMaterial(entries[0].material)) detailBatches.push(merged)
+        debug.transparent += 1
+        continue
+      }
+    }
+    if (entries.some(mesh => mesh.material !== entries[0].material)) continue
     batchGeometryBytes += bytes
     const mesh = new BatchedMesh(entries.length, vertices, indices, entries[0].material)
     mesh.sortObjects = true
@@ -457,7 +774,7 @@ export function batchStaticMap(model, { multiDraw = false, materialGroups = fals
     }
     mesh.computeBoundingSphere()
     installBatch(model, mesh, entries, batchBounds)
-    detailBatches.push(mesh)
+    if (isDetailMaterial(entries[0].material)) detailBatches.push(mesh)
     debug.transparent += 1
   }
 
@@ -468,57 +785,130 @@ export function batchStaticMap(model, { multiDraw = false, materialGroups = fals
     node.matrixAutoUpdate = false
     node.matrixWorldAutoUpdate = false
   })
+  // Skip traversing thousands of frozen static map nodes inside Three's per-frame scene.updateMatrixWorld().
+  model.updateMatrixWorld = () => {}
   // A single material batch can span the entire map. Three still binds its shader and
   // uploads the draw list even when no individual part is in the shot. Test the original
   // boxes first, before the geometry sources are released. Only static leaf meshes qualify.
   const details = []
   model.traverseVisible(mesh => {
-    if (!mesh.isMesh || mesh.children.length || !mesh.frustumCulled || mesh.isInstancedMesh ||
+    if (batchBounds.has(mesh) || !mesh.isMesh || mesh.children.length || !mesh.frustumCulled || mesh.isInstancedMesh ||
         mesh.isBatchedMesh || mesh.isSkinnedMesh || mesh.morphTargetInfluences) return
     if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox()
     batchBounds.set(mesh, [worldBox(mesh)])
     const material = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material
-    if (!material?.transparent || !detailName.test(material.name || '')) return
     if (!mesh.geometry.boundingSphere) mesh.geometry.computeBoundingSphere()
     const sphere = mesh.geometry.boundingSphere
-    details.push({ mesh, center: sphere.center.clone().applyMatrix4(mesh.matrixWorld),
-      radius: sphere.radius * mesh.matrixWorld.getMaxScaleOnAxis() })
+    const worldRadius = sphere.radius * mesh.matrixWorld.getMaxScaleOnAxis()
+    if (isDetailMaterial(material)) {
+      details.push({ mesh, center: sphere.center.clone().applyMatrix4(mesh.matrixWorld), radius: worldRadius })
+    }
   })
   for (const batch of detailBatches) {
-    if (!batch.boundingSphere) continue
-    details.push({ mesh: batch, center: batch.boundingSphere.center.clone().applyMatrix4(batch.matrixWorld),
-      radius: batch.boundingSphere.radius * batch.matrixWorld.getMaxScaleOnAxis() })
+    const sphere = batch.boundingSphere ?? batch.geometry?.boundingSphere
+    if (!sphere) continue
+    details.push({ mesh: batch, center: sphere.center.clone().applyMatrix4(batch.matrixWorld),
+      radius: sphere.radius * batch.matrixWorld.getMaxScaleOnAxis() })
   }
+  const cullEntries = []
+  for (const [mesh, boxes] of batchBounds) {
+    let unionBox = null
+    if (boxes.length > 1) {
+      unionBox = boxes[0].clone()
+      for (let i = 1; i < boxes.length; i += 1) unionBox.union(boxes[i])
+    }
+    cullEntries.push({ mesh, boxes, unionBox })
+  }
+  const occlusion = createOcclusionCuller(cullEntries)
   const hidden = []
+  const cullEntry = (entry, frustum) => {
+    const mesh = entry.mesh
+    if (!mesh.visible || !mesh.frustumCulled) return
+    if (entry.unionBox && !frustum.intersectsBox(entry.unionBox)) {
+      hidden.push(mesh)
+      mesh.visible = false
+      return
+    }
+    const boxes = entry.boxes
+    let visible = false
+    for (let j = 0; j < boxes.length; j += 1) {
+      if (frustum.intersectsBox(boxes[j])) { visible = true; break }
+    }
+    if (!visible) {
+      hidden.push(mesh)
+      mesh.visible = false
+    }
+  }
+  let occlusionActive = false
   return {
     deduped,
-    debug: { meshes: debug.meshes, valid: debug.valid, uniqueKeys: debug.keys.size, created: debug.created, transparent: debug.transparent, groups: materialBatches.size, overlays: overlays.length },
-    cull(frustum, camera, detailLimit = Infinity) {
-      for (const [mesh, boxes] of batchBounds) {
-        if (!mesh.visible || !mesh.frustumCulled) continue
-        let visible = false
-        for (const box of boxes) {
-          if (frustum.intersectsBox(box)) { visible = true; break }
+    debug: { meshes: debug.meshes, valid: debug.valid, uniqueKeys: debug.keys.size, created: debug.created, merged: debug.merged, transparent: debug.transparent, groups: materialBatches.size, overlays: overlays.length },
+    cull(frustum, cameraPos, detailLimit = Infinity, occlusionRenderer = null, occlusionCamera = null) {
+      const state = occlusion.beginFrame(occlusionRenderer, occlusionCamera, frustum, Boolean(occlusionRenderer && occlusionCamera))
+      occlusionActive = state.enabled
+      if (state.enabled) {
+        for (let i = 0; i < state.alwaysEntries.length; i += 1) cullEntry(state.alwaysEntries[i], frustum)
+        for (let i = 0; i < state.clusters.length; i += 1) {
+          const cluster = state.clusters[i]
+          const children = cluster.children
+          if (!cluster.inFrustum || cluster.occluded) {
+            if (cluster.inFrustum && cluster.occluded) occlusion.recordCulledCluster(cluster.meshCount)
+            for (let j = 0; j < children.length; j += 1) {
+              const entries = children[j].entries
+              for (let k = 0; k < entries.length; k += 1) {
+                const mesh = entries[k].mesh
+                if (mesh.visible && mesh.frustumCulled) {
+                  hidden.push(mesh)
+                  mesh.visible = false
+                }
+              }
+            }
+            continue
+          }
+          for (let j = 0; j < children.length; j += 1) {
+            const sub = children[j]
+            const entries = sub.entries
+            if (!sub.inFrustum || sub.occluded) {
+              if (sub.inFrustum && sub.occluded) occlusion.recordCulledMesh(entries.length)
+              for (let k = 0; k < entries.length; k += 1) {
+                const mesh = entries[k].mesh
+                if (mesh.visible && mesh.frustumCulled) {
+                  hidden.push(mesh)
+                  mesh.visible = false
+                }
+              }
+              continue
+            }
+            for (let k = 0; k < entries.length; k += 1) cullEntry(entries[k], frustum)
+          }
         }
-        if (!visible) {
-          hidden.push(mesh)
-          mesh.visible = false
-        }
+      } else {
+        for (let i = 0; i < cullEntries.length; i += 1) cullEntry(cullEntries[i], frustum)
       }
-      // Decals are tiny at distance; skipping far ones removes state changes without touching nearby detail.
-      if (Number.isFinite(detailLimit) && camera) {
-        for (const detail of details) {
+      // Retain the existing distance limit for decals during live play.
+      if (Number.isFinite(detailLimit) && cameraPos) {
+        for (let i = 0; i < details.length; i += 1) {
+          const detail = details[i]
           if (!detail.mesh.visible) continue
-          if (detail.center.distanceTo(camera) - detail.radius > detailLimit) {
+          const limit = detailLimit + detail.radius
+          if (limit < 0 || detail.center.distanceToSquared(cameraPos) > limit * limit) {
             hidden.push(detail.mesh)
             detail.mesh.visible = false
           }
         }
+
       }
     },
+    testOcclusion(renderer, camera) {
+      if (occlusionActive) occlusion.issueQueries(renderer, camera)
+    },
+    occlusionStats: () => occlusion.stats(),
     restore() {
-      for (const mesh of hidden) mesh.visible = true
+      for (let i = 0; i < hidden.length; i += 1) hidden[i].visible = true
       hidden.length = 0
+    },
+    dispose() {
+      occlusion.dispose()
     },
   }
 }

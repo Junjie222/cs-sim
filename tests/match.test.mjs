@@ -9,6 +9,31 @@ import { TICK_RATE } from '../src/movement.mjs';
 const player = { x: 0, y: 0, z: 9, yaw: 0, pitch: 0, crouched: false };
 const ground = { x: 0, y: -0.5, z: 0, w: 28, h: 1, d: 30 };
 
+test('the benchmark borrows only navigation from a paused round on the same map', () => {
+  const map = arena();
+  const live = createMatch(map, { includeAllies: false });
+  const session = createMatch(map, { includeAllies: false, navigationSource: live });
+  assert.equal(session.nav, live.nav);
+  assert.notEqual(session.bots[0], live.bots[0]);
+  assert.notEqual(session.inventory[0], live.inventory[0]);
+  stepMatch(session, player);
+  assert.equal(live.tick, 0);
+  assert.equal(session.tick, 1);
+  assert.notEqual(createMatch(arena(), { navigationSource: live }).nav, live.nav);
+});
+
+test('additional pistols equip only if the map has loaded their assets', () => {
+  const map = { id: 'local-mirage', spawn: player, solids: [ground], weapons: new Map() };
+  const range = createPracticeRange(map);
+  for (const slot of [46, 47, 48, 49, 50]) {
+    assert.equal(equipWeapon(range, slot), false);
+    map.weapons.set(slot, {});
+    assert.equal(equipWeapon(range, slot), true);
+    assert.equal(range.sidearmWeapon, slot);
+    assert.equal(range.ammo, WEAPONS[slot].magazine);
+  }
+});
+
 test('only firearms can use aim assist', () => {
   for (const slot of [0, 1, P250_SLOT, OPERATOR_SLOT]) assert.equal(weaponSupportsAimAssist(slot), true);
   const grenade = WEAPONS.findIndex(weapon => weapon.category === 'Grenade');
@@ -52,6 +77,20 @@ test('team selection swaps the player and opposing bot spawn groups', () => {
   assert.equal(selected.checkpoints[0].name, 'CT Spawn');
   assert.equal(map.spawn, player);
   assert.equal(selectCourseTeam(map, 't').matchSpawns[1], ct);
+});
+
+test('Vertigo keeps both spawn decks and site checkpoints when changing sides', () => {
+  const t = [{ x: -28, y: 291.8, z: -36 }];
+  const ct = [{ x: 24, y: 299.1, z: -22 }];
+  const map = { id: 'local-vertigo', teamSpawns: { t, ct }, checkpoints: [
+    { id: 'spawn', ...t[0] }, { id: 'ct-start', ...ct[0] }, { id: 'site-a' }, { id: 'site-b' },
+  ] };
+  const selected = selectCourseTeam(map, 'ct');
+  assert.deepEqual(selected.checkpoints.map(p => p.id), ['spawn', 't-start', 'site-a', 'site-b']);
+  assert.equal(selected.checkpoints[1].y, t[0].y);
+  const swapped = selectCourseTeam(selected, 't');
+  assert.deepEqual(swapped.checkpoints.map(p => p.id), ['spawn', 'ct-start', 'site-a', 'site-b']);
+  assert.equal(swapped.checkpoints[1].y, ct[0].y);
 });
 
 test('Counter-Terrorist practice starts with the USP-S and Terrorists keep the Glock-18', () => {

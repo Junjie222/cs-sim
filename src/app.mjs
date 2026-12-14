@@ -18,6 +18,7 @@ import { GLOVE_STYLES, gloveStyleId } from './gloves.mjs';
 import { applyWeaponLoadout, readPracticeSpawns, readSessionLoadouts, sessionKey, snapshotPracticeSpawns, snapshotWeaponLoadout } from './session-loadout.mjs';
 import { aimWithRecoil, cameraRecoilPitch, cameraWithRecoil, createRecoil, stepRecoil } from './recoil.mjs';
 import { createFrameLog } from './frame-log.mjs';
+import { buildBenchmarkTour, createBenchmarkRunner } from './benchmark.mjs';
 import { createMouseLook, equivalentSourceSensitivity, lockMouse, mouseTickWindow, sourceLookSensitivity } from './mouse-look.mjs';
 import { createCrouchView, stepCrouchView } from './crouch-view.mjs';
 import { createRenderer, createView, findWeaponClip } from './view.mjs';
@@ -167,8 +168,8 @@ const USER_DEFAULT_SETTINGS = Object.freeze({
   aimAssistMagnet: true,
   aimAssistWallbang: false,
   enemyArmor: 'off',
-  gloveCt: 'bare',
-  gloveT: 'bare',
+  gloveCt: 'default',
+  gloveT: 'default',
 });
 
 // Director cosmetic/armory state
@@ -261,8 +262,9 @@ const aimAssistConfig = {
 };
 let enemyArmor = ENEMY_ARMOR_MODES.includes(stored.enemyArmor) ? stored.enemyArmor : USER_DEFAULT_SETTINGS.enemyArmor;
 setEnemyArmor(enemyArmor);
-let gloveCt = gloveStyleId(stored.gloveCt);
-let gloveT = gloveStyleId(stored.gloveT);
+// Older builds defaulted both sides to a skin texture painted onto gloves.
+let gloveCt = stored.teamHandsV2 ? gloveStyleId(stored.gloveCt) : 'default';
+let gloveT = stored.teamHandsV2 ? gloveStyleId(stored.gloveT) : 'default';
 let csAimAssist = stored.csAimAssist === true;
 selectedAgentCode = typeof stored.agentCode === 'string' ? stored.agentCode : USER_DEFAULT_SETTINGS.agentCode;
 const savedSkins = new Map(Object.entries(stored.weaponSkins ?? {})
@@ -334,7 +336,7 @@ $('fake-score-enemy').value = Number.isFinite(stored.fakeScoreEnemy) ? stored.fa
 $('fake-armor').value = ['0', '25', '50'].includes(String(stored.fakeArmor)) ? String(stored.fakeArmor) : String(USER_DEFAULT_SETTINGS.fakeArmor);
 $('enemy-armor').value = enemyArmor;
 for (const id of ['glove-ct', 'glove-t']) {
-  $(id).replaceChildren(...GLOVE_STYLES.map(style => new Option(style.name, style.id)));
+  $(id).replaceChildren(...GLOVE_STYLES.map(style => new Option(style.id === 'default' ? (id === 'glove-ct' ? 'CT · Hardknuckle' : 'T · Fingerless') : style.name, style.id)));
 }
 $('glove-ct').value = gloveCt;
 $('glove-t').value = gloveT;
@@ -732,6 +734,7 @@ function settingsSnapshot() {
     aimAssistMagnet: aimAssistConfig.magnet,
     aimAssistWallbang: Boolean(aimAssistConfig.wallbang),
     enemyArmor,
+    teamHandsV2: true,
     gloveCt,
     gloveT,
   };
@@ -782,30 +785,9 @@ function viewFor(course) {
   return scenes.get(course.id);
 }
 
-const gloveTextureCache = new Map();
-function teamGloveTexture(rig) {
-  let found = null;
-  rig?.scene?.traverse(object => {
-    if (found) return;
-    for (const material of [object.material].flat()) {
-      if (material && /glove/i.test(material.name ?? '') && material.map) { found = material.map; return; }
-    }
-  });
-  return found;
-}
-function gloveTexturesFor(course) {
-  if (!course?.teamModels) return {};
-  if (!gloveTextureCache.has(course.id)) {
-    const textures = {};
-    for (const [team, rig] of course.teamModels) textures[team] = teamGloveTexture(rig);
-    gloveTextureCache.set(course.id, textures);
-  }
-  return gloveTextureCache.get(course.id);
-}
-
 function applyGloveSettings() {
   if (!map) return;
-  viewFor(map)?.setGloveStyles?.({ ct: gloveCt, t: gloveT }, gloveTexturesFor(map));
+  viewFor(map)?.setGloveStyles?.({ ct: gloveCt, t: gloveT });
   needsDraw = true;
 }
 
@@ -965,7 +947,7 @@ function pushKillfeed({ killerName, killerTeam, victimName, victimTeam, weapon, 
 }
 
 function renderKillfeed() {
-  killFeedView.update(simulated, Math.max(0.4, ($('stage').clientHeight || 1080) / 1080));
+  killFeedView.update(simulated, Math.max(0.4, (stageHeight || 1080) / 1080));
 }
 
 // The Test killfeed button and K: a headshot kill by the player on the next random handle.
@@ -993,14 +975,13 @@ async function restoreLocalLibrary(library) {
 
 function installLocalScene(course, scene) {
   scenes.get(course.id)?.dispose();
-  const view = createView(scene, course, { localWeapons, localPlayers, gloveStyles: { ct: gloveCt, t: gloveT }, gloveTextures: gloveTexturesFor(course) });
+  const view = createView(scene, course, { localWeapons, localPlayers, gloveStyles: { ct: gloveCt, t: gloveT } });
   if (course.id === 'local-mirage') applyMirageVideoGrade(view);
   scenes.set(course.id, view);
   maps.set(course.id, course);
 }
 
 function evictMap(id) {
-  gloveTextureCache.delete(id);
   const view = scenes.get(id);
   if (!view) return false;
   view.dispose();
@@ -1045,9 +1026,9 @@ function scheduleMapGraphicsWarmup(course) {
   pendingGraphicsWarmup = setTimeout(async () => {
     pendingGraphicsWarmup = null;
     if (!current()) return;
-    // Compile shaders in the lobby; upload only the textures actually seen on the first draw.
+    // Compile shaders and pre-upload decoded map textures in the lobby so turning in-game never hitches.
     const view = viewFor(course);
-    const ready = await view?.prewarm?.(renderer, { uploadTextures: false, cancelled: () => !current() }).catch(() => true);
+    const ready = await view?.prewarm?.(renderer, { uploadTextures: true, budgetMs: 8, cancelled: () => !current() }).catch(() => true);
     if (ready !== false && current()) {
       prepareMapGraphics(course);
       releaseMapTextureSources(viewFor(course));
@@ -1279,7 +1260,7 @@ function lock() {
   refresh();
   if (document.pointerLockElement === elements.arena) return;
   pointerRequest = lockMouse(elements.arena, $('raw-mouse').checked).catch(() => {
-    if (!atMenu && !reviewing && !overlay) {
+    if (!atMenu && !reviewing && !overlay && !benchmarkRunner) {
       overlay = 'settings';
       resetInputs();
       tell(mouseCaptureFailed);
@@ -1297,7 +1278,96 @@ function unlock() {
   if (document.pointerLockElement) document.exitPointerLock();
   resetInputs();
 }
+let benchmarkRunner = null;
+let lastBenchmarkSummary = null;
+let benchmarkSession = null;
+const benchmarkLayouts = new WeakMap();
+
+function canBenchmark() {
+  return !atMenu && !reviewing && !busy && !recorder && !moveRecorder && !calculatedRun &&
+    !routePlayback.active && !benchmarkRunner && map?.matchSpawns?.[1]?.length === 5;
+}
+
+function formatBenchmarkSummary(summary) {
+  const slowest = summary.zones.find(zone => zone.avgFps === summary.minZoneFps);
+  return `${summary.map} · Avg ${summary.avgFps} FPS · 1% low ${summary.low1Fps} FPS · P95 ${summary.p95FrameMs} ms` +
+    (slowest ? ` · Slowest ${slowest.zone} (${slowest.avgFps} FPS)` : '');
+}
+
+function stopBenchmark({ showSummary = false } = {}) {
+  if (!benchmarkRunner) return null;
+  const complete = benchmarkRunner.isFinished();
+  const summary = complete ? benchmarkRunner.summary() : null;
+  frameLog.pause();
+  benchmarkRunner = null;
+  ({ player, crouchView, mode, match, practiceLoadout, simulated, recoil, runboostTeammate,
+    shotAt, reloadAt, equipAt, inspectAt, deathAt, tickKeys, runnerAnim } = benchmarkSession);
+  for (const [array, saved] of benchmarkSession.effects) array.splice(0, array.length, ...saved);
+  benchmarkSession = null;
+  resetInputs();
+  motionBlurCut = needsDraw = true;
+  if (showSummary) {
+    if (summary?.samples) lastBenchmarkSummary = summary;
+    const el = $('benchmark-summary');
+    el.textContent = summary?.samples ? formatBenchmarkSummary(summary) : 'Benchmark stopped.';
+    el.hidden = false;
+    overlay = 'settings';
+    refresh();
+  }
+  return summary;
+}
+
+function startBenchmark() {
+  if (!canBenchmark()) return false;
+  // Keep the live round, placed targets and saved settings intact. Always start at spawn.
+  const el = $('benchmark-summary');
+  let arena, tour;
+  try {
+    arena = createMatch(map, { includeAllies: false, targetSite: 'roam', meleeWeapon: csKnifeSlot,
+      navigationSource: match ?? benchmarkLayouts.get(map) });
+    const { world, worldIndex, nav } = arena;
+    benchmarkLayouts.set(map, { map, world, worldIndex, nav });
+    tour = buildBenchmarkTour(arena);
+  } catch (error) {
+    console.warn('Benchmark setup failed', error);
+  }
+  if (!tour) {
+    el.textContent = 'No walkable benchmark path found on this map.';
+    el.hidden = false;
+    return false;
+  }
+  benchmarkSession = { player, crouchView, mode, match, practiceLoadout, simulated, recoil, runboostTeammate,
+    shotAt, reloadAt, equipAt, inspectAt, deathAt, tickKeys, runnerAnim,
+    effects: [recentTracers, recentImpacts, thrownGrenades].map(array => [array, array.splice(0)]) };
+  match = arena;
+  practiceLoadout = runboostTeammate = runnerAnim = null;
+  mode = 'match';
+  player = spawnPlayer(map.spawn);
+  crouchView = createCrouchView(player);
+  recoil = createRecoil();
+  simulated = tickKeys = 0;
+  shotAt = reloadAt = equipAt = inspectAt = -Infinity;
+  deathAt = Infinity;
+  benchmarkRunner = createBenchmarkRunner(tour, { mapName: map.name });
+  lastBenchmarkSummary = null;
+  el.hidden = true;
+  frameLog.pause();
+  fpsWasRunning = false;
+  motionBlurCut = true;
+  overlay = null;
+  resetInputs();
+  refresh();
+  return true;
+}
+
+window.__strafeBenchmark = {
+  active: () => Boolean(benchmarkRunner),
+  progress: () => benchmarkRunner?.progress() ?? (lastBenchmarkSummary ? 1 : 0),
+  summary: () => lastBenchmarkSummary,
+};
+
 function active() {
+  if (benchmarkRunner && !atMenu && !reviewing && !overlay) return true;
   return !atMenu && !reviewing && !overlay &&
     document.pointerLockElement === elements.arena && document.hasFocus();
 }
@@ -1378,6 +1448,7 @@ function startSession(course, requestedMode = lobbyMode) {
 
 function goMenu() {
   if (busy) return;
+  stopBenchmark();
   if (recorder) {
     const take = recorder.finish();
     recorder = null;
@@ -1753,6 +1824,8 @@ function renderArmory() {
       const riotSkinCount = skinsBySlot.get(index)?.length ?? 0;
       category.textContent = index === KESTREL_SLOT ? 'Sniper · Bolt-action' : `${item.category}${riotSkinCount ? ` · ${riotSkinCount} skins` : ''}`;
     }
+    const rig = map?.nativeArmory?.sharedRigs.get(index);
+    if (rig !== undefined) category.textContent += ' · ' + weaponName(rig) + ' model';
     button.append(title, category);
     const equippedLabel = exclusive
       ? (item.melee && index === loadout.meleeWeapon ? 'Equipped knife' : '')
@@ -1994,6 +2067,7 @@ function refresh() {
   $('lobby-open-take').disabled = busy || restoringLibrary;
   $('haven-status').textContent = restoringLibrary ? 'Loading prepared assets…' : (settingsError || startupError);
   $('haven-status').hidden = !restoringLibrary && !settingsError && !startupError;
+  $('run-benchmark').disabled = !canBenchmark();
   $('save-fps-log').disabled = busy || !frameLog.latest();
   elements.practice.disabled = busy || reviewing || Boolean(recorder);
   elements.match.disabled = elements.practice.disabled || !map?.matchSpawns;
@@ -2456,16 +2530,27 @@ function advance(yawDelta = 0) {
   const loadout = match ?? practiceLoadout;
   // Never freeze the player after a round ends so bhopping, knife spins, and clip endings stay smooth!
   const canMove = loadout.health > 0;
-  map.mapProps?.step(TICK, player);
+  if (!benchmarkRunner) map.mapProps?.step(TICK, player);
   let events = [];
   let routeFinished = false;
   let routeBlocked = false;
   let playedPose;
-  player.teleport = pendingResetTeleport;
-  pendingResetTeleport = false;
+  player.teleport = !benchmarkRunner && pendingResetTeleport;
+  if (!benchmarkRunner) pendingResetTeleport = false;
   tickKeys = 0;
 
-  if (routePlayback.active && canMove) {
+  if (benchmarkRunner) {
+    const done = benchmarkRunner.step(TICK, player);
+    crouchView.eyeY = player.eyeY;
+    crouchView.stanceBlend = 0;
+    crouchView.wallCorrectionX = crouchView.wallCorrectionZ = 0;
+    if (done) stopBenchmark({ showSummary: true });
+    else {
+      stepMatch(match, basePose(), {}, { playerInvulnerable: true });
+      simulated += TICK;
+    }
+    return;
+  } else if (routePlayback.active && canMove) {
     const step = stepRoutePlayback(routePlayback, TICK);
     if (step?.pose) {
       const p = playedRoutePose = playedPose = step.pose;
@@ -3499,6 +3584,9 @@ $('save-fps-log').onclick = async () => {
   catch (error) { tell(error.message); }
   finally { busy = false; refresh(); }
 };
+$('run-benchmark').onclick = () => {
+  startBenchmark();
+};
 
 for (const action of Object.keys(bindings)) {
   const primaryBtn = $(`${action}-bind`);
@@ -3558,7 +3646,7 @@ document.addEventListener('pointerlockchange', () => {
     mouseWasCaptured = false;
     window.studio?.setCursorCaptured?.(false);
     resetInputs();
-    if (!atMenu && !reviewing && !overlay) {
+    if (!atMenu && !reviewing && !overlay && !benchmarkRunner) {
       overlay = 'settings';
       resumeAfterFocusLoss = focusLost;
       if (focusLost) tell(mouseFocusLost);
@@ -3567,6 +3655,7 @@ document.addEventListener('pointerlockchange', () => {
   refresh();
 });
 window.addEventListener('blur', () => {
+  if (benchmarkRunner) { stopBenchmark({ showSummary: true }); return; }
   if (!atMenu && !reviewing && !overlay) {
     const wasCaptured = mouseWasCaptured;
     overlay = 'settings';
@@ -3590,7 +3679,7 @@ window.addEventListener('blur', () => {
   }
 });
 document.addEventListener('mousemove', event => {
-  if (active() && !routePlayback.active && !calculatedRun && (match ?? practiceLoadout).health > 0) {
+  if (active() && !benchmarkRunner && !routePlayback.active && !calculatedRun && (match ?? practiceLoadout).health > 0) {
     mouseLook.add(event.movementX, event.movementY, event.timeStamp);
   }
 });
@@ -3640,6 +3729,10 @@ function consumeInput(event) {
 }
 
 document.addEventListener('wheel', event => {
+  if (benchmarkRunner) {
+    consumeInput(event);
+    return;
+  }
   const code = wheelInput(event.deltaY);
   if (!code) return;
   if (binding) {
@@ -3657,6 +3750,10 @@ document.addEventListener('wheel', event => {
 }, { capture: true, passive: false });
 
 document.addEventListener('mousedown', event => {
+  if (benchmarkRunner) {
+    consumeInput(event);
+    return;
+  }
   const code = mouseButtonInput(event.button);
   if (!code) return;
   capturedMouseButtons.delete(code);
@@ -3704,6 +3801,11 @@ document.addEventListener('contextmenu', event => {
 }, true);
 document.addEventListener('keyup', event => inputKeys.delete(event.code));
 document.addEventListener('keydown', event => {
+  if (benchmarkRunner) {
+    consumeInput(event);
+    if (event.code === 'Escape' && !event.repeat) stopBenchmark({ showSummary: true });
+    return;
+  }
   if (binding) {
     consumeInput(event);
     if (!event.repeat) captureBinding(event.code);
@@ -4485,7 +4587,14 @@ $('play-haven').onclick = async () => {
   if (!maps.has(definition.id) && !await ensureMenuMap(definition)) return;
   const course = maps.get(definition.id);
   await prepareSavedWeapons(selectCourseTeam(course, $('lobby-team').value), lobbyMode);
-  if (course && !course.nativeArmory && !warmedMapCourses.has(course)) prepareMapGraphics(course);
+  if (course && !warmedMapCourses.has(course)) {
+    const view = viewFor(course);
+    if (course.nativeArmory) {
+      await view?.prewarm?.(renderer, { uploadTextures: true, budgetMs: 12 }).catch(() => {});
+    }
+    prepareMapGraphics(course);
+    releaseMapTextureSources(view);
+  }
   startSession(course, lobbyMode);
   lock();
 };
@@ -4569,7 +4678,7 @@ const CS_SPARE_WEAPON_MODELS = 2;
 function prepareNativeHotbar(loadout) {
   if (!map?.nativeArmory) return;
   try {
-    viewFor(map)?.warmHotbar(renderer, [loadout.primaryWeapon, loadout.sidearmWeapon, loadout.meleeWeapon]);
+    viewFor(map)?.warmHotbar(renderer, [loadout.primaryWeapon, loadout.sidearmWeapon, loadout.meleeWeapon], map.team);
   } catch (error) {
     console.warn('Could not prepare weapon graphics.', error);
   }
@@ -4660,10 +4769,12 @@ function ensureNativeMapWeapon(course, slot) {
   if (armory.pending.has(slot)) return armory.pending.get(slot);
   const load = armory.tail.then(async () => {
     if (maps.get(course.id) !== resident) return false;
-    const pair = await readNativeMapWeapon(armory.definition, slot, resident.weaponAudio ?? [], armory.lightWeapon);
+    const rig = armory.sharedRigs.get(slot);
+    const pair = await readNativeMapWeapon(armory.definition, rig ?? slot, resident.weaponAudio ?? [], armory.lightWeapon);
     if (!pair) return false;
     if (maps.get(course.id) !== resident) { disposeLocalWeapon(pair[1]); return false; }
-    resident.weapons.set(...pair);
+    if (rig !== undefined) pair[1].displayName = armory.entries.get(slot);
+    resident.weapons.set(slot, pair[1]);
     needsDraw = true;
     return true;
   }).finally(() => armory.pending.delete(slot));
@@ -4692,11 +4803,21 @@ async function loadAdditionalMap(definition) {
       const indexFile = files.find(file => file.name === 'armory-index.json');
       const entries = new Map(indexFile ? JSON.parse(await indexFile.text()) : []);
       const lightWeapon = createNativeWeaponLighting();
-      course.nativeArmory = { definition, entries, lightWeapon, pending: new Map(), tail: Promise.resolve() };
+      const sharedRigs = new Map();
+      for (const { slot, name, rig } of prepared.extraPistols) {
+        if (entries.has(slot) || !entries.has(rig)) continue;
+        entries.set(slot, name);
+        sharedRigs.set(slot, rig);
+      }
+      course.nativeArmory = { definition, entries, sharedRigs, lightWeapon, pending: new Map(), tail: Promise.resolve() };
       course.weapons = new Map();
       course.teamModels = new Map();
       for (const file of files.filter(file => file.teamModel)) {
         try {
+          if (file.teamModel === 'ct-hands') {
+            course.ctHands = await loadLocalWeapon(file.rawBytes, { textureBudget: CS_HELD_MODEL_TEXTURES, lightWeapon });
+            continue;
+          }
           const { scene, animations } = await loadLocalWeapon(file.rawBytes, { textureBudget: CS_WORLD_MODEL_TEXTURES });
           course.teamModels.set(file.teamModel, { scene, native: true, skinned: true,
             animations: Object.fromEntries(animations.map(clip => [clip.name, clip])) });
@@ -5033,11 +5154,14 @@ async function bootstrapAssets() {
 // ── Minimap Renderer ──
 const minimapCanvas = $('val-minimap');
 const minimapCtx = minimapCanvas?.getContext?.('2d') ?? null;
+const minimapWrap = $('val-minimap-wrap');
+const showMinimapControl = $('val-show-minimap');
+const mapCalloutEl = $('val-map-callout');
+let lastMinimapKey = '';
 
 function drawValorantMinimap(pose, loadout) {
-  const wrap = $('val-minimap-wrap');
-  const showMap = $('val-show-minimap').checked;
-  wrap.hidden = !showMap;
+  const showMap = showMinimapControl.checked;
+  if (minimapWrap.hidden !== !showMap) minimapWrap.hidden = !showMap;
   if (!showMap || !minimapCtx || !map) return;
 
   const w = minimapCanvas.width;
@@ -5046,6 +5170,15 @@ function drawValorantMinimap(pose, loadout) {
   const cy = h / 2;
   const scale = 2.4; // pixels per metre
   const csgo = hudStyle === 'csgo';
+
+  const bots = loadout.bots ?? [];
+  let minimapKey = `${map.id}|${csgo ? 1 : 0}|${Math.round(pose.x * 4)},${Math.round(pose.y * 2)},${Math.round(pose.z * 4)},${Math.round(pose.yaw * 40)}`;
+  for (let i = 0; i < bots.length; i += 1) {
+    const bot = bots[i];
+    if (bot.alive) minimapKey += `|${bot.team}:${Math.round(bot.x * 4)},${Math.round(bot.z * 4)}`;
+  }
+  if (minimapKey === lastMinimapKey) return;
+  lastMinimapKey = minimapKey;
 
   minimapCtx.clearRect(0, 0, w, h);
   minimapCtx.save();
@@ -5126,7 +5259,7 @@ function drawValorantMinimap(pose, loadout) {
   minimapCtx.fill();
 
   minimapCtx.restore();
-  $('val-map-callout').textContent = map.name.toUpperCase();
+  setHudText(mapCalloutEl, map.name.toUpperCase());
 }
 
 // ── Main Simulation & Render Loop ──
@@ -5142,83 +5275,161 @@ new ResizeObserver(() => { resized = true; }).observe(stage);
 const ALLY_INITIALS = ['J', 'S', 'O', 'V', 'K'];
 const ENEMY_INITIALS = ['R', 'C', 'O', 'J', 'S'];
 
+// Preserve text nodes and avoid invalidating layout on unchanged HUD frames.
+function setHudText(element, text) {
+  if (element.textContent !== text) element.textContent = text;
+}
+function setHudHidden(element, hidden) {
+  if (element.hidden !== hidden) element.hidden = hidden;
+}
+
+const valHudEls = {
+  root: $('val-hud'),
+  fakeScoreAlly: $('fake-score-ally'),
+  fakeScoreEnemy: $('fake-score-enemy'),
+  scoreAlly: $('val-score-ally'),
+  scoreEnemy: $('val-score-enemy'),
+  roundSub: $('val-round-sub'),
+  allyPips: $('val-ally-pips'),
+  enemyPips: $('val-enemy-pips'),
+  hp: $('val-hp'),
+  hpFill: $('val-hp-fill'),
+  armor: $('val-armor'),
+  fakeArmor: $('fake-armor'),
+  money: $('val-money'),
+  fakeMoney: $('fake-money'),
+  ammoMag: $('val-ammo-mag'),
+  ammoRes: $('val-ammo-res'),
+  ammoFill: $('val-ammo-fill'),
+  weaponName: $('val-weapon-name'),
+  slot1: $('val-slot1-name'),
+  slot2: $('val-slot2-name'),
+  slot3: $('val-slot3-name'),
+  slotRows: [...document.querySelectorAll('[data-slot-row]')],
+};
+let lastHpWidth = '', lastHpLow = null;
+let lastAmmoWidth = '', lastAmmoLow = null;
+let lastActiveSlotNum = '';
+
 function renderValorantHud(loadout, pose) {
   const showVal = !reviewing && (hudStyle === 'csgo' || (!map?.team && (hudStyle === 'valorant' || Boolean(match))));
-  $('val-hud').hidden = !showVal;
+  setHudHidden(valHudEls.root, !showVal);
   if (!showVal) return;
 
   const isMatch = Boolean(match);
-  const allyScore = isMatch ? match.score[0] : Number($('fake-score-ally').value) || 0;
-  const enemyScore = isMatch ? match.score[1] : Number($('fake-score-enemy').value) || 0;
+  const allyScore = isMatch ? match.score[0] : Number(valHudEls.fakeScoreAlly.value) || 0;
+  const enemyScore = isMatch ? match.score[1] : Number(valHudEls.fakeScoreEnemy.value) || 0;
 
-  $('val-score-ally').textContent = String(allyScore);
-  $('val-score-enemy').textContent = String(enemyScore);
-  $('val-round-sub').textContent = isMatch ? `ROUND ${match.round}` : `ROUND ${allyScore + enemyScore + 1}`;
+  setHudText(valHudEls.scoreAlly, String(allyScore));
+  setHudText(valHudEls.scoreEnemy, String(enemyScore));
+  setHudText(valHudEls.roundSub, isMatch ? `ROUND ${match.round}` : `ROUND ${allyScore + enemyScore + 1}`);
 
-  const allyBots = isMatch ? match.bots.filter(b => b.team === 0) : [];
-  const enemyBots = isMatch ? match.bots.filter(b => b.team === 1) : [];
-  const allyAliveList = isMatch
-    ? [match.health > 0, ...allyBots.map(b => b.alive)]
-    : [true, true, true, true, true];
-  const enemyAliveList = isMatch
-    ? enemyBots.map(b => b.alive)
-    : Array.from({ length: 5 }, (_, i) => i < Math.max(1, 5 - (practiceLoadout?.bots?.filter(b => !b.alive)?.length ?? 0)));
+  const allyAliveList = isMatch ? [match.health > 0] : [true, true, true, true, true];
+  const enemyAliveList = isMatch ? [] : [true, true, true, true, true];
+  if (isMatch) {
+    for (let i = 0; i < match.bots.length; i += 1) {
+      const bot = match.bots[i];
+      if (bot.team === 0) allyAliveList.push(bot.alive);
+      else if (bot.team === 1) enemyAliveList.push(bot.alive);
+    }
+  } else {
+    const deadPractice = practiceLoadout?.bots?.reduce((count, b) => count + (b.alive ? 0 : 1), 0) ?? 0;
+    const alivePractice = Math.max(1, 5 - deadPractice);
+    for (let i = 0; i < 5; i += 1) enemyAliveList[i] = i < alivePractice;
+  }
 
   const buildRoster = (container, states, letters) => {
     if (container.childElementCount !== states.length) {
       container.replaceChildren(...states.map((_, idx) => {
         const el = document.createElement('span');
         el.className = 'val-agent-tile';
-        el.textContent = letters[idx % letters.length];
+        setHudText(el, letters[idx % letters.length]);
         return el;
       }));
     }
-    [...container.children].forEach((el, idx) => el.classList.toggle('dead', !states[idx]));
+    const children = container.children;
+    for (let idx = 0; idx < children.length; idx += 1) {
+      const dead = !states[idx];
+      if (children[idx].classList.contains('dead') !== dead) children[idx].classList.toggle('dead', dead);
+    }
   };
-  buildRoster($('val-ally-pips'), allyAliveList, ALLY_INITIALS);
-  buildRoster($('val-enemy-pips'), enemyAliveList, ENEMY_INITIALS);
+  buildRoster(valHudEls.allyPips, allyAliveList, ALLY_INITIALS);
+  buildRoster(valHudEls.enemyPips, enemyAliveList, ENEMY_INITIALS);
 
   const hp = Math.ceil(Math.max(0, loadout.health));
-  const hpEl = $('val-hp');
-  hpEl.textContent = String(hp);
-  hpEl.classList.toggle('low', hp <= 30);
-  const hpFill = $('val-hp-fill');
-  hpFill.style.width = `${Math.max(0, Math.min(100, hp))}%`;
-  hpFill.classList.toggle('low', hp <= 30);
-  $('val-armor').textContent = String(loadout.health > 0 ? Number($('fake-armor').value) : 0);
-  $('val-money').textContent = '$' + Math.max(0, Math.min(16000, Number($('fake-money').value) || 0));
+  const hpLow = hp <= 30;
+  setHudText(valHudEls.hp, String(hp));
+  const hpWidth = `${Math.max(0, Math.min(100, hp))}%`;
+  if (hpWidth !== lastHpWidth) { valHudEls.hpFill.style.width = hpWidth; lastHpWidth = hpWidth; }
+  if (hpLow !== lastHpLow) {
+    valHudEls.hp.classList.toggle('low', hpLow);
+    valHudEls.hpFill.classList.toggle('low', hpLow);
+    lastHpLow = hpLow;
+  }
+  setHudText(valHudEls.armor, String(loadout.health > 0 ? Number(valHudEls.fakeArmor.value) : 0));
+  setHudText(valHudEls.money, '$' + Math.max(0, Math.min(16000, Number(valHudEls.fakeMoney.value) || 0)));
 
   const item = WEAPONS[loadout.weapon];
-  const magEl = $('val-ammo-mag');
   const lowAmmo = !item.melee && !loadout.reloading && item.magazine > 0 && loadout.ammo <= Math.ceil(item.magazine * 0.25);
-  magEl.textContent = item.melee ? '∞' : loadout.reloading ? 'RLD' : String(loadout.ammo);
-  magEl.classList.toggle('low', lowAmmo);
-  $('val-ammo-res').textContent = item.melee ? '' : infiniteAmmoEnabled() ? '/ ∞' : `/ ${loadout.reserve}`;
-  const ammoFill = $('val-ammo-fill');
-  ammoFill.style.width = item.melee ? '100%' : `${Math.max(0, Math.min(100, (loadout.ammo / Math.max(1, item.magazine)) * 100))}%`;
-  ammoFill.classList.toggle('low', lowAmmo);
-  $('val-weapon-name').textContent = weaponName(loadout.weapon).toUpperCase();
+  setHudText(valHudEls.ammoMag, item.melee ? '∞' : loadout.reloading ? 'RLD' : String(loadout.ammo));
+  setHudText(valHudEls.ammoRes, item.melee ? '' : infiniteAmmoEnabled() ? '/ ∞' : `/ ${loadout.reserve}`);
+  const ammoWidth = item.melee ? '100%' : `${Math.max(0, Math.min(100, (loadout.ammo / Math.max(1, item.magazine)) * 100))}%`;
+  if (ammoWidth !== lastAmmoWidth) { valHudEls.ammoFill.style.width = ammoWidth; lastAmmoWidth = ammoWidth; }
+  if (lowAmmo !== lastAmmoLow) {
+    valHudEls.ammoMag.classList.toggle('low', lowAmmo);
+    valHudEls.ammoFill.classList.toggle('low', lowAmmo);
+    lastAmmoLow = lowAmmo;
+  }
+  setHudText(valHudEls.weaponName, weaponName(loadout.weapon).toUpperCase());
 
   // Bottom-right weapon slot stack (1 Primary, 2 Sidearm, 3 Melee)
-  $('val-slot1-name').textContent = weaponBaseName(loadout.primaryWeapon).toUpperCase();
-  $('val-slot2-name').textContent = weaponBaseName(loadout.sidearmWeapon).toUpperCase();
-  $('val-slot3-name').textContent = (map?.weapons?.get(FIREFLY_SLOT)?.displayName ?? activeSkinNames.get(FIREFLY_SLOT) ?? 'MELEE').toUpperCase();
+  setHudText(valHudEls.slot1, weaponBaseName(loadout.primaryWeapon).toUpperCase());
+  setHudText(valHudEls.slot2, weaponBaseName(loadout.sidearmWeapon).toUpperCase());
+  setHudText(valHudEls.slot3, (map?.weapons?.get(FIREFLY_SLOT)?.displayName ?? activeSkinNames.get(FIREFLY_SLOT) ?? 'MELEE').toUpperCase());
   const activeSlotNum = loadout.weapon === FIREFLY_SLOT ? '3' : WEAPONS[loadout.weapon]?.category === 'Pistol' ? '2' : '1';
-  for (const row of document.querySelectorAll('[data-slot-row]')) {
-    row.classList.toggle('active', row.dataset.slotRow === activeSlotNum);
+  if (activeSlotNum !== lastActiveSlotNum) {
+    for (let i = 0; i < valHudEls.slotRows.length; i += 1) {
+      const row = valHudEls.slotRows[i];
+      row.classList.toggle('active', row.dataset.slotRow === activeSlotNum);
+    }
+    lastActiveSlotNum = activeSlotNum;
   }
 
   drawValorantMinimap(pose, loadout);
   renderKillfeed();
 }
 
+const indicatorEls = {
+  root: $('ih-indicators'),
+  tech: $('ih-tech'),
+  showTech: $('ind-show-tech'),
+  showSpeed: $('ind-show-speed'),
+  showTakeoff: $('ind-show-takeoff'),
+  speed: $('ind-speed'),
+  takeoff: $('ind-takeoff'),
+  eb: { el: $('ind-eb'), glow: null },
+  jb: { el: $('ind-jb'), glow: null },
+  ej: { el: $('ind-ej'), glow: null },
+  px: { el: $('ind-px'), glow: null },
+};
+let lastSpeedTier = -1;
+
+function setIndicatorToken(slot, showTech, held, glow) {
+  const hidden = !showTech || !held;
+  setHudHidden(slot.el, hidden);
+  if (!hidden && slot.glow !== glow) {
+    slot.el.classList.toggle('glow', glow);
+    slot.glow = glow;
+  }
+}
+
 function renderIndicators(pose, isLive) {
   // CS maps show nothing but these indicators; Valorant maps follow the HUD setting.
   const showInd = !reviewing && isLive && (hudStyle === 'indicators' || Boolean(map?.team)) && pose.health > 0;
-  $('ih-indicators').hidden = !showInd;
+  setHudHidden(indicatorEls.root, !showInd);
   if (!showInd) return;
 
-  const showTech = $('ind-show-tech').checked;
+  const showTech = indicatorEls.showTech.checked;
   const ebHeld = movementKeyPressed(inputKeys, bindings.edgebug, inputPulses);
   const jbHeld = movementKeyPressed(inputKeys, bindings.jumpbug, inputPulses);
   const ejHeld = movementKeyPressed(inputKeys, bindings.edgejump, inputPulses);
@@ -5229,35 +5440,50 @@ function renderIndicators(pose, isLive) {
   const pxGlow = Boolean(player?.pixelSurfing) || (simulated - lastPxHitAt < 0.4);
 
   // Shown only while the key is held; brighter on a landing or a trigger.
-  const setToken = (id, held, glow) => {
-    const el = $(id);
-    el.hidden = !showTech || !held;
-    if (!el.hidden) {
-      el.classList.toggle('glow', glow);
-    }
-  };
-  setToken('ind-eb', ebHeld, ebGlow);
-  setToken('ind-jb', jbHeld, jbGlow);
-  setToken('ind-ej', ejHeld, ejGlow);
-  setToken('ind-px', pxHeld, pxGlow);
-  $('ih-tech').hidden = !showTech || ($('ind-eb').hidden && $('ind-jb').hidden && $('ind-ej').hidden && $('ind-px').hidden);
+  setIndicatorToken(indicatorEls.eb, showTech, ebHeld, ebGlow);
+  setIndicatorToken(indicatorEls.jb, showTech, jbHeld, jbGlow);
+  setIndicatorToken(indicatorEls.ej, showTech, ejHeld, ejGlow);
+  setIndicatorToken(indicatorEls.px, showTech, pxHeld, pxGlow);
+  setHudHidden(indicatorEls.tech, !showTech || (!ebHeld && !jbHeld && !ejHeld && !pxHeld));
 
-  const showSpeed = $('ind-show-speed').checked;
-  const speedEl = $('ind-speed');
-  speedEl.hidden = !showSpeed;
+  const showSpeed = indicatorEls.showSpeed.checked;
+  setHudHidden(indicatorEls.speed, !showSpeed);
   if (showSpeed) {
     const units = Math.round(Math.hypot(pose.vx ?? 0, pose.vz ?? 0) * SOURCE_UNITS_PER_METER);
-    speedEl.textContent = String(units);
-    speedEl.classList.toggle('low', units < 220);
-    speedEl.classList.toggle('mid', units >= 220 && units < 280);
-    speedEl.classList.toggle('high', units >= 280);
+    setHudText(indicatorEls.speed, String(units));
+    const tier = units < 220 ? 0 : units < 280 ? 1 : 2;
+    if (tier !== lastSpeedTier) {
+      indicatorEls.speed.classList.toggle('low', tier === 0);
+      indicatorEls.speed.classList.toggle('mid', tier === 1);
+      indicatorEls.speed.classList.toggle('high', tier === 2);
+      lastSpeedTier = tier;
+    }
   }
 
-  const showTakeoff = $('ind-show-takeoff').checked && simulated - takeoffAt < 0.85 && takeoffSpeed > 0;
-  const takeoffEl = $('ind-takeoff');
-  takeoffEl.hidden = !showTakeoff;
-  if (showTakeoff) takeoffEl.textContent = `(${takeoffSpeed})`;
+  const showTakeoff = indicatorEls.showTakeoff.checked && simulated - takeoffAt < 0.85 && takeoffSpeed > 0;
+  setHudHidden(indicatorEls.takeoff, !showTakeoff);
+  if (showTakeoff) setHudText(indicatorEls.takeoff, `(${takeoffSpeed})`);
 }
+
+const EMPTY_ARRAY = Object.freeze([]);
+const frameEls = {
+  viewmodelFov: $('viewmodel-fov'),
+  leftHand: $('left-hand'),
+  botEsp: $('bot-esp'),
+  reducedDistance: $('reduced-distance'),
+  frameGuide: $('frame-guide'),
+  reviewHud: $('review-hud'),
+  videoHideViewmodel: $('video-hide-viewmodel'),
+  renderScale: $('render-scale'),
+  saveFpsLog: $('save-fps-log'),
+  fpsReadout: $('fps-readout'),
+  showFps: $('show-fps'),
+  hitmarker: $('hitmarker'),
+  killBanner: $('val-kill-banner'),
+  killBannerCount: $('val-kb-count'),
+  recTime: $('rec-time'),
+  toastMsg: $('toast-msg'),
+};
 
 const textureReleaseViews = new WeakSet();
 // Uploads the map textures the first draw did not need, then closes their decoded bitmaps.
@@ -5314,7 +5540,7 @@ function frame(now) {
         swayX: sway[0], swayY: sway[1], bots: accumulator < TICK ? matchSnapshot(match ?? practiceLoadout) : null };
       const { yaw, pitch } = player;
       const routeInput = calculatedRun?.route.inputs[calculatedRun.tick];
-      if (!routeInput && !routePlayback.active) {
+      if (!benchmarkRunner && !routeInput && !routePlayback.active) {
         const { until, subTicks } = mouseTickWindow(now, accumulator, ticksRemaining,
           !counterStrike || smoothMouse, firePulse ? firePressedAt : undefined);
         mouseLook.apply(player, sensitivity * zoomSensitivity(), TICK, smoothMouse && !firePulse,
@@ -5379,8 +5605,9 @@ function frame(now) {
     deathAge: renderTime - deathAt,
     ...(runnerAnim && { anim: runnerAnim }),
     ...(Number.isFinite(deathAt) && { deathCrouched: Boolean(player.crouched) }),
-    secondaryShot, tracers: recentTracers.map(({ tracer, seconds }) => ({ ...tracer, age: renderTime - seconds })),
-    impacts: recentImpacts.map(ev => ({ pos: ev.pos, normal: ev.normal, kind: ev.kind, age: renderTime - ev.seconds })),
+    secondaryShot,
+    tracers: recentTracers.length ? recentTracers.map(({ tracer, seconds }) => ({ ...tracer, age: renderTime - seconds })) : EMPTY_ARRAY,
+    impacts: recentImpacts.length ? recentImpacts.map(ev => ({ pos: ev.pos, normal: ev.normal, kind: ev.kind, age: renderTime - ev.seconds })) : EMPTY_ARRAY,
     reloadAge: renderTime - reloadAt, equipAge: renderTime - equipAt, inspectAge: renderTime - inspectAt,
     sway: previousPose && alpha < 1 ? [lerp(previousPose.swayX, sway[0]), lerp(previousPose.swayY, sway[1])] : sway,
     bobBlend: previousPose && alpha < 1 ? lerp(previousPose.bobBlend, viewmodelState.bobBlend) : viewmodelState.bobBlend,
@@ -5401,30 +5628,36 @@ function frame(now) {
     });
   }
   if (!reviewing && running && alpha < 1 && previousPose?.bots && sampled.bots) {
-    for (const [index, row] of sampled.bots.entries()) {
-      const prev = previousPose.bots[index];
+    const bots = sampled.bots;
+    const prevBots = previousPose.bots;
+    for (let index = 0; index < bots.length; index += 1) {
+      const row = bots[index];
+      const prev = prevBots[index];
       if (!prev || !prev[5] || !row[5]) continue;
-      for (const axis of [0, 1, 2, 4]) row[axis] = lerp(prev[axis], row[axis]);
+      row[0] = lerp(prev[0], row[0]);
+      row[1] = lerp(prev[1], row[1]);
+      row[2] = lerp(prev[2], row[2]);
+      row[4] = lerp(prev[4], row[4]);
       const turn = row[3] - prev[3];
       row[3] = prev[3] + Math.atan2(Math.sin(turn), Math.cos(turn)) * alpha;
     }
   }
-  if (running && !routePlayback.active && !calculatedRun) {
+  if (running && !benchmarkRunner && !routePlayback.active && !calculatedRun) {
     mouseLook.preview(sampled, sensitivity * zoomSensitivity(), smoothMouse);
   }
   const pose = {
     ...(reviewing && {mapProps: []}),
     ...sampled,
-    ...(!reviewing && !recorder && !calculatedRun && routeDraft.preview && { routePreview: routeDraft.preview }),
+    ...(!reviewing && !benchmarkRunner && !recorder && !calculatedRun && routeDraft.preview && { routePreview: routeDraft.preview }),
     ...(reviewing && !busy && elements.camera.value === 'free' && replayEditor?.cameraKeys.length &&
       { cameraPathPreview: { keys: replayEditor.cameraKeys, interpolation: replayEditor.interpolation } }),
     agentCode: sampled.agentCode ?? selectedAgentCode,
-    viewmodelFov: Number($('viewmodel-fov').value),
+    viewmodelFov: Number(frameEls.viewmodelFov.value),
     viewmodelOffset,
     viewmodelMotion,
-    leftHand: $('left-hand').checked,
-    botEsp: reviewing ? reviewBotEspControl.checked : $('bot-esp').checked,
-    reducedDistance: $('reduced-distance').checked,
+    leftHand: frameEls.leftHand.checked,
+    botEsp: reviewing ? reviewBotEspControl.checked : frameEls.botEsp.checked,
+    reducedDistance: frameEls.reducedDistance.checked,
     playback: reviewing,
     motionBlur: motionBlurControl.valueAsNumber,
     motionBlurReset: reviewing
@@ -5435,7 +5668,7 @@ function frame(now) {
   // Hold-only movement indicators update instantaneously every frame
   renderIndicators(pose, running);
   if (reviewing && reviewDetails) refreshReviewOverlays(pose);
-  else if (!$('frame-guide').hidden || !$('review-hud').hidden) $('frame-guide').hidden = $('review-hud').hidden = true;
+  else if (!frameEls.frameGuide.hidden || !frameEls.reviewHud.hidden) frameEls.frameGuide.hidden = frameEls.reviewHud.hidden = true;
 
   if (redraw) {
     const renderStart = performance.now();
@@ -5453,16 +5686,20 @@ function frame(now) {
       // Changing camera starts the motion blur afresh instead of smearing between the two cameras.
       if (drawMode !== lastDrawMode) pose.motionBlurReset = true;
       pose.cameraOverride = choice.override;
-      pose.hideViewmodel = $('video-hide-viewmodel').checked;
+      pose.hideViewmodel = frameEls.videoHideViewmodel.checked;
     }
     view.draw(renderer, pose, drawMode, viewTime);
     motionBlurCut = false;
     lastReviewDrawTime = reviewing ? viewTime : null;
-    if (consecutiveFrame) {
+    if (consecutiveFrame && active()) {
+      const renderMs = performance.now() - renderStart;
       const { calls, triangles } = renderer.info.render;
-      frameLog.addFrame({ nowMs: now, frameMs, simulationMs, renderMs: performance.now() - renderStart, ticks,
+      frameLog.addFrame({ nowMs: now, frameMs, simulationMs, renderMs, ticks,
         draws: calls, triangles, width: renderer.domElement.width, height: renderer.domElement.height,
-        scale: Number($('render-scale').value), mode, graphics: graphicsRenderer });
+        scale: Number(frameEls.renderScale.value), mode: benchmarkRunner ? 'benchmark' : mode, graphics: graphicsRenderer });
+      if (benchmarkRunner) {
+        benchmarkRunner.recordFrame({ frameMs, renderMs, simulationMs, draws: calls, triangles });
+      }
     }
     lastCamera = camera;
     lastDrawMode = drawMode;
@@ -5473,33 +5710,35 @@ function frame(now) {
   lastHudUpdate = now;
 
   const fps = frameLog.latest();
-  $('save-fps-log').disabled = busy || !fps;
-  $('fps-readout').hidden = reviewing || !running || !$('show-fps').checked;
-  $('fps-readout').textContent = fps ? `${Math.round(fps.fps)} FPS` : '';
+  const fpsDisabled = busy || !fps;
+  if (frameEls.saveFpsLog.disabled !== fpsDisabled) frameEls.saveFpsLog.disabled = fpsDisabled;
+  setHudHidden(frameEls.fpsReadout, reviewing || !running || (!frameEls.showFps.checked && !benchmarkRunner));
+  const fpsLabel = fps ? `${Math.round(fps.fps)} FPS` : '';
+  setHudText(frameEls.fpsReadout, benchmarkRunner
+    ? `BENCHMARK · ${benchmarkRunner.zone()} · ${fpsLabel || '…'} · ${Math.round(benchmarkRunner.progress() * 100)}% · Esc to stop`
+    : fpsLabel);
 
   const editingHud = overlay === 'settings' && activeSettingsPage === 'hud';
   const sniperUnscoped = usesScope(pose.weapon) && !pose.scopeLevel;
   const chHidden = reviewing || (!running && !editingHud) || Boolean(pose.scopeLevel) || (sniperUnscoped && !editingHud) || pose.health <= 0 || (crosshairConfig.length === 0 && !crosshairConfig.dot);
-  elements.crosshair.hidden = chHidden;
+  setHudHidden(elements.crosshair, chHidden);
   if (!chHidden && crosshairConfig.dynamic) {
     const moveSpread = Math.min(10, Math.hypot(pose.vx ?? 0, pose.vz ?? 0) * 0.9 + (pose.grounded ? 0 : 4));
     applyCrosshairStyle(elements.crosshair, crosshairConfig, moveSpread);
   }
-  const hmEl = $('hitmarker');
-  if (hmEl) {
+  if (frameEls.hitmarker) {
     const showHm = !reviewing && running && !map?.team && pose.health > 0 && simulated < hitmarkerUntil;
-    hmEl.hidden = !showHm;
-    if (showHm) hmEl.classList.toggle('hs', hitmarkerHeadshot);
+    setHudHidden(frameEls.hitmarker, !showHm);
+    if (showHm) frameEls.hitmarker.classList.toggle('hs', hitmarkerHeadshot);
   }
-  const kbEl = $('val-kill-banner');
-  if (kbEl) {
+  if (frameEls.killBanner) {
     const showKb = !reviewing && running && simulated < killBannerUntil;
-    kbEl.hidden = !showKb;
+    setHudHidden(frameEls.killBanner, !showKb);
     if (showKb) {
-      kbEl.classList.toggle('hs', killBannerHeadshot);
-      kbEl.classList.toggle('pop', simulated < killBannerPopUntil);
+      frameEls.killBanner.classList.toggle('hs', killBannerHeadshot);
+      frameEls.killBanner.classList.toggle('pop', simulated < killBannerPopUntil);
       const countLabel = killBannerStreak >= 5 ? 'ACE' : `${killBannerStreak}K`;
-      $('val-kb-count').textContent = killBannerHeadshot ? `${countLabel} · HEADSHOT` : countLabel;
+      setHudText(frameEls.killBannerCount, killBannerHeadshot ? `${countLabel} · HEADSHOT` : countLabel);
     }
   }
 
@@ -5508,28 +5747,28 @@ function frame(now) {
     renderValorantHud(loadout, pose);
   }
 
-  if (recorder) $('rec-time').textContent = clock(recordedTicks * TICK);
-  else if (moveRecorder) $('rec-time').textContent = clock(moveRecordedTicks * TICK);
+  if (recorder) setHudText(frameEls.recTime, clock(recordedTicks * TICK));
+  else if (moveRecorder) setHudText(frameEls.recTime, clock(moveRecordedTicks * TICK));
   if (toastUntil && simulated > toastUntil) {
-    $('toast-msg').hidden = true;
+    setHudHidden(frameEls.toastMsg, true);
     toastUntil = 0;
   }
 
   if (match && !reviewing) {
     if (match.phase === 'ended') {
-      elements['match-hud'].hidden = false;
-      elements['match-hud'].textContent = `${match.winner === 0 ? 'ROUND WON' : match.winner === 1 ? 'ROUND LOST' : 'ROUND DRAW'} · Press Enter`;
+      setHudHidden(elements['match-hud'], false);
+      setHudText(elements['match-hud'], `${match.winner === 0 ? 'ROUND WON' : match.winner === 1 ? 'ROUND LOST' : 'ROUND DRAW'} · Press Enter`);
     } else if (match.health <= 0) {
-      elements['match-hud'].hidden = false;
-      elements['match-hud'].textContent = 'ELIMINATED · Waiting for round end';
+      setHudHidden(elements['match-hud'], false);
+      setHudText(elements['match-hud'], 'ELIMINATED · Waiting for round end');
     } else {
-      elements['match-hud'].hidden = true;
+      setHudHidden(elements['match-hud'], true);
     }
   } else if (practiceLoadout && practiceLoadout.health <= 0 && !reviewing) {
-    elements['match-hud'].hidden = false;
-    elements['match-hud'].textContent = 'ELIMINATED · Press Enter to reset';
+    setHudHidden(elements['match-hud'], false);
+    setHudText(elements['match-hud'], 'ELIMINATED · Press Enter to reset');
   } else {
-    elements['match-hud'].hidden = true;
+    setHudHidden(elements['match-hud'], true);
   }
 }
 

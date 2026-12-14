@@ -160,6 +160,7 @@ export function takeNameBook(replay, ownName) {
 
 const WEAPON_ICONS = Object.freeze({
   'ak-47': 'ak47', 'glock-18': 'glock', 'usp-s': 'usp_silencer', 'p250': 'p250', 'awp': 'awp', 'desert eagle': 'deagle',
+  'five-seven': 'fiveseven', 'tec-9': 'tec9', 'cz75-auto': 'cz75a', 'p2000': 'hkp2000', 'r8 revolver': 'revolver',
   'karambit': 'knife_karambit', 'm9 bayonet': 'knife_m9_bayonet', 'butterfly knife': 'knife_butterfly',
   't default knife': 'knife_t', 'ct default knife': 'knife',
   'he grenade': 'hegrenade', 'flashbang': 'flashbang', 'smoke grenade': 'smokegrenade', 'decoy grenade': 'decoy',

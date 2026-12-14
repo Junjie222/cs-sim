@@ -12,7 +12,9 @@ With the local Mirage pack installed, choose **Mirage** and select **Terrorists*
 
 **Nuke** sits beside Mirage in the **CS2** tab once its pack is installed. It uses the same CS2 armory, weapon sounds and team models as Mirage. Nuke's rotating doors are open, and the pack excludes disabled Wingman and Retakes brushes. You can shoot through the breakable window panes and skylights. Nuke uses sun and sky lighting with additional ambient light indoors. The ladder tool uses the map's physics ladder markers when available and tests climb approaches against the installed scene. The shared armory includes the **AWP** with its native model, two-stage CS2 scope, draw/fire/reload/inspect animations and native sounds, and the **USP-S** with its native suppressed model and first-person clips. Counter-Terrorist practice starts with the USP-S; enemy armour (off, Kevlar, or Kevlar + Helmet) is in Settings > General > Targets.
 
-**Dust II**, **Inferno**, **Ancient**, **Anubis**, **Overpass**, **Vertigo** and **Train** join the CS2 tab once their packs are built with `tools/cs2/build-cs-maps.sh` (see Prepared assets). Each one appears only after its pack is installed, and shares the Mirage armory, sounds and team models.
+**Vertigo** follows Mirage and Nuke. Practice lets you start on either spawn deck or at A or B. The 1v5 bots and the benchmark use the same site locations as Practice.
+
+**Dust II**, **Inferno**, **Ancient**, **Anubis**, **Overpass** and **Train** join the CS2 tab once their packs are built with `tools/cs2/build-cs-maps.sh` (see Prepared assets). Each one appears only after its pack is installed, and shares the Mirage armory, sounds and team models.
 
 Rounds have no time limit. The app remembers your sensitivity, bindings, map, skins, loadouts, and export options across restarts. Portable builds share these preferences in `%APPDATA%\cs-sim\settings.sqlite` and import existing preferences on first use.
 
@@ -22,7 +24,13 @@ Open **Esc → Movement** to rebind movement, jump, crouch, both landing assists
 
 **Esc → Graphics → Render scale** changes the live rendering resolution. It defaults to 85%. Try 65% when the game is struggling to keep up.
 
-Use **Esc → View & Keys** to adjust viewmodel FOV and move the hands and weapon along X, Y, and Z. Choose **Save custom** to keep your setup and **Load custom** to recall it after trying another preset. The FPS overlay shows the last sampled second. After a slow stretch, use **Esc → Graphics → Save FPS log** to save frame timing, CPU render and simulation time, draw counts, and the reported graphics renderer to CSV.
+Use **Esc → View and keys** to adjust viewmodel FOV and move the hands and weapon along X, Y, and Z. Choose **Save custom** to keep your setup and **Load custom** to recall it after trying another preset.
+
+**Esc → General → Run benchmark** walks from your team's spawn toward the sites with five moving bots. Use the same map, team, resolution and graphics settings when comparing runs. After warmup, the client measures up to 150 metres of travel. It reports average FPS, 1% low FPS from the slowest 1% of frame times, the 95th percentile frame time and the slowest route segment. Finishing or pressing **Esc** returns you to the paused session. The button is available on bot maps while recording and route playback are idle.
+
+The FPS overlay shows the last sampled second. **Esc → General → Save FPS CSV** saves frame timing, CPU render and simulation time, draw counts and the graphics renderer. Look for rows marked `benchmark` to separate the walk from ordinary gameplay.
+
+On local CS maps, **Play as** selects the team. The default T hands use the embedded fingerless gloves. CT hardknuckles require a local first-person glove layer. Install it with `node tools/cs2/install-gloves.mjs <glove_hardknuckle.glb> <maps-directory>` with the exported PNGs beside the GLB. Without that layer the embedded hands remain in use. Pistol entries that share another model identify it in the buy menu.
 
 | Control | Action |
 | --- | --- |
@@ -114,6 +122,10 @@ To build a camera path, scrub to a moment, frame the shot in free cam and press 
 - **Render video** (see Edit clips) saves MP4 when H.264 encoding is available and WebM otherwise.
 
 ## Develop
+
+After `npm run build`, run `node tools/smoke/benchmark.mjs Mirage practice`, `node tools/smoke/benchmark.mjs Nuke match` or `node tools/smoke/benchmark.mjs Vertigo practice` to test warmup cancellation, completion and return to the original mode with installed maps. The hidden GPU window uses an isolated profile. It writes the summary and per-segment timings to `build/benchmark-<map>-<mode>/result.json`.
+
+Run `node tools/smoke/vertigo-play.mjs` to check both spawn decks, the ladder landing, site clearance and five moving bots against the installed Vertigo collision mesh. Run `node tools/smoke/map-smoke.mjs build/vertigo-review local-vertigo` to save pictures of the map.
 
 ```powershell
 npm ci --ignore-scripts

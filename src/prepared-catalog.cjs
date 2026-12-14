@@ -19,12 +19,12 @@ const standardMaps = [
   { id: 'local-sunset', name: 'Sunset', code: 'Juliett', region: 'Los Angeles, California', sites: '2 Sites · Mechanical Door', accent: '#e2845b' },
   { id: 'local-mirage', name: 'Mirage', code: 'de_mirage', region: 'Counter-Strike 2', sites: 'Movement practice', accent: '#c28b57', external: true },
   { id: 'local-nuke', name: 'Nuke', code: 'de_nuke', region: 'Counter-Strike 2', sites: 'Movement practice', accent: '#7fa1b5', external: true },
+  { id: 'local-vertigo', name: 'Vertigo', code: 'de_vertigo', region: 'Counter-Strike 2', sites: 'Movement practice', accent: '#6f9bd1', external: true },
   { id: 'local-dust2', name: 'Dust II', code: 'de_dust2', region: 'Counter-Strike 2', sites: 'Movement practice', accent: '#d2a86a', external: true },
   { id: 'local-inferno', name: 'Inferno', code: 'de_inferno', region: 'Counter-Strike 2', sites: 'Movement practice', accent: '#c9774f', external: true },
   { id: 'local-ancient', name: 'Ancient', code: 'de_ancient', region: 'Counter-Strike 2', sites: 'Movement practice', accent: '#6f9a6a', external: true },
   { id: 'local-anubis', name: 'Anubis', code: 'de_anubis', region: 'Counter-Strike 2', sites: 'Movement practice', accent: '#d9b35c', external: true },
   { id: 'local-overpass', name: 'Overpass', code: 'de_overpass', region: 'Counter-Strike 2', sites: 'Movement practice', accent: '#7f9c8e', external: true },
-  { id: 'local-vertigo', name: 'Vertigo', code: 'de_vertigo', region: 'Counter-Strike 2', sites: 'Movement practice', accent: '#6f9bd1', external: true },
   { id: 'local-train', name: 'Train', code: 'de_train', region: 'Counter-Strike 2', sites: 'Movement practice', accent: '#8f9aa6', external: true },
 ];
 // Counter-Strike 2 maps share the CS movement, armory and collision rules.
@@ -152,6 +152,14 @@ const p250Slot = 32;
 const awpSlot = 43;
 const deagleSlot = 44;
 const uspSlot = 45;
+// Append only. Saved takes refer to these slots directly.
+const extraPistols = Object.freeze([
+  { slot: 46, name: 'Five-SeveN', rig: p250Slot, magazine: 20, reserve: 100, damage: 32, armorRatio: 1.82, interval: 0.15, reload: 2.2, runSpeed: 240 },
+  { slot: 47, name: 'Tec-9', rig: 1, magazine: 18, reserve: 90, damage: 33, armorRatio: 1.81, interval: 0.13, reload: 2.3, runSpeed: 240 },
+  { slot: 48, name: 'CZ75-Auto', rig: 1, magazine: 12, reserve: 12, damage: 31, armorRatio: 1.55, interval: 0.1, reload: 2.3, automatic: true, runSpeed: 240 },
+  { slot: 49, name: 'P2000', rig: p250Slot, magazine: 13, reserve: 52, damage: 35, armorRatio: 1.01, interval: 0.17, reload: 2.2, runSpeed: 240 },
+  { slot: 50, name: 'R8 Revolver', rig: deagleSlot, magazine: 8, reserve: 8, damage: 86, armorRatio: 1.864, range: 80, interval: 0.4, reload: 2.3, runSpeed: 220 },
+].map(Object.freeze));
 const mirageEquipment = Object.freeze([
   { slot: 33, name: 'M9 Bayonet', category: 'Melee' },
   { slot: 34, name: 'T Default Knife', category: 'Melee' },
@@ -164,4 +172,4 @@ const mirageEquipment = Object.freeze([
   { slot: 41, name: 'Incendiary Grenade', category: 'Grenade' },
   { slot: 42, name: 'Decoy Grenade', category: 'Grenade' },
 ]);
-module.exports = { maps, standardMaps, counterStrikeMapIds, mapPreparationOrder, addedFirearms, weaponCodeToSlot, agentCatalog, skinDisplayNames, meleeDisplayNames, butterflyCombVariant, p250Slot, awpSlot, deagleSlot, uspSlot, mirageEquipment };
+module.exports = { maps, standardMaps, counterStrikeMapIds, mapPreparationOrder, addedFirearms, weaponCodeToSlot, agentCatalog, skinDisplayNames, meleeDisplayNames, butterflyCombVariant, p250Slot, awpSlot, deagleSlot, uspSlot, extraPistols, mirageEquipment };

@@ -7,14 +7,15 @@ import path from 'node:path';
 
 export const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-export async function launchApp(outDir, { perf = false } = {}) {
+export async function launchApp(outDir, { perf = false, benchmark = false } = {}) {
   const port = 9300 + Math.floor(Math.random() * 400);
   await fs.mkdir(outDir, { recursive: true });
   const saveDir = path.resolve(outDir, 'saved');
   await fs.mkdir(saveDir, { recursive: true });
   const electron = path.resolve('node_modules/electron/dist/electron.exe');
   const child = spawn(electron, ['.', `--remote-debugging-port=${port}`, `--user-data-dir=${path.resolve(outDir, 'profile')}`], {
-    env: { ...process.env, STRAFE_SMOKE: '1', STRAFE_SMOKE_SAVE_DIR: saveDir, ...(perf && { STRAFE_PERF: '1' }) }, stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, STRAFE_SMOKE: '1', STRAFE_SMOKE_SAVE_DIR: saveDir,
+      STRAFE_PERF: perf ? '1' : '0', STRAFE_BENCHMARK: benchmark ? '1' : '0' }, stdio: ['ignore', 'pipe', 'pipe'],
   });
   const log = [];
   child.stdout.on('data', data => log.push(String(data)));

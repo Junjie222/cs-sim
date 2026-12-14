@@ -197,13 +197,25 @@ export function applySceneLook(scene, look) {
 
 const vertexShader = 'varying vec2 screenUv; void main() { screenUv = uv; gl_Position = vec4(position.xy, 0., 1.); }';
 const fragmentShader = `
+  #ifdef USE_CS_LUT
+  precision highp sampler3D;
+  uniform sampler3D lut;
+  uniform float lutSize;
+  #endif
   uniform sampler2D image;
   uniform vec2 resolution;
   uniform float saturation, contrast, temperature, tint, vignette, grain, sharpen, bloom, chromatic, letterbox, time;
   varying vec2 screenUv;
 
   float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
-  vec3 sampleImage(vec2 uv) { return texture2D(image, clamp(uv, vec2(0.0), vec2(1.0))).rgb; }
+  vec3 sampleImage(vec2 uv) {
+    vec3 c = texture2D(image, clamp(uv, vec2(0.0), vec2(1.0))).rgb;
+    #ifdef USE_CS_LUT
+    vec3 coords = clamp(c, 0.0, 1.0) * ((lutSize - 1.0) / lutSize) + 0.5 / lutSize;
+    c = texture(lut, coords).rgb + (hash(gl_FragCoord.xy) - 0.5) / 255.0;
+    #endif
+    return c;
+  }
 
   void main() {
     vec2 uv = screenUv;
@@ -248,16 +260,22 @@ const fragmentShader = `
   }`;
 
 /** A full-frame grade applied after the world, viewmodel and scope have drawn. */
-export function createGradePass() {
+export function createGradePass(csLut = null) {
   const scene = new THREE.Scene();
   const camera = new THREE.Camera();
+  const uniforms = {
+    image: { value: null }, resolution: { value: new THREE.Vector2(1, 1) }, time: { value: 0 },
+    saturation: { value: 1 }, contrast: { value: 1 }, temperature: { value: 0 }, tint: { value: 0 },
+    vignette: { value: 0 }, grain: { value: 0 }, sharpen: { value: 0 }, bloom: { value: 0 }, chromatic: { value: 0 },
+    letterbox: { value: 0 },
+  };
+  if (csLut) {
+    uniforms.lut = { value: csLut };
+    uniforms.lutSize = { value: csLut.image.width };
+  }
   const material = new THREE.ShaderMaterial({
-    uniforms: {
-      image: { value: null }, resolution: { value: new THREE.Vector2(1, 1) }, time: { value: 0 },
-      saturation: { value: 1 }, contrast: { value: 1 }, temperature: { value: 0 }, tint: { value: 0 },
-      vignette: { value: 0 }, grain: { value: 0 }, sharpen: { value: 0 }, bloom: { value: 0 }, chromatic: { value: 0 },
-      letterbox: { value: 0 },
-    },
+    uniforms,
+    defines: csLut ? { USE_CS_LUT: 1 } : undefined,
     vertexShader, fragmentShader, depthTest: false, depthWrite: false, toneMapped: false,
   });
   const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);

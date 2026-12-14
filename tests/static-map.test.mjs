@@ -13,6 +13,21 @@ function place(parent, geometry, material, x, y = 0, z = 0) {
   return mesh
 }
 
+test('tint folding ignores unused vertex colors and keeps authored masked draws separate', () => {
+  const root = new Group()
+  const geom = new BoxGeometry()
+  geom.setAttribute('color', new BufferAttribute(new Float32Array(geom.attributes.position.count * 3), 3))
+  place(root, geom, new MeshStandardMaterial({ color: 0xff0000 }), 0)
+  place(root, geom, new MeshStandardMaterial({ color: 0x00ff00 }), 3)
+  place(root, geom, new MeshStandardMaterial({ color: 0xff0000, alphaTest: 0.5 }), 6)
+  place(root, geom, new MeshStandardMaterial({ color: 0x00ff00, alphaTest: 0.5 }), 9)
+  batchStaticMap(root, { multiDraw: true, mergeStatic: true })
+  assert.equal(root.children.length, 3)
+  const merged = root.children.find(mesh => mesh.userData.staticMerged)
+  assert.equal(merged.geometry.attributes.color.getX(0), 1)
+  assert.equal(merged.geometry.attributes.color.getY(geom.attributes.position.count), 1)
+})
+
 test('camera culling tests the parts of a map-wide batch and restores visibility between views', () => {
   const root = new Group()
   const material = new MeshStandardMaterial()
@@ -447,4 +462,25 @@ test('static vertex arrays are dropped as the renderer uploads them, keeping wha
   assert.equal(box.index.count, indexCount)
   assert.equal(box.index.array.BYTES_PER_ELEMENT, 2)
   assert.equal(animated.getAttribute('position').array.length, 24 * 3, 'animated rigs keep their vertex data')
+})
+
+test('mergeStatic folds tint-only material duplicates into one plain Mesh with baked vertex colors', () => {
+  const root = new Group()
+  const tex = new Texture()
+  const red = new MeshStandardMaterial({ map: tex, color: 0xff0000 })
+  const blue = new MeshStandardMaterial({ map: tex, color: 0x0000ff })
+  place(root, new BoxGeometry(1, 1, 1), red, 0, 0, 0)
+  place(root, new BoxGeometry(2, 1, 1), blue, 5, 0, 0)
+  const vis = batchStaticMap(root, { multiDraw: true, mergeStatic: true })
+  assert.equal(root.children.length, 1)
+  const [merged] = root.children
+  assert.equal(merged.isBatchedMesh, undefined)
+  assert.equal(merged.userData.staticMerged, true)
+  assert.equal(merged.material.vertexColors, true)
+  assert.equal(merged.material.color.getHex(), 0xffffff)
+  const col = merged.geometry.getAttribute('color')
+  assert.ok(col && col.count === 48)
+  assert.ok(col.getX(0) > 0.9 && col.getZ(0) < 0.01, 'first mesh retains red tint')
+  assert.ok(col.getX(24) < 0.01 && col.getZ(24) > 0.9, 'second mesh retains blue tint')
+  assert.equal(vis.debug.merged, 1)
 })

@@ -15,7 +15,7 @@ import { createCameraPathPreview } from './camera-path-preview.mjs';
 import { createWeather } from './weather.mjs';
 import { createRoutePreview } from './route-preview.mjs';
 import { applySceneLook, createGradePass, DEFAULT_LOOK, gradeIsNeutral } from './editor-look.mjs';
-import { disposeMapTextureSources, disposePreparedMapBitmap, mapTextureSourcesReleased, releaseUploadedMapTextureSources } from './map-textures.mjs';
+import { disposeMapTextureSources, disposePreparedMapBitmap, mapTextureSourcesReleased, releaseMapBitmapsInSlices } from './map-textures.mjs';
 import { clampCs2ViewmodelOffset, CS2_VIEWMODEL_FOV, isCounterStrikeMap, sourceVerticalFov, viewmodelMotion, VIEWMODEL_PRESETS, weaponFireKick } from './viewmodel-motion.mjs';
 import { createGaitTracker, groundBelow } from './anim-gait.mjs';
 import { RAGDOLL_BONES } from './ragdoll.mjs';
@@ -289,10 +289,10 @@ function weaponModel(parent, definition, firstPerson = false) {
   return weapon;
 }
 
-function useLocalWeapon(weapon, source, firstPerson = false, gloveStyle = 'default', gloveTexture = null) {
+function useLocalWeapon(weapon, source, firstPerson = false, gloveStyle = 'default', gloveRig = null) {
   const state = weapon.userData;
   const previous = state.local;
-  if (previous && previous.source === source && previous.gloveStyle === gloveStyle && previous.gloveTexture === gloveTexture) return;
+  if (previous && previous.source === source && previous.gloveStyle === gloveStyle && previous.gloveRig === gloveRig) return;
 
   if (previous) {
     previous.mixer.stopAllAction();
@@ -321,7 +321,7 @@ function useLocalWeapon(weapon, source, firstPerson = false, gloveStyle = 'defau
   model.traverse(object => {
     if (object.isLight) object.visible = false;
   });
-  if (firstPerson) applyGloveStyle(model, gloveStyle, gloveTexture);
+  if (firstPerson) applyGloveStyle(model, gloveStyle, gloveRig);
   const clips = Object.fromEntries(Object.keys(clipNames).map(name => [name, findWeaponClip(asset.animations, name)]));
   const eye = model.name === directorHandsAnchor && model.getObjectByName(directorArmBone('Camera'));
   // This wrapper shifts the pack's authored eye origin for older renderers.
@@ -336,7 +336,7 @@ function useLocalWeapon(weapon, source, firstPerson = false, gloveStyle = 'defau
   const muzzle = model.getObjectByName('Muzzle') ?? model.getObjectByName('MuzzlePoint') ?? model.getObjectByName('MuzzlePoint_Silencer');
   const muzzleFlash = muzzle && muzzleFlare();
   if (muzzleFlash) muzzle.add(muzzleFlash);
-  state.local = { source, model, clips, eye, cameraOffset, mixer, reloadMagazine, muzzleFlash, gloveStyle, gloveTexture, action: null };
+  state.local = { source, model, clips, eye, cameraOffset, mixer, reloadMagazine, muzzleFlash, gloveStyle, gloveRig, action: null };
   weapon.add(model);
 }
 
@@ -571,6 +571,7 @@ function setActorHeldWeapon(actor, asset, melee = true) {
     }
   }
   state.heldAsset = asset;
+  state.weaponsVisible = undefined;
   state.knifeAsset = knifeAsset;
   if (state.knife) {
     const holder = asset.actorPrimaryMount?.socket && mountCosmeticPart(state.model, asset.actorPrimaryMount, state.knife);
@@ -602,8 +603,20 @@ function alignHeldGun(gun, socket) {
   gun.matrix.copy(held).multiply(bone.matrixWorld.clone().invert());
   gun.matrixWorldNeedsUpdate = true;
 }
+// Three updates every descendant of an invisible Group. Skip the full rig
+// when culled, forcing a fresh transform on its first visible frame.
+class ActorGroup extends THREE.Group {
+  updateMatrixWorld(force) {
+    if (!this.visible) {
+      this.matrixWorldNeedsUpdate = true;
+      return;
+    }
+    super.updateMatrixWorld(force);
+  }
+}
+
 function actorModel(color, { botGlow = false } = {}) {
-  const actor = new THREE.Group();
+  const actor = new ActorGroup();
   const fallback = new THREE.Group();
   actor.add(fallback);
   const vest = box(fallback, [0.53, 0.62, 0.37], [0, 1.06, 0], color);
@@ -896,6 +909,8 @@ function followLeftPalm(local) {
  * living tick) } of a dead actor, `extra.world` the boxes its corpse falls onto.
  */
 function setActorWeaponsVisible(local, visible) {
+  if (local.weaponsVisible === visible) return;
+  local.weaponsVisible = visible;
   const model = local?.model;
   if (!model) return;
   model.traverse(object => {
@@ -1120,6 +1135,7 @@ function createShotEffects(scene) {
 
   let lastHoleCount = 0;
   let lastHoleStamp = '';
+  let lastHoleHash = NaN;
   return function update(tracers, surfaceImpacts, camera) {
     const hasTracers = Boolean(tracers?.length);
     const hasImpacts = Boolean(surfaceImpacts?.length);
@@ -1175,6 +1191,19 @@ function createShotEffects(scene) {
           })
         : [];
 
+    // Check whether persistent bullet holes changed or are fading before rebuilding their 96-instance matrices.
+    let expectedHoles = 0;
+    let holeHash = 0;
+    let anyHoleFading = false;
+    for (let idx = 0; idx < events.length && expectedHoles < maxBulletHoles; idx += 1) {
+      const ev = events[idx];
+      if (!ev.pos || ev.age < 0 || ev.age >= 45 || ev.kind === 'flesh' || ev.kind === 'headshot') continue;
+      expectedHoles += 1;
+      if (ev.age > 38) anyHoleFading = true;
+      holeHash = (holeHash * 31 + ev.pos[0] * 100 + ev.pos[1] * 10 + ev.pos[2] + (ev.kind === 'exit' ? 7 : 0)) % 2147483647;
+    }
+    const rebuildHoles = anyHoleFading || expectedHoles !== lastHoleCount || holeHash !== lastHoleHash;
+
     for (let idx = 0; idx < events.length; idx += 1) {
       const ev = events[idx];
       const age = ev.age;
@@ -1182,6 +1211,13 @@ function createShotEffects(scene) {
       const isFlesh = ev.kind === 'flesh' || ev.kind === 'headshot';
       const isHeadshot = ev.kind === 'headshot';
       const isExit = ev.kind === 'exit';
+      const sparkDuration = isFlesh ? 0.24 : 0.26;
+      const puffDuration = isFlesh ? 0.36 : 0.56;
+      const needHole = rebuildHoles && !isFlesh && age < 45 && holeCount < maxBulletHoles;
+      const needSpark = age < sparkDuration && sparkCount < maxImpactSparks;
+      const needPuff = age < puffDuration && puffCount < maxImpactPuffs;
+      if (!needHole && !needSpark && !needPuff) continue;
+
       const seed = ev.pos[0] * 17.3 + ev.pos[1] * 31.7 + ev.pos[2] * 47.1 + idx * 3.1;
 
       if (ev.normal) normalVec.fromArray(ev.normal);
@@ -1190,7 +1226,7 @@ function createShotEffects(scene) {
       else normalVec.normalize();
 
       // 1. Persistent normal-aligned bullet hole crater on walls/floors/exits (up to 45s)
-      if (!isFlesh && age < 45 && holeCount < maxBulletHoles) {
+      if (needHole) {
         const fade = age > 38 ? Math.max(0, 1 - (age - 38) / 7) : 1;
         const offset = 0.0045 + (holeCount % 8) * 0.00035;
         transform.position.set(
@@ -1209,8 +1245,7 @@ function createShotEffects(scene) {
       }
 
       // 2. Directional sparks / concrete chips / headshot dink / blood droplets (0..0.28s)
-      const sparkDuration = isFlesh ? 0.24 : 0.26;
-      if (age < sparkDuration && sparkCount < maxImpactSparks) {
+      if (needSpark) {
         makeBasis(normalVec);
         const count = isHeadshot ? 8 : isFlesh ? 5 : 7;
         for (let s = 0; s < count && sparkCount < maxImpactSparks; s += 1) {
@@ -1251,8 +1286,7 @@ function createShotEffects(scene) {
       }
 
       // 3. Expanding dusty concrete smoke clouds / blood mist puffs (0..0.55s)
-      const puffDuration = isFlesh ? 0.36 : 0.56;
-      if (age < puffDuration && puffCount < maxImpactPuffs) {
+      if (needPuff) {
         makeBasis(normalVec);
         const count = isFlesh ? 3 : 3;
         for (let p = 0; p < count && puffCount < maxImpactPuffs; p += 1) {
@@ -1277,23 +1311,27 @@ function createShotEffects(scene) {
       }
     }
 
+    if (!rebuildHoles) holeCount = expectedHoles;
     beams.count = beamCount;
     impacts.count = impactCount;
     holes.count = holeCount;
     sparks.count = sparkCount;
     puffs.count = puffCount;
-    for (const mesh of meshes) {
+    for (let i = 0; i < meshes.length; i += 1) {
+      const mesh = meshes[i];
       mesh.visible = mesh.count > 0;
       if (!mesh.visible) continue;
+      if (mesh === holes && !rebuildHoles) continue;
       mesh.instanceMatrix.needsUpdate = true;
       if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     }
     const lastEv = hasImpacts ? surfaceImpacts[surfaceImpacts.length - 1] : null;
     const holeStamp = lastEv?.pos ? `${holeCount}:${lastEv.pos[0].toFixed(2)},${lastEv.pos[1].toFixed(2)},${lastEv.pos[2].toFixed(2)}` : `${holeCount}`;
     const changed = beamCount > 0 || impactCount > 0 || sparkCount > 0 || puffCount > 0 ||
-      holeCount !== lastHoleCount || holeStamp !== lastHoleStamp;
+      rebuildHoles || holeCount !== lastHoleCount || holeStamp !== lastHoleStamp;
     lastHoleCount = holeCount;
     lastHoleStamp = holeStamp;
+    lastHoleHash = holeHash;
     return changed;
   };
 }
@@ -1329,7 +1367,7 @@ function createStillView() {
       position.equals(camera.position) && rotation.equals(camera.rotation);
     if (stationary && ready) {
       renderer.render(scene, screenCamera);
-      return;
+      return false;
     }
 
     renderer.render(world, camera);
@@ -1354,6 +1392,7 @@ function createStillView() {
       position.copy(camera.position);
       rotation.copy(camera.rotation);
     }
+    return true;
   }
   return { draw, invalidate() { still = false; }, dispose() {
     texture?.dispose();
@@ -1492,11 +1531,10 @@ function liveBotAnim(ud, pose, index, row, time) {
   return tracker.step(sample, step, ud.gaitAnim ??= {});
 }
 
-export function createView(scene, map, { localWeapons = new Map(), localPlayers = new Map(), gloveStyles = {}, gloveTextures = {} } = {}) {
+export function createView(scene, map, { localWeapons = new Map(), localPlayers = new Map(), gloveStyles = {} } = {}) {
   let gloves = { ct: gloveStyleId(gloveStyles.ct), t: gloveStyleId(gloveStyles.t) };
-  let gloveMaps = { ct: gloveTextures.ct ?? null, t: gloveTextures.t ?? null };
   const gloveFor = team => gloves[team === 'ct' ? 'ct' : 't'] ?? 'default';
-  const gloveMapFor = team => gloveMaps[team === 'ct' ? 'ct' : 't'] ?? null;
+  const gloveRigFor = team => team === 'ct' && gloveFor(team) === 'default' ? map.ctHands : null;
   const weaponAt = (slot, recorded) => map.weapons?.get(slot) ?? (slot >= P250_SLOT ? undefined : recorded ?? localWeapons.get(slot));
   const counterStrike = isCounterStrikeMap(map);
   const worldFov = counterStrike ? counterStrikePovFov : povFov;
@@ -1600,6 +1638,9 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
   const viewFrustum = new THREE.Frustum();
   const viewProjection = new THREE.Matrix4();
   const staticVisibility = scene.userData.staticVisibility;
+  const botPoseScratch = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, shot: false, botDeathAge: null, botDeathZone: null, botIndex: 0 };
+  let lastCamAspect = NaN, lastCamFov = NaN, lastCamFar = NaN;
+  let lastVmWidth = NaN, lastVmHeight = NaN, lastVmShift = NaN, lastVmFov = NaN, lastVmNear = NaN;
 
   // `mode` is 'pov', 'follow', 'wide', or 'free'. Free mode places the camera at pose.cameraOverride:
   // { x, y, z, yaw, pitch, roll, fov } with fov as a Source (4:3 horizontal) field of view.
@@ -1614,12 +1655,17 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       staticVisibility?.restore();
       renderer.toneMappingExposure = baseExposure;
     }
-    if (csLut && !thumbnailSize) (lutPass ??= createLutPass(csLut)).render(renderer);
+    const needGrade = !thumbnailSize && !gradeIsNeutral(look);
+    if (needGrade) {
+      // Combine the CS2 LUT and screen-space grade into a single framebuffer copy + quad pass.
+      (gradePass ??= createGradePass(csLut)).render(renderer, look, time);
+    } else if (csLut && !thumbnailSize) {
+      (lutPass ??= createLutPass(csLut)).render(renderer);
+    }
     cameraEuler.setFromQuaternion(camera.quaternion, 'YXZ');
     Object.assign(lastCamera, { x: camera.position.x, y: camera.position.y, z: camera.position.z,
       yaw: cameraEuler.y, pitch: cameraEuler.x, roll: cameraEuler.z,
       fov: THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2) * 4 / 3)) });
-    if (!thumbnailSize && !gradeIsNeutral(look)) (gradePass ??= createGradePass()).render(renderer, look, time);
   }
 
   function drawScene(renderer, pose, mode, time, thumbnailSize) {
@@ -1639,14 +1685,19 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       ? pose.scopeLevel ?? Number(Boolean(pose.scoped)) : 0;
     const dead = pose.health === 0;
     const fall = dead ? THREE.MathUtils.smoothstep(pose.deathAge ?? Infinity, 0, 0.48) : 0;
-    camera.aspect = width / height;
+    const nextAspect = width / height;
     const magnification = WEAPONS[pose.weapon]?.zoom?.[scopeLevel - 1];
     const absoluteZoomFov = WEAPONS[pose.weapon]?.zoomFov?.[scopeLevel - 1];
     const override = mode === 'free' ? pose.cameraOverride : undefined;
-    camera.fov = override ? sourceVerticalFov(override.fov) : mode === 'wide' ? 53 : absoluteZoomFov ? sourceVerticalFov(absoluteZoomFov)
+    const nextFov = override ? sourceVerticalFov(override.fov) : mode === 'wide' ? 53 : absoluteZoomFov ? sourceVerticalFov(absoluteZoomFov)
       : magnification ? zoomedFov(worldFov, magnification) : worldFov;
-    camera.far = pose.reducedDistance ? 95 : override ? 900 : 450;
-    camera.updateProjectionMatrix();
+    const nextFar = pose.reducedDistance ? 95 : override ? 900 : 450;
+    if (nextAspect !== lastCamAspect || nextFov !== lastCamFov || nextFar !== lastCamFar) {
+      camera.aspect = lastCamAspect = nextAspect;
+      camera.fov = lastCamFov = nextFov;
+      camera.far = lastCamFar = nextFar;
+      camera.updateProjectionMatrix();
+    }
     origin.set(x, pose.eyeY ?? y + (crouched ? CROUCH_HEIGHT : STAND_HEIGHT) - 8 / SOURCE_UNITS_PER_METER, z);
     if (override) {
       camera.position.set(override.x, override.y, override.z);
@@ -1708,14 +1759,22 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     // Skinned mesh bounds are stale after posing. Cull the entire rig only when its full range of
     // motion is outside the shot, including held items, the possible slide and a drop to a lower floor.
     // A fresh shadow map also needs geometry behind the camera.
+    const blurStrength = Number.isFinite(pose.motionBlur)
+      ? THREE.MathUtils.clamp(pose.motionBlur, 0, 1.5) : 0;
+    const focusing = look.dof > 0 && renderer.isWebGLRenderer && !thumbnailSize && !renderer.getRenderTarget();
+    const canBlur = blurStrength > 0 && renderer.isWebGLRenderer && !thumbnailSize &&
+      mode !== 'wide' && !renderer.getRenderTarget();
     const cameraOnly = renderer.isWebGLRenderer && !dynamicShadows && !staticShadows.some(shadow => shadow.needsUpdate);
+    const useOcclusion = cameraOnly && staticVisibility && !thumbnailSize && !pose.playback &&
+      !focusing && !canBlur && renderer.getRenderTarget?.() === null;
     const cullActors = cameraOnly && map.teamModels;
     if (cameraOnly && (staticVisibility || cullActors)) {
       camera.updateMatrixWorld();
       viewFrustum.setFromProjectionMatrix(viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
-      staticVisibility?.cull(viewFrustum, camera.position, pose.playback ? Infinity : 32);
+      staticVisibility?.cull(viewFrustum, camera.position, pose.playback ? Infinity : 32, useOcclusion ? renderer : null, camera);
     }
-    for (const [index, model] of bots.entries()) {
+    for (let index = 0; index < bots.length; index += 1) {
+      const model = bots[index];
       const row = pose.bots?.[index];
       model.visible = Boolean(row);
       if (model.visible) {
@@ -1723,7 +1782,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
         const deathAge = defeated ? pose.botDeathAges?.[index] ?? BOT_FALL_SECONDS : null;
         const enemyOnly = Boolean(pose.practiceBots || (pose.bots?.length ?? 0) <= 5);
         const isEnemy = Boolean(enemyOnly || index >= 4);
-        const preferred = botAgentCodeForSlot(index, {
+        const preferred = map.teamModels ? null : botAgentCodeForSlot(index, {
           practiceBots: Boolean(pose.practiceBots),
           enemyOnly,
           playerAgent: pose.agentCode ?? 'Wushu',
@@ -1793,8 +1852,16 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
             if (!model.visible && (!defeated || pose.botDeathAnim)) continue;
           }
         }
-        poseActor(model, { x: row[0], y: row[1], z: row[2], yaw: row[3], pitch: row[4],
-          shot: !defeated && row[6], botDeathAge: deathAge, botDeathZone: deathZone, botIndex: index }, defeated ? 0 : time + index * 0.23, botSpeed, extra);
+        botPoseScratch.x = row[0];
+        botPoseScratch.y = row[1];
+        botPoseScratch.z = row[2];
+        botPoseScratch.yaw = row[3];
+        botPoseScratch.pitch = row[4];
+        botPoseScratch.shot = !defeated && row[6];
+        botPoseScratch.botDeathAge = deathAge;
+        botPoseScratch.botDeathZone = deathZone;
+        botPoseScratch.botIndex = index;
+        poseActor(model, botPoseScratch, defeated ? 0 : time + index * 0.23, botSpeed, extra);
         // Static appearances and box actors lack a skeletal death animation. Tip them onto their back.
         const hasDeathClip = Boolean(cs2 || pickDeathAction(ud.localActor?.actions, deathZone, index)
           || (ud.localActor?.deathBones?.pelvis && ud.localActor?.mixer));
@@ -1834,7 +1901,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       const model = held;
       const index = pose.weapon;
       const gloveTeam = pose.team === 'ct' || pose.team === 't' ? pose.team : map.team;
-      useLocalWeapon(model, weaponAt(index, pose.weaponAsset), true, gloveFor(gloveTeam), gloveMapFor(gloveTeam));
+      useLocalWeapon(model, weaponAt(index, pose.weaponAsset), true, gloveFor(gloveTeam), gloveRigFor(gloveTeam));
       const motion = viewmodelMotion(pose, time, !counterStrike);
       const melee = WEAPONS[index].category === 'Melee';
       const local = model.userData.local;
@@ -1869,7 +1936,8 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       shadowTransform.updateMatrix();
       contactShadows.setMatrixAt(shadowCount++, shadowTransform.matrix);
     }
-    for (const [index, model] of bots.entries()) {
+    for (let index = 0; index < bots.length; index += 1) {
+      const model = bots[index];
       const row = pose.bots?.[index];
       if (!model.visible || !row) continue;
       if (row[5] <= 0) {
@@ -1911,13 +1979,8 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     let weatherActive = false;
     if (thumbnailSize) weather.hide();
     else weatherActive = weather.update(renderer, camera, look, time);
-    const blurStrength = Number.isFinite(pose.motionBlur)
-      ? THREE.MathUtils.clamp(pose.motionBlur, 0, 1.5) : 0;
-    const canBlur = blurStrength > 0 && renderer.isWebGLRenderer && !thumbnailSize &&
-      mode !== 'wide' && !renderer.getRenderTarget();
     let blurred = false;
     // Depth of field takes over the world pass (and the camera motion blur with it).
-    const focusing = look.dof > 0 && renderer.isWebGLRenderer && !thumbnailSize && !renderer.getRenderTarget();
     if (focusing) {
       motionBlur?.release();
       (depthOfField ??= createDepthOfFieldPass()).renderWorld(renderer, scene, camera, look.dof, look.focus);
@@ -1929,14 +1992,19 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
         blurred = motionBlur.renderWorld(renderer, scene, camera, blurStrength, time, pose.motionBlurReset);
       } else motionBlur?.release();
     }
+    let renderedWorld = false;
     if (blurred) stillView?.invalidate();
     else {
       if (stillView && renderer.copyFramebufferToTexture) {
         const stillWorld = !thumbnailSize && mode === 'pov' && !propsChanged && !teammate && !pose.bots?.length && !pose.tracers?.length &&
           !grenades.length && !weatherActive && !renderer.getRenderTarget();
-        stillView.draw(renderer, scene, camera, stillWorld);
-      } else renderer.render(scene, camera);
+        renderedWorld = stillView.draw(renderer, scene, camera, stillWorld);
+      } else {
+        renderer.render(scene, camera);
+        renderedWorld = true;
+      }
     }
+    if (useOcclusion && renderedWorld) staticVisibility?.testOcclusion?.(renderer, camera);
     if (scopeLevel) {
       const csgoScope = counterStrike || pose.weapon === AWP_SLOT;
       const moveBlur = csgoScope
@@ -1957,14 +2025,22 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     const baseShift = !counterStrike && authored && category !== 'Melee' ? 0.045 : 0;
     const shift = leftHand ? -baseShift : baseShift;
     const distance = !counterStrike && authored && category !== 'Pistol' ? 0.1 : 0;
+    const nextVmNear = viewmodelNear + distance;
     viewmodelCamera.position.z = distance;
-    viewmodelCamera.near = viewmodelNear + distance;
     const { min, max } = CS2_VIEWMODEL_FOV;
     const requestedFov = Number.isFinite(pose.viewmodelFov) ? THREE.MathUtils.clamp(pose.viewmodelFov, counterStrike ? min : 46, max)
       : counterStrike ? VIEWMODEL_PRESETS['cs-desktop'].fov : defaultViewmodelFov;
     // Convert Counter-Strike's 4:3 horizontal FOV to Three.js vertical FOV for camera-space rigs.
-    viewmodelCamera.fov = counterStrike || cameraSpace ? sourceVerticalFov(requestedFov) : requestedFov;
-    viewmodelCamera.setViewOffset(width, height, width * shift, 0, width, height);
+    const nextVmFov = counterStrike || cameraSpace ? sourceVerticalFov(requestedFov) : requestedFov;
+    if (width !== lastVmWidth || height !== lastVmHeight || shift !== lastVmShift ||
+        nextVmFov !== lastVmFov || nextVmNear !== lastVmNear) {
+      viewmodelCamera.near = lastVmNear = nextVmNear;
+      viewmodelCamera.fov = lastVmFov = nextVmFov;
+      lastVmWidth = width;
+      lastVmHeight = height;
+      lastVmShift = shift;
+      viewmodelCamera.setViewOffset(width, height, width * shift, 0, width, height);
+    }
     if (viewmodelHemisphere || sceneKey) {
       inverseViewRotation.copy(camera.quaternion).invert();
       // The weapon pass uses camera coordinates. Rotate the world's light directions into those coordinates.
@@ -2006,6 +2082,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       useLocalActor(actor);
     }
     stillView?.dispose();
+    staticVisibility?.dispose?.();
     routePreview.dispose();
     cameraPathPreview.dispose();
     weather.dispose();
@@ -2021,6 +2098,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     const textures = new Set();
     const mapWeaponScenes = [...(map.weapons?.values() ?? [])].flatMap(asset => [asset.scene, asset.firstPerson?.scene].filter(Boolean));
     const teamScenes = [...(map.teamModels?.values() ?? [])].map(asset => asset.scene);
+    if (map.ctHands) teamScenes.push(map.ctHands.scene);
     for (const root of [scene, viewmodelScene, weaponRack, ...mapWeaponScenes, ...teamScenes]) {
       root.traverse(node => {
         node.shadow?.dispose();
@@ -2052,7 +2130,27 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
   // so the first drawn frame doesn't stall on hundreds of uploads. Stops early when cancelled.
   async function prewarm(renderer, { budgetMs = 6, uploadTextures = true, cancelled = () => false } = {}) {
     useSceneToneMapping(renderer, scene)
-    await renderer.compileAsync(scene, camera)
+    // Temporarily mount CS2 team rigs on two bots during compileAsync so SkinnedMesh & contact-shadow
+    // shader programs compile up front instead of hitching the first frame an enemy rounds a corner.
+    const mountedTeamBots = []
+    if (map.teamModels) {
+      let slot = 0
+      for (const [side, source] of map.teamModels) {
+        const bot = bots[slot++]
+        if (!bot || !source) continue
+        useLocalActor(bot, source, side === 'ct' ? 'ally' : 'enemy', { outline: false })
+        mountedTeamBots.push([bot, bot.visible])
+        bot.visible = true
+      }
+    }
+    const prevShadowVis = contactShadows.visible
+    contactShadows.visible = true
+    try {
+      await renderer.compileAsync(scene, camera)
+    } finally {
+      contactShadows.visible = prevShadowVis
+      for (const [bot, vis] of mountedTeamBots) bot.visible = vis
+    }
     if (cancelled()) return false
     if (!uploadTextures) return true
     let sliceStart = performance.now()
@@ -2096,10 +2194,10 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       }
       renderer.initTexture(texture)
     }
-    return cancelled() ? 0 : releaseUploadedMapTextureSources(scene, uploaded)
+    return cancelled() ? 0 : releaseMapBitmapsInSlices(scene, uploaded, budget, cancelled, () => new Promise(resolve => requestAnimationFrame(resolve)))
   }
 
-  function warmHotbar(renderer, slots) {
+  function warmHotbar(renderer, slots, team = map.team) {
     if (!renderer.isWebGLRenderer || renderer.getRenderTarget()) return;
     const pending = [...new Set(slots)].map(slot => [slot, weaponAt(slot)])
       .filter(([slot, asset]) => viewWeapons[slot] && asset && warmedHotbar.get(asset) !== renderer.info);
@@ -2113,7 +2211,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       renderer.setRenderTarget(target);
       for (const [slot, asset] of pending) {
         const model = viewWeapons[slot];
-        useLocalWeapon(model, asset, true);
+        useLocalWeapon(model, asset, true, gloveFor(team), gloveRigFor(team));
         poseWeapon(model, { weapon: slot }, 0);
         const parent = model.parent;
         const restoreCulling = [];
@@ -2152,9 +2250,8 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
   }
 
   return { draw, dispose, prewarm, warmHotbar, releaseWeaponAsset, releaseTextureSources,
-    setGloveStyles(next, textures = {}) {
+    setGloveStyles(next) {
       gloves = { ct: gloveStyleId(next?.ct ?? gloves.ct), t: gloveStyleId(next?.t ?? gloves.t) };
-      gloveMaps = { ct: textures.ct ?? gloveMaps.ct, t: textures.t ?? gloveMaps.t };
     },
     // Also true once vertex arrays are released: a restored context can re-upload neither.
     textureSourcesReleased: () => mapTextureSourcesReleased(scene) || Boolean(scene.userData.geometrySources?.released),

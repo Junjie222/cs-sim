@@ -182,3 +182,36 @@ test('switching map audio drops stale decodes even when native clips share a nam
     globalThis.AudioContext = prev;
   }
 });
+
+test('extra CS2 pistols inherit their shared rig map audio bank via fallbackSlot', async () => {
+  const prev = globalThis.AudioContext;
+  const { FakeAudioContext, played } = makeFakeAudioContext();
+  globalThis.AudioContext = FakeAudioContext;
+  try {
+    const { WEAPONS } = await import('../src/match.mjs');
+    const { mirageMovement, SOURCE_UNITS_PER_METER } = await import('../src/movement.mjs');
+    const prepared = (await import('../src/prepared-catalog.cjs')).default;
+    const sfx = createSoundEngine();
+    await sfx.setMapWeaponAudio([
+      { slot: 1, action: 'fire', name: 'glock-fire.wav', bytes: new Uint8Array([11, 1]) },
+      { slot: prepared.p250Slot, action: 'fire', name: 'p250-fire.wav', bytes: new Uint8Array([25, 1]) },
+      { slot: prepared.deagleSlot, action: 'fire', name: 'deagle-fire.wav', bytes: new Uint8Array([44, 1]) },
+    ]);
+
+    const expectedTags = new Map([[1, 11], [prepared.p250Slot, 25], [prepared.deagleSlot, 44]]);
+    for (const pistol of prepared.extraPistols) {
+      const spec = WEAPONS[pistol.slot];
+      assert.equal(spec.name, pistol.name);
+      assert.equal(spec.category, 'Pistol');
+      assert.equal(spec.fallbackSlot, pistol.rig);
+      sfx.shot(spec, false, pistol.slot);
+      assert.equal(played.at(-1).buffer.decodedTag, expectedTags.get(pistol.rig), `${pistol.name} uses rig audio`);
+      const speedUnits = Math.round(mirageMovement(pistol.slot).physics.runSpeed * SOURCE_UNITS_PER_METER);
+      assert.equal(speedUnits, pistol.runSpeed, `${pistol.name} movement speed`);
+    }
+    assert.equal(WEAPONS[48].automatic, true, 'CZ75-Auto fires automatically');
+    assert.equal(WEAPONS[50].name, 'R8 Revolver');
+  } finally {
+    globalThis.AudioContext = prev;
+  }
+});

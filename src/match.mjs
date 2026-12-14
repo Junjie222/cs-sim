@@ -142,6 +142,10 @@ export const WEAPONS = Object.freeze([
   { name: 'USP-S', category: 'Pistol', magazine: 12, reserve: 24,
     damage: 35, headDamage: 140, legDamage: 26, armorRatio: 1.01,
     range: 45, interval: 0.17, reload: 2.2, equip: 0.65, ready: 0.75, automatic: false },
+  ...prepared.extraPistols.map(({ slot, rig, runSpeed: _runSpeed, ...pistol }) => ({
+    category: 'Pistol', range: 45, ready: 0.8, automatic: false, ...pistol, fallbackSlot: rig,
+    headDamage: pistol.headDamage ?? pistol.damage * 4, legDamage: pistol.legDamage ?? Math.floor(pistol.damage * 0.75),
+  })),
 ].map(weapon => {
   const category = weapon.pellets ? 'Shotgun' : weapon.category;
   const recoilRecovery = weapon.recoilRecovery ?? categoryRecovery[category] ??
@@ -296,8 +300,9 @@ export const MAP_SITES = Object.freeze({
     Object.freeze({ id: 'b', name: 'B Site', x: 1.91, y: 2.74, z: -18.73 }),
   ]),
   'local-vertigo': Object.freeze([
-    Object.freeze({ id: 'a', name: 'A Site', x: -19.37, y: 297.48, z: -9.75 }),
-    Object.freeze({ id: 'b', name: 'B Site', x: 14.43, y: 301.14, z: -57.51 }),
+    // Centres of the large bombsite_line_spray markings on the playable decks.
+    Object.freeze({ id: 'a', name: 'A Site', x: -15.75, y: 299.11, z: -7.90 }),
+    Object.freeze({ id: 'b', name: 'B Site', x: 20.27, y: 298.30, z: -57.28 }),
   ]),
   'local-train': Object.freeze([
     Object.freeze({ id: 'a', name: 'A Site', x: 0.2, y: -2.03, z: 2.03 }),
@@ -2427,22 +2432,29 @@ export function selectCourseTeam(map, side) {
   const allies = map.teamSpawns[team];
   const enemies = map.teamSpawns[team === 't' ? 'ct' : 't'];
   const spawn = allies[0];
-  const checkpoints = [{ ...spawn, id: 'spawn', name: `${team.toUpperCase()} Spawn` },
-    ...map.checkpoints.filter(point => point.id !== 'spawn')];
+  const checkpoints = [{ ...spawn, id: 'spawn', name: `${team.toUpperCase()} Spawn` }];
+  // Packs label T as "spawn" and CT as "ct-start". Switching sides must keep
+  // both decks selectable instead of listing CT twice and dropping T.
+  const opposite = team === 'ct' ? 't' : 'ct';
+  if (map.checkpoints.some(point => point.id === 'ct-start' || point.id === 't-start')) {
+    checkpoints.push({ ...enemies[0], id: `${opposite}-start`, name: `${opposite.toUpperCase()} Spawn` });
+  }
+  checkpoints.push(...map.checkpoints.filter(point => !['spawn', 'ct-start', 't-start'].includes(point.id)));
   return Object.assign(Object.create(map), { team, spawn, checkpoints, matchSpawns: [allies.slice(1, 5), enemies] });
 }
 
-export function createMatch(map, { includeAllies = true, targetSite, meleeWeapon } = {}) {
+export function createMatch(map, { includeAllies = true, targetSite, meleeWeapon, navigationSource } = {}) {
   const alliesOk = !includeAllies || map.matchSpawns?.[0]?.length === 4;
   if (!alliesOk || map.matchSpawns?.[1]?.length !== 5) {
     throw new Error('A bot arena needs four allied and five enemy spawn points.');
   }
-  // Reuse the map's pre-built spatial grid when present instead of duplicating 500k+ solids!
-  const world = map.nearbySolids ? null : map.solids.map(boundsOf);
-  const worldIndex = map.nearbySolids ? createNearbyIndex(map) : createSpatialIndex(world, map.solids);
+  // A benchmark can borrow the paused round's map queries. Never share bots, inventory or score.
+  const layout = navigationSource?.map === map ? navigationSource : null;
+  const world = layout ? layout.world : map.nearbySolids ? null : map.solids.map(boundsOf);
+  const worldIndex = layout?.worldIndex ?? (map.nearbySolids ? createNearbyIndex(map) : createSpatialIndex(world, map.solids));
   const resolvedTargetSite = targetSite ?? (includeAllies ? 'roam' : 'auto');
   const match = {
-    map, world, worldIndex, nav: createNavigation(map, world ?? [], worldIndex),
+    map, world, worldIndex, nav: layout?.nav ?? createNavigation(map, world ?? [], worldIndex),
     includeAllies: Boolean(includeAllies),
     targetSite: resolvedTargetSite,
     sites: [],

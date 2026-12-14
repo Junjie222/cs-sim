@@ -4,7 +4,7 @@ import { Group, SRGBColorSpace } from 'three'
 import { loadEmbeddedGlb } from '../src/local-scene.mjs'
 import {
   budgetedImageSizes, disposeMapTextureSources, imageDimensions, MAP_TEXTURE_BUDGET, mapTextureBudget, mapTextureSourcesReleased,
-  MIRAGE_TEXTURE_BUDGET, releaseUploadedMapTextureSources,
+  MIRAGE_TEXTURE_BUDGET, releaseMapBitmapsInSlices, releaseUploadedMapTextureSources,
 } from '../src/map-textures.mjs'
 
 function pngHeader(width, height) {
@@ -163,4 +163,29 @@ test('performance mode halves the map texture pixel budget and keeps the per-rol
   const tight = { ...MAP_TEXTURE_BUDGET, maxPixels: 4 * 1024 ** 2 }
   assert.ok(pixels(budgetedImageSizes(json, header, { ...tight, maxPixels: tight.maxPixels / 2 })) <= tight.maxPixels / 2)
   assert.ok(pixels(budgetedImageSizes(json, header, tight)) > tight.maxPixels / 2)
+})
+
+test('releaseMapBitmapsInSlices yields between frames and stops when cancelled', async (t) => {
+  const closed = []
+  globalThis.createImageBitmap = async (blob, options) => ({
+    width: options.resizeWidth,
+    height: options.resizeHeight,
+    close() { closed.push(this) },
+  })
+  t.after(() => { delete globalThis.createImageBitmap })
+  const { scene } = await loadEmbeddedGlb(triangleWithImages(), { textureBudget: { maxColorSize: 512 }, releaseAfterUpload: true })
+  const world = new Group().add(scene)
+  let yields = 0
+  let cancel = false
+  const released = await releaseMapBitmapsInSlices(world, () => true, () => 0, () => cancel, async () => {
+    yields += 1
+    if (yields === 2) cancel = true
+  })
+  assert.equal(released, 2)
+  assert.equal(yields, 2)
+  assert.equal(closed.length, 2)
+  // Resume finishes the remaining bitmap cleanly.
+  const rest = await releaseMapBitmapsInSlices(world, () => true, () => 100, () => false, async () => {})
+  assert.equal(rest, 1)
+  assert.equal(closed.length, 3)
 })

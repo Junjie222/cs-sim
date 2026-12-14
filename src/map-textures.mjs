@@ -236,9 +236,12 @@ export function boundedImageLoader(json, bytes, binaryOffset, budget, { releasab
 }
 
 function texturesByImage(root) {
+  const seen = new Set()
   const users = new Map()
   root?.traverse(node => {
     for (const material of node.material ? [node.material].flat() : []) {
+      if (!material || seen.has(material)) continue
+      seen.add(material)
       const values = [...Object.values(material), ...Object.values(material.uniforms ?? {}).map(uniform => uniform?.value)]
       for (const value of values.flat()) {
         if (!value?.isTexture) continue
@@ -254,21 +257,43 @@ function texturesByImage(root) {
 // every texture sampling it is resident on the GPU. Bitmaps no scene material
 // uses, and sources not marked releasable (weapons, actors), stay open.
 export function releaseUploadedMapTextureSources(root, isUploaded) {
+  let count = 0
+  for (const _ of releaseBitmaps(root, isUploaded)) count++
+  return count
+}
+
+// Bitmap.close can block while the driver finishes an upload. Yield between
+// groups of closes so cleanup shares the same budget as map uploads.
+export async function releaseMapBitmapsInSlices(root, isUploaded, budget, cancelled, nextFrame) {
+  let count = 0
+  let start = performance.now()
+  for (const _ of releaseBitmaps(root, isUploaded)) {
+    count++
+    if (performance.now() - start < budget()) continue
+    await nextFrame()
+    if (cancelled()) break
+    start = performance.now()
+  }
+  return count
+}
+
+function* releaseBitmaps(root, isUploaded) {
   const users = texturesByImage(root)
-  let released = 0
+  const owners = new Set()
   root?.traverse(node => {
     const resources = ownedSources.get(node)
-    if (!resources?.releasable) return
+    if (resources?.releasable) owners.add(resources)
+  })
+  for (const resources of owners) {
     for (const bitmap of resources.bitmaps) {
       const textures = users.get(bitmap)
       if (!textures || ![...textures].every(isUploaded)) continue
       bitmap.close?.()
       resources.bitmaps.delete(bitmap)
       resources.released = true
-      released++
+      yield bitmap
     }
-  })
-  return released
+  }
 }
 
 // After a release, a lost WebGL context cannot re-upload these textures.
