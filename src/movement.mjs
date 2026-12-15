@@ -47,7 +47,7 @@ const standardPhysics = Object.freeze({
   ladderScale: 0.78,
 });
 
-const standardLoadouts = new Map([[0, 215], [1, 240], [12, 250], [prepared.p250Slot, 240], [prepared.awpSlot, 200], [prepared.deagleSlot, 230], [prepared.uspSlot, 240], ...prepared.extraPistols.map(({ slot, runSpeed = 240 }) => [slot, runSpeed])].map(([slot, units]) => {
+const standardLoadouts = new Map([[0, 215], [1, 240], [12, 250], [prepared.p250Slot, 240], [prepared.awpSlot, 200], [prepared.deagleSlot, 230], [prepared.uspSlot, 240], ...prepared.extraPistols.map(({ slot, runSpeed = 240 }) => [slot, runSpeed]), ...prepared.cs2Roster.map(({ slot, runSpeed }) => [slot, runSpeed])].map(([slot, units]) => {
   const runSpeed = units / SOURCE_UNITS_PER_METER;
   return [slot, Object.freeze({ competitive: true, cs2GroundMovement: true, physics: Object.freeze({
     ...standardPhysics, runSpeed, crouchSpeed: runSpeed * 0.34,

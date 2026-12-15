@@ -30,7 +30,11 @@ Use **Esc → View and keys** to adjust viewmodel FOV and move the hands and wea
 
 The FPS overlay shows the last sampled second. **Esc → General → Save FPS CSV** saves frame timing, CPU render and simulation time, draw counts and the graphics renderer. Look for rows marked `benchmark` to separate the walk from ordinary gameplay.
 
-On local CS maps, **Play as** selects the team. The default T hands use the embedded fingerless gloves. CT hardknuckles require a local first-person glove layer. Install it with `node tools/cs2/install-gloves.mjs <glove_hardknuckle.glb> <maps-directory>` with the exported PNGs beside the GLB. Without that layer the embedded hands remain in use. Pistol entries that share another model identify it in the buy menu.
+On local CS maps, **Play as** selects the team. **Esc → View and keys → CS2 gloves** sets each side's hands: **Bare hands**, the side's default (**CT · Hardknuckle** or **T · Fingerless**), or **Hardknuckle (installed)**. The glove picker below the team selects lists all nine exported CS2 glove layers — Hardknuckle, Fingerless, Sport, Driver, Specialist, Hand Wrap, Motorcycle, Bloodhound and Broken Fang — with their 94 real paint kits plus the two authored defaults. Picking a kit binds its decoded colour and normal maps to the installed first-person layer and saves the choice; changing a team select clears the picker choice and returns control to that side. Without an installed layer the authored hands stay in use. The layers are installed with `node tools/cs2/install-glove-layers.mjs ["<maps-directory>"]`; `tools/cs2/install-gloves.mjs` remains the single-layer hardknuckle installer.
+
+Press **B** to open the armory buy menu. Six sectors run clockwise from the top: **Pistols** (**1**), **Heavy** (**2**), **SMGs** (**3**), **Rifles** (**4**), **Knives** (**5**) and **Grenades** (**6**). Click a sector, or press its number while the menu is open, to fill the right-hand panel. The panel lists that sector's weapons as silhouettes and as price rows; click either to equip one, and the equipped weapon is marked. On CS2 maps every installed slot shows its real Counter-Strike 2 price, such as the AK-47 at **$2700** and the AWP at **$4750**, and knives read **$0** because you always carry one. The sandbox has no buy economy, so equipping never spends money. A model that is still loading shows **Loading…** and equips as soon as its map pack has read it.
+
+Press **Skins** at the top of the armory to open the full-screen skin picker for the focused weapon. It lists **Stock** and the decoded CS2 paint kits for every gun slot (345 real finishes across all 34 guns in this build, using the CS2 finish names and descriptions; clicking one applies its real colour and normal texture to the weapon and returns to the authored paint on Default). Click a swatch to wear it; the picker stays open for browsing, and **Close** or **Esc** returns to the armory. Prepared skin picks are saved with your settings; a CS2 finish stays until the app closes. The picker reads the packaged `assets/finishes/manifest.json`; full-resolution colour and normal PNGs for the 345 extracted kits must be present beside it (they are local payload and git-ignored).
 
 | Control | Action |
 | --- | --- |
@@ -45,7 +49,7 @@ On local CS maps, **Play as** selects the team. The default T hands use the embe
 | 1 and 2 | Equip your selected primary or sidearm |
 | 3 | Equip your selected knife |
 | E | Select the previous weapon |
-| B | Choose a locally available weapon in practice or a bot match |
+| B | Open the armory buy menu (wheel, weapon list and skins) |
 | Right mouse | Toggle a prepared scope. Snipers also have a second zoom level. |
 | Left click and R | Fire or swing, and reload |
 | Right click with a knife | Heavy attack. An action bound to right click takes priority. |
@@ -70,7 +74,7 @@ In **Movement → Route Calculator**, set your starting pose and aim at a clear 
 
 The app loads the selected map's geometry, derives walkable collision and checks that the player can stand at spawn. Prepared maps can supply site locations for bot matches. **Upcoming maps** shows the default preparation order for standard 5v5 maps that still need a pack. Returning to the menu discovers newly prepared maps and moves them into the playable list.
 
-Open **B → Knives**, search by name and select the knife or colorway you want. The app remembers your selection between sessions and records knife changes in the take.
+Open **B**, choose **Knives** (**5**), then **Knife skins** to pick an installed knife or colorway. The app remembers the knife you carry between sessions and records knife changes in the take.
 
 To prepare another CS2 map, export its world with Source 2 Viewer's CLI (`-f maps/<map>/world.vwrld_c --gltf_export_format glb --gltf_export_materials`). Decompile its entities (`maps/<map>/entities/default_ents.vents_c`) with `-d`, and dump its physics (`maps/<map>/world_physics.vmdl_c`) with `-b PHYS` to a text file. Then run, from the repository root:
 
@@ -87,6 +91,85 @@ py -3 tools/cs2/install-cs-map.py <prepared> <entities.vents> "$env:USERPROFILE\
 To build several maps in one go, run `tools/cs2/build-cs-maps.sh <work dir> de_dust2:"Dust II" de_inferno:Inferno ...` from Git Bash. The work directory needs Source2Viewer-CLI in `source2viewer-cli/` and an anonymous DepotDownloader copy of the CS2 game files in `mirage-steam/` (app 730, depot 2347770). The script exports each map, downloads every `pak01` archive the export asks for (it stops when less than 8 GB of disk space is left), then bakes the lighting and sky, packs, installs and derives ladders. It runs from the work directory, so Source 2 Viewer's side output stays there. Logs go to `<work dir>/<map>-*.log`.
 
 The packer hides entities a competitive round never shows (disabled brushes and `prop_dynamic` barriers such as Wingman 2v2 walls/doors and Retakes blockers, plus rotating doors), gives each merged fragment its own vertices, drops UV sets no material samples and exporter data the app does not read, stores normals as 8-bit values and fits the scene under 448 MiB. Ladders come from the physics mesh's ladder volumes and from pairs of ladder-model rails; each one is kept only if a simulated player can climb it to the floor above. `node tools/cs2/ladder-check.mjs <map> local-<name>` re-runs that climb on an installed pack, and `tools/cs2/ladder-descend-check.mjs` walks off each top and climbs down (`PRESET=csgo-standard` checks Competitive's 0.78 ladder speed). **Baked lighting.** CS2 lights world surfaces with a baked lightmap (sky and bounce light) plus the live sun, darkened by a baked sun shadow. `bake-lightmap.py` turns the map's `irradiance` and `direct_light_shadows` lightmaps into a 4096 layer (sky light relative to the sun's brightness in RGB, the sun shadow in alpha), and `--keep-lightmap-uv` keeps the matching atlas coordinates on lightmapped surfaces (Source 2 Viewer writes them as the last UV set, which is `TEXCOORD_2` on surfaces with a second texture mapping; the packer stores them as `TEXCOORD_1`). With `--layers <dir>` it also writes the CS2-fidelity layers: the sun shadow at the atlas's native size in its own 8-bit file (`baked-sun-shadow.png`, the channel `bakedshadowindex` names, gutters filled by masked dilation) and the irradiance as RGBM (`baked-irradiance-rgbm.png`); pass `-` as the output to skip the older combined layer. `tools/cs2/install-baked-lighting.py <pack dir> <layers dir>` adds them to an installed pack as new files under `source-baked-lighting/` with a `baked-lighting.json` descriptor bound to the pack's scene, and never touches existing files. The app uses them when present (filtering the shadow with a 4-tap B-spline on 8192 atlases, a single bilinear tap otherwise) and falls back to the combined layer when they are not. Props keep the sun and sky fill, as light probes light them in CS2. **Sky.** `bake-sky.py` turns the panorama named by the map's `env_sky` into a 2048×1024 sky layer, turned by the entity's yaw and scaled by its brightness; below the horizon, which CS2 covers with 3D skybox scenery, it fades to the horizon haze. Distant geometry fogs toward that haze, and the editor's looks dim and fog the sky. Maps whose sky only lights the scene (Ancient) keep a gradient sky. Water, glass and sealing surfaces, which export as blank white materials, are shaded from their CS2 parameters in the app. **Not matched yet:** `csgo_environment_blend` surfaces (much of Inferno, Ancient, Overpass and Train) show only their first layer, and `csgo_environment` texture tints and colour correction are not applied. In CS2 the second layer's weight is `TEXCOORD4.x` (`saturate(x * 1.1 - 0.05)`) shaped by both layers' height maps (red channel), and each layer's `g_vTextureColorTint` applies only where its height map's green channel (the tint mask, after `g_fTintMaskContrast`/`Brightness`) allows; matching them needs the height maps packed beside the colour textures (Source 2 Viewer's `Renderer/Shaders/csgo/csgo_environment_blend.frag.slang` is the reference). The installer links the CS2 armory, sounds and team models from the Mirage pack and adds the lighting layer when it exists. The second install pins the derived ladders to the scene. Register the map in `src/prepared-catalog.cjs` with `external: true`. For a hand-built pack whose manifest carries more than the installer writes (Mirage's collision, entities and breakable vents), pack and bake as above and run `py -3 tools/cs2/replace-cs-scene.py <pack dir> <prepared>` instead of the installer: it swaps the scene, adds the lighting layer, re-pins the sites, ladders and props to the new scene and keeps the previous manifest and scene as `*.before-baked-lighting`.
+
+### Prepared CS2 weapons
+
+The five weapon helpers fill armory slots 46-73 (the five extra pistols, Dual Berettas and every remaining rifle, sniper, SMG, shotgun and heavy) from the game's own viewmodels. Source 2 Viewer's CLI exports each `weapons/models/<weapon>/*.vmdl_c` with `--gltf_export_format glb --gltf_export_materials` into the export directory. The helpers take these locations separately:
+
+- Depot directory: `build/counter-strike-export/weapon-depot2`, holding `game/csgo` from app 730, depot 2347770.
+- CLI: `build/counter-strike-export/source2viewer-cli/Source2Viewer-CLI.exe`. Run it from that folder, because it writes `exceptions.txt` into its working directory, where `resolve-export-chunks.mjs` reads it by default.
+- Export directory: `build/counter-strike-export/weapon-export-raw`, laid out as `weapons/models/<weapon>/weapon_*.glb` after export.
+- Packs directory: `%USERPROFILE%\Documents\cs-sim\maps`, where the installed `de_*` packs live.
+
+Run the helpers from the repository root. When the exporter stops on a shared archive outside the weapon chunk list, `tools/cs2/resolve-export-chunks.mjs` downloads exactly the archives named in `exceptions.txt`. It appends each missing `pak01_###.vpk` to the chunk file list, runs DepotDownloader (app 730, depot 2347770) into the depot directory, clears the handled exceptions and repeats. It exits non-zero when a named archive is already in the file list or DepotDownloader fails:
+
+```powershell
+node tools/cs2/resolve-export-chunks.mjs --depot build/counter-strike-export/weapon-depot2 --filelist build/counter-strike-export/weapon-base-chunks-padded.txt --exceptions build/counter-strike-export/source2viewer-cli/exceptions.txt --downloader build/counter-strike-export/depot-downloader/DepotDownloader.exe
+```
+
+Only `--depot` and `--filelist` are required; the other two paths are the defaults, and `--rounds` (default 30) caps the retries.
+
+`tools/cs2/prepare-weapon-armory.py` is the end-to-end step. It packs the whole slot table from `build/counter-strike-export/weapon-export-raw/weapons/models/<weapon>/weapon_*.glb` into `build/counter-strike-export/weapon-stage/slot-<n>.glb` with `pack-held-model.py`, reusing a staged model that is newer than its export. Add `--pov` to build each first-person viewmodel with `assemble-weapon-pov.py`, using `slot-0-pov.glb` for long guns and `slot-32-pov.glb` for the pistols, and `--templates <pack>` to take those rigs from a pack other than Mirage. `--only 51,52` limits the slots, `--max-texture` defaults to 4096 for the held models, and the export, stage and template paths below are their defaults. Add `--install` to install every packed slot with `install-weapon.py` into each installed `de_*` pack:
+
+```powershell
+py -3 tools/cs2/prepare-weapon-armory.py --export build/counter-strike-export/weapon-export-raw --stage build/counter-strike-export/weapon-stage --pov --templates "$env:USERPROFILE\Documents\cs-sim\maps\de_mirage\source-armory" --install
+```
+
+For one model, `pack-held-model.py` keeps the HD body and drops the legacy one when the export has both (`--keep-legacy` keeps both), drops texture slots and images the surviving meshes never sample, downsamples the embedded PNGs to `--max-texture` (1024 by default), wraps the scene in a `HeldModel` node at the grip and adds the `Muzzle` node the app reads. The muzzle defaults to the front of the barrel measured from the mesh; `--grip x,y,z` and `--muzzle x,y,z` override either point, and `--no-muzzle` is for melee models. It refuses to write a model at the app's 64 MiB gate.
+
+```powershell
+py -3 tools/cs2/pack-held-model.py build/counter-strike-export/weapon-export-raw/weapons/models/m4a4/weapon_rif_m4a4.glb build/counter-strike-export/weapon-stage/slot-51.glb --max-texture 4096
+```
+
+`assemble-weapon-pov.py` swaps a packed model into an installed CS2 first-person rig. It hides the template's `Weapon_*` meshes without removing nodes, merges the held model under the `wpn` socket (or `--socket`), moves the muzzle to the weapon bone and retargets the `Weapon_*` animation channels to the merged bones of the same name, so the rig's draw, fire and reload clips drive the new weapon. The template must be a first-person rig from an installed pack, and the output is held to the same 64 MiB gate.
+
+```powershell
+py -3 tools/cs2/assemble-weapon-pov.py --slot 51 --held build/counter-strike-export/weapon-stage/slot-51.glb --template "$env:USERPROFILE\Documents\cs-sim\maps\de_mirage\source-armory\slot-0-pov.glb" --out build/counter-strike-export/weapon-stage/slot-51-pov.glb
+```
+
+`install-weapon.py` copies `slot-<n>.glb` and, with `--pov`, `slot-<n>-pov.glb` into `source-armory/` in every installed `de_*` pack and replaces that slot's `armory[]` entry with the SHA-256 of the installed bytes, keeping the list sorted and every other entry untouched. The first install of a slot into a pack saves `map-manifest.before-armory-<slot>.json` beside its manifest. `--maps-dir` defaults to `%USERPROFILE%\Documents\cs-sim\maps`, `--only de_mirage,de_nuke` limits the packs, and `--first-person-offset x,y,z` adds the viewmodel offset to the entry.
+
+```powershell
+py -3 tools/cs2/install-weapon.py --slot 51 --name "M4A4" --model build/counter-strike-export/weapon-stage/slot-51.glb --pov build/counter-strike-export/weapon-stage/slot-51-pov.glb --maps-dir "$env:USERPROFILE\Documents\cs-sim\maps"
+```
+
+### CS2 animation, audio and glove parity
+
+All nine installed `de_*` packs carry the same 62-slot armory: the six original guns, the 28 packed CS2 guns (slots 46-73) and the 17 CS2 knives (slots 74-90). Every one of the 62 slots has a hash-pinned first-person rig with the full clip contract (`idle`, `equip`, `fire`, `reload`, `inspect` for guns; `idle`, `equip`, `fire`, `secondary`, `inspect` for knives; `idle`, `equip`, `fire`, `inspect` for grenades). Slots 46-90 now play CS2's viewmodel clips instead of the original template rigs: `tools/cs2/swap-pov-clips.py --profile gun` rebuilds the 28 gun viewmodels from each weapon's decoded clips (`idle`, `draw`, `shoot1`, `reload`, `lookat01`; M4A1-S shares the M4A4 set, and G3SG1, M249 and Dual Berettas fall back to a same-weapon stem for one clip each) while keeping the held model's merged `Muzzle` at the true barrel position, and `--profile knife` does the same for the 17 knives. The game's own audio is installed per pack as `armoryAudio` (431 clip entries, 419 unique WAV files, covering every slot's fire, equip, reload, zoom, swing, hit and stab actions), and the seven exported glove layers (`glove-sporty`, `glove-driver`, `glove-specialist`, `glove-handwrap`, `glove-motorcycle`, `glove-bloodhound`, `glove-brokenfang`) sit beside `ct-hands.glb` under `source-teams/`.
+
+Audit the installed packs with `node build/weapon-animation-parity-check.mjs --all --fail-on-issues` (animation/POV contract and hashes), `python build/armory_audit.py` (every armory hash pin) and `python tools/cs2/audit-weapon-audio-parity.py` (audio coverage and content hashes). `node build/weapon-animation-live-check.mjs --slots 0,46,51,71,12,74,37` drives the live Electron practice session and records clip, muzzle-flash and audio evidence per slot.
+
+### CS2 knives
+
+The 17 knives in slots 74-90 use their own end-to-end helper, `tools/cs2/prepare-knife-armory.py`. It reads `weapons/models/knife/knife_<name>/weapon_knife_<name>.glb` from the export directory and packs a held model with `pack-held-model.py`: a CS2 knife ships a single `body_legacy` mesh, so the legacy body is kept, no `Muzzle` is written, and `--max-texture` defaults to 4096. `--pov` first builds each template-swapped first-person model from the installed Karambit rig, `de_mirage/source-armory/slot-12-pov.glb`; the installed POVs are then rebuilt with `tools/cs2/swap-pov-clips.py --profile knife` so each knife's `idle`, `equip`, `fire`, `secondary` and `inspect` clips come from its own decoded CS2 viewmodel set (Navaja uses its documented `heavy_backstab_navaja` clip for `secondary`). `--install` writes every packed knife into all installed `de_*` packs through `install-weapon.py`, and `--only 74,75` limits the slots:
+
+```powershell
+py -3 tools/cs2/prepare-knife-armory.py --pov --install
+```
+
+For one knife, `assemble-knife-pov.py` performs the melee template swap. It hides the template knife without deleting it, renames the hidden `Weapon_*` subtree to `Template_*` so the clips cannot bind to the old knife, merges the packed knife under the rig's `wpn` socket and keeps the template's clips. The template must carry `idle` and `equip` plus `fire` or `secondary`; `--socket` changes the weapon socket, `--prefix` the merged bone prefix, and `--report` writes the channel and triangle counts. The installed knives then use their own CS2 clip sets through `swap-pov-clips.py --profile knife`. A knife that ships no `weapon_offset` bone gets an identity offset node under its root, so a rig's offset channel still swings the whole blade:
+
+```powershell
+py -3 tools/cs2/assemble-knife-pov.py --slot 74 --held build/counter-strike-export/weapon-stage/slot-74.glb --template "$env:USERPROFILE\Documents\cs-sim\maps\de_mirage\source-armory\slot-12-pov.glb" --out build/counter-strike-export/weapon-stage/slot-74-pov.glb
+```
+
+`pack-knife-model.py` is the lower-level packer for the knife roster. It takes the grip from the export's `weapon` bone, keeps the legacy body, writes no `Muzzle`, checks the `HeldModel` wrapper and the embedded PNGs, and refuses a model at the app's 64 MiB gate. It packs every requested slot even when a staged file already exists, so a rerun is deterministic:
+
+```powershell
+py -3 tools/cs2/pack-knife-model.py --only 74,90
+```
+
+Both helpers read fixed, append-only tables. To add a gun, append its slot, display name and export folder to `WEAPONS` in `prepare-weapon-armory.py`, and the same slot with its magazine, damage, fire rate, run speed and category to `cs2Roster` in `src/prepared-catalog.cjs`. To add a knife, add it to `KNIVES` in both `prepare-knife-armory.py` and `pack-knife-model.py` and to `cs2Roster`. The loader accepts only slots named there, and saved takes and installed manifests refer to slots by number, so append the next free slot and never renumber an installed one.
+
+### CS2 gloves
+
+Counter-Terrorist hands use the embedded fingerless gloves until a hardknuckle layer is installed. `tools/cs2/install-gloves.mjs` takes the exported `glove_hardknuckle.glb` and a maps directory, embeds the PNGs that sit beside the GLB, drops the worldmodel mesh and writes `source-teams/ct-hands.glb` plus a `ct-hands.json` sidecar holding its file name and SHA-256 into every installed `de_*` pack that already has `source-teams/ct.glb`. It does not edit `map-manifest.json`:
+
+```powershell
+node tools/cs2/install-gloves.mjs <glove_hardknuckle.glb> "$env:USERPROFILE\Documents\cs-sim\maps"
+```
+
+The app binds that layer to the Counter-Terrorist default hands, and the **Hardknuckle (installed)** setting can bind it for either side; the Terrorist default remains the embedded fingerless set. Without the layer both teams keep the hands authored into their models. The installer accepts only the hardknuckle viewmodel mesh, and it writes with exclusive create: to change an installed layer, delete `source-teams/ct-hands.glb` and `ct-hands.json` from each pack first.
 
 ## Edit clips
 

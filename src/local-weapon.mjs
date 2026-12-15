@@ -1,4 +1,4 @@
-import { Box3, DataTexture, EquirectangularReflectionMapping } from 'three'
+import { Box3, DataTexture, EquirectangularReflectionMapping, Group } from 'three'
 import { loadEmbeddedGlb } from './local-scene.mjs'
 import { disposeMapTextureSources } from './map-textures.mjs'
 
@@ -87,6 +87,82 @@ async function limitTextureSize(scene, size) {
   }
 }
 
+// Source 2 Viewer exports two metallic-roughness layouts. Packed `*_orm_*` maps follow glTF
+// (G roughness, B metalness). CS2 weapon `*_rough_*` maps keep the Source 2 layout instead:
+// R roughness, G metalness. Read as glTF, the near-black green channel made every gun almost
+// mirror-smooth. Repack those sources once at load into the glTF layout.
+const CS2_ROUGH_MAP = /_rough_/i
+// When the viewer cannot bake a glove/arm roughness map it writes a 16 px black
+// `default_metal` / `*_vmat_g_tmetalness_*` placeholder, which reads as roughness 0 ("wet").
+// Replace it with the mean roughness measured from the real CS2 ORM maps for that surface.
+const CS2_PLACEHOLDER_MR = /(?:^default_metal_tga|_vmat_g_tmetalness_)/i
+const MEASURED_ROUGHNESS = [
+  [/bare_arm/i, 0.65], // bare_arm_133 ORM green mean
+  [/glove_hardknuckle/i, 0.42], // glove_hardknuckle ORM green mean
+  [/glove_fingerless/i, 0.71], // glove_fingerless ORM green mean
+  [/sleeve/i, 0.3], // sleeve_sas ORM green mean
+  [/glove/i, 0.6],
+]
+
+async function repackRoughMetal(source) {
+  const image = source.data
+  const { width, height } = image ?? {}
+  if (!(width > 0 && height > 0) || typeof OffscreenCanvas !== 'function' || typeof createImageBitmap !== 'function') return null
+  const canvas = new OffscreenCanvas(width, height)
+  const context = canvas.getContext('2d', { willReadFrequently: true })
+  if (!context) return null
+  context.drawImage(image, 0, 0)
+  const pixels = context.getImageData(0, 0, width, height)
+  const data = pixels.data
+  let metal = 0
+  for (let i = 0; i < data.length; i += 4) {
+    const roughness = data[i], metalness = data[i + 1]
+    if (metalness > 127) metal++
+    data[i] = 255
+    data[i + 1] = roughness
+    data[i + 2] = metalness
+    data[i + 3] = 255
+  }
+  const bitmap = await createImageBitmap(pixels, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' }).catch(() => null)
+  if (!bitmap) return null
+  source.data = bitmap
+  source.needsUpdate = true
+  image.close?.()
+  return { metalShare: metal / (width * height) }
+}
+
+export async function normalizeCs2Materials(scene) {
+  const roughSources = new Map()
+  const materials = new Set()
+  scene.traverse(node => {
+    for (const material of Array.isArray(node.material) ? node.material : [node.material]) {
+      if (material?.isMeshStandardMaterial && material.roughnessMap?.isTexture) materials.add(material)
+    }
+  })
+  for (const material of materials) {
+    const map = material.roughnessMap
+    const name = map.name ?? ''
+    const width = map.source?.data?.width ?? map.image?.width ?? 0
+    if (CS2_PLACEHOLDER_MR.test(name) && width <= 16) {
+      material.roughnessMap = null
+      if (material.metalnessMap === map) material.metalnessMap = null
+      material.roughness = MEASURED_ROUGHNESS.find(([pattern]) => pattern.test(material.name))?.[1] ?? 0.6
+      material.metalness = 0
+      material.needsUpdate = true
+    } else if (CS2_ROUGH_MAP.test(name) && !/_orm_/i.test(name)) {
+      if (!roughSources.has(map.source)) roughSources.set(map.source, repackRoughMetal(map.source))
+      const repacked = await roughSources.get(map.source)
+      if (repacked) {
+        material.userData.cs2RoughMetal = true
+        material.userData.cs2MetalShare = repacked.metalShare
+        material.needsUpdate = true
+      }
+    }
+  }
+}
+
+// Bayonet 0.36, karambit 0.27, Deagle 0.79; the AK, painted rifles and SMGs are near 0.
+const CS2_REFLECTIVE_METAL_SHARE = 0.2
 const DARK_NATIVE_METALS = /^weapon_(?:knife_m9|knife_default_ct|knife_butterfly|smokegrenade)$/
 const BRIGHT_NATIVE_METALS = /^weapon_pist_deagle$/
 
@@ -108,7 +184,12 @@ export function createNativeWeaponLighting() {
     scene.traverse(node => {
       for (const material of Array.isArray(node.material) ? node.material : [node.material]) {
         if (!material?.isMeshStandardMaterial || !material.metalnessMap) continue
-        if (BRIGHT_NATIVE_METALS.test(material.name)) {
+        if (material.userData.cs2RoughMetal) {
+          // Metalness now comes from the map's real data; metal reads as black without a reflection.
+          // The studio panorama also adds grey ambient light, which washes painted and wooden
+          // weapons out, so only materials that are mostly bare metal get it.
+          if (material.userData.cs2MetalShare >= CS2_REFLECTIVE_METAL_SHARE) material.envMap = environment
+        } else if (BRIGHT_NATIVE_METALS.test(material.name)) {
           // Source 2 packs metalness into the blue channel of this map; the
           // CS2 Deagle atlas leaves it at zero, which makes the silver slide
           // render as flat paper. Drive metalness from the material instead
@@ -130,19 +211,23 @@ export function createNativeWeaponLighting() {
   }
 }
 
-export async function loadLocalWeapon(bytes, { maxTextureSize, textureBudget, lightWeapon } = {}) {
+export async function loadLocalWeapon(bytes, { maxTextureSize, textureBudget, lightWeapon, orphanNodes } = {}) {
   if (!(bytes instanceof ArrayBuffer) || bytes.byteLength > MAX_LOCAL_WEAPON_GLB_BYTES) {
     throw new Error('Choose a weapon GLB file up to 64 MiB.')
   }
-  const { scene, animations } = await loadEmbeddedGlb(bytes, { maxAccessorElements: MAX_WEAPON_ACCESSOR_ELEMENTS, textureBudget })
+  const { scene, animations, orphans } = await loadEmbeddedGlb(bytes, { maxAccessorElements: MAX_WEAPON_ACCESSOR_ELEMENTS, textureBudget, orphanNodes })
+  // Kept outside the scene so actor clones never copy them.
+  const extras = orphans?.length ? new Group().add(...orphans) : null
   try {
     validateMeshBounds(scene)
     nameAnimationTargets(scene, animations)
     if (maxTextureSize) await limitTextureSize(scene, maxTextureSize)
+    await normalizeCs2Materials(scene)
+    if (extras) await normalizeCs2Materials(extras)
     lightWeapon?.(scene)
-    return { scene, animations }
+    return extras ? { scene, animations, extras } : { scene, animations }
   } catch (error) {
-    disposeLocalWeapon({ scene })
+    disposeLocalWeapon({ scene, extras })
     throw error
   }
 }
@@ -151,7 +236,7 @@ export function disposeLocalWeapon(asset) {
   const textures = new Set()
   const materials = new Set()
   const geometries = new Set()
-  for (const scene of [asset.scene, asset.firstPerson?.scene].filter(Boolean)) {
+  for (const scene of [asset.scene, asset.firstPerson?.scene, asset.extras].filter(Boolean)) {
     disposeMapTextureSources(scene)
     scene.traverse(node => {
       if (node.geometry) geometries.add(node.geometry)

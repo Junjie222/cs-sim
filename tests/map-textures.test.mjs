@@ -3,6 +3,7 @@ import test from 'node:test'
 import { Group, SRGBColorSpace } from 'three'
 import { loadEmbeddedGlb } from '../src/local-scene.mjs'
 import {
+  MAX_PARALLEL_DECODES,
   budgetedImageSizes, disposeMapTextureSources, imageDimensions, MAP_TEXTURE_BUDGET, mapTextureBudget, mapTextureSourcesReleased,
   MIRAGE_TEXTURE_BUDGET, releaseMapBitmapsInSlices, releaseUploadedMapTextureSources,
 } from '../src/map-textures.mjs'
@@ -100,7 +101,9 @@ test('GLB map textures are decoded once at the planned resolution and closed on 
   }
   t.after(() => { delete globalThis.createImageBitmap })
   const { scene } = await loadEmbeddedGlb(triangleWithImages(), { textureBudget: { maxColorSize: 512 } })
-  assert.equal(peak, 2)
+  // Decodes stay bounded by the shared limit (at least two lanes, at most six).
+  assert.equal(peak, Math.min(3, MAX_PARALLEL_DECODES))
+  assert.ok(MAX_PARALLEL_DECODES >= 2 && MAX_PARALLEL_DECODES <= 6)
   assert.equal(calls.length, 3)
   assert.ok(calls.every(options => options.resizeWidth === 512 && options.resizeHeight === 256 &&
     options.resizeQuality === 'high' && options.premultiplyAlpha === 'none' && options.colorSpaceConversion === 'none'))

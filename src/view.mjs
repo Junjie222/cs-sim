@@ -21,7 +21,7 @@ import { createGaitTracker, groundBelow } from './anim-gait.mjs';
 import { RAGDOLL_BONES } from './ragdoll.mjs';
 import { createCs2Rig, detectCs2Clips, poseCs2Alive, syntheticAnim } from './actor-anim.mjs';
 import { poseRagdoll } from './actor-ragdoll.mjs';
-import { applyGloveStyle, gloveStyleId } from './gloves.mjs';
+import { applyGloveStyle, bindTeamSleeves, gloveRigFor as gloveRigForMap, gloveStyleId } from './gloves.mjs';
 import { SCOPE_CIRCLE_URL } from './scope-circle.mjs';
 import { SCOPE_LENS_URL } from './scope-lens.mjs';
 import { LONG_DEAD_SECONDS } from './death-clips.mjs';
@@ -289,10 +289,11 @@ function weaponModel(parent, definition, firstPerson = false) {
   return weapon;
 }
 
-function useLocalWeapon(weapon, source, firstPerson = false, gloveStyle = 'default', gloveRig = null) {
+function useLocalWeapon(weapon, source, firstPerson = false, gloveStyle = 'default', gloveRig = null, sleeveSource = null) {
   const state = weapon.userData;
   const previous = state.local;
-  if (previous && previous.source === source && previous.gloveStyle === gloveStyle && previous.gloveRig === gloveRig) return;
+  if (previous && previous.source === source && previous.gloveStyle === gloveStyle && previous.gloveRig === gloveRig &&
+    previous.sleeveSource === sleeveSource) return;
 
   if (previous) {
     previous.mixer.stopAllAction();
@@ -321,7 +322,11 @@ function useLocalWeapon(weapon, source, firstPerson = false, gloveStyle = 'defau
   model.traverse(object => {
     if (object.isLight) object.visible = false;
   });
-  if (firstPerson) applyGloveStyle(model, gloveStyle, gloveRig);
+  if (firstPerson) {
+    applyGloveStyle(model, gloveStyle, gloveRig);
+    // CS2 draws the team agent's own sleeves over the first-person arms.
+    bindTeamSleeves(model, sleeveSource);
+  }
   const clips = Object.fromEntries(Object.keys(clipNames).map(name => [name, findWeaponClip(asset.animations, name)]));
   const eye = model.name === directorHandsAnchor && model.getObjectByName(directorArmBone('Camera'));
   // This wrapper shifts the pack's authored eye origin for older renderers.
@@ -336,7 +341,7 @@ function useLocalWeapon(weapon, source, firstPerson = false, gloveStyle = 'defau
   const muzzle = model.getObjectByName('Muzzle') ?? model.getObjectByName('MuzzlePoint') ?? model.getObjectByName('MuzzlePoint_Silencer');
   const muzzleFlash = muzzle && muzzleFlare();
   if (muzzleFlash) muzzle.add(muzzleFlash);
-  state.local = { source, model, clips, eye, cameraOffset, mixer, reloadMagazine, muzzleFlash, gloveStyle, gloveRig, action: null };
+  state.local = { source, model, clips, eye, cameraOffset, mixer, reloadMagazine, muzzleFlash, gloveStyle, gloveRig, sleeveSource, action: null };
   weapon.add(model);
 }
 
@@ -1534,7 +1539,8 @@ function liveBotAnim(ud, pose, index, row, time) {
 export function createView(scene, map, { localWeapons = new Map(), localPlayers = new Map(), gloveStyles = {} } = {}) {
   let gloves = { ct: gloveStyleId(gloveStyles.ct), t: gloveStyleId(gloveStyles.t) };
   const gloveFor = team => gloves[team === 'ct' ? 'ct' : 't'] ?? 'default';
-  const gloveRigFor = team => team === 'ct' && gloveFor(team) === 'default' ? map.ctHands : null;
+  const gloveRigFor = team => gloveRigForMap(map, gloveFor(team), team);
+  const sleeveFor = team => map.teamModels?.get?.(team === 'ct' ? 'ct' : 't')?.sleeves ?? null;
   const weaponAt = (slot, recorded) => map.weapons?.get(slot) ?? (slot >= P250_SLOT ? undefined : recorded ?? localWeapons.get(slot));
   const counterStrike = isCounterStrikeMap(map);
   const worldFov = counterStrike ? counterStrikePovFov : povFov;
@@ -1901,7 +1907,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       const model = held;
       const index = pose.weapon;
       const gloveTeam = pose.team === 'ct' || pose.team === 't' ? pose.team : map.team;
-      useLocalWeapon(model, weaponAt(index, pose.weaponAsset), true, gloveFor(gloveTeam), gloveRigFor(gloveTeam));
+      useLocalWeapon(model, weaponAt(index, pose.weaponAsset), true, gloveFor(gloveTeam), gloveRigFor(gloveTeam), sleeveFor(gloveTeam));
       const motion = viewmodelMotion(pose, time, !counterStrike);
       const melee = WEAPONS[index].category === 'Melee';
       const local = model.userData.local;
@@ -2097,8 +2103,9 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     const materials = new Set();
     const textures = new Set();
     const mapWeaponScenes = [...(map.weapons?.values() ?? [])].flatMap(asset => [asset.scene, asset.firstPerson?.scene].filter(Boolean));
-    const teamScenes = [...(map.teamModels?.values() ?? [])].map(asset => asset.scene);
+    const teamScenes = [...(map.teamModels?.values() ?? [])].flatMap(asset => [asset.scene, asset.sleeves].filter(Boolean));
     if (map.ctHands) teamScenes.push(map.ctHands.scene);
+    if (map.gloveLayers) for (const rig of map.gloveLayers.values()) if (rig?.scene) teamScenes.push(rig.scene);
     for (const root of [scene, viewmodelScene, weaponRack, ...mapWeaponScenes, ...teamScenes]) {
       root.traverse(node => {
         node.shadow?.dispose();
@@ -2207,7 +2214,18 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     return cancelled() ? 0 : releaseMapBitmapsInSlices(scene, uploaded, budget, cancelled, () => new Promise(resolve => requestAnimationFrame(resolve)))
   }
 
+  // Prepares newly bought weapons off the critical frame: programs compile on the driver's
+  // parallel path and textures upload a few milliseconds per frame, so the armory and the first
+  // draw of the new viewmodel no longer stall on a synchronous link and a burst of uploads.
+  let hotbarWarm = Promise.resolve();
   function warmHotbar(renderer, slots, team = map.team) {
+    hotbarWarm = hotbarWarm.then(() => warmHotbarNow(renderer, slots, team)).catch(error => {
+      console.warn('Could not prepare weapon graphics.', error);
+    });
+    return hotbarWarm;
+  }
+
+  async function warmHotbarNow(renderer, slots, team) {
     if (!renderer.isWebGLRenderer || renderer.getRenderTarget()) return;
     const pending = [...new Set(slots)].map(slot => [slot, weaponAt(slot)])
       .filter(([slot, asset]) => viewWeapons[slot] && asset && warmedHotbar.get(asset) !== renderer.info);
@@ -2215,34 +2233,73 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     // Use the display shader path in a tiny target. Weapons still upload their original textures and buffers.
     const target = new THREE.WebGLRenderTarget(4, 4, { colorSpace: renderer.outputColorSpace, internalFormat: 'RGBA8' });
     target.isXRRenderTarget = true;
-    const autoClear = renderer.autoClear;
+    const mount = model => {
+      const parent = model.parent;
+      const visible = model.visible;
+      const restoreCulling = [];
+      model.traverse(node => {
+        if (node.isMesh && node.frustumCulled) {
+          restoreCulling.push(node);
+          node.frustumCulled = false;
+        }
+      });
+      if (parent !== viewmodelScene) viewmodelScene.add(model);
+      model.visible = true;
+      return () => {
+        model.visible = visible;
+        if (parent !== viewmodelScene) parent ? parent.add(model) : model.removeFromParent();
+        for (const node of restoreCulling) node.frustumCulled = true;
+      };
+    };
     try {
-      renderer.autoClear = true;
-      renderer.setRenderTarget(target);
       for (const [slot, asset] of pending) {
         const model = viewWeapons[slot];
-        useLocalWeapon(model, asset, true, gloveFor(team), gloveRigFor(team));
+        if (weaponAt(slot) !== asset) continue;
+        useLocalWeapon(model, asset, true, gloveFor(team), gloveRigFor(team), sleeveFor(team));
         poseWeapon(model, { weapon: slot }, 0);
-        const parent = model.parent;
-        const restoreCulling = [];
+        let unmount = mount(model);
+        let compiling;
+        try {
+          renderer.setRenderTarget(target);
+          compiling = renderer.compileAsync(model, viewmodelCamera, viewmodelScene);
+        } finally {
+          renderer.setRenderTarget(null);
+          unmount();
+        }
+        await compiling;
+        const textures = new Set();
         model.traverse(node => {
-          if (node.isMesh && node.frustumCulled) {
-            restoreCulling.push(node);
-            node.frustumCulled = false;
+          for (const material of node.material ? [node.material].flat() : []) {
+            for (const value of Object.values(material)) if (value?.isTexture) textures.add(value);
           }
         });
+        let sliceStart = performance.now();
+        for (const texture of textures) {
+          if (renderer.properties.get(texture).__version === texture.version) continue;
+          if (performance.now() - sliceStart >= 4) {
+            await new Promise(resolve => requestAnimationFrame(resolve));
+            sliceStart = performance.now();
+          }
+          renderer.initTexture(texture);
+        }
+        if (weaponAt(slot) !== asset) continue;
+        // One draw in the tiny target finishes uniform discovery and buffer setup.
+        useLocalWeapon(model, asset, true, gloveFor(team), gloveRigFor(team), sleeveFor(team));
+        poseWeapon(model, { weapon: slot }, 0);
+        unmount = mount(model);
+        const autoClear = renderer.autoClear;
         try {
-          if (parent !== viewmodelScene) viewmodelScene.add(model);
+          renderer.autoClear = true;
+          renderer.setRenderTarget(target);
           renderer.render(viewmodelScene, viewmodelCamera);
           warmedHotbar.set(asset, renderer.info);
         } finally {
-          if (parent !== viewmodelScene) parent.add(model);
-          for (const node of restoreCulling) node.frustumCulled = true;
+          renderer.setRenderTarget(null);
+          renderer.autoClear = autoClear;
+          unmount();
         }
       }
     } finally {
-      renderer.setRenderTarget(null);
-      renderer.autoClear = autoClear;
       target.dispose();
     }
   }

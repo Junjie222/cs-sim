@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; connect-src blob: data:; worker-src blob:; media-src 'self' blob:">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'sha256-FWmydjLcW1Ld3tc7CiXMGhCjUW9hNV3YXa7z3cQNos4='; img-src 'self' blob: data:; connect-src 'self' sandbox: blob: data:; worker-src blob:; media-src 'self' blob:">
   <title>cs-sim</title>
   <link rel="stylesheet" href="src/styles.css">
   <script src="build/renderer.js" defer></script>
@@ -638,29 +638,38 @@
     </footer>
   </main>
 
-  <!-- Settings drawer, docked to one side so the viewport and viewmodel stay in view -->
+  <!-- Pause menu, docked to one side so the viewport, viewmodel and crosshair stay in view while tuning -->
   <div id="pause" class="overlay side-overlay" hidden>
-    <section class="drawer-panel settings-drawer" aria-label="Settings">
+    <section class="drawer-panel settings-drawer" aria-label="Pause menu">
       <div class="drawer-head">
         <h2 id="pause-heading">Haven</h2>
-        <div class="row">
-          <button id="settings-buy" type="button">Armory (B)</button>
-          <button id="record" type="button">Record (F9)</button>
-          <button id="discard-rec" type="button" hidden>Discard</button>
-          <button id="engage" type="button" class="primary">Resume</button>
-        </div>
+        <button id="engage" type="button" class="primary">Resume</button>
+      </div>
+      <div class="pause-actions">
+        <button id="settings-buy" type="button">Armory (B)</button>
+        <button id="record" type="button">Record (F9)</button>
+        <button id="discard-rec" type="button" hidden>Discard</button>
+        <button id="reset" type="button">Restart (Enter)</button>
+        <button id="settings-open-take" type="button">Load take</button>
+        <button id="return-menu" type="button" class="end-game">End game</button>
       </div>
 
-      <nav class="settings-nav" aria-label="Settings tabs">
-        <button type="button" data-settings-page="session" aria-controls="settings-session" aria-pressed="true">General</button>
+      <div class="settings-body">
+      <nav class="settings-nav" aria-label="Menu sections">
+        <p class="settings-nav-group">Play</p>
+        <button type="button" data-settings-page="session" aria-controls="settings-session" aria-pressed="true">Session</button>
+        <button type="button" data-settings-page="practice" aria-controls="settings-practice" aria-pressed="false">Practice</button>
         <button type="button" data-settings-page="movement" aria-controls="settings-movement" aria-pressed="false">Movement</button>
-        <button type="button" data-settings-page="hud" aria-controls="settings-hud" aria-pressed="false">HUD</button>
-        <button type="button" data-settings-page="controls" aria-controls="settings-controls" aria-pressed="false">View and keys</button>
+        <button type="button" data-settings-page="routes" aria-controls="settings-routes" aria-pressed="false">Routes</button>
+        <p class="settings-nav-group">Settings</p>
+        <button type="button" data-settings-page="controls" aria-controls="settings-controls" aria-pressed="false">Mouse and keys</button>
+        <button type="button" data-settings-page="viewmodel" aria-controls="settings-viewmodel" aria-pressed="false">Viewmodel</button>
+        <button type="button" data-settings-page="hud" aria-controls="settings-hud" aria-pressed="false">Crosshair and HUD</button>
+        <button type="button" data-settings-page="video" aria-controls="settings-video" aria-pressed="false">Video and audio</button>
       </nav>
 
       <div class="drawer-scroll">
-        <!-- TAB 1: GENERAL -->
-        <section id="settings-session" data-settings-panel="session" aria-label="General">
+        <section id="settings-session" data-settings-panel="session" aria-label="Session">
           <div class="drawer-group">
             <h3>Session</h3>
             <div class="segment-2">
@@ -673,13 +682,10 @@
               <label class="look setting-select" for="checkpoints"><span>Start point</span><select id="checkpoints"></select></label>
               <p id="route-info" class="fine-print"></p>
             </div>
-            <div class="row compact-top">
-              <button id="reset" type="button">Restart round (Enter)</button>
-              <button id="settings-open-take" type="button">Load take</button>
-              <button id="return-menu" type="button">End game</button>
-            </div>
           </div>
+        </section>
 
+        <section id="settings-practice" data-settings-panel="practice" aria-label="Practice" hidden>
           <div id="practice-bots" class="drawer-group">
             <div class="row between"><h3>Targets</h3><output id="bot-count">0 / 9</output></div>
             <div class="row">
@@ -698,7 +704,7 @@
           </div>
 
           <div class="drawer-group">
-            <h3>Aim assist (V)</h3>
+            <h3>Aim assist <kbd>V</kbd></h3>
             <div class="preset-strip" id="aim-assist-presets">
               <button type="button" data-aim-preset="off" aria-pressed="false">Off</button>
               <button type="button" data-aim-preset="subtle" aria-pressed="false">Subtle</button>
@@ -716,35 +722,11 @@
             <label class="check"><input id="aim-assist-magnet" type="checkbox" checked> Bullet magnetism and air accuracy</label>
             <label class="check"><input id="aim-assist-wallbang" type="checkbox"> Wallbang aimbot (lock through walls)</label>
           </div>
-
-          <div class="drawer-group">
-            <h3>Video and audio</h3>
-            <label class="look" for="motion-blur"><span>Motion blur</span><input id="motion-blur" type="range" min="0" max="1.5" step="0.05" value="0"><output id="motion-blur-val">Off</output></label>
-            <label class="look setting-select" for="render-scale"><span>Render scale</span><select id="render-scale">
-              <option value="0.5">50%</option><option value="0.65">65%</option><option value="0.85">85%</option><option value="1" selected>100%</option>
-            </select></label>
-            <div id="mirage-video-grade" hidden>
-              <label class="look" for="mirage-contrast"><span>Mirage contrast</span><input id="mirage-contrast" type="range" min="0" max="200" step="1" value="100"><output id="mirage-contrast-val" for="mirage-contrast">100%</output></label>
-              <label class="look" for="mirage-saturation"><span>Mirage saturation</span><input id="mirage-saturation" type="range" min="0" max="160" step="1" value="110"><output id="mirage-saturation-val" for="mirage-saturation">110%</output></label>
-            </div>
-            <label class="check"><input id="reduced-distance" type="checkbox" checked> Reduced view distance</label>
-            <label class="check" title="Halves map texture memory and turns off antialiasing. Uses about 400 MB less RAM on Mirage. Reloads the app."><input id="performance-mode" type="checkbox"> Performance mode (less RAM, reloads)</label>
-            <div class="row">
-              <label class="check"><input id="show-fps" type="checkbox" checked> Show FPS</label>
-              <button id="run-benchmark" type="button" title="Walk the map with 5 live bots and measure Avg / 1% Low FPS">Run benchmark</button>
-              <button id="save-fps-log" type="button" disabled>Save FPS CSV</button>
-            </div>
-            <p id="benchmark-summary" class="fine-print" hidden></p>
-            <div class="divider"></div>
-            <label class="check"><input id="sfx-enabled" type="checkbox" checked> Sound effects</label>
-            <label class="look" for="sfx-volume"><span>Volume</span><input id="sfx-volume" type="range" min="0" max="1" step="0.05" value="0.55"><output id="sfx-volume-val">55%</output></label>
-          </div>
         </section>
 
-        <!-- TAB 2: MOVEMENT & ROUTES -->
         <section id="settings-movement" data-settings-panel="movement" aria-label="Movement" hidden>
           <div class="drawer-group">
-            <h3>Physics preset</h3>
+            <h3>Physics</h3>
             <p id="mirage-physics-note" class="fine-print" hidden>CS:GO Competitive · Weapon-based speed</p>
             <label class="check"><input id="auto-hop" type="checkbox" checked> Auto bhop (hold Space)</label>
             <div id="movement-tuning">
@@ -768,7 +750,9 @@
             </select></label>
             </div>
           </div>
+        </section>
 
+        <section id="settings-routes" data-settings-panel="routes" aria-label="Routes" hidden>
           <div class="drawer-group">
             <h3>Checkpoints</h3>
             <div class="row">
@@ -838,82 +822,9 @@
           </div>
         </section>
 
-        <!-- TAB 3: HUD & CROSSHAIR -->
-        <section id="settings-hud" data-settings-panel="hud" aria-label="HUD and Crosshair" hidden>
+        <section id="settings-controls" data-settings-panel="controls" aria-label="Mouse and keys" hidden>
           <div class="drawer-group">
-            <h3>HUD layout (H)</h3>
-            <label class="look setting-select" for="hud-style"><span>HUD mode</span><select id="hud-style">
-              <option value="csgo">CS:GO (2016–2018)</option>
-              <option value="indicators">Indicators (minimal)</option>
-              <option value="valorant">Match</option>
-              <option value="clean">Clean</option>
-            </select></label>
-            <label class="check"><input id="ind-show-tech" type="checkbox" checked> Show hold eb / jb / px indicators</label>
-            <label class="check"><input id="ind-show-speed" type="checkbox" checked> Show speed</label>
-            <label class="check"><input id="ind-show-takeoff" type="checkbox" checked> Show takeoff speed</label>
-            <label class="look setting-select" for="ind-font"><span>Indicator font</span><select id="ind-font">
-              <option value="Verdana" selected>Verdana</option>
-              <option value="Tahoma">Tahoma</option>
-              <option value="Segoe UI">Segoe UI</option>
-              <option value="Consolas">Consolas</option>
-            </select></label>
-            <label class="check"><input id="val-show-minimap" type="checkbox" checked> Show minimap</label>
-            <label class="check"><input id="bot-esp" type="checkbox"> Fake ESP for bots</label>
-          </div>
-
-          <div id="match-hud-fields" class="drawer-group">
-            <h3>Match HUD values</h3>
-            <div class="row">
-              <label class="look compact-field" for="fake-score-ally"><span>Allies</span><input id="fake-score-ally" type="number" min="0" max="25" value="8"></label>
-              <label class="look compact-field" for="fake-score-enemy"><span>Enemies</span><input id="fake-score-enemy" type="number" min="0" max="25" value="6"></label>
-              <label class="look compact-field" for="fake-armor"><span>Shield</span><select id="fake-armor"><option value="50" selected>50</option><option value="25">25</option><option value="0">0</option></select></label>
-            </div>
-            <div class="row">
-              <label class="look compact-field" for="fake-player-name"><span>Player</span><input id="fake-player-name" type="text" maxlength="20" value="Player"></label>
-              <label class="look compact-field" for="fake-money"><span>Money</span><input id="fake-money" type="number" min="0" max="16000" step="50" value="800"></label>
-            </div>
-            <label class="check"><input id="clean-rec-hud" type="checkbox" checked> Hide REC badge in the HUD</label>
-            <button id="trigger-fake-kill" type="button">Test killfeed (K)</button>
-          </div>
-
-          <div class="drawer-group">
-            <h3>Crosshair</h3>
-            <div class="crosshair-preview-wrap">
-              <div id="ch-preview" class="ch-preview">
-                <i class="ch-top"></i><i class="ch-bottom"></i><i class="ch-left"></i><i class="ch-right"></i><i class="ch-dot"></i>
-              </div>
-              <div class="preset-strip" id="crosshair-presets">
-                <button type="button" data-ch-preset="val-pro">Cyan</button>
-                <button type="button" data-ch-preset="cs-classic">Green</button>
-                <button type="button" data-ch-preset="center-dot">Dot</button>
-                <button type="button" data-ch-preset="val-white">White</button>
-                <button type="button" data-ch-preset="cs-yellow">Yellow</button>
-                <button type="button" data-ch-preset="none">Off</button>
-              </div>
-            </div>
-            <label class="look setting-select" for="ch-color"><span>Color</span><select id="ch-color">
-              <option value="#00f5d4">Cyan</option>
-              <option value="#4cff4c">Green</option>
-              <option value="#ece8e1">White</option>
-              <option value="#ffe84d">Yellow</option>
-              <option value="#ff4655">Red</option>
-              <option value="#ff66e5">Pink</option>
-            </select></label>
-            <label class="look" for="ch-length"><span>Length</span><input id="ch-length" type="range" min="0" max="14" step="1" value="4"><output id="ch-length-val">4</output></label>
-            <label class="look" for="ch-thickness"><span>Thickness</span><input id="ch-thickness" type="range" min="1" max="5" step="1" value="2"><output id="ch-thickness-val">2</output></label>
-            <label class="look" for="ch-gap"><span>Gap</span><input id="ch-gap" type="range" min="0" max="12" step="1" value="3"><output id="ch-gap-val">3</output></label>
-            <div class="row">
-              <label class="check"><input id="ch-outline" type="checkbox" checked> Outline</label>
-              <label class="check"><input id="ch-dot" type="checkbox"> Dot</label>
-              <label class="check"><input id="ch-dynamic" type="checkbox"> Dynamic</label>
-            </div>
-          </div>
-        </section>
-
-        <!-- TAB 4: VIEWMODEL & KEYBINDS -->
-        <section id="settings-controls" data-settings-panel="controls" aria-label="Viewmodel and Keys" hidden>
-          <div class="drawer-group">
-            <h3>Viewmodel and mouse</h3>
+            <h3>Mouse</h3>
             <label id="sensitivity-row" class="look" for="sensitivity"><span>Sensitivity</span><input id="sensitivity" type="range" min="0.25" max="3" step="0.05" value="0.25"><output id="sensitivity-value">0.25</output></label>
             <label id="cs-sensitivity-row" class="look" for="cs-sensitivity" hidden><span>CS sensitivity</span><input id="cs-sensitivity" type="number" min="0.0001" max="100" step="0.0001" value="1.3022"></label>
             <div class="row">
@@ -921,8 +832,34 @@
               <label id="mouse-smoothing-row" class="check"><input id="mouse-smoothing" type="checkbox" checked> Smooth mouse</label>
               <label id="cs-mouse-smoothing-row" class="check" hidden><input id="cs-mouse-smoothing" type="checkbox"> Smooth mouse</label>
             </div>
-            <div class="divider"></div>
-            <p class="fine-print">Counter-Strike framing</p>
+          </div>
+
+          <div class="drawer-group">
+            <h3>Keybinds</h3>
+            <div class="movement-bindings">
+              <div class="bind-row"><span id="forward-bind-label">Forward</span><button id="forward-bind" aria-labelledby="forward-bind-label forward-bind" type="button"></button></div>
+              <div class="bind-row"><span id="backward-bind-label">Backward</span><button id="backward-bind" aria-labelledby="backward-bind-label backward-bind" type="button"></button></div>
+              <div class="bind-row"><span id="left-bind-label">Strafe left</span><button id="left-bind" aria-labelledby="left-bind-label left-bind" type="button"></button></div>
+              <div class="bind-row"><span id="right-bind-label">Strafe right</span><button id="right-bind" aria-labelledby="right-bind-label right-bind" type="button"></button></div>
+              <div class="bind-row"><span id="jump-bind-label">Jump</span><button id="jump-bind" aria-labelledby="jump-bind-label jump-bind" type="button"></button></div>
+              <div class="bind-row"><span id="crouch-bind-label">Crouch</span><button id="crouch-bind" aria-labelledby="crouch-bind-label crouch-bind" type="button"></button></div>
+              <div class="bind-row"><span id="walk-bind-label">Walk</span><button id="walk-bind" aria-labelledby="walk-bind-label walk-bind" type="button"></button></div>
+              <div class="bind-row"><span id="jumpbug-bind-label">Jumpbug</span><button id="jumpbug-bind" aria-labelledby="jumpbug-bind-label jumpbug-bind" type="button"></button></div>
+              <div class="bind-row"><span id="edgebug-bind-label">Edgebug</span><button id="edgebug-bind" aria-labelledby="edgebug-bind-label edgebug-bind" type="button"></button></div>
+              <div class="bind-row"><span id="edgejump-bind-label">Edgejump</span><button id="edgejump-bind" aria-labelledby="edgejump-bind-label edgejump-bind" type="button"></button></div>
+              <div class="bind-row"><span id="inspect-bind-label">Inspect</span><button id="inspect-bind" aria-labelledby="inspect-bind-label inspect-bind" type="button"></button></div>
+              <div class="bind-row"><span id="noclip-bind-label">Noclip</span><button id="noclip-bind" aria-labelledby="noclip-bind-label noclip-bind" type="button"></button></div>
+              <div class="bind-row"><span id="pixelSurf-bind-label">Pixel surf</span><button id="pixelSurf-bind" aria-labelledby="pixelSurf-bind-label pixelSurf-bind" type="button"></button></div>
+            </div>
+            <p id="binding-status" class="fine-print" role="status">Select a binding to change it.</p>
+            <p id="control-info" class="fine-print">Scroll wheel jump works on unassigned wheel directions. Press V in-game to toggle Aim Assist.</p>
+          </div>
+        </section>
+
+        <section id="settings-viewmodel" data-settings-panel="viewmodel" aria-label="Viewmodel" hidden>
+          <div class="drawer-group">
+            <h3>Viewmodel</h3>
+            <p class="fine-print">Framing presets</p>
             <div class="preset-strip" id="viewmodel-presets">
               <button type="button" data-vm-preset="cs-classic">Classic</button>
               <button type="button" data-vm-preset="cs-desktop">Desktop</button>
@@ -959,69 +896,184 @@
             <h3>CS2 gloves</h3>
             <label class="look setting-select" for="glove-ct"><span>Counter-Terrorist</span><select id="glove-ct"></select></label>
             <label class="look setting-select" for="glove-t"><span>Terrorist</span><select id="glove-t"></select></label>
+            <!-- src/glove-picker.mjs mounts its inline style + skin chooser here; the app.mjs owner wires its callbacks. -->
+            <div id="glove-picker" class="glove-picker-host"></div>
+            <p class="fine-print">Hardknuckle (installed) binds the map pack's first-person layer (source-teams/ct-hands.glb) when present; without it the authored hands stay.</p>
+          </div>
+        </section>
+
+        <section id="settings-hud" data-settings-panel="hud" aria-label="Crosshair and HUD" hidden>
+          <div class="drawer-group">
+            <h3>Crosshair</h3>
+            <div class="crosshair-preview-wrap">
+              <div id="ch-preview" class="ch-preview">
+                <i class="ch-top"></i><i class="ch-bottom"></i><i class="ch-left"></i><i class="ch-right"></i><i class="ch-dot"></i>
+              </div>
+              <div class="preset-strip" id="crosshair-presets">
+                <button type="button" data-ch-preset="val-pro">Cyan</button>
+                <button type="button" data-ch-preset="cs-classic">Green</button>
+                <button type="button" data-ch-preset="center-dot">Dot</button>
+                <button type="button" data-ch-preset="val-white">White</button>
+                <button type="button" data-ch-preset="cs-yellow">Yellow</button>
+                <button type="button" data-ch-preset="none">Off</button>
+              </div>
+            </div>
+            <label class="look setting-select" for="ch-color"><span>Color</span><select id="ch-color">
+              <option value="#00f5d4">Cyan</option>
+              <option value="#4cff4c">Green</option>
+              <option value="#ece8e1">White</option>
+              <option value="#ffe84d">Yellow</option>
+              <option value="#ff4655">Red</option>
+              <option value="#ff66e5">Pink</option>
+            </select></label>
+            <label class="look" for="ch-length"><span>Length</span><input id="ch-length" type="range" min="0" max="14" step="1" value="4"><output id="ch-length-val">4</output></label>
+            <label class="look" for="ch-thickness"><span>Thickness</span><input id="ch-thickness" type="range" min="1" max="5" step="1" value="2"><output id="ch-thickness-val">2</output></label>
+            <label class="look" for="ch-gap"><span>Gap</span><input id="ch-gap" type="range" min="0" max="12" step="1" value="3"><output id="ch-gap-val">3</output></label>
+            <div class="row">
+              <label class="check"><input id="ch-outline" type="checkbox" checked> Outline</label>
+              <label class="check"><input id="ch-dot" type="checkbox"> Dot</label>
+              <label class="check"><input id="ch-dynamic" type="checkbox"> Dynamic</label>
+            </div>
           </div>
 
           <div class="drawer-group">
-            <h3>Keybinds</h3>
-            <div class="movement-bindings">
-              <div class="bind-row"><span id="forward-bind-label">Forward</span><button id="forward-bind" aria-labelledby="forward-bind-label forward-bind" type="button"></button></div>
-              <div class="bind-row"><span id="backward-bind-label">Backward</span><button id="backward-bind" aria-labelledby="backward-bind-label backward-bind" type="button"></button></div>
-              <div class="bind-row"><span id="left-bind-label">Strafe left</span><button id="left-bind" aria-labelledby="left-bind-label left-bind" type="button"></button></div>
-              <div class="bind-row"><span id="right-bind-label">Strafe right</span><button id="right-bind" aria-labelledby="right-bind-label right-bind" type="button"></button></div>
-              <div class="bind-row"><span id="jump-bind-label">Jump</span><button id="jump-bind" aria-labelledby="jump-bind-label jump-bind" type="button"></button></div>
-              <div class="bind-row"><span id="crouch-bind-label">Crouch</span><button id="crouch-bind" aria-labelledby="crouch-bind-label crouch-bind" type="button"></button></div>
-              <div class="bind-row"><span id="walk-bind-label">Walk</span><button id="walk-bind" aria-labelledby="walk-bind-label walk-bind" type="button"></button></div>
-              <div class="bind-row"><span id="jumpbug-bind-label">Jumpbug</span><button id="jumpbug-bind" aria-labelledby="jumpbug-bind-label jumpbug-bind" type="button"></button></div>
-              <div class="bind-row"><span id="edgebug-bind-label">Edgebug</span><button id="edgebug-bind" aria-labelledby="edgebug-bind-label edgebug-bind" type="button"></button></div>
-              <div class="bind-row"><span id="edgejump-bind-label">Edgejump</span><button id="edgejump-bind" aria-labelledby="edgejump-bind-label edgejump-bind" type="button"></button></div>
-              <div class="bind-row"><span id="inspect-bind-label">Inspect</span><button id="inspect-bind" aria-labelledby="inspect-bind-label inspect-bind" type="button"></button></div>
-              <div class="bind-row"><span id="noclip-bind-label">Noclip</span><button id="noclip-bind" aria-labelledby="noclip-bind-label noclip-bind" type="button"></button></div>
-              <div class="bind-row"><span id="pixelSurf-bind-label">Pixel surf</span><button id="pixelSurf-bind" aria-labelledby="pixelSurf-bind-label pixelSurf-bind" type="button"></button></div>
+            <h3>HUD layout <kbd>H</kbd></h3>
+            <label class="look setting-select" for="hud-style"><span>HUD mode</span><select id="hud-style">
+              <option value="csgo">CS:GO (2016–2018)</option>
+              <option value="indicators">Indicators (minimal)</option>
+              <option value="valorant">Match</option>
+              <option value="clean">Clean</option>
+            </select></label>
+            <label class="check"><input id="ind-show-tech" type="checkbox" checked> Show hold eb / jb / px indicators</label>
+            <label class="check"><input id="ind-show-speed" type="checkbox" checked> Show speed</label>
+            <label class="check"><input id="ind-show-takeoff" type="checkbox" checked> Show takeoff speed</label>
+            <label class="look setting-select" for="ind-font"><span>Indicator font</span><select id="ind-font">
+              <option value="Verdana" selected>Verdana</option>
+              <option value="Tahoma">Tahoma</option>
+              <option value="Segoe UI">Segoe UI</option>
+              <option value="Consolas">Consolas</option>
+            </select></label>
+            <label class="check"><input id="val-show-minimap" type="checkbox" checked> Show minimap</label>
+            <label class="check"><input id="bot-esp" type="checkbox"> Fake ESP for bots</label>
+          </div>
+
+          <div id="match-hud-fields" class="drawer-group">
+            <h3>Match HUD values</h3>
+            <div class="row">
+              <label class="look compact-field" for="fake-score-ally"><span>Allies</span><input id="fake-score-ally" type="number" min="0" max="25" value="8"></label>
+              <label class="look compact-field" for="fake-score-enemy"><span>Enemies</span><input id="fake-score-enemy" type="number" min="0" max="25" value="6"></label>
+              <label class="look compact-field" for="fake-armor"><span>Shield</span><select id="fake-armor"><option value="50" selected>50</option><option value="25">25</option><option value="0">0</option></select></label>
             </div>
-            <p id="binding-status" class="fine-print" role="status">Select a binding to change it.</p>
-            <p id="control-info" class="fine-print">Scroll wheel jump works on unassigned wheel directions. Press V in-game to toggle Aim Assist.</p>
+            <div class="row">
+              <label class="look compact-field" for="fake-player-name"><span>Player</span><input id="fake-player-name" type="text" maxlength="20" value="Player"></label>
+              <label class="look compact-field" for="fake-money"><span>Money</span><input id="fake-money" type="number" min="0" max="16000" step="50" value="800"></label>
+            </div>
+            <label class="check"><input id="clean-rec-hud" type="checkbox" checked> Hide REC badge in the HUD</label>
+            <button id="trigger-fake-kill" type="button">Test killfeed (K)</button>
           </div>
         </section>
+
+        <section id="settings-video" data-settings-panel="video" aria-label="Video and audio" hidden>
+          <div class="drawer-group">
+            <h3>Video</h3>
+            <label class="look" for="motion-blur"><span>Motion blur</span><input id="motion-blur" type="range" min="0" max="1.5" step="0.05" value="0"><output id="motion-blur-val">Off</output></label>
+            <label class="look setting-select" for="render-scale"><span>Render scale</span><select id="render-scale">
+              <option value="0.5">50%</option><option value="0.65">65%</option><option value="0.85">85%</option><option value="1" selected>100%</option>
+            </select></label>
+            <div id="mirage-video-grade" hidden>
+              <label class="look" for="mirage-contrast"><span>Mirage contrast</span><input id="mirage-contrast" type="range" min="0" max="200" step="1" value="100"><output id="mirage-contrast-val" for="mirage-contrast">100%</output></label>
+              <label class="look" for="mirage-saturation"><span>Mirage saturation</span><input id="mirage-saturation" type="range" min="0" max="160" step="1" value="110"><output id="mirage-saturation-val" for="mirage-saturation">110%</output></label>
+            </div>
+            <label class="check"><input id="reduced-distance" type="checkbox" checked> Reduced view distance</label>
+            <label class="check" title="Halves map texture memory and turns off antialiasing. Uses about 400 MB less RAM on Mirage. Reloads the app."><input id="performance-mode" type="checkbox"> Performance mode (less RAM, reloads)</label>
+            <div class="row">
+              <label class="check"><input id="show-fps" type="checkbox" checked> Show FPS</label>
+              <button id="run-benchmark" type="button" title="Walk the map with 5 live bots and measure Avg / 1% Low FPS">Run benchmark</button>
+              <button id="save-fps-log" type="button" disabled>Save FPS CSV</button>
+            </div>
+            <p id="benchmark-summary" class="fine-print" hidden></p>
+          </div>
+
+          <div class="drawer-group">
+            <h3>Audio</h3>
+            <label class="check"><input id="sfx-enabled" type="checkbox" checked> Sound effects</label>
+            <label class="look" for="sfx-volume"><span>Volume</span><input id="sfx-volume" type="range" min="0" max="1" step="0.05" value="0.55"><output id="sfx-volume-val">55%</output></label>
+          </div>
+        </section>
+      </div>
       </div>
 
       <p id="live-status" role="status" class="fine-print drawer-status"></p>
     </section>
   </div>
 
-  <!-- Armory drawer, docked the same way so the live viewmodel shows each weapon and skin -->
-  <div id="buy" class="overlay side-overlay" hidden>
-    <section class="drawer-panel armory-drawer" aria-label="Armory and Skins">
-      <div class="drawer-head">
-        <div>
-          <h2>Armory</h2>
-          <p id="buy-round" class="fine-print"></p>
-        </div>
-        <div class="row">
-          <select id="buy-agent-hands" aria-label="Agent gloves"><option value="Wushu">Jett</option></select>
-          <button id="buy-done" class="primary" type="button">Resume</button>
+  <!-- CS:GO-style buy menu: radial category wheel on the left, armory list on the right.
+       The wheel's six sectors are owned by src/armory-wheel.mjs; this mount is the single
+       element that module fills. The numbered join hints and footer stay outside it so a
+       re-render cannot discard them. -->
+  <div id="buy" class="overlay side-overlay armory-screen" role="dialog" aria-modal="true" aria-labelledby="buy-dialog-title" hidden>
+    <h2 id="buy-dialog-title" hidden>Buy menu</h2>
+    <section class="drawer-panel armory-drawer" aria-label="Buy menu">
+      <div class="armory-wheel">
+        <div id="armory-wheel" class="armory-wheel-mount"></div>
+        <div class="armory-wheel-keys" aria-hidden="true">
+          <kbd class="armory-wheel-key armory-key" data-slot="1">1</kbd>
+          <kbd class="armory-wheel-key armory-key" data-slot="2">2</kbd>
+          <kbd class="armory-wheel-key armory-key" data-slot="3">3</kbd>
+          <kbd class="armory-wheel-key armory-key" data-slot="4">4</kbd>
+          <kbd class="armory-wheel-key armory-key" data-slot="5">5</kbd>
+          <kbd class="armory-wheel-key armory-key" data-slot="6">6</kbd>
         </div>
       </div>
 
-      <nav id="armory-tabs" class="settings-nav" aria-label="Categories">
-        <button type="button" data-weapon-cat="all" aria-pressed="true">All</button>
-        <button type="button" data-weapon-cat="Melee" aria-pressed="false">Knives</button>
-        <button type="button" data-weapon-cat="Rifle" aria-pressed="false">Rifles</button>
-        <button type="button" data-weapon-cat="Pistol" aria-pressed="false">Pistols</button>
-        <button type="button" data-weapon-cat="SMG" aria-pressed="false">SMGs</button>
-        <button type="button" data-weapon-cat="Sniper" aria-pressed="false">Snipers</button>
-        <button type="button" data-weapon-cat="Shotgun" aria-pressed="false">Heavy</button>
-        <button type="button" data-weapon-cat="Grenade" aria-pressed="false" hidden>Grenades</button>
-      </nav>
+      <aside class="armory-side" aria-label="Armory">
+        <section class="armory-list-panel">
+          <div class="armory-list-head">
+            <div>
+              <h2 class="armory-list-title">Buy menu</h2>
+              <p id="buy-round" class="fine-print"></p>
+            </div>
+            <div class="row">
+              <select id="buy-agent-hands" aria-label="Agent gloves"><option value="Wushu">Jett</option></select>
+              <button id="buy-done" class="primary" type="button">Resume</button>
+            </div>
+          </div>
 
-      <div class="drawer-scroll armory-scroll">
-        <div id="weapons" class="weapons"></div>
-        <div id="skin-drawer" class="skin-drawer" aria-label="Skins">
-          <h3 id="skin-weapon-title">Vandal</h3>
-          <input id="knife-search" type="search" placeholder="Search knives" aria-label="Search knives" autocomplete="off" hidden>
-          <div id="skin-list" class="skin-list"></div>
-          <p id="skin-status" class="fine-print" role="status"></p>
-        </div>
-      </div>
+          <!-- The app still owns these category tabs; the wheel mirrors them. -->
+          <nav id="armory-tabs" class="settings-nav" aria-label="Categories" hidden>
+            <button type="button" data-weapon-cat="all" aria-pressed="true">All</button>
+            <button type="button" data-weapon-cat="Melee" aria-pressed="false">Knives</button>
+            <button type="button" data-weapon-cat="Rifle" aria-pressed="false">Rifles</button>
+            <button type="button" data-weapon-cat="Pistol" aria-pressed="false">Pistols</button>
+            <button type="button" data-weapon-cat="SMG" aria-pressed="false">SMGs</button>
+            <button type="button" data-weapon-cat="Sniper" aria-pressed="false">Snipers</button>
+            <button type="button" data-weapon-cat="Shotgun" aria-pressed="false">Heavy</button>
+            <button type="button" data-weapon-cat="Grenade" aria-pressed="false" hidden>Grenades</button>
+          </nav>
+
+          <div class="drawer-scroll armory-scroll">
+            <div id="weapons" class="weapons"></div>
+            <div id="skin-drawer" class="skin-drawer" aria-label="Skins">
+              <h3 id="skin-weapon-title">Vandal</h3>
+              <input id="knife-search" type="search" placeholder="Search knives" aria-label="Search knives" autocomplete="off" hidden>
+              <div id="skin-list" class="skin-list"></div>
+              <p id="skin-status" class="fine-print" role="status"></p>
+            </div>
+          </div>
+        </section>
+
+        <!-- Empty mounts the modules own. The legacy list above keeps every id the current
+             app queries; the wiring hides it when a module panel takes over the column. -->
+        <div id="armory-panel" class="armory-panel-mount"></div>
+        <div id="skin-menu" class="skin-menu-mount" role="dialog" aria-modal="true" aria-labelledby="skin-menu-dialog-title"></div>
+        <h2 id="skin-menu-dialog-title" hidden>Weapon finishes</h2>
+      </aside>
+
+      <footer class="armory-footer" aria-label="Buy menu shortcuts">
+        <span class="armory-footer__hint"><kbd class="armory-key">[1-6]</kbd><span>CATEGORIES</span></span>
+        <span class="armory-footer__hint"><kbd class="armory-key">[ESC]</kbd><span>BACK</span></span>
+        <span class="armory-footer__hint"><kbd class="armory-key">[ENTER]</kbd><span>EQUIP</span></span>
+      </footer>
     </section>
   </div>
 

@@ -5,3 +5,10 @@
 __pycache__/
 /src-tauri/target/
 /src-tauri/gen/
+# CS2-extracted textures stay out of git like the map packs: the finish library (~5.7 GB,
+# tools/cs2/build-packaged-finish-library.py) and glove-skin textures (~150 MB,
+# tools/cs2/install-glove-layers.mjs) are regenerated from a local CS2 export.
+/assets/finishes/
+/assets/glove-skins/
+# Source 2 Viewer crash log.
+/exceptions.txt

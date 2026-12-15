@@ -21,6 +21,31 @@ const { listTakeFiles, validRecentName, writeRecentTake } = require('./recent-ta
 const origin = 'sandbox://studio';
 const entry = `${origin}/index.html`;
 const files = new Set(['/index.html', '/src/styles.css', '/build/renderer.js', '/assets/icon.svg']);
+// Read-only data assets live under their own folders rather than an arbitrary file route.
+// Weapon silhouettes feed the armory panel and finish swatches feed the skin picker; both are
+// shipped by electron-builder (`build.files`) and copied by tools/build-tauri-web.cjs.
+const assetFolders = ['/assets/glove-skins/', '/assets/weapon-icons/', '/assets/finishes/'];
+// Resolve a sandbox:// URL to a file inside the app directory, or null when the route is not allowlisted.
+// The resolved path must stay inside a listed asset folder, so dot segments, backslashes and encoded
+// separators cannot escape the packaged assets even on Windows.
+function resolveSandboxAsset(appPath, rawUrl) {
+  let url;
+  try { url = new URL(rawUrl); } catch { return null; }
+  if (url.host !== 'studio') return null;
+  let pathname;
+  try { pathname = decodeURIComponent(url.pathname); } catch { return null; }
+  if (pathname.includes('\0') || pathname.includes('\\')) return null;
+  const root = path.resolve(appPath);
+  if (files.has(pathname)) {
+    const file = path.resolve(root, pathname.slice(1));
+    return file.startsWith(root + path.sep) ? file : null;
+  }
+  const folder = assetFolders.find(candidate => pathname.startsWith(candidate));
+  if (!folder) return null;
+  const base = path.resolve(root, folder.slice(1));
+  const target = path.resolve(root, pathname.slice(1));
+  return target.startsWith(base + path.sep) ? target : null;
+}
 // Automated smoke runs save into a folder instead of opening a dialog on the user's screen.
 function showSaveDialog(window, options) {
   const folder = !app.isPackaged && process.env.STRAFE_SMOKE === '1' && process.env.STRAFE_SMOKE_SAVE_DIR;
@@ -72,7 +97,9 @@ async function takeLibraryChoices() {
   return [...saved, ...recent].sort((a, b) => b.modified - a.modified).slice(0, 48);
 }
 
-protocol.registerSchemesAsPrivileged([{ scheme: 'sandbox', privileges: { standard: true, secure: true } }]);
+// supportFetchAPI lets the renderer use fetch() for packaged JSON (finish manifests, catalogs);
+// XHR and <img> already work with the standard/secure privileges alone.
+protocol.registerSchemesAsPrivileged([{ scheme: 'sandbox', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
 
 const ownsInstance = !app.isPackaged || app.requestSingleInstanceLock();
 if (!ownsInstance) app.quit();
@@ -80,9 +107,9 @@ if (!ownsInstance) app.quit();
 app.whenReady().then(() => {
   if (!ownsInstance) return;
   protocol.handle('sandbox', request => {
-    const url = new URL(request.url);
-    if (url.host !== 'studio' || !files.has(url.pathname)) return new Response(null, { status: 404 });
-    return net.fetch(pathToFileURL(path.join(app.getAppPath(), url.pathname.slice(1))).href);
+    const file = resolveSandboxAsset(app.getAppPath(), request.url);
+    if (!file) return new Response(null, { status: 404 });
+    return net.fetch(pathToFileURL(file).href).catch(() => new Response(null, { status: 404 }));
   });
 
   const sessionPolicy = session.defaultSession;

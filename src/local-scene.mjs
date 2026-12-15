@@ -339,6 +339,7 @@ export async function loadEmbeddedGlb(bytes, options) {
   if (boundedImages) loader.register(boundedImages.plugin)
   try {
     const result = await loader.parseAsync(binary ? json : bytes, '')
+    if (options?.orphanNodes) result.orphans = await loadOrphanNodes(json, result.parser, options.orphanNodes)
     boundedImages?.own(result.scene)
     return result
   } catch (error) {
@@ -348,6 +349,21 @@ export async function loadEmbeddedGlb(bytes, options) {
     binary = null
     boundedImages?.releaseInput()
   }
+}
+
+// Source 2 exports keep some meshes (CS2 agents' first-person sleeves) as nodes
+// that no glTF scene references, so the loader never builds them on its own.
+function loadOrphanNodes(json, parser, pattern) {
+  const reachable = new Set()
+  const walk = index => {
+    if (reachable.has(index) || !json.nodes?.[index]) return
+    reachable.add(index)
+    for (const child of json.nodes[index].children ?? []) walk(child)
+  }
+  for (const scene of json.scenes ?? []) for (const root of scene.nodes ?? []) walk(root)
+  const wanted = (json.nodes ?? []).flatMap((node, index) =>
+    !reachable.has(index) && node.mesh !== undefined && pattern.test(node.name ?? '') ? [index] : [])
+  return Promise.all(wanted.map(index => parser.getDependency('node', index)))
 }
 
 async function loadPreparedHavenPng(blob, name, dimensionLimit, colorSpace = THREE.SRGBColorSpace, byteLimit = 2 * 1024 ** 2) {

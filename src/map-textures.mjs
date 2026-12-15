@@ -29,12 +29,14 @@ export function mapTextureBudget(mapId, performance = false) {
 const ownedSources = new WeakMap()
 const preparedBitmaps = new WeakSet()
 const decodeQueue = []
-const MAX_PARALLEL_DECODES = 2
+// Decoding runs off the main thread, so use the spare cores; each decode is already resized to its
+// texture budget, which bounds the memory a wider queue can hold at once.
+export const MAX_PARALLEL_DECODES = Math.max(2, Math.min(6, Math.floor((globalThis.navigator?.hardwareConcurrency ?? 4) / 2)))
 let activeDecodes = 0
 
-async function decodeWithLimit(decode) {
+async function decodeWithLimit(decode, { priority = false } = {}) {
   if (activeDecodes < MAX_PARALLEL_DECODES) activeDecodes++
-  else await new Promise(resolve => decodeQueue.push(resolve))
+  else await new Promise(resolve => priority ? decodeQueue.unshift(resolve) : decodeQueue.push(resolve))
   try {
     return await decode()
   } finally {
@@ -45,8 +47,10 @@ async function decodeWithLimit(decode) {
 }
 
 export async function decodePreparedMapBitmap(blob) {
+  // The few prepared layers (lighting atlases, sky, masks) gate the map, so they skip ahead of
+  // the hundreds of scene textures queued behind them.
   const bitmap = await decodeWithLimit(() =>
-    createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' }))
+    createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' }), { priority: true })
   preparedBitmaps.add(bitmap)
   return bitmap
 }

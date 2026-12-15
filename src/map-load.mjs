@@ -8,7 +8,7 @@ import { COLLISION_CACHE_VERSION, deriveMeshCollision, resolveTeamSpawns, restor
 import { loadMapTraversal } from './map-traversal.mjs';
 import { attachMapProps, prepareMapProps } from './map-props.mjs';
 import { MAP_SITES } from './match.mjs';
-import { mapTextureBudget } from './map-textures.mjs';
+import { disposePreparedMapBitmap, mapTextureBudget } from './map-textures.mjs';
 import {
   CS_BAKED_LIGHTING_FILE, CS_BAKED_LIGHTING_LIMITS, CS_ENVIRONMENT_FILE, CS_ENVIRONMENT_MAX_BYTES, validateBakedLighting,
   validateEnvironment,
@@ -32,9 +32,17 @@ export async function loadMapBakedLighting({ lightmapFile, bakedLightingFile, su
       bakedLightingFile.size <= CS_BAKED_LIGHTING_LIMITS.descriptor) {
     descriptor = validateBakedLighting(JSON.parse(await bakedLightingFile.text()), code, sceneSha256);
   }
-  const sunShadow = descriptor?.shadow ? await loadMapSunShadow(sunShadowFile, code).catch(() => undefined) : undefined;
-  const rgbm = sunShadow && descriptor.irradiance
-    ? await loadMapIrradiance(irradianceRgbmFile, code).catch(() => undefined) : undefined;
+  // The shadow and RGBM layers decode together; the RGBM atlas only counts with its shadow.
+  const [sunShadow, rgbmLayer] = await Promise.all([
+    descriptor?.shadow ? loadMapSunShadow(sunShadowFile, code).catch(() => undefined) : undefined,
+    descriptor?.shadow && descriptor.irradiance ? loadMapIrradiance(irradianceRgbmFile, code).catch(() => undefined) : undefined,
+  ]);
+  let rgbm = rgbmLayer;
+  if (rgbm && !sunShadow) {
+    disposePreparedMapBitmap(rgbm);
+    rgbm.dispose();
+    rgbm = undefined;
+  }
   const irradiance = rgbm ?? await loadMapIrradiance(lightmapFile, code).catch(() => undefined);
   return { irradiance, bakedLighting: sunShadow ? { ...descriptor, sunShadow } : undefined };
 }
@@ -55,11 +63,17 @@ export async function prepareLocalMap(definition, manifest, model, {
   if (definition.external && Object.getOwnPropertyDescriptor(model, 'rawBytes')?.writable) model.rawBytes = undefined;
   const environmentPromise = definition.external
     ? loadMapEnvironment(environmentFile, definition.code).catch(() => undefined) : undefined;
+  const timed = (name, promise) => {
+    const start = globalThis.performance.now();
+    return Promise.resolve(promise).finally(() => {
+      try { globalThis.performance.measure(`load:scene ${name}`, { start }); } catch { /* best-effort */ }
+    });
+  };
   const [
     { scene: geometry }, terrainBase, sourceColors, sky, fog, emissive, sun, { sites, checkpoints, teams }, traversal,
     { irradiance, bakedLighting }, skyPanorama, environment, cachedCollision,
   ] = await Promise.all([
-    geometryPromise,
+    timed('glb', geometryPromise),
     terrainImage ? loadHavenTerrainTexture(terrainImage).catch(() => undefined) : undefined,
     colourFiles?.length ? loadHavenSourceColors(colourFiles, true).catch(() => undefined) : undefined,
     loadHavenSky(skyModel, skyTexture, skyParts).catch(() => undefined),
@@ -68,14 +82,14 @@ export async function prepareLocalMap(definition, manifest, model, {
     loadHavenSun(sunFile, definition.code).catch(() => undefined),
     loadMapLocations(sitesFile, sceneSha256).catch(() => ({})),
     loadMapTraversal(traversalFile, definition.code, sceneSha256).catch(() => undefined),
-    loadMapBakedLighting({ lightmapFile, bakedLightingFile, sunShadowFile, irradianceRgbmFile }, definition.code, sceneSha256,
-      environmentPromise).catch(() => ({})),
-    loadMapSkyPanorama(skyPanoramaFile, definition.code).catch(() => undefined),
-    environmentPromise,
+    timed('baked-lighting', loadMapBakedLighting({ lightmapFile, bakedLightingFile, sunShadowFile, irradianceRgbmFile }, definition.code, sceneSha256,
+      environmentPromise).catch(() => ({}))),
+    timed('sky', loadMapSkyPanorama(skyPanoramaFile, definition.code).catch(() => undefined)),
+    timed('environment', environmentPromise),
     !authored && sceneSha256 && collisionCache ? collisionCache.get(definition.id).catch(() => null) : null,
   ]);
 
-  const props = await prepareMapProps(propFiles, definition.code, sceneSha256, geometry);
+  const props = await timed('props', prepareMapProps(propFiles, definition.code, sceneSha256, geometry));
   let course;
   if (authored) {
     course = authored;
@@ -110,8 +124,10 @@ export async function prepareLocalMap(definition, manifest, model, {
   // materialGroups stays off: its multi-map shader saved ~17 draws on Mirage but cost ~40% of the frame
   // (118 -> 68 FPS in a match) because every merged draw samples up to eight albedo maps. Simpler per-material
   // shaders are faster on this renderer.
+  const worldStart = globalThis.performance.now();
   const scene = createLocalWorldFromModel(course, geometry, { castShadows: Boolean(authored),
     terrainBase, sourceColors, multiDraw, sky, fog, emissive, sun, irradiance, skyPanorama, environment, bakedLighting });
   attachMapProps(course, scene, props);
+  try { globalThis.performance.measure('load:scene world', { start: worldStart }); } catch { /* best-effort */ }
   return { course, scene };
 }

@@ -37,6 +37,10 @@
     "src/recent-takes.cjs",
       "src/styles.css",
       "assets/icon.svg",
+      "assets/glove-skins/**/*.png",
+      "assets/finishes/**/*.png",
+      "assets/finishes/**/*.json",
+      "assets/weapon-icons/**/*.svg",
       "!node_modules/**"
     ],
     "win": {

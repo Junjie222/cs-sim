@@ -207,6 +207,119 @@ test('Nuke installs as a second Counter-Strike map pack with its own armory and 
   assert.deepEqual(records.flatMap(record => record.teamModel ? [record.teamModel] : []), ['ct']);
 });
 
+test('reads optional pinned glove layer sidecars beside ct-hands and rejects unpinned or unsafe ones', async t => {
+  const { documents } = await fixture(t);
+  const root = path.join(documents, 'Valorant-Source', 'maps', 'de_mirage');
+  const hash = data => createHash('sha256').update(data).digest('hex');
+  const pinned = async (layer, data) => {
+    const file = `source-teams/glove-${layer}.glb`;
+    await put(root, file, data);
+    await put(root, `source-teams/glove-${layer}.json`, JSON.stringify({ file, sha256: hash(data) }));
+  };
+  await put(root, 'scene.glb', 'map');
+  await put(root, 'source-teams/t.glb', 't rig');
+  await put(root, 'source-teams/ct-hands.glb', 'ct hands');
+  await put(root, 'source-teams/ct-hands.json', JSON.stringify({ file: 'source-teams/ct-hands.glb', sha256: hash('ct hands') }));
+  await pinned('slick', 'slick rig');
+  await pinned('sporty', 'sporty rig');
+  // Rejected sidecars: mismatched hash, wrong file path, oversized descriptor,
+  // missing sidecar, missing GLB, and an unknown layer id.
+  await put(root, 'source-teams/glove-specialist.glb', 'specialist rig');
+  await put(root, 'source-teams/glove-specialist.json', JSON.stringify({ file: 'source-teams/glove-specialist.glb', sha256: hash('other') }));
+  await put(root, 'source-teams/glove-handwrap.glb', 'handwrap rig');
+  await put(root, 'source-teams/glove-handwrap.json', JSON.stringify({ file: 'source-teams/ct-hands.glb', sha256: hash('ct hands') }));
+  await put(root, 'source-teams/glove-motorcycle.glb', 'motorcycle rig');
+  await put(root, 'source-teams/glove-motorcycle.json', JSON.stringify({ file: '../ct-hands.glb', sha256: hash('motorcycle rig') }));
+  await put(root, 'source-teams/glove-bloodhound.glb', 'bloodhound rig');
+  await put(root, 'source-teams/glove-bloodhound.json', ' '.repeat(2000));
+  await put(root, 'source-teams/glove-brokenfang.glb', 'brokenfang rig');
+  await put(root, 'source-teams/glove-unknown.glb', 'unknown rig');
+  await put(root, 'source-teams/glove-unknown.json', JSON.stringify({ file: 'source-teams/glove-unknown.glb', sha256: hash('unknown rig') }));
+  await put(root, 'map-manifest.json', JSON.stringify({ schema: 'mvm-map-pack-1', name: 'Mirage', codename: 'de_mirage',
+    scene: { file: 'scene.glb', sha256: hash('map') },
+    teamModels: { t: { file: 'source-teams/t.glb', sha256: hash('t rig') } } }));
+
+  const load = () => readDirectorMap(documents, 'local-mirage', { armorySlots: [], lightmap: false });
+  const records = await load();
+  // Existing ct-hands layer and team models are unchanged.
+  const ctHands = records.find(record => record.teamModel === 'ct-hands');
+  assert.equal(ctHands?.relativePath, 'de_mirage/source-teams/ct-hands.glb');
+  assert.equal(Buffer.from(ctHands.bytes).toString(), 'ct hands');
+  assert.deepEqual(records.flatMap(record => record.teamModel && record.teamModel !== 'ct-hands' ? [record.teamModel] : []), ['t']);
+  const layers = records.filter(record => record.gloveLayer);
+  assert.deepEqual(layers.map(record => [record.gloveLayer, record.gloveLayerSha256, record.relativePath, Buffer.from(record.bytes).toString()]).sort(),
+    [['slick', hash('slick rig'), 'de_mirage/source-teams/glove-slick.glb', 'slick rig'],
+      ['sporty', hash('sporty rig'), 'de_mirage/source-teams/glove-sporty.glb', 'sporty rig']]);
+
+  // An oversized GLB is rejected even when the sidecar pins its hash.
+  const oversized = Buffer.alloc(32 * 1024 ** 2 + 1);
+  await pinned('slick', oversized);
+  assert.deepEqual((await load()).filter(record => record.gloveLayer).map(record => record.gloveLayer), ['sporty']);
+});
+
+test('accepts exactly the seven glove layer contracts and ignores malformed sidecars', async t => {
+  const { documents } = await fixture(t);
+  const root = path.join(documents, 'Valorant-Source', 'maps', 'de_mirage');
+  const hash = data => createHash('sha256').update(data).digest('hex');
+  const sidecar = (layer, data, descriptor) => put(root, `source-teams/glove-${layer}.json`,
+    JSON.stringify(descriptor ?? { file: `source-teams/glove-${layer}.glb`, sha256: hash(data) }));
+  const layerIds = ['slick', 'specialist', 'handwrap', 'motorcycle', 'bloodhound', 'brokenfang', 'sporty'];
+  await put(root, 'scene.glb', 'map');
+  // No manifest teamModels field is required for the optional glove layers to load.
+  await put(root, 'map-manifest.json', JSON.stringify({ schema: 'mvm-map-pack-1', name: 'Mirage', codename: 'de_mirage',
+    scene: { file: 'scene.glb', sha256: hash('map') } }));
+  for (const layer of layerIds) {
+    await put(root, `source-teams/glove-${layer}.glb`, `${layer} rig`);
+    await sidecar(layer, `${layer} rig`);
+  }
+  // Non-contract sidecars beside the valid ones: hardknuckle is ct-hands, unknown ids
+  // are ignored, uppercase/short hashes are rejected, and a sidecar may only pin its
+  // own exact file under source-teams/.
+  await put(root, 'source-teams/glove-hardknuckle.glb', 'hardknuckle rig');
+  await sidecar('hardknuckle', 'hardknuckle rig');
+  await put(root, 'source-teams/glove-extra.glb', 'extra rig');
+  await sidecar('extra', 'extra rig');
+
+  const loadLayers = async () => (await readDirectorMap(documents, 'local-mirage', { armorySlots: [], lightmap: false }))
+    .filter(record => record.gloveLayer);
+  const all = await loadLayers();
+  assert.deepEqual(all.map(record => ({
+    layer: record.gloveLayer,
+    hash: record.gloveLayerSha256,
+    path: record.relativePath,
+    bytes: Buffer.from(record.bytes).toString(),
+  })).sort((a, b) => a.layer.localeCompare(b.layer)), layerIds.map(layer => ({
+    layer,
+    hash: hash(`${layer} rig`),
+    path: `de_mirage/source-teams/glove-${layer}.glb`,
+    bytes: `${layer} rig`,
+  })).sort((a, b) => a.layer.localeCompare(b.layer)));
+
+  const before = (await loadLayers()).length;
+  for (const [layer, descriptor, glb = `${layer} rig`] of [
+    ['specialist', { file: 'source-teams/glove-specialist.glb', sha256: hash('specialist rig').toUpperCase() }],
+    ['specialist', { file: 'source-teams/glove-specialist.glb', sha256: hash('specialist rig').slice(1) }],
+    ['specialist', { file: 'source-teams/glove-specialist.glb', sha256: `${hash('specialist rig')}0` }],
+    ['specialist', { file: 'source-teams/glove-specialist.glb', sha256: hash('specialist rig'), extra: true, file2: 'x' }, 'tampered'],
+    ['handwrap', { file: 'source-teams/glove-handwrap.glb ', sha256: hash('handwrap rig') }],
+    ['handwrap', { file: 'source-teams\\glove-handwrap.glb', sha256: hash('handwrap rig') }],
+    ['handwrap', { file: 'source-teams/glove-handwrap.glb', sha256: hash('handwrap rig') }, 'handwrap rig '],
+    ['motorcycle', { file: 'source-teams/glove-sporty.glb', sha256: hash('sporty rig') }],
+    ['bloodhound', null, 'bloodhound rig'],
+    ['brokenfang', 'not-an-object', 'brokenfang rig'],
+  ]) {
+    const original = await readFile(path.join(root, 'source-teams', `glove-${layer}.glb`));
+    if (glb !== `${layer} rig`) await put(root, `source-teams/glove-${layer}.glb`, glb);
+    if (descriptor === null) await sidecar(layer, `${layer} rig`, 'null'); // JSON null descriptor
+    else await sidecar(layer, `${layer} rig`, descriptor);
+    const after = await loadLayers();
+    assert.equal(after.length, before - 1, `${layer} rejected for ${JSON.stringify(descriptor)}`);
+    assert.ok(!after.some(record => record.gloveLayer === layer));
+    await put(root, `source-teams/glove-${layer}.glb`, original);
+    await sidecar(layer, `${layer} rig`);
+  }
+});
+
 test('keeps Director and supplemental melee keys distinct and requires the supplemental animation bank', async t => {
   const { documents, root } = await fixture(t);
   const supplemental = path.join(documents, 'Valorant-Source', 'melee');

@@ -29,11 +29,15 @@ async function main() {
     await fs.mkdir(path.dirname(path.join(out, rel)), { recursive: true });
     await fs.copyFile(path.join(root, rel), path.join(out, rel));
   }
+  await fs.cp(path.join(root, 'assets', 'glove-skins'), path.join(out, 'assets', 'glove-skins'), { recursive: true });
+  await fs.cp(path.join(root, 'assets', 'finishes'), path.join(out, 'assets', 'finishes'), { recursive: true });
+  await fs.cp(path.join(root, 'assets', 'weapon-icons'), path.join(out, 'assets', 'weapon-icons'), { recursive: true });
   const html = await fs.readFile(path.join(root, 'index.html'), 'utf8');
   const tauriHtml = html
-    .replace('connect-src blob: data:', 'connect-src blob: data: ipc: http://ipc.localhost')
+    .replace("connect-src 'self' sandbox: blob: data:", "connect-src 'self' sandbox: blob: data: ipc: http://ipc.localhost")
     .replace('<script src="build/renderer.js" defer></script>', '<script src="build/studio.js" defer></script>');
-  if (tauriHtml === html || !tauriHtml.includes('build/studio.js') || !tauriHtml.includes('http://ipc.localhost')) {
+  if (tauriHtml === html || !tauriHtml.includes('build/studio.js') ||
+      !tauriHtml.includes("connect-src 'self' sandbox: blob: data: ipc: http://ipc.localhost")) {
     throw new Error('index.html changed shape; update tools/build-tauri-web.cjs.');
   }
   await fs.writeFile(path.join(out, 'index.html'), tauriHtml);

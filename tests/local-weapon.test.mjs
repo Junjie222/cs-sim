@@ -4,13 +4,14 @@ import { AnimationMixer } from 'three'
 import { clone } from 'three/addons/utils/SkeletonUtils.js'
 import { loadLocalWeapon, MAX_LOCAL_WEAPON_GLB_BYTES } from '../src/local-weapon.mjs'
 
-function weaponGlb({ uri, positions = [-0.05, 0, 0, 0.05, 0, 0, 0, 0.03, -0.4] } = {}) {
+function weaponGlb({ uri, positions = [-0.05, 0, 0, 0.05, 0, 0, 0, 0.03, -0.4], orphan = false } = {}) {
   const binary = Buffer.from(new Float32Array([...positions, 0, 1, 0, 0, 0, 0.08, 0, 0]).buffer)
   const document = {
     asset: { version: '2.0' },
     scene: 0,
     scenes: [{ nodes: [0] }],
-    nodes: [{ mesh: 0 }],
+    // Source 2 exports leave the agents' first-person sleeves outside every scene.
+    nodes: [{ mesh: 0 }, ...(orphan ? [{ name: 'ctm_sas.firstperson_sleeves', mesh: 0 }, { name: 'ctm_sas.defusekit', mesh: 0 }] : [])],
     meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
     buffers: [{ byteLength: binary.length, uri }],
     bufferViews: [
@@ -52,6 +53,17 @@ test('loads an embedded meter-scale weapon and retains the authored clip and geo
   assert.ok(Math.abs(mesh.geometry.getAttribute('position').getZ(2) + 0.4) < 1e-7)
   assert.deepEqual(mesh.position.toArray(), [0, 0, 0])
   assert.deepEqual(model.animations.map(clip => clip.name), ['Reload'])
+})
+
+test('loads only the requested meshes that no glTF scene references, outside the scene', async () => {
+  const plain = await loadLocalWeapon(weaponGlb({ orphan: true }))
+  assert.equal(plain.extras, undefined)
+  const model = await loadLocalWeapon(weaponGlb({ orphan: true }), { orphanNodes: /firstperson_sleeves/i })
+  assert.deepEqual(model.extras.children.map(node => node.name), ['ctm_sasfirstperson_sleeves'])
+  assert.equal(model.extras.children[0].isMesh, true)
+  let inScene = 0
+  model.scene.traverse(node => { if (/sleeves|defusekit/.test(node.name)) inScene++ })
+  assert.equal(inScene, 0, 'actor clones of the scene never copy the sleeves')
 })
 
 test('clones animate independently, including GLB nodes without authored names', async () => {

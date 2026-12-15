@@ -50,24 +50,33 @@ test('the optional bot overlay draws living AI after the viewmodel and skips thu
   view.dispose();
 });
 
-test('hotbar warm-up renders only equipped assets offscreen once and restores the render target', () => {
+test('hotbar warm-up renders only equipped assets offscreen once and restores the render target', async () => {
   const world = new THREE.Scene();
   const course = { ...map, weapons: new Map([[0, localWeapon('warm-primary')], [1, localWeapon('warm-sidearm')],
     [FIREFLY_SLOT, localWeapon('warm-knife')], [4, localWeapon('unselected')]]) };
   const view = createView(world, course);
   let target = null;
   const prepared = [];
+  const compiled = [];
   const spy = { ...renderer, isWebGLRenderer: true, info: {}, autoClear: false,
     getRenderTarget() { return target; }, setRenderTarget(next) { target = next; },
+    properties: { get: () => ({}) }, initTexture() {},
+    // Programs compile on the display shader path before the one warm-up draw.
+    compileAsync(object, camera, scene) {
+      assert.ok(target?.isXRRenderTarget);
+      assert.equal(scene.name, 'FirstPersonViewmodels');
+      compiled.push(object.name);
+      return Promise.resolve(object);
+    },
     render(scene) {
       assert.equal(scene.name, 'FirstPersonViewmodels');
       assert.ok(target?.isXRRenderTarget);
       prepared.push(['warm-primary', 'warm-sidearm', 'warm-knife', 'unselected'].filter(name => scene.getObjectByName(name)));
     },
   };
-  view.warmHotbar(spy, [0, 1, FIREFLY_SLOT]);
-  view.warmHotbar(spy, [0, 1, FIREFLY_SLOT]);
+  await Promise.all([view.warmHotbar(spy, [0, 1, FIREFLY_SLOT]), view.warmHotbar(spy, [0, 1, FIREFLY_SLOT])]);
   assert.deepEqual(prepared, [['warm-primary'], ['warm-sidearm'], ['warm-knife']]);
+  assert.equal(compiled.length, 3);
   assert.equal(target, null);
   assert.equal(spy.autoClear, false);
   view.dispose();

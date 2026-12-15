@@ -146,6 +146,22 @@ export const WEAPONS = Object.freeze([
     category: 'Pistol', range: 45, ready: 0.8, automatic: false, ...pistol, fallbackSlot: rig,
     headDamage: pistol.headDamage ?? pistol.damage * 4, legDamage: pistol.legDamage ?? Math.floor(pistol.damage * 0.75),
   })),
+  ...prepared.cs2Roster.map(weapon => {
+    if (weapon.category === 'Melee') return {
+      name: weapon.name, category: 'Melee', magazine: 0, reserve: 0, damage: 40, range: 1.85,
+      interval: 0.48, equip: 0.45, automatic: false, melee: true,
+      secondary: Object.freeze({ damage: 70, range: 1.65, interval: 0.85 }),
+    };
+    const { name, category, magazine, reserve, damage, rate, reload, ready = 0.8, automatic = false,
+      pellets, spread, zoom, headDamage, legDamage, armorRatio, suppressed } = weapon;
+    return {
+      name, category, magazine, reserve, damage, interval: 1 / rate, reload, ready, automatic,
+      range: pellets ? 18 : category === 'Pistol' ? 45 : 140,
+      ...(pellets && { pellets, spread }), ...(zoom && { zoom, unzoomOnShot: true }),
+      headDamage: headDamage ?? damage, legDamage: legDamage ?? damage,
+      ...(armorRatio && { armorRatio }), ...(suppressed && { suppressed: true }),
+    };
+  }),
 ].map(weapon => {
   const category = weapon.pellets ? 'Shotgun' : weapon.category;
   const recoilRecovery = weapon.recoilRecovery ?? categoryRecovery[category] ??

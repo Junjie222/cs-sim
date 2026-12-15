@@ -172,4 +172,59 @@ const mirageEquipment = Object.freeze([
   { slot: 41, name: 'Incendiary Grenade', category: 'Grenade' },
   { slot: 42, name: 'Decoy Grenade', category: 'Grenade' },
 ]);
-module.exports = { maps, standardMaps, counterStrikeMapIds, mapPreparationOrder, addedFirearms, weaponCodeToSlot, agentCatalog, skinDisplayNames, meleeDisplayNames, butterflyCombVariant, p250Slot, awpSlot, deagleSlot, uspSlot, extraPistols, mirageEquipment };
+
+// The complete Counter-Strike 2 base armory. Slots 0-50 are fixed by older takes; every new weapon
+// appends here in slot order so saved takes and manifest entries stay stable.
+const ks = (slot, name, category, stats) => Object.freeze({ slot, name, category, ...stats });
+// CS2 ground run speeds in units per second, from the weapon scripts. Melee keeps the knife speed.
+const cs2RunSpeed = Object.freeze({
+  51: 225, 52: 225, 53: 215, 54: 220, 55: 210, 56: 220,
+  57: 230, 58: 215, 59: 215,
+  60: 240, 61: 240, 62: 220, 63: 235, 64: 230, 65: 230, 66: 240,
+  67: 220, 68: 215, 69: 210, 70: 225,
+  71: 240, 72: 195, 73: 195,
+});
+const meleeRunSpeed = 250;
+const cs2Roster = Object.freeze([
+  ks(51, 'M4A4', 'Rifle', { magazine: 30, reserve: 90, damage: 33, rate: 11.1, reload: 3.1, ready: 0.8, automatic: true, headDamage: 132, legDamage: 25, armorRatio: 1.4 }),
+  ks(52, 'M4A1-S', 'Rifle', { magazine: 20, reserve: 80, damage: 38, rate: 10, reload: 3.1, ready: 0.8, automatic: true, headDamage: 152, legDamage: 28, armorRatio: 1.4, suppressed: true }),
+  ks(53, 'Galil AR', 'Rifle', { magazine: 35, reserve: 90, damage: 30, rate: 11.1, reload: 3.0, ready: 0.8, automatic: true, headDamage: 120, legDamage: 23, armorRatio: 1.4 }),
+  ks(54, 'FAMAS', 'Rifle', { magazine: 25, reserve: 90, damage: 30, rate: 11.1, reload: 3.3, ready: 0.8, automatic: true, headDamage: 120, legDamage: 23, armorRatio: 1.4 }),
+  ks(55, 'SG 553', 'Rifle', { magazine: 30, reserve: 90, damage: 30, rate: 11.1, reload: 2.8, ready: 0.8, automatic: true, headDamage: 120, legDamage: 23, armorRatio: 1.4, zoom: [2] }),
+  ks(56, 'AUG', 'Rifle', { magazine: 30, reserve: 90, damage: 28, rate: 11.1, reload: 3.0, ready: 0.8, automatic: true, headDamage: 112, legDamage: 21, armorRatio: 1.4, zoom: [2] }),
+  ks(57, 'SSG 08', 'Sniper', { magazine: 10, reserve: 90, damage: 88, rate: 0.8, reload: 3.7, ready: 1.0, automatic: false, headDamage: 352, legDamage: 66, armorRatio: 1.95, zoom: [2.5, 5], unzoomOnShot: true }),
+  ks(58, 'G3SG1', 'Sniper', { magazine: 20, reserve: 90, damage: 80, rate: 4, reload: 4.7, ready: 1.0, automatic: false, headDamage: 320, legDamage: 60, armorRatio: 1.95, zoom: [2.5], unzoomOnShot: true }),
+  ks(59, 'SCAR-20', 'Sniper', { magazine: 20, reserve: 90, damage: 80, rate: 4, reload: 4.7, ready: 1.0, automatic: false, headDamage: 320, legDamage: 60, armorRatio: 1.95, zoom: [2.5], unzoomOnShot: true }),
+  ks(60, 'MP9', 'SMG', { magazine: 30, reserve: 120, damage: 26, rate: 14.3, reload: 2.1, ready: 0.7, automatic: true, headDamage: 104, legDamage: 19, armorRatio: 1.25 }),
+  ks(61, 'MAC-10', 'SMG', { magazine: 30, reserve: 100, damage: 29, rate: 13.3, reload: 2.6, ready: 0.7, automatic: true, headDamage: 116, legDamage: 22, armorRatio: 1.25 }),
+  ks(62, 'MP7', 'SMG', { magazine: 30, reserve: 120, damage: 29, rate: 12.5, reload: 3.1, ready: 0.7, automatic: true, headDamage: 116, legDamage: 22, armorRatio: 1.25 }),
+  ks(63, 'MP5-SD', 'SMG', { magazine: 30, reserve: 120, damage: 27, rate: 12.5, reload: 2.7, ready: 0.7, automatic: true, headDamage: 108, legDamage: 20, armorRatio: 1.25, suppressed: true }),
+  ks(64, 'UMP-45', 'SMG', { magazine: 25, reserve: 100, damage: 35, rate: 10, reload: 3.5, ready: 0.7, automatic: true, headDamage: 140, legDamage: 26, armorRatio: 1.25 }),
+  ks(65, 'P90', 'SMG', { magazine: 50, reserve: 100, damage: 26, rate: 14.3, reload: 3.4, ready: 0.7, automatic: true, headDamage: 104, legDamage: 19, armorRatio: 1.25 }),
+  ks(66, 'PP-Bizon', 'SMG', { magazine: 64, reserve: 120, damage: 27, rate: 12.5, reload: 2.4, ready: 0.7, automatic: true, headDamage: 108, legDamage: 20, armorRatio: 1.25 }),
+  ks(67, 'Nova', 'Shotgun', { magazine: 8, reserve: 32, damage: 26, rate: 1.25, reload: 3.8, ready: 0.8, pellets: 9, spread: 0.07, headDamage: 26, legDamage: 19 }),
+  ks(68, 'XM1014', 'Shotgun', { magazine: 7, reserve: 32, damage: 20, rate: 3.3, reload: 3.8, ready: 0.8, automatic: true, pellets: 6, spread: 0.07, headDamage: 20, legDamage: 15 }),
+  ks(69, 'Sawed-Off', 'Shotgun', { magazine: 7, reserve: 32, damage: 26, rate: 1.4, reload: 3.8, ready: 0.8, pellets: 8, spread: 0.11, headDamage: 26, legDamage: 19 }),
+  ks(70, 'MAG-7', 'Shotgun', { magazine: 5, reserve: 32, damage: 30, rate: 1.4, reload: 3.8, ready: 0.8, pellets: 8, spread: 0.08, headDamage: 30, legDamage: 22 }),
+  ks(71, 'Dual Berettas', 'Pistol', { magazine: 30, reserve: 120, damage: 38, rate: 6.7, reload: 3.8, ready: 0.8, headDamage: 152, legDamage: 28, armorRatio: 1.4 }),
+  ks(72, 'M249', 'Heavy', { magazine: 100, reserve: 200, damage: 32, rate: 12.5, reload: 5.7, ready: 1.0, automatic: true, headDamage: 128, legDamage: 24, armorRatio: 1.4 }),
+  ks(73, 'Negev', 'Heavy', { magazine: 150, reserve: 200, damage: 35, rate: 12.5, reload: 5.7, ready: 1.0, automatic: true, headDamage: 140, legDamage: 26, armorRatio: 1.4 }),
+  ks(74, 'Bayonet', 'Melee', {}),
+  ks(75, 'Flip Knife', 'Melee', {}),
+  ks(76, 'Gut Knife', 'Melee', {}),
+  ks(77, 'Huntsman Knife', 'Melee', {}),
+  ks(78, 'Falchion Knife', 'Melee', {}),
+  ks(79, 'Bowie Knife', 'Melee', {}),
+  ks(80, 'Shadow Daggers', 'Melee', {}),
+  ks(81, 'Ursus Knife', 'Melee', {}),
+  ks(82, 'Navaja Knife', 'Melee', {}),
+  ks(83, 'Stiletto Knife', 'Melee', {}),
+  ks(84, 'Talon Knife', 'Melee', {}),
+  ks(85, 'Classic Knife', 'Melee', {}),
+  ks(86, 'Paracord Knife', 'Melee', {}),
+  ks(87, 'Survival Knife', 'Melee', {}),
+  ks(88, 'Nomad Knife', 'Melee', {}),
+  ks(89, 'Skeleton Knife', 'Melee', {}),
+  ks(90, 'Kukri Knife', 'Melee', {}),
+].map(weapon => Object.freeze({ ...weapon, runSpeed: weapon.runSpeed ?? cs2RunSpeed[weapon.slot] ?? meleeRunSpeed })));
+module.exports = { maps, standardMaps, counterStrikeMapIds, mapPreparationOrder, addedFirearms, weaponCodeToSlot, agentCatalog, skinDisplayNames, meleeDisplayNames, butterflyCombVariant, p250Slot, awpSlot, deagleSlot, uspSlot, extraPistols, mirageEquipment, cs2Roster };

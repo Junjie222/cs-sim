@@ -15,6 +15,8 @@ import { AIM_ASSIST_PRESETS, botAgentCodeForSlot, botAnimationSnapshot, createMa
 import { createRecorder, parseReplay, replayDuration, sampleReplay, TRACER_SECONDS } from './replay.mjs';
 import { createGaitTracker, groundBelow } from './anim-gait.mjs';
 import { GLOVE_STYLES, gloveStyleId } from './gloves.mjs';
+import { GLOVE_SKINS } from './glove-skins.mjs';
+import { createGlovePicker } from './glove-picker.mjs';
 import { applyWeaponLoadout, readPracticeSpawns, readSessionLoadouts, sessionKey, snapshotPracticeSpawns, snapshotWeaponLoadout } from './session-loadout.mjs';
 import { aimWithRecoil, cameraRecoilPitch, cameraWithRecoil, createRecoil, stepRecoil } from './recoil.mjs';
 import { createFrameLog } from './frame-log.mjs';
@@ -29,7 +31,13 @@ import { clipTimeMap, cuesBetween, exportCueTimes, mixTakeAudio, takeSoundCues }
 import { captionAlpha, drawClipHud, keyBits, preloadNoticeIcons } from './clip-hud.mjs';
 import { killClips, killFeedAt, killWindow, takeKills } from './kill-feed.mjs';
 import { createKillFeedView } from './kill-feed-view.mjs';
-import { createNameBook, takeNameBook, weaponIconId } from './kill-notice.mjs';
+import { createArmoryWheel } from './armory-wheel.mjs';
+import { createArmoryPanel } from './armory-panel.mjs';
+import { getArmoryPriceLabel } from './armory-prices.mjs';
+import { decodeFinish, loadFinishLibrary } from './finish-library.mjs';
+import { createSkinMenu } from './skin-menu.mjs';
+import { applyWeaponFinish } from './weapon-finish.mjs';
+import { createNameBook, noticeIconUrl, takeNameBook, weaponIconId } from './kill-notice.mjs';
 import { isTypingTarget, keymap } from './editor-keys.mjs';
 import { createEditorSettings } from './editor-settings.mjs';
 import { createReplayEditor } from './replay-editor.mjs';
@@ -170,6 +178,7 @@ const USER_DEFAULT_SETTINGS = Object.freeze({
   enemyArmor: 'off',
   gloveCt: 'default',
   gloveT: 'default',
+  gloveSkin: '',
 });
 
 // Director cosmetic/armory state
@@ -181,8 +190,46 @@ const skinsByKey = new Map();
 const skinOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 let activeAgentHands = null;
 let selectedAgentCode = USER_DEFAULT_SETTINGS.agentCode;
+// CS:GO-style buy-menu categories. The wheel's six sectors, the 1-6 shortcuts and the
+// category tabs all resolve through this one table, so a slot's kind never drifts.
+// `weaponCategories` are the existing WEAPONS categories each sector owns; snipers are
+// rifles and shotguns/LMGs share Heavy, matching the Counter-Strike buy menu.
+const ARMORY_CATEGORIES = Object.freeze([
+  Object.freeze({ id: 'pistol', label: 'Pistols', key: '1', weaponCategories: Object.freeze(['Pistol']) }),
+  Object.freeze({ id: 'heavy', label: 'Heavy', key: '2', weaponCategories: Object.freeze(['Shotgun', 'Heavy']) }),
+  Object.freeze({ id: 'smg', label: 'SMGs', key: '3', weaponCategories: Object.freeze(['SMG']) }),
+  Object.freeze({ id: 'rifle', label: 'Rifles', key: '4', weaponCategories: Object.freeze(['Rifle', 'Sniper']) }),
+  Object.freeze({ id: 'equipment', label: 'Knives', key: '5', weaponCategories: Object.freeze(['Melee']) }),
+  Object.freeze({ id: 'grenade', label: 'Grenades', key: '6', weaponCategories: Object.freeze(['Grenade']) }),
+]);
+const ARMORY_CATEGORY_IDS = new Set(ARMORY_CATEGORIES.map(category => category.id));
+const ARMORY_CATEGORY_BY_ID = new Map(ARMORY_CATEGORIES.map(category => [category.id, category]));
+const ARMORY_CATEGORY_BY_KEY = new Map(ARMORY_CATEGORIES.map(category => [`Digit${category.key}`, category.id]));
+const ARMORY_TAB_BY_CATEGORY = new Map([
+  ['pistol', 'Pistol'], ['heavy', 'Shotgun'], ['smg', 'SMG'],
+  ['rifle', 'Rifle'], ['equipment', 'Melee'], ['grenade', 'Grenade'],
+]);
 let armoryCategory = 'all';
 let armoryFocusedSlot = 0;
+let armoryWheelElement = null;
+let armoryWheelSelection = null;
+let armoryWheelSignature = null;
+let armoryPanelSignature = null;
+let armoryLoadingSlot = null;
+let armorySkinMenu = null;
+let armorySkinSlot = null;
+let armorySkinPickToken = 0;
+let armoryFinishLibrary = null;
+let armoryFinishLibraryPromise = null;
+// The buy overlay is a side panel and does not manage focus like a <dialog>, so the app moves
+// focus into it, hands focus back to the control that opened it, and keeps a card selected in
+// the armory through the list's re-renders. `focusOverlayState` is the last overlay value
+// refresh() saw; comparing it makes open/close detection independent of which caller changed it.
+let buyFocusReturn = null;
+let focusOverlayState = null;
+const weaponFinishes = new Map();
+const weaponFinishHandles = new Map();
+const weaponFinishIds = new Map();
 
 let playerModelQueue = Promise.resolve();
 let sharedPlayerData;
@@ -265,6 +312,11 @@ setEnemyArmor(enemyArmor);
 // Older builds defaulted both sides to a skin texture painted onto gloves.
 let gloveCt = stored.teamHandsV2 ? gloveStyleId(stored.gloveCt) : 'default';
 let gloveT = stored.teamHandsV2 ? gloveStyleId(stored.gloveT) : 'default';
+// The glove picker chooses a GLOVE_SKINS id and groups the inventory by the exported
+// first-person layer (`glove`), not by the CS2 model the kit was authored for. The
+// legacy gloveCt/gloveT selects above keep their bare/default/hardknuckle values.
+const GLOVE_SKIN_IDS = new Set(GLOVE_SKINS.map(skin => skin.id));
+let gloveSkin = typeof stored.gloveSkin === 'string' && GLOVE_SKIN_IDS.has(stored.gloveSkin) ? stored.gloveSkin : '';
 let csAimAssist = stored.csAimAssist === true;
 selectedAgentCode = typeof stored.agentCode === 'string' ? stored.agentCode : USER_DEFAULT_SETTINGS.agentCode;
 const savedSkins = new Map(Object.entries(stored.weaponSkins ?? {})
@@ -340,6 +392,31 @@ for (const id of ['glove-ct', 'glove-t']) {
 }
 $('glove-ct').value = gloveCt;
 $('glove-t').value = gloveT;
+
+// A picked inventory skin reaches view.mjs/gloves.mjs through the same team style slots the
+// legacy selects feed; with no skin picked the two selects keep their own team values.
+function gloveStylesForView() {
+  return { ct: gloveSkin || gloveCt, t: gloveSkin || gloveT };
+}
+
+function mountGlovePicker() {
+  const host = $('glove-picker');
+  if (!host || typeof createGlovePicker !== 'function') return;
+  // Omit styles so the picker uses GLOVE_PICKER_FAMILIES: every exported glove layer,
+  // grouped by its first-person layer, with authored kits first.
+  const picker = createGlovePicker({
+    selected: gloveSkin,
+    onSelect: skinId => {
+      gloveSkin = GLOVE_SKIN_IDS.has(skinId) ? skinId : '';
+      applyGloveSettings();
+      saveSettings();
+    },
+  });
+  // The picker keeps its own <style data-glove-picker>; index.html's style-src
+  // lists that block's sha256, so Electron applies it without a CSP violation.
+  host.replaceChildren(picker);
+}
+mountGlovePicker();
 $('fake-money').value = Number.isFinite(stored.fakeMoney) ? stored.fakeMoney : USER_DEFAULT_SETTINGS.fakeMoney;
 $('fake-player-name').value = typeof stored.fakePlayerName === 'string' && stored.fakePlayerName.trim() ? stored.fakePlayerName : USER_DEFAULT_SETTINGS.fakePlayerName;
 $('clean-rec-hud').checked = stored.cleanRecHud ?? USER_DEFAULT_SETTINGS.cleanRecHud;
@@ -442,7 +519,12 @@ window.__strafeAudio = () => sfx.getLoadedAudioStats();
 // Read-only perf hook for automated FPS work: the live renderer, scene and rolling frame log.
 window.__strafePerf = () => {
   const view = map && viewFor(map);
-  return { renderer, scene: view?.scene, camera: view?.camera, frustum: view?.frustum, raycast: view?.raycast?.bind(view), frameLog, map: map?.name };
+  const assets = map && {
+    weapons: [...(map.weapons?.keys() ?? [])], teamModels: [...(map.teamModels?.keys() ?? [])],
+    sleeves: [...(map.teamModels?.values() ?? [])].map(model => model.sleeves?.children.length ?? 0),
+    gloveLayers: [...(map.gloveLayers?.keys() ?? [])], ctHands: Boolean(map.ctHands),
+  };
+  return { renderer, scene: view?.scene, camera: view?.camera, frustum: view?.frustum, raycast: view?.raycast?.bind(view), frameLog, map: map?.name, assets };
 };
 // CS map debug render modes (cs-look.mjs): 'lightmap-shadow', 'irradiance', 'roughness', 'metalness', 'normals' or 'off'.
 // Moves the baked-shadow B-spline taps (texels of the sun-shadow layer; VRF's CS2 value is -1) for checks against CS2.
@@ -737,6 +819,7 @@ function settingsSnapshot() {
     teamHandsV2: true,
     gloveCt,
     gloveT,
+    gloveSkin,
   };
 }
 
@@ -787,7 +870,7 @@ function viewFor(course) {
 
 function applyGloveSettings() {
   if (!map) return;
-  viewFor(map)?.setGloveStyles?.({ ct: gloveCt, t: gloveT });
+  viewFor(map)?.setGloveStyles?.(gloveStylesForView());
   needsDraw = true;
 }
 
@@ -975,7 +1058,7 @@ async function restoreLocalLibrary(library) {
 
 function installLocalScene(course, scene) {
   scenes.get(course.id)?.dispose();
-  const view = createView(scene, course, { localWeapons, localPlayers, gloveStyles: { ct: gloveCt, t: gloveT } });
+  const view = createView(scene, course, { localWeapons, localPlayers, gloveStyles: gloveStylesForView() });
   if (course.id === 'local-mirage') applyMirageVideoGrade(view);
   scenes.set(course.id, view);
   maps.set(course.id, course);
@@ -1043,6 +1126,11 @@ function prepareMap(definition, { manifest, model, ...layers }) {
   return prepareLocalMap(definition, manifest, model, layers, renderer.extensions.has('WEBGL_multi_draw'), { collisionCache, performance: performanceMode });
 }
 
+function weaponReloadSeconds(asset) {
+  const animations = asset.firstPerson?.animations ?? asset.animations ?? [];
+  return findWeaponClip(animations, 'reload')?.duration;
+}
+
 async function loadWeaponRecord(entry) {
   const hands = activeAgentHands;
   const payload = hands
@@ -1050,8 +1138,7 @@ async function loadWeaponRecord(entry) {
     : entry;
   const asset = entry.kind === 'director' ? await loadDirectorWeapon(payload) : await loadLocalWeapon(await entry.model.arrayBuffer());
   if (entry.kind === 'director') asset.agentCode = hands?.code ?? 'AggroBot';
-  const animations = asset.firstPerson?.animations ?? asset.animations;
-  asset.reloadSeconds = findWeaponClip(animations, 'reload')?.duration;
+  asset.reloadSeconds = weaponReloadSeconds(asset);
   if (entry.slot === FIREFLY_SLOT) asset.displayName = entry.kind === 'director' ? entry.filename : WEAPONS[FIREFLY_SLOT].name;
   return asset;
 }
@@ -1128,11 +1215,10 @@ async function loadCosmeticAsset(slot, skinKey, current = () => true, hands = ac
     asset.dispose();
     throw new Error(`Could not bind ${data.name} to its prepared first-person animations.`);
   }
-  const animations = asset.firstPerson?.animations ?? asset.animations;
   asset.agentCode = hands?.code ?? 'AggroBot';
   asset.skinKey = canonical;
   asset.catalogRevision = skin?.revision;
-  asset.reloadSeconds = findWeaponClip(animations, 'reload')?.duration;
+  asset.reloadSeconds = weaponReloadSeconds(asset);
   return asset;
 }
 
@@ -1190,6 +1276,292 @@ async function applyCosmeticSkin(slot, skinKey) {
     if (statusEl && skinRequests.get(slot) === request) statusEl.textContent = error.message;
     return false;
   }
+}
+
+// A finish is a pair of three.js textures supplied by the skin menu. The app owns which finish
+// each slot has selected; the replaceable material lives in weapon-finish.mjs. The handle is
+// cached per slot so a refresh does not rebuild materials, and a newly equipped or reloaded
+// asset is patched on the next sync.
+function armoryAssetForSlot(slot) {
+  // Native CS maps draw their own armory asset; local maps draw the selected Director or stock
+  // asset from localWeapons. Prefer whichever one the view actually uses for the slot.
+  if (map?.nativeArmory) return map.weapons?.get(slot) ?? localWeapons.get(slot) ?? null;
+  return localWeapons.get(slot) ?? map?.weapons?.get(slot) ?? null;
+}
+
+function refreshWeaponFinishView(asset) {
+  // The view clones a loaded weapon rig. After materials change, drop that clone so the next
+  // frame rebuilds it from the patched (or restored) asset instead of drawing the old materials.
+  if (asset && map) viewFor(map)?.releaseWeaponAsset?.(asset);
+}
+
+function restoreWeaponFinish(slot) {
+  const entry = weaponFinishHandles.get(slot);
+  if (!entry) return 0;
+  weaponFinishHandles.delete(slot);
+  try {
+    const restored = entry.handle.restore();
+    refreshWeaponFinishView(entry.asset);
+    return restored;
+  } catch { return 0; }
+}
+
+function syncWeaponFinish(slot) {
+  if (!Number.isInteger(slot)) return false;
+  const finish = weaponFinishes.get(slot) ?? null;
+  const asset = armoryAssetForSlot(slot);
+  const current = weaponFinishHandles.get(slot);
+  if (!finish || !asset) {
+    if (current) restoreWeaponFinish(slot);
+    return false;
+  }
+  if (current?.asset === asset && current.finish === finish) return true;
+  if (current) restoreWeaponFinish(slot);
+  try {
+    const handle = applyWeaponFinish(asset, finish);
+    weaponFinishHandles.set(slot, { asset, finish, handle });
+    if (handle.applied) refreshWeaponFinishView(asset);
+    return handle.applied;
+  } catch (error) {
+    console.warn(`Could not apply the finish to armory slot ${slot}.`, error);
+    return false;
+  }
+}
+
+function syncEquippedWeaponFinish() {
+  const loadout = match ?? practiceLoadout;
+  if (!loadout) return;
+  // A finish belongs to the drawn weapon, not to every asset that shares its slot. Restoring
+  // the old slot keeps switching weapons from carrying a paint kit onto the previous model;
+  // the remembered pair is reapplied when that slot is equipped again.
+  for (const slot of [...weaponFinishHandles.keys()]) {
+    if (slot !== loadout.weapon) restoreWeaponFinish(slot);
+  }
+  syncWeaponFinish(loadout.weapon);
+}
+
+/**
+ * The finish hook the skin menu calls: `setWeaponFinish({ slot, finish })`.
+ *
+ * `finish` is `{ colorTexture, normalTexture? }`, the shape `applyWeaponFinish` takes, or null to
+ * restore the authored materials. The selection is remembered for the slot even when its model is
+ * not loaded yet; `syncEquippedWeaponFinish()` patches it as soon as the asset is equipped.
+ */
+function setWeaponFinish({ slot, finish } = {}) {
+  const index = typeof slot === 'string' && /^\d+$/.test(slot.trim()) ? Number(slot) : slot;
+  if (!Number.isInteger(index) || index < 0) return false;
+  if (finish == null) {
+    weaponFinishes.delete(index);
+    weaponFinishIds.delete(index);
+    restoreWeaponFinish(index);
+    needsDraw = true;
+    return true;
+  }
+  if (typeof finish !== 'object' || !finish.colorTexture?.isTexture) {
+    console.warn('setWeaponFinish needs { colorTexture, normalTexture } textures.');
+    return false;
+  }
+  weaponFinishes.set(index, finish);
+  const equipped = (match ?? practiceLoadout)?.weapon === index;
+  if (equipped) syncWeaponFinish(index);
+  needsDraw = true;
+  return true;
+}
+
+window.strafeSetWeaponFinish = setWeaponFinish;
+window.strafeApplyWeaponFinish = setWeaponFinish;
+window.__strafeArmory = Object.freeze({ setWeaponFinish, applyWeaponFinish: setWeaponFinish });
+
+// The buy menu keeps the existing Director skin catalogue and adds the decoded CS2 finish
+// library when the shell can serve it. Both kinds are offered through the separate picker;
+// picking one clears the other so a cosmetic skin and a paint kit never stack on one model.
+function ensureArmorySkinMenu() {
+  if (armorySkinMenu) return armorySkinMenu;
+  armorySkinMenu = createSkinMenu({
+    onPick: entry => { void pickArmorySkin(entry); },
+    onClose: () => {
+      armorySkinSlot = null;
+      armorySkinPickToken += 1;
+    },
+  });
+  const mount = $('skin-menu');
+  // The side rail animates a transform; a fixed descendant would inherit it as a containing
+  // block. Keep the empty mount on the overlay so the picker is always viewport-fixed.
+  const overlay = $('buy');
+  if (mount && overlay && mount.parentElement !== overlay) overlay.append(mount);
+  if (mount) mount.replaceChildren(armorySkinMenu.element);
+  else document.body.append(armorySkinMenu.element);
+  return armorySkinMenu;
+}
+
+function loadArmoryFinishLibrary() {
+  if (!map?.nativeArmory) return Promise.resolve(null);
+  if (armoryFinishLibrary) return Promise.resolve(armoryFinishLibrary);
+  armoryFinishLibraryPromise ??= (async () => {
+    // Packaged builds carry the swatches under assets/finishes; an unpackaged checkout can
+    // serve the generated build/finishes workspace. Either can provide kits.json/manifest.json.
+    for (const relative of ['assets/finishes/', 'build/finishes/']) {
+      try {
+        const library = await loadFinishLibrary({ weaponsDir: new URL(relative, document.baseURI).href });
+        if (library?.finishCount) {
+          armoryFinishLibrary = library;
+          return library;
+        }
+      } catch { /* The sandbox route may not serve the finish workspace yet. */ }
+    }
+    return null;
+  })();
+  return armoryFinishLibraryPromise;
+}
+
+function armorySwatchUrl(value) {
+  if (typeof value !== 'string' || !value) return null;
+  const path = value.replace(/\\/g, '/');
+  // The extractor stores absolute file paths; the renderer's CSP allows its own origin, not file:.
+  for (const prefix of ['/assets/finishes/', '/build/finishes/']) {
+    const index = path.indexOf(prefix);
+    if (index >= 0) return path.slice(index + 1);
+  }
+  return value;
+}
+
+function armoryFinishRecords(slot) {
+  const source = armoryFinishLibrary?.get?.(slot) ?? armoryFinishLibrary?.[slot] ?? [];
+  return source.map(finish => ({
+    id: String(finish.id),
+    name: finish.name,
+    swatchUrl: armorySwatchUrl(finish.swatchUrl ?? finish.previewUrl ?? finish.colorUrl),
+    previewUrl: armorySwatchUrl(finish.previewUrl ?? finish.swatchUrl ?? finish.colorUrl),
+    colorUrl: finish.colorUrl ?? null,
+    normalUrl: finish.normalUrl ?? null,
+    kind: 'finish',
+  }));
+}
+
+function armoryStockSkinName(slot) {
+  return map?.weapons?.get(slot)?.displayName ?? stockWeapons.get(slot)?.displayName ??
+    `Standard ${weaponBaseName(slot)}`;
+}
+
+function armorySkinFinishes(slot) {
+  const melee = slot === FIREFLY_SLOT;
+  const stockSkin = melee && stockWeapons.has(slot) ? skinsByKey.get(stockKnifeKey()) : null;
+  const finishes = [];
+  if (!melee || stockWeapons.has(slot) || map?.weapons?.has(slot)) {
+    const iconUrl = map?.nativeArmory && Number.isInteger(Number(slot))
+      ? `assets/weapon-icons/${slot}.svg`
+      : undefined;
+    finishes.push({ id: 'stock', name: armoryStockSkinName(slot), kind: 'stock', iconUrl });
+  }
+  // A CS2 map owns its viewmodels. The Director catalogue is a Valorant skin set and used to
+  // be hidden behind `exclusive`; keep that rule, and let only paint finishes reach those maps.
+  if (!mapExclusiveArmory()) {
+    for (const skin of skinsBySlot.get(slot) ?? []) {
+      if (skin.key === stockSkin?.key) continue;
+      finishes.push({
+        id: skin.key,
+        name: skin.name,
+        swatchUrl: skin.swatchUrl ?? skin.previewUrl ?? null,
+        kind: 'director',
+      });
+    }
+  }
+  if (map?.nativeArmory) finishes.push(...armoryFinishRecords(slot));
+  return finishes;
+}
+
+function armorySelectedSkinId(slot) {
+  const finish = weaponFinishIds.get(slot);
+  if (finish) return finish;
+  if (mapExclusiveArmory()) return 'stock';
+  const selected = selectedSkinBySlot.get(slot);
+  const selectedKey = skinsByKey.get(selected)?.key ?? selected;
+  const stockSkin = slot === FIREFLY_SLOT && stockWeapons.has(slot) ? skinsByKey.get(stockKnifeKey()) : null;
+  return selectedKey === stockSkin?.key ? 'stock' : selectedKey ?? 'stock';
+}
+
+function openArmorySkinMenu() {
+  const loadout = match ?? practiceLoadout;
+  if (!loadout) return;
+  const slot = WEAPONS[armoryFocusedSlot] ? armoryFocusedSlot : loadout.weapon;
+  const menu = ensureArmorySkinMenu();
+  const load = Boolean(armoryFinishLibrary);
+  armorySkinPickToken += 1;
+  armorySkinSlot = slot;
+  menu.open({
+    weaponName: slot === FIREFLY_SLOT ? 'Knives' : weaponBaseName(slot),
+    finishes: armorySkinFinishes(slot),
+    selectedId: armorySelectedSkinId(slot),
+  });
+  if (load) return;
+  void loadArmoryFinishLibrary().then(library => {
+    if (!library || armorySkinSlot !== slot || menu.element.hidden) return;
+    menu.open({
+      weaponName: slot === FIREFLY_SLOT ? 'Knives' : weaponBaseName(slot),
+      finishes: armorySkinFinishes(slot),
+      selectedId: armorySelectedSkinId(slot),
+    });
+  });
+}
+
+async function pickArmorySkin(entry) {
+  const slot = armorySkinSlot;
+  const loadout = match ?? practiceLoadout;
+  if (!Number.isInteger(slot) || !entry || !loadout) return;
+  const token = ++armorySkinPickToken;
+
+  if (entry.kind === 'finish') {
+    if (!armoryFinishLibrary) {
+      toast('Finish textures are not loaded in this build.', 2.2);
+      return;
+    }
+    try {
+      // A paint kit replaces the paint surface of the stock model. Reload the stock asset first
+      // when a Director skin is bound, so a finish never stacks on a cosmetic skin.
+      setWeaponFinish({ slot, finish: null });
+      if (selectedSkinBySlot.has(slot)) {
+        if (!await applyCosmeticSkin(slot, 'stock')) return;
+        if (token !== armorySkinPickToken || overlay !== 'buy') return;
+      }
+      const textures = await decodeFinish(slot, entry.id);
+      if (token !== armorySkinPickToken || overlay !== 'buy') return;
+      weaponFinishIds.set(slot, String(entry.id));
+      if (!setWeaponFinish({ slot, finish: textures })) {
+        weaponFinishIds.delete(slot);
+        toast('That finish could not be applied to the model.', 2.2);
+        return;
+      }
+      if (loadout.weapon === slot) refresh();
+    } catch (error) {
+      toast(`Could not load that finish: ${error.message}`, 2.6);
+    }
+    return;
+  }
+
+  // Stock and Director skins take the existing cosmetic path; the finish handle is restored
+  // first so the reloaded asset starts from its authored materials.
+  setWeaponFinish({ slot, finish: null });
+  if (token !== armorySkinPickToken || overlay !== 'buy') return;
+  const id = entry.kind === 'stock' ? 'stock' : String(entry.id);
+  const equipped = selectedSkinBySlot.get(slot);
+  const sameSkin = (skinsByKey.get(equipped)?.key ?? equipped ?? 'stock') === id;
+  if (sameSkin && !skinLoads.has(slot) && loadout.weapon === slot) return;
+  if ((!sameSkin || skinLoads.has(slot)) && !await applyCosmeticSkin(slot, id)) return;
+  if (loadout !== (match ?? practiceLoadout) || armoryFocusedSlot !== slot || overlay !== 'buy') return;
+  const previous = loadout.weapon;
+  equipWeapon(loadout, slot);
+  rememberWeapon();
+  if (slot !== previous) lastWeaponSlot = previous;
+  if (slot === FIREFLY_SLOT || slot !== previous) {
+    shotAt = reloadAt = inspectAt = -Infinity;
+    fireBufferUntil = -Infinity;
+    secondaryShot = false;
+    scopeLevel = 0;
+    recoil = createRecoil(slot);
+  }
+  equipAt = slot === FIREFLY_SLOT ? simulated : -Infinity;
+  weaponReadyAt = slot === FIREFLY_SLOT ? simulated + weaponReadySeconds(slot) : simulated;
+  refresh();
 }
 
 async function switchAgentHands(code, quiet = false) {
@@ -1490,12 +1862,43 @@ function goMenu() {
   void refreshMenuMapChoices();
 }
 
+// The armory's first layout (its fonts, icons and the wheel's SVG) costs ~200 ms, which landed
+// on the first B press. Lay it out once, invisibly, when a map session starts instead.
+let armoryPrimedFor = null;
+function primeArmory() {
+  const buy = elements.buy;
+  if (armoryPrimedFor === map || !buy?.hidden || !(match ?? practiceLoadout)) return;
+  armoryPrimedFor = map;
+  // Shown and hidden again inside one task, so nothing is ever painted.
+  buy.hidden = false;
+  try {
+    renderArmory();
+    void buy.offsetHeight;
+  } catch (error) {
+    console.warn('Could not prepare the armory.', error);
+  } finally {
+    buy.hidden = true;
+  }
+}
+
 function openBuy() {
   if (match && match.health <= 0) return;
+  rememberBuyFocus();
   overlay = 'buy';
-  armoryFocusedSlot = (match ?? practiceLoadout)?.weapon ?? 0;
+  const loadout = match ?? practiceLoadout;
+  armoryFocusedSlot = loadout?.weapon ?? 0;
+  if (loadout && (!ARMORY_CATEGORY_IDS.has(armoryCategory) ||
+      !armorySlots().some(index => armoryCategoryMatches(loadout, index, armoryCategory)))) {
+    armoryCategory = armoryCategoryForSlot(loadout, armoryFocusedSlot);
+  }
+  armoryWheelSelection = armoryCategory;
+  armoryWheelSignature = null;
+  armoryPanelSignature = null;
   unlock();
   refresh();
+  void loadArmoryFinishLibrary().then(library => {
+    if (library && overlay === 'buy') renderArmory();
+  });
   if (!mapExclusiveArmory()) {
     void refreshArmoryCatalog();
     void ensureFullArmory(true);
@@ -1620,6 +2023,7 @@ function selectMap(course, waypoint = course.checkpoints.find(point => point.id 
   if (match) restoreMatchWeapons();
   const activeLoadout = match ?? practiceLoadout;
   prepareNativeHotbar(activeLoadout);
+  primeArmory();
   void sfx.setMapWeaponAudio(map.weaponAudio ?? []);
   if (!map.weaponAudio?.length) {
     for (const slot of new Set([activeLoadout.weapon, activeLoadout.primaryWeapon, activeLoadout.sidearmWeapon, FIREFLY_SLOT])) {
@@ -1781,42 +2185,400 @@ function renderMapCards() {
   }));
 }
 
+function armoryCategoryForSlot(loadout, slot) {
+  const kind = loadout ? weaponFor(loadout, slot)?.category : '';
+  return ARMORY_CATEGORIES.find(category => category.weaponCategories.includes(kind))?.id ?? 'rifle';
+}
+
+function armoryCategoryMatches(loadout, index, category) {
+  if (category === 'all' || category == null) return true;
+  const kind = weaponFor(loadout, index)?.category;
+  const sector = ARMORY_CATEGORY_BY_ID.get(category);
+  if (sector) return sector.weaponCategories.includes(kind);
+  // The old tab values stay valid so legacy markup and tests keep selecting the same guns.
+  if (category === 'Shotgun' || category === 'Heavy') return kind === 'Shotgun' || kind === 'Heavy';
+  if (category === 'Rifle') return kind === 'Rifle' || kind === 'Sniper';
+  return kind === category;
+}
+
+function armorySlots() {
+  return mapExclusiveArmory()
+    ? [...new Set([...map.weapons.keys(), ...(map.nativeArmory?.entries.keys() ?? [])])].sort((a, b) => a - b)
+    : [...localWeapons.keys(), KESTREL_SLOT].sort((a, b) => a - b);
+}
+
+function armoryWeaponTitle(loadout, index, exclusive) {
+  if (exclusive) return weaponName(index);
+  return index === FIREFLY_SLOT ? 'Melee' : weaponFor(loadout, index)?.name ?? weaponName(index);
+}
+
+function armoryWeaponEntry(loadout, index, exclusive) {
+  const item = weaponFor(loadout, index);
+  const price = getArmoryPriceLabel(index);
+  const title = armoryWeaponTitle(loadout, index, exclusive);
+  const equippedKnife = Boolean(item?.melee) && index === loadout.meleeWeapon;
+  const equipped = index === loadout.weapon || equippedKnife;
+  const badge = exclusive ? '' : activeSkinNames.get(index) ?? '';
+  const name = armoryLoadingSlot === index ? `${title} · Loading…` : `${title}${badge ? ` · ${badge}` : ''}`;
+  return {
+    slot: index,
+    name,
+    price: price ?? undefined,
+    // CS maps ship one rendered silhouette per armory slot under assets/weapon-icons. Non-CS maps
+    // keep the kill-notice data-URL icon fallback so their weapon names still map correctly.
+    icon: exclusive && map?.nativeArmory
+      ? `assets/weapon-icons/${index}.svg`
+      : noticeIconUrl(weaponIcon(index)) ?? undefined,
+    category: item?.category ?? '',
+    equipped,
+  };
+}
+
+function syncArmoryTabs(loadout, slots) {
+  const activeTab = armoryCategory === 'all' ? 'all' : ARMORY_TAB_BY_CATEGORY.get(armoryCategory) ?? 'all';
+  for (const tab of document.querySelectorAll('#armory-tabs [data-weapon-cat]')) {
+    const category = tab.dataset.weaponCat;
+    const hasMatches = category === 'all' || slots.some(index => armoryCategoryMatches(loadout, index, category));
+    tab.hidden = !hasMatches && (mapExclusiveArmory() || category === 'Grenade');
+    tab.setAttribute('aria-pressed', String(category === activeTab));
+  }
+}
+
+function syncArmoryWheelSelection(category) {
+  const root = document.querySelector('#armory-wheel .armory-wheel-root') ?? armoryWheelElement;
+  if (!root) return;
+  const label = root.querySelector?.('.armory-wheel-emblem-label');
+  const sectorLabel = ARMORY_CATEGORY_BY_ID.get(category)?.label;
+  for (const sector of root.querySelectorAll?.('[data-category]') ?? []) {
+    const active = sector.getAttribute('data-category') === category;
+    sector.classList.toggle('is-selected', active);
+    sector.setAttribute('aria-pressed', String(active));
+  }
+  if (sectorLabel) {
+    root.setAttribute('data-selected', category);
+    if (label) label.textContent = sectorLabel;
+  }
+}
+
+function selectArmoryCategory(category) {
+  const id = String(category ?? '').trim();
+  if (!ARMORY_CATEGORY_IDS.has(id)) return;
+  if (id === armoryCategory) {
+    armoryWheelSelection = id;
+    syncArmoryWheelSelection(id);
+    return;
+  }
+  armoryCategory = id;
+  armoryWheelSelection = id;
+  const loadout = match ?? practiceLoadout;
+  if (loadout) {
+    const first = armorySlots().find(index => armoryCategoryMatches(loadout, index, id));
+    if (first !== undefined) armoryFocusedSlot = first;
+  }
+  armoryPanelSignature = null;
+  syncArmoryWheelSelection(id);
+  renderArmory();
+}
+
+function mountArmoryWheel(loadout, slots) {
+  const host = $('armory-wheel');
+  if (!host || typeof createArmoryWheel !== 'function') return;
+  const categories = ARMORY_CATEGORIES.map(category => {
+    const count = slots.filter(index => armoryCategoryMatches(loadout, index, category.id)).length;
+    return {
+      id: category.id, label: category.label, key: category.key, count,
+      categories: category.weaponCategories, disabled: count === 0,
+    };
+  });
+  const team = map?.team ?? $('lobby-team').value;
+  const signature = `${team}|${categories.map(category => `${category.id}:${category.count}`).join(',')}`;
+  if (signature === armoryWheelSignature && host.firstChild) return;
+  armoryWheelSignature = signature;
+  const wheel = createArmoryWheel({
+    categories,
+    items: categories,
+    selected: armoryCategory,
+    selectedId: armoryCategory,
+    active: armoryCategory,
+    team,
+    onSelect: categoryId => selectArmoryCategory(categoryId),
+  });
+  const node = wheel?.element ?? wheel;
+  if (!node) return;
+  armoryWheelElement = node;
+  host.replaceChildren(node);
+}
+
+function ensureArmorySkinButton() {
+  let button = $('armory-skins');
+  if (button) return button;
+  button = document.createElement('button');
+  button.id = 'armory-skins';
+  button.type = 'button';
+  button.textContent = 'Skins';
+  button.title = 'Choose a skin or finish for the selected weapon';
+  button.setAttribute('aria-label', 'Open skins and finishes');
+  button.onclick = () => openArmorySkinMenu();
+  const row = document.querySelector('#buy .armory-list-head .row');
+  if (row) row.insertBefore(button, row.firstChild);
+  else document.querySelector('#buy .armory-list-head')?.append(button);
+  return button;
+}
+
+function mountArmoryPanel(loadout, filtered, exclusive) {
+  const host = $('armory-panel');
+  if (!host || typeof createArmoryPanel !== 'function') return;
+  const sector = ARMORY_CATEGORY_BY_ID.get(armoryCategory);
+  const category = sector ? { id: sector.id, label: sector.label } : { id: 'all', label: 'All weapons' };
+  const entries = filtered.map(index => armoryWeaponEntry(loadout, index, exclusive));
+  const signature = [
+    category.id, loadout.weapon, loadout.meleeWeapon, armoryLoadingSlot,
+    entries.map(entry => `${entry.slot}:${entry.equipped ? 'E' : ''}:${entry.name}`).join(','),
+  ].join('|');
+  if (signature === armoryPanelSignature && host.firstChild) return;
+  armoryPanelSignature = signature;
+  const panel = createArmoryPanel({
+    category,
+    entries,
+    selectedSlot: loadout.weapon,
+    onSelect: slot => { void equipArmorySlot(slot); },
+  });
+  if (!panel) return;
+  host.replaceChildren(panel);
+  // Keep the frame's header (round label, glove picker, Resume) and its bound ids; only the
+  // legacy weapon list and skin drawer give way to the module column. The mount moves inside
+  // the framed list so it shares that column instead of splitting the side rail in half.
+  const legacy = document.querySelector('#buy .armory-list-panel');
+  if (legacy) {
+    const scroll = legacy.querySelector('.armory-scroll');
+    if (scroll) scroll.setAttribute('hidden', '');
+    const tabs = legacy.querySelector('#armory-tabs');
+    if (tabs) tabs.setAttribute('hidden', '');
+    if (host.parentElement !== legacy) {
+      const header = legacy.querySelector('.armory-list-head');
+      if (header) legacy.insertBefore(host, header.nextSibling);
+      else legacy.append(host);
+    }
+    // The status line belongs beside the frame controls now that the legacy drawer is hidden.
+    const headText = legacy.querySelector('.armory-list-head > div:first-child');
+    const status = legacy.querySelector('#skin-status');
+    if (headText && status && status.parentElement !== headText) headText.append(status);
+    ensureArmorySkinButton();
+  }
+}
+
+async function equipArmorySlot(index, { button, setStatus } = {}) {
+  const loadout = match ?? practiceLoadout;
+  const course = map;
+  if (!loadout || !course || !Number.isInteger(index)) return false;
+  const exclusive = mapExclusiveArmory(course);
+  armoryFocusedSlot = index;
+  if (exclusive && !course.weapons.has(index)) {
+    if (course.nativeArmory?.pending.has(index)) return false;
+    armoryLoadingSlot = index;
+    if (button) button.disabled = true;
+    if (setStatus) setStatus('Loading…');
+    armoryPanelSignature = null;
+    if (overlay === 'buy') renderArmory();
+    const loaded = await ensureNativeMapWeapon(course, index).catch(() => false);
+    armoryLoadingSlot = null;
+    // A purchase made before the armory closed still lands, as it does in CS.
+    if (map !== course || loadout !== (match ?? practiceLoadout)) {
+      if (map === course) trimNativeMapWeapons();
+      return false;
+    }
+    if (!loaded) {
+      if (button) button.disabled = false;
+      if (setStatus) setStatus('Model unavailable');
+      armoryPanelSignature = null;
+      toast(`${weaponName(index)} model unavailable`, 1.8);
+      if (overlay === 'buy') renderArmory();
+      return false;
+    }
+    if (armoryFocusedSlot !== index) { trimNativeMapWeapons(); refresh(); return false; }
+  }
+  if (exclusive && course.weapons.has(index)) {
+    // Compile and upload the viewmodel before it is drawn, so equipping never stalls a frame.
+    await viewFor(course)?.warmHotbar(renderer, [index], course.team);
+    if (map !== course || loadout !== (match ?? practiceLoadout) || armoryFocusedSlot !== index) return false;
+  }
+  const item = weaponFor(loadout, index);
+  const priorWeapon = loadout.weapon;
+  if (!equipWeapon(loadout, index)) return false;
+  rememberWeapon();
+  if (loadout.weapon !== priorWeapon) {
+    lastWeaponSlot = priorWeapon;
+    shotAt = reloadAt = -Infinity;
+    fireBufferUntil = -Infinity;
+    secondaryShot = false;
+    const animateEquip = item?.melee || item?.category === 'Grenade';
+    equipAt = animateEquip ? simulated : -Infinity;
+    weaponReadyAt = animateEquip ? simulated + weaponReadySeconds(index) : simulated;
+    inspectAt = -Infinity;
+    scopeLevel = 0;
+    recoil = createRecoil(loadout.weapon);
+    sfx.equip(weaponFor(loadout, loadout.weapon), loadout.weapon);
+  }
+  if (exclusive) {
+    prepareNativeHotbar(loadout);
+    trimNativeMapWeapons();
+  }
+  armoryPanelSignature = null;
+  syncEquippedWeaponFinish();
+  refresh();
+  tell(`Equipped ${weaponName(index)}.`);
+  return true;
+}
+
+// The buy overlay is a side panel rather than a modal <dialog>, so focus has to be moved into
+// it and handed back deliberately. `focusControl` reports a miss when the browser refuses the
+// target (a hidden drawer or a closed overlay), letting callers fall back instead of leaving
+// focus on an element that just disappeared.
+const focusOptions = { preventScroll: true };
+function focusControl(node) {
+  if (!node || typeof node.focus !== 'function' || node.isConnected === false) return false;
+  try {
+    node.focus(focusOptions);
+  } catch {
+    try { node.focus(); } catch { return false; }
+  }
+  return document.activeElement === node;
+}
+
+function focusVisibleControl(node) {
+  if (!node || node.isConnected === false || node.closest?.('[hidden]')) return false;
+  return focusControl(node);
+}
+
+function rememberBuyFocus() {
+  if (buyFocusReturn) return;
+  const active = document.activeElement;
+  if (!active || active === document.body || active === document.documentElement) return;
+  if ($('buy')?.contains(active)) return;
+  buyFocusReturn = active;
+}
+
+function armoryPanelRow(slot, kind = 'weapon', fallback = false) {
+  const host = $('armory-panel');
+  if (!host) return null;
+  const selector = kind === 'row' ? '.armory-panel__row' : '.armory-panel__weapon';
+  const rows = [...host.querySelectorAll(selector)];
+  const wanted = slot == null ? '' : String(slot);
+  const exact = wanted ? rows.find(row => row.getAttribute('data-slot') === wanted) : null;
+  return exact ?? (fallback ? rows[0] ?? null : null);
+}
+
+function focusBuyOverlay() {
+  const buy = $('buy');
+  if (!buy || buy.hidden) return false;
+  const slot = Number.isInteger(armoryFocusedSlot) ? armoryFocusedSlot : null;
+  const panel = $('armory-panel');
+  const target = armoryPanelRow(slot, 'weapon') ??
+    panel?.querySelector('.armory-panel__weapon[aria-pressed="true"]') ??
+    panel?.querySelector('.armory-panel__weapon') ??
+    panel?.querySelector('.armory-panel__row') ??
+    $('buy-done');
+  if (!target || !focusControl(target)) return false;
+  target.scrollIntoView?.({ block: 'nearest' });
+  return true;
+}
+
+function restoreBuyFocus() {
+  const target = buyFocusReturn;
+  buyFocusReturn = null;
+  if (target && focusVisibleControl(target)) return true;
+  // The opener may live in the settings drawer, which is visible again after Escape but not
+  // after Resume. Opening buy from a mode button can leave that button on another settings tab.
+  if (overlay === 'settings' && focusVisibleControl($('settings-buy'))) return true;
+  // Returning to play has no focusable viewport control; drop focus off the hidden card rather
+  // than leave keyboard and screen-reader position on an invisible element.
+  const active = document.activeElement;
+  if (active && active !== document.body && $('buy')?.contains(active) && typeof active.blur === 'function') {
+    active.blur();
+  }
+  return false;
+}
+
+function syncBuyFocus() {
+  if (overlay === focusOverlayState) return;
+  const previous = focusOverlayState;
+  focusOverlayState = overlay;
+  if (overlay === 'buy') {
+    rememberBuyFocus();
+    focusBuyOverlay();
+  } else if (previous === 'buy') {
+    restoreBuyFocus();
+  }
+}
+
+function armoryFocusSnapshot() {
+  const active = document.activeElement;
+  const buy = $('buy');
+  if (!active || !buy || !buy.contains(active) || typeof active.closest !== 'function') return null;
+  const panelRow = active.closest('#armory-panel [data-slot]');
+  if (panelRow) {
+    return {
+      area: 'panel',
+      slot: panelRow.getAttribute('data-slot'),
+      kind: panelRow.classList.contains('armory-panel__row') ? 'row' : 'weapon',
+      element: active,
+    };
+  }
+  const legacy = active.closest('#weapons > button');
+  if (legacy) return { area: 'legacy', slot: legacy.dataset.slot ?? '', element: active };
+  return null;
+}
+
+function restoreArmoryFocus(snapshot) {
+  if (!snapshot) return false;
+  // A signature match leaves the original node connected and focused; only repair a row that
+  // replaceChildren() actually removed, or one whose focus the browser already dropped.
+  const dropped = snapshot.element.isConnected === false ||
+    document.activeElement === document.body || document.activeElement == null;
+  if (!dropped) return false;
+  let target;
+  if (snapshot.area === 'legacy') {
+    const buttons = [...elements.weapons.children];
+    target = buttons.find(button => button.dataset.slot === snapshot.slot) ??
+      buttons.find(button => button.dataset.slot === String(armoryFocusedSlot)) ??
+      buttons[0] ?? null;
+  } else {
+    target = armoryPanelRow(snapshot.slot, snapshot.kind) ??
+      armoryPanelRow(armoryFocusedSlot, snapshot.kind) ??
+      armoryPanelRow(null, 'weapon', true) ??
+      armoryPanelRow(null, 'row', true) ??
+      $('buy-done');
+  }
+  if (!target || !focusControl(target)) return false;
+  target.scrollIntoView?.({ block: 'nearest' });
+  return true;
+}
+
 function renderArmory() {
   const loadout = match ?? practiceLoadout;
   if (!loadout) return;
+  const focusSnapshot = armoryFocusSnapshot();
+  syncEquippedWeaponFinish();
   const exclusive = mapExclusiveArmory();
+  const team = map?.team ?? $('lobby-team').value;
+  if (team) elements.buy.dataset.team = team;
+  else delete elements.buy.dataset.team;
   elements['buy-round'].textContent = match
     ? `${map.name} · Round ${match.round}`
     : `${map.name} · ${exclusive ? 'Armory' : 'Practice and skins'}`;
   $('buy-done').textContent = match ? 'Play round' : 'Resume';
 
-  const slots = exclusive
-    ? [...new Set([...map.weapons.keys(), ...(map.nativeArmory?.entries.keys() ?? [])])].sort((a, b) => a - b)
-    : [...localWeapons.keys(), KESTREL_SLOT].sort((a, b) => a - b);
-  const categoryMatches = (index, category) => {
-    const cat = weaponFor(loadout, index)?.category;
-    if (category === 'all') return true;
-    if (category === 'Shotgun') return cat === 'Shotgun' || cat === 'Heavy';
-    return cat === category;
-  };
-  for (const tab of document.querySelectorAll('#armory-tabs [data-weapon-cat]')) {
-    const cat = tab.dataset.weaponCat;
-    const hasMatches = cat === 'all' || slots.some(index => categoryMatches(index, cat));
-    tab.hidden = !hasMatches && (exclusive || cat === 'Grenade');
-  }
-  if (armoryCategory !== 'all' && !slots.some(index => categoryMatches(index, armoryCategory))) {
-    armoryCategory = 'all';
-    for (const tab of document.querySelectorAll('#armory-tabs [data-weapon-cat]')) {
-      tab.setAttribute('aria-pressed', String(tab.dataset.weaponCat === 'all'));
-    }
-  }
-  const filtered = slots.filter(index => categoryMatches(index, armoryCategory));
+  if (!ARMORY_CATEGORY_IDS.has(armoryCategory)) armoryCategory = armoryCategoryForSlot(loadout, loadout.weapon);
+  const slots = armorySlots();
+  syncArmoryTabs(loadout, slots);
+  const filtered = slots.filter(index => armoryCategoryMatches(loadout, index, armoryCategory));
   elements.weapons.replaceChildren(...filtered.map(index => {
     const item = weaponFor(loadout, index);
     const button = document.createElement('button');
     button.type = 'button';
+    button.dataset.slot = String(index);
     const title = document.createElement('strong');
-    title.textContent = exclusive ? weaponName(index) : (index === FIREFLY_SLOT ? 'Melee' : item.name);
+    title.textContent = armoryWeaponTitle(loadout, index, exclusive);
     const category = document.createElement('small');
     if (exclusive) {
       category.textContent = item.melee || item.category === 'Grenade' ? item.category : `${item.category} · ${item.magazine}/${infiniteAmmoEnabled() ? '∞' : item.reserve}`;
@@ -1837,114 +2599,21 @@ function renderArmory() {
       button.append(badge);
     }
     button.setAttribute('aria-pressed', String(index === loadout.weapon));
-    button.onclick = async () => {
-      const course = map;
-      armoryFocusedSlot = index;
-      if (exclusive && !course.weapons.has(index)) {
-        if (course.nativeArmory?.pending.has(index)) return;
-        button.disabled = true;
-        category.textContent = 'Loading…';
-        const loaded = await ensureNativeMapWeapon(course, index).catch(() => false);
-        if (map !== course || loadout !== (match ?? practiceLoadout) || overlay !== 'buy') {
-          if (map === course) trimNativeMapWeapons();
-          return;
-        }
-        if (!loaded) {
-          category.textContent = 'Model unavailable';
-          button.disabled = false;
-          return;
-        }
-        if (armoryFocusedSlot !== index) { trimNativeMapWeapons(); refresh(); return; }
-      }
-      const priorWeapon = loadout.weapon;
-      if (equipWeapon(loadout, index)) {
-        rememberWeapon();
-        if (loadout.weapon !== priorWeapon) {
-          lastWeaponSlot = priorWeapon;
-          shotAt = reloadAt = -Infinity;
-          fireBufferUntil = -Infinity;
-          secondaryShot = false;
-          const animateEquip = item.melee || item.category === 'Grenade';
-          equipAt = animateEquip ? simulated : -Infinity;
-          weaponReadyAt = animateEquip ? simulated + weaponReadySeconds(index) : simulated;
-          inspectAt = -Infinity;
-          scopeLevel = 0;
-          recoil = createRecoil(loadout.weapon);
-          sfx.equip(weaponFor(loadout, loadout.weapon), loadout.weapon);
-        }
-        if (exclusive) {
-          prepareNativeHotbar(loadout);
-          trimNativeMapWeapons();
-        }
-        refresh();
-      }
-    };
+    button.onclick = () => { void equipArmorySlot(index, { button, setStatus: text => { category.textContent = text; } }); };
     return button;
   }));
 
-  const skinDrawer = $('skin-drawer');
-  if (skinDrawer) skinDrawer.hidden = exclusive;
-  if (exclusive) return;
-  const focused = WEAPONS[armoryFocusedSlot] ? armoryFocusedSlot : loadout.weapon;
-  renderArmorySkins(loadout, focused);
-}
+  mountArmoryWheel(loadout, slots);
+  mountArmoryPanel(loadout, filtered, exclusive);
 
-function renderArmorySkins(loadout, focused) {
-  const melee = focused === FIREFLY_SLOT;
-  const search = $('knife-search');
-  search.hidden = !melee;
-  const terms = melee ? normalizeKnifeSearch(search.value).split(/[^\p{L}\p{N}]+/u).filter(Boolean) : [];
-  const matches = text => terms.every(term => text.includes(term));
-  const stockName = stockWeapons.get(focused)?.displayName ?? `Standard ${weaponBaseName(focused)}`;
-  $('skin-weapon-title').textContent = melee ? 'Knives' : weaponBaseName(focused);
-  const skins = (skinsBySlot.get(focused) ?? []).filter(skin => !melee || matches(skin.searchText));
-  const selected = selectedSkinBySlot.get(focused);
-  const stockSkin = melee && stockWeapons.has(focused) ? skinsByKey.get(stockKnifeKey()) : null;
-  const selectedKey = skinsByKey.get(selected)?.key ?? selected;
-  const activeKey = selectedKey === stockSkin?.key ? 'stock' : selectedKey ?? 'stock';
-  function skinButton(key, name, detail) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.setAttribute('aria-pressed', String(activeKey === key));
-    const label = document.createElement('span');
-    label.textContent = name;
-    const tag = document.createElement('small');
-    tag.textContent = detail;
-    button.append(label, tag);
-    button.onclick = async () => {
-      const equipped = selectedSkinBySlot.get(focused);
-      const sameSkin = (skinsByKey.get(equipped)?.key ?? equipped ?? 'stock') === key;
-      if (sameSkin && !skinLoads.has(focused) && loadout.weapon === focused) return;
-      if ((!sameSkin || skinLoads.has(focused)) && !await applyCosmeticSkin(focused, key)) return;
-      if (loadout !== (match ?? practiceLoadout) || armoryFocusedSlot !== focused || overlay !== 'buy') return;
-      const previous = loadout.weapon;
-      equipWeapon(loadout, focused);
-      rememberWeapon();
-      if (focused !== previous) lastWeaponSlot = previous;
-      if (melee || focused !== previous) {
-        shotAt = reloadAt = inspectAt = -Infinity;
-        fireBufferUntil = -Infinity;
-        secondaryShot = false;
-        scopeLevel = 0;
-        recoil = createRecoil(focused);
-      }
-      equipAt = melee ? simulated : -Infinity;
-      weaponReadyAt = melee ? simulated + weaponReadySeconds(focused) : simulated;
-      refresh();
-    };
-    return button;
-  }
-  const buttons = skins.filter(skin => skin.key !== stockSkin?.key).map(skin => skinButton(skin.key, skin.name, skin.hasRoute ? 'NATIVE ANIMS' : 'SKIN'));
-  if ((!melee || stockWeapons.has(focused)) && (!melee || matches(knifeSearchText(stockName)) || (stockSkin && matches(stockSkin.searchText)))) {
-    buttons.unshift(skinButton('stock', stockName, 'STOCK'));
-  }
-  $('skin-list').replaceChildren(...buttons);
-  if (!buttons.length && melee) $('skin-list').textContent = terms.length ? 'No matching knives.' : 'No prepared knives found.';
+  const skinDrawer = $('skin-drawer');
+  if (skinDrawer) skinDrawer.hidden = true;
+  const skinButton = ensureArmorySkinButton();
+  const focused = WEAPONS[armoryFocusedSlot] ? armoryFocusedSlot : loadout.weapon;
+  skinButton.textContent = focused === FIREFLY_SLOT ? 'Knife skins' : 'Skins';
+  skinButton.title = `Choose a skin or finish for ${weaponBaseName(focused)}`;
+  restoreArmoryFocus(focusSnapshot);
 }
-$('knife-search').oninput = () => {
-  const loadout = match ?? practiceLoadout;
-  if (loadout) renderArmorySkins(loadout, FIREFLY_SLOT);
-};
 
 function refreshCheckpointsUi() {
   const stack = getCpStack();
@@ -1996,6 +2665,8 @@ function refreshRoutesUi() {
 
 function refresh() {
   needsDraw = true;
+  if (overlay !== 'buy' || atMenu || reviewing) armorySkinMenu?.close();
+  syncEquippedWeaponFinish();
   const available = reviewing && Boolean(replay) && !busy;
   const settingsOpen = !atMenu && !reviewing && overlay === 'settings';
   if (!settingsOpen && binding) {
@@ -2124,6 +2795,7 @@ function refresh() {
   refreshRouteCalculator();
   renderMapCards();
   updateTimeline();
+  syncBuyFocus();
 }
 
 function openReplay(take, { saved = false } = {}) {
@@ -2725,6 +3397,7 @@ function advance(yawDelta = 0) {
   if (equipped) {
     lastWeaponSlot = priorWeapon;
     rememberWeapon();
+    syncWeaponFinish(loadout.weapon);
     shotAt = reloadAt = -Infinity;
     fireBufferUntil = -Infinity;
     secondaryShot = false;
@@ -2827,7 +3500,7 @@ async function switchMode(next) {
   await prepareSavedWeapons(map, next);
   lobbyMode = mode = next;
   saveSettings();
-  overlay = next === 'match' ? 'buy' : 'settings';
+  overlay = 'settings';
   selectMap(map);
   tell(next === 'match' ? '1v5 bots: 1/2/3 weapons, R reload.' : '');
 }
@@ -3235,6 +3908,12 @@ $('enemy-armor').onchange = () => {
 for (const [id, setStyle] of [['glove-ct', value => { gloveCt = value; }], ['glove-t', value => { gloveT = value; }]]) {
   $(id).onchange = () => {
     setStyle(gloveStyleId($(id).value));
+    // Choosing a team style hands control back to the two selects; clear the single-skin
+    // pick so it cannot keep overriding the new choice, and refresh its selected state.
+    if (gloveSkin) {
+      gloveSkin = '';
+      mountGlovePicker();
+    }
     applyGloveSettings();
     saveSettings();
   };
@@ -3454,10 +4133,14 @@ for (const id of ['agent-hands', 'buy-agent-hands', 'lobby-agent']) {
 // Armory category tabs
 for (const btn of document.querySelectorAll('[data-weapon-cat]')) {
   btn.onclick = () => {
-    armoryCategory = btn.dataset.weaponCat;
-    for (const tab of document.querySelectorAll('[data-weapon-cat]')) tab.setAttribute('aria-pressed', String(tab === btn));
-    if (armoryCategory === 'Melee') armoryFocusedSlot = FIREFLY_SLOT;
-    renderArmory();
+    const category = ARMORY_CATEGORIES.find(entry => ARMORY_TAB_BY_CATEGORY.get(entry.id) === btn.dataset.weaponCat);
+    if (category) selectArmoryCategory(category.id);
+    else {
+      armoryCategory = btn.dataset.weaponCat;
+      for (const tab of document.querySelectorAll('[data-weapon-cat]')) tab.setAttribute('aria-pressed', String(tab === btn));
+      if (armoryCategory === 'Melee') armoryFocusedSlot = FIREFLY_SLOT;
+      renderArmory();
+    }
   };
 }
 
@@ -3801,6 +4484,15 @@ document.addEventListener('contextmenu', event => {
 }, true);
 document.addEventListener('keyup', event => inputKeys.delete(event.code));
 document.addEventListener('keydown', event => {
+  // The finish picker is a modal above the buy menu. Escape belongs to it; every other key
+  // stops here so the wheel's document-level 1-6 router cannot switch the category underneath.
+  if (overlay === 'buy' && armorySkinMenu && armorySkinMenu.element && !armorySkinMenu.element.hidden) {
+    if (event.code !== 'Escape' && !isTypingTarget(event.target)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+    return;
+  }
   if (benchmarkRunner) {
     consumeInput(event);
     if (event.code === 'Escape' && !event.repeat) stopBenchmark({ showSummary: true });
@@ -3836,6 +4528,8 @@ document.addEventListener('keydown', event => {
     return;
   }
   if (event.code === 'Escape' && !event.repeat && !document.querySelector('dialog[open]')) {
+    // The finish picker owns Escape while it is open; its capture listener closes the dialog.
+    if (armorySkinMenu?.element.hidden === false) return;
     if (active()) { event.preventDefault(); overlay = 'settings'; unlock(); refresh(); return; }
     if (overlay === 'buy') { event.preventDefault(); overlay = 'settings'; refresh(); return; }
     if (canResumeFromEscape()) {
@@ -3847,6 +4541,19 @@ document.addEventListener('keydown', event => {
       } else {
         lock();
       }
+      return;
+    }
+  }
+  if (overlay === 'buy' && armorySkinMenu?.element.hidden === false &&
+      /^(?:Digit|Numpad)[1-6]$/.test(event.code)) {
+    event.preventDefault();
+    return;
+  }
+  if (overlay === 'buy' && !event.repeat && !isTypingTarget(event.target) && event.target?.tagName !== 'SELECT') {
+    const category = ARMORY_CATEGORY_BY_KEY.get(event.code);
+    if (category) {
+      event.preventDefault();
+      selectArmoryCategory(category);
       return;
     }
   }
@@ -3898,9 +4605,8 @@ document.addEventListener('keydown', event => {
   }
   else if (event.code === 'KeyK') pushTestKill();
   else if (event.code === 'Enter' && match) {
-    const ended = match.phase === 'ended';
+    // The armory is manual-only (B); a new round never opens it on its own.
     resetPosition();
-    if (ended && !recorder) openBuy();
   }
   else if (event.code === 'Enter' && practiceLoadout?.health <= 0) resetPosition();
 }, true);
@@ -4586,16 +5292,24 @@ $('play-haven').onclick = async () => {
   const definition = chosenMap();
   if (!maps.has(definition.id) && !await ensureMenuMap(definition)) return;
   const course = maps.get(definition.id);
+  let phaseStart = performance.now();
   await prepareSavedWeapons(selectCourseTeam(course, $('lobby-team').value), lobbyMode);
+  measureLoad('saved-weapons', phaseStart);
   if (course && !warmedMapCourses.has(course)) {
     const view = viewFor(course);
+    phaseStart = performance.now();
     if (course.nativeArmory) {
       await view?.prewarm?.(renderer, { uploadTextures: true, budgetMs: 12 }).catch(() => {});
     }
+    measureLoad('prewarm', phaseStart);
+    phaseStart = performance.now();
     prepareMapGraphics(course);
+    measureLoad('first-draw', phaseStart);
     releaseMapTextureSources(view);
   }
+  phaseStart = performance.now();
   startSession(course, lobbyMode);
+  measureLoad('start-session', phaseStart);
   lock();
 };
 
@@ -4616,10 +5330,11 @@ async function readStagedMapScene(token, size) {
 
 function localFiles(selected, rawMapAssets = false) {
   return selected.map(({ relativePath, bytes, sceneSha256, sceneToken, sceneSize, skyPart, skyEmission,
-    weaponSlot, weaponName, weaponOffset, weaponPovSlot, audioSlot, audioAction, teamModel }) => {
+    weaponSlot, weaponName, weaponOffset, weaponPovSlot, audioSlot, audioAction, teamModel,
+    gloveLayer, gloveLayerSha256 }) => {
     const name = relativePath.split('/').at(-1);
     const useRawBytes = rawMapAssets && (name === 'scene.glb' || Number.isInteger(weaponSlot) ||
-      Number.isInteger(weaponPovSlot) || Number.isInteger(audioSlot) || teamModel);
+      Number.isInteger(weaponPovSlot) || Number.isInteger(audioSlot) || teamModel || gloveLayer);
     const file = sceneToken ? { name, size: sceneSize, arrayBuffer: () => readStagedMapScene(sceneToken, sceneSize) }
       : useRawBytes ? { name, size: bytes.byteLength } : new File([bytes], name);
     if (name.endsWith('.glb') || name.endsWith('.wav')) Object.defineProperty(file, 'rawBytes', { value: bytes, writable: useRawBytes });
@@ -4632,6 +5347,9 @@ function localFiles(selected, rawMapAssets = false) {
       audioSlot: { value: audioSlot }, audioAction: { value: audioAction },
     });
     if (teamModel) Object.defineProperty(file, 'teamModel', { value: teamModel });
+    if (gloveLayer) Object.defineProperties(file, {
+      gloveLayer: { value: gloveLayer }, gloveLayerSha256: { value: gloveLayerSha256 },
+    });
     if (Number.isInteger(skyPart)) Object.defineProperties(file, {
       skyPart: { value: skyPart }, skyEmission: { value: skyEmission },
     });
@@ -4678,7 +5396,10 @@ const CS_SPARE_WEAPON_MODELS = 2;
 function prepareNativeHotbar(loadout) {
   if (!map?.nativeArmory) return;
   try {
-    viewFor(map)?.warmHotbar(renderer, [loadout.primaryWeapon, loadout.sidearmWeapon, loadout.meleeWeapon], map.team);
+    const view = viewFor(map);
+    void view?.warmHotbar(renderer, [loadout.primaryWeapon, loadout.sidearmWeapon, loadout.meleeWeapon], map.team);
+    // Then the rest of the loaded armory, so buying a preloaded weapon is instant as well.
+    void view?.warmHotbar(renderer, [...map.weapons.keys()], map.team);
   } catch (error) {
     console.warn('Could not prepare weapon graphics.', error);
   }
@@ -4691,6 +5412,7 @@ async function prepareSavedWeapons(course, requestedMode) {
   if (!slots.length) return;
   busy = true;
   refresh();
+  const started = performance.now();
   try {
     if (course.nativeArmory) {
       await Promise.allSettled(slots.map(slot => ensureNativeMapWeapon(course, slot)));
@@ -4703,6 +5425,7 @@ async function prepareSavedWeapons(course, requestedMode) {
   } catch (error) {
     console.warn('Could not restore all saved weapons.', error);
   } finally {
+    measureLoad(`saved-weapons ${slots.join(',')}`, started);
     busy = false;
     refresh();
   }
@@ -4718,6 +5441,9 @@ function trimNativeMapWeapons() {
   const view = viewFor(map);
   for (const slot of spare.slice(0, Math.max(0, spare.length - CS_SPARE_WEAPON_MODELS))) {
     const asset = map.weapons.get(slot);
+    // Restore any paint-kit materials before disposal: finish textures are shared by the
+    // library, so disposing a trimmed finished weapon must not release them from under others.
+    if (weaponFinishHandles.has(slot)) restoreWeaponFinish(slot);
     view?.releaseWeaponAsset(asset);
     map.weapons.delete(slot);
     disposeLocalWeapon(asset);
@@ -4727,8 +5453,10 @@ function trimNativeMapWeapons() {
 async function loadMapWeapon(definition, file, pov, weaponAudio, lightWeapon) {
   const isP250 = file.weaponSlot === P250_SLOT;
   const nativeExtra = file.weaponSlot >= P250_SLOT;
-  if (nativeExtra && (!definition.external || !pov)) return null;
-  if (isP250 && (!definition.external || !pov || !['fire', 'equip', 'reload'].every(action =>
+  // A slot past the original armory needs the CS map it belongs to. A first-person rig is optional:
+  // without one the held model is drawn at the camera, which is what a CS2 v_ model already is.
+  if (nativeExtra && !definition.external) return null;
+  if (isP250 && (!pov || !['fire', 'equip', 'reload'].every(action =>
     weaponAudio.some(clip => clip.slot === P250_SLOT && clip.action === action)))) return null;
   const asset = await loadLocalWeapon(file.rawBytes, { textureBudget: definition.external ? CS_WORLD_MODEL_TEXTURES : undefined, lightWeapon });
   if (definition.external) file.rawBytes = undefined;
@@ -4737,9 +5465,9 @@ async function loadMapWeapon(definition, file, pov, weaponAudio, lightWeapon) {
   }).catch(() => undefined);
   if (definition.external && pov) pov.rawBytes = undefined;
   const requiredClips = isP250 ? ['idle', 'equip', 'fire', 'reload'] : ['idle', 'equip'];
-  if (nativeExtra && (!firstPerson || !requiredClips.every(name => firstPerson.animations.some(clip => clip.name === name)))) {
+  if (nativeExtra && firstPerson && !requiredClips.every(name => firstPerson.animations.some(clip => clip.name === name))) {
     disposeLocalWeapon(asset);
-    if (firstPerson) disposeLocalWeapon(firstPerson);
+    disposeLocalWeapon(firstPerson);
     return null;
   }
   asset.displayName = file.weaponName;
@@ -4747,6 +5475,7 @@ async function loadMapWeapon(definition, file, pov, weaponAudio, lightWeapon) {
     asset.firstPerson = firstPerson;
     asset.cameraSpace = true;
   } else asset.firstPersonOffset = file.weaponOffset;
+  asset.reloadSeconds = weaponReloadSeconds(asset);
   return [file.weaponSlot, asset];
 }
 
@@ -4756,9 +5485,16 @@ function mapWeaponFiles(files) {
 }
 
 async function readNativeMapWeapon(definition, slot, audio, lightWeapon) {
+  let started = performance.now();
   const files = localFiles(await window.studio.readDirectorMapArmory(definition.id, [slot]), true);
+  measureLoad(`weapon-read ${slot}`, started);
   const pair = mapWeaponFiles(files)[0];
-  return pair ? loadMapWeapon(definition, ...pair, audio, lightWeapon) : null;
+  started = performance.now();
+  try {
+    return pair ? await loadMapWeapon(definition, ...pair, audio, lightWeapon) : null;
+  } finally {
+    measureLoad(`weapon-build ${slot}`, started);
+  }
 }
 
 function ensureNativeMapWeapon(course, slot) {
@@ -4767,24 +5503,98 @@ function ensureNativeMapWeapon(course, slot) {
   if (!armory?.entries.has(slot)) return Promise.resolve(false);
   if (resident.weapons.has(slot)) return Promise.resolve(true);
   if (armory.pending.has(slot)) return armory.pending.get(slot);
-  const load = armory.tail.then(async () => {
-    if (maps.get(course.id) !== resident) return false;
-    const rig = armory.sharedRigs.get(slot);
-    const pair = await readNativeMapWeapon(armory.definition, rig ?? slot, resident.weaponAudio ?? [], armory.lightWeapon);
-    if (!pair) return false;
-    if (maps.get(course.id) !== resident) { disposeLocalWeapon(pair[1]); return false; }
-    if (rig !== undefined) pair[1].displayName = armory.entries.get(slot);
-    resident.weapons.set(slot, pair[1]);
-    needsDraw = true;
-    return true;
+  const load = acquireArmoryLoad(armory).then(async release => {
+    try {
+      if (maps.get(course.id) !== resident) return false;
+      const rig = armory.sharedRigs.get(slot);
+      let pair;
+      try {
+        pair = await readNativeMapWeapon(armory.definition, rig ?? slot, resident.weaponAudio ?? [], armory.lightWeapon);
+      } catch (error) {
+        console.error(`Armory slot ${slot} could not be loaded.`, error, error?.cause);
+        return false;
+      }
+      if (!pair) return false;
+      if (maps.get(course.id) !== resident) { disposeLocalWeapon(pair[1]); return false; }
+      if (rig !== undefined) pair[1].displayName = armory.entries.get(slot);
+      resident.weapons.set(slot, pair[1]);
+      syncWeaponFinish(slot);
+      needsDraw = true;
+      return true;
+    } finally {
+      release();
+    }
   }).finally(() => armory.pending.delete(slot));
   armory.pending.set(slot, load);
-  armory.tail = load.then(() => {}, () => {});
   return load;
+}
+
+// A few weapon models load at once: each one mostly waits on file reads and off-thread decodes.
+const ARMORY_PARALLEL_LOADS = 3;
+function acquireArmoryLoad(armory) {
+  armory.active ??= 0;
+  armory.waiting ??= [];
+  const release = () => {
+    const next = armory.waiting.shift();
+    if (next) next(release);
+    else armory.active--;
+  };
+  if (armory.active < ARMORY_PARALLEL_LOADS) {
+    armory.active++;
+    return Promise.resolve(release);
+  }
+  return new Promise(resolve => armory.waiting.push(resolve));
+}
+
+// Reads the CS agents, glove layers and starting weapons of a native map pack concurrently.
+async function loadNativeMapAssets(definition, files, entries, weaponAudio, lightWeapon) {
+  const settle = async (file, load) => {
+    try { return await load(); } catch { return null; } finally { file.rawBytes = undefined; }
+  };
+  const gloveLayers = Promise.all(files.filter(file => file.gloveLayer).map(file => settle(file, async () => {
+    const rig = await loadLocalWeapon(file.rawBytes, { textureBudget: CS_HELD_MODEL_TEXTURES, lightWeapon });
+    return [file.gloveLayer, { ...rig, relativePath: file.webkitRelativePath, sha256: file.gloveLayerSha256 }];
+  })));
+  const teamModels = Promise.all(files.filter(file => file.teamModel).map(file => settle(file, async () => {
+    if (file.teamModel === 'ct-hands') {
+      return ['ct-hands', await loadLocalWeapon(file.rawBytes, { textureBudget: CS_HELD_MODEL_TEXTURES, lightWeapon })];
+    }
+    const { scene, animations, extras } = await loadLocalWeapon(file.rawBytes, {
+      textureBudget: CS_WORLD_MODEL_TEXTURES, orphanNodes: /firstperson_sleeves/i });
+    return [file.teamModel, { scene, native: true, skinned: true, sleeves: extras ?? null,
+      animations: Object.fromEntries(animations.map(clip => [clip.name, clip])) }];
+  })));
+  // The lobby's saved loadout loads with the starting weapons instead of after the scene.
+  const team = $('lobby-team')?.value;
+  const saved = Object.values(sessionLoadouts[sessionKey({ id: definition.id, team }, lobbyMode)] ?? {});
+  const slots = [...new Set([...CS_STARTING_ARMORY, csKnifeSlot, ...saved])]
+    .filter(slot => Number.isInteger(slot) && entries.has(slot));
+  const weapons = Promise.all(slots.map(slot => readNativeMapWeapon(definition, slot, weaponAudio, lightWeapon).catch(() => null)));
+  const [gloves, teams, armory] = await Promise.all([gloveLayers, teamModels, weapons]);
+  const models = teams.filter(Boolean);
+  return {
+    gloveLayers: gloves.filter(Boolean),
+    teamModels: models.filter(([name]) => name !== 'ct-hands'),
+    ctHands: models.find(([name]) => name === 'ct-hands')?.[1] ?? null,
+    weapons: armory.filter(Boolean),
+  };
+}
+
+function disposeNativeMapAssets(assets) {
+  for (const [, rig] of assets.gloveLayers) disposeLocalWeapon(rig);
+  for (const [, model] of assets.teamModels) disposeLocalWeapon({ scene: model.scene, extras: model.sleeves });
+  if (assets.ctHands) disposeLocalWeapon(assets.ctHands);
+  for (const [, weapon] of assets.weapons) disposeLocalWeapon(weapon);
+}
+
+// Load phases show up as `load:*` entries in performance.getEntriesByType('measure').
+function measureLoad(name, start) {
+  try { performance.measure(`load:${name}`, { start }); } catch { /* Measuring is best-effort. */ }
 }
 
 async function loadAdditionalMap(definition) {
   try {
+    let phaseStart = performance.now();
     const files = localFiles(await window.studio.readDirectorMap(definition.id,
       definition.external ? { armorySlots: [], lightmap: globalThis.strafeCsBakedLayers === 'off' ? 'atlas' : true, streamScene: Boolean(window.studio.readDirectorMapChunk) }
         : undefined), definition.external);
@@ -4796,10 +5606,10 @@ async function loadAdditionalMap(definition) {
     const weaponAudio = files
       .filter(file => Number.isInteger(file.audioSlot) && file.audioAction && file.rawBytes)
       .map(file => ({ slot: file.audioSlot, action: file.audioAction, name: file.name, bytes: file.rawBytes }));
-    const { course, scene } = await prepareMap(definition, entry);
-    if (weaponAudio.length) course.weaponAudio = weaponAudio;
+    measureLoad('read-pack', phaseStart);
+    phaseStart = performance.now();
+    let native = null;
     if (definition.external) {
-      model.rawBytes = undefined;
       const indexFile = files.find(file => file.name === 'armory-index.json');
       const entries = new Map(indexFile ? JSON.parse(await indexFile.text()) : []);
       const lightWeapon = createNativeWeaponLighting();
@@ -4809,28 +5619,30 @@ async function loadAdditionalMap(definition) {
         entries.set(slot, name);
         sharedRigs.set(slot, rig);
       }
-      course.nativeArmory = { definition, entries, sharedRigs, lightWeapon, pending: new Map(), tail: Promise.resolve() };
-      course.weapons = new Map();
-      course.teamModels = new Map();
-      for (const file of files.filter(file => file.teamModel)) {
-        try {
-          if (file.teamModel === 'ct-hands') {
-            course.ctHands = await loadLocalWeapon(file.rawBytes, { textureBudget: CS_HELD_MODEL_TEXTURES, lightWeapon });
-            continue;
-          }
-          const { scene, animations } = await loadLocalWeapon(file.rawBytes, { textureBudget: CS_WORLD_MODEL_TEXTURES });
-          course.teamModels.set(file.teamModel, { scene, native: true, skinned: true,
-            animations: Object.fromEntries(animations.map(clip => [clip.name, clip])) });
-        } catch { /* Fallback actors remain usable if a team rig is unavailable. */ }
-        finally { file.rawBytes = undefined; }
-      }
+      // The agents, gloves and starting weapons read and decode while the scene is prepared.
+      native = { entries, sharedRigs, lightWeapon, assets: loadNativeMapAssets(definition, files, entries, weaponAudio, lightWeapon) };
+    }
+    let preparedScene;
+    try {
+      preparedScene = await prepareMap(definition, entry);
+    } catch (error) {
+      void native?.assets.then(disposeNativeMapAssets);
+      throw error;
+    }
+    const { course, scene } = preparedScene;
+    measureLoad('prepare-scene', phaseStart);
+    if (weaponAudio.length) course.weaponAudio = weaponAudio;
+    if (native) {
+      model.rawBytes = undefined;
       files.length = 0;
-      const slots = new Set([...CS_STARTING_ARMORY, csKnifeSlot]);
-      for (const slot of slots) {
-        if (!entries.has(slot)) continue;
-        const pair = await readNativeMapWeapon(definition, slot, weaponAudio, lightWeapon).catch(() => null);
-        if (pair) course.weapons.set(...pair);
-      }
+      const { entries, sharedRigs, lightWeapon } = native;
+      course.nativeArmory = { definition, entries, sharedRigs, lightWeapon, pending: new Map(), active: 0, waiting: [] };
+      const assets = await native.assets;
+      measureLoad('native-assets', phaseStart);
+      course.gloveLayers = new Map(assets.gloveLayers);
+      course.teamModels = new Map(assets.teamModels);
+      if (assets.ctHands) course.ctHands = assets.ctHands;
+      course.weapons = new Map(assets.weapons);
     } else {
       const armory = new Map();
       for (const [file, pov] of mapWeaponFiles(files)) {
@@ -5609,6 +6421,10 @@ function frame(now) {
     tracers: recentTracers.length ? recentTracers.map(({ tracer, seconds }) => ({ ...tracer, age: renderTime - seconds })) : EMPTY_ARRAY,
     impacts: recentImpacts.length ? recentImpacts.map(ev => ({ pos: ev.pos, normal: ev.normal, kind: ev.kind, age: renderTime - ev.seconds })) : EMPTY_ARRAY,
     reloadAge: renderTime - reloadAt, equipAge: renderTime - equipAt, inspectAge: renderTime - inspectAt,
+    // While a paused overlay freezes simulation time the view's weapon-switch transition cannot
+    // advance, so a newly equipped armory weapon would stay hidden behind the buy menu. Finish
+    // the transition instead of leaving the incoming rig parked in its lowered (invisible) phase.
+    equipInterrupted: !running,
     sway: previousPose && alpha < 1 ? [lerp(previousPose.swayX, sway[0]), lerp(previousPose.swayY, sway[1])] : sway,
     bobBlend: previousPose && alpha < 1 ? lerp(previousPose.bobBlend, viewmodelState.bobBlend) : viewmodelState.bobBlend,
     lowerBlend: previousPose && alpha < 1 ? lerp(previousPose.lowerBlend, viewmodelState.lowerBlend) : viewmodelState.lowerBlend,
