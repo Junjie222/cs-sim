@@ -5,6 +5,8 @@ usage: python -I tools/cs2/install-team-animations.py [--built DIR] [--maps DIR]
 --built  folder with the ct.glb / t.glb that build-team-animations.py wrote (default build/counter-strike-export/team-animations)
 --maps   the maps root (default ~/Documents/cs-sim/maps); the packs are every de_* folder holding source-teams/ct.glb + t.glb
 --apply  do it; without it the script only checks and reports (a dry run)
+--previous  folder with the animated rigs installed now (an earlier build): their hashes are replaced too, so a rebuilt clip
+          set (e.g. the added draw_* deploys) upgrades the packs; the backups keep naming the un-animated rig
 --rollback  put the un-animated rigs back (the backups below) and swap the two manifest hashes back
 
 Install, per pack and team:
@@ -47,6 +49,7 @@ def main():
     ap.add_argument("--maps", type=Path, default=Path.home() / "Documents" / "cs-sim" / "maps")
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--rollback", action="store_true")
+    ap.add_argument("--previous", type=Path, default=None)
     args = ap.parse_args()
     maps = args.maps
     packs = sorted(p.name for p in maps.glob("de_*") if all((p / "source-teams" / f"{t}.glb").exists() for t in TEAMS))
@@ -71,6 +74,9 @@ def main():
             raise SystemExit(f"{live} is already the animated rig and no {backup.name} exists to roll back to")
         if old_sha[t] == new_sha[t]:
             raise SystemExit(f"{t}: the built rig equals the un-animated rig")
+    prev_sha = {t: sha256(args.previous / f"{t}.glb") for t in TEAMS} if args.previous else {}
+    if prev_sha:
+        print("previous   ", prev_sha)
     print("un-animated", old_sha)
     print("animated   ", new_sha)
     want = old_sha if args.rollback else new_sha                       # hashes the packs must end up with
@@ -79,10 +85,11 @@ def main():
     for pack in packs:
         raw = (maps / pack / "map-manifest.json").read_bytes()
         for t in TEAMS:
-            if raw.count(old_sha[t].encode()) + raw.count(new_sha[t].encode()) != 1:
+            prev_count = raw.count(prev_sha[t].encode()) if t in prev_sha else 0
+            if raw.count(old_sha[t].encode()) + raw.count(new_sha[t].encode()) + prev_count != 1:
                 problems.append(f"{pack}: manifest holds the {t} hash {raw.count(old_sha[t].encode())}+{raw.count(new_sha[t].encode())} times, expected exactly once")
             live = maps / pack / "source-teams" / f"{t}.glb"
-            if sha256(live) not in (old_sha[t], new_sha[t]):
+            if sha256(live) not in (old_sha[t], new_sha[t], prev_sha.get(t)):
                 problems.append(f"{pack}: {live} is neither the original nor the animated rig")
             backup = maps / pack / "source-teams" / f"{t}.before-animations.glb"
             if backup.exists() and sha256(backup) != old_sha[t]:
@@ -127,6 +134,8 @@ def main():
         out = raw
         for t in TEAMS:
             out = out.replace(other[t].encode(), want[t].encode())
+            if t in prev_sha:
+                out = out.replace(prev_sha[t].encode(), want[t].encode())
         if out != raw:
             staged(path, lambda tmp: tmp.write_bytes(out))
     print("rolled back" if args.rollback else "installed")

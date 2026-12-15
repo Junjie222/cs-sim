@@ -1,4 +1,5 @@
 import { Texture } from 'three'
+import { decodeBitmap } from './bitmap-workers.mjs'
 
 // Budget the decoded bitmap sources. The renderer allocates another copy of
 // these pixels plus their mip levels; map bitmaps close once that upload is done.
@@ -50,7 +51,7 @@ export async function decodePreparedMapBitmap(blob) {
   // The few prepared layers (lighting atlases, sky, masks) gate the map, so they skip ahead of
   // the hundreds of scene textures queued behind them.
   const bitmap = await decodeWithLimit(() =>
-    createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' }), { priority: true })
+    decodeBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' }), { priority: true })
   preparedBitmaps.add(bitmap)
   return bitmap
 }
@@ -213,7 +214,7 @@ export function boundedImageLoader(json, bytes, binaryOffset, budget, { releasab
             blob = new Blob([data], { type: mimeType })
           }
           const [resizeWidth, resizeHeight] = size
-          const bitmap = await createImageBitmap(blob, {
+          const bitmap = await decodeBitmap(blob, {
             resizeWidth, resizeHeight, resizeQuality: 'high', premultiplyAlpha: 'none', colorSpaceConversion: 'none',
           })
           if (resources.closed) {

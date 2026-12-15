@@ -74,7 +74,10 @@ test('sandbox asset traversal cannot escape the allowlisted folder', () => {
 
 test('sandbox protocol handler uses the shared resolver and packaged builds include every asset folder', () => {
   assert.match(source, /protocol\.registerSchemesAsPrivileged\(\[\{ scheme: 'sandbox', privileges: \{[^}]*standard: true,[^}]*secure: true,[^}]*supportFetchAPI: true[^}]*\} \}\]\)/)
-  assert.match(source, /protocol\.handle\('sandbox', request => \{\s*const file = resolveSandboxAsset\(app\.getAppPath\(\), request\.url\);\s*if \(!file\) return new Response\(null, \{ status: 404 \}\);/)
+  assert.match(source, /protocol\.handle\('sandbox', async request => \{[\s\S]*?const file = resolveSandboxAsset\(app\.getAppPath\(\), request\.url\);\s*if \(!file\) return new Response\(null, \{ status: 404 \}\);/)
+  // Pack files are served only by registered token, and only while the checked file is unchanged.
+  assert.match(source, /const packFile = packFileFor\(request\.url\);\s*if \(packFile\) \{\s*if \(!await fileStillMatches\(packFile\)\) return new Response\(null, \{ status: 409 \}\);/)
+  assert.match(source, /\/\^\\\/pack\\\/\(\[0-9a-f-\]\{36\}\)\$\//)
   const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'))
   for (const glob of ['assets/glove-skins/**/*.png', 'assets/finishes/**/*.png', 'assets/weapon-icons/**/*.svg']) {
     assert.ok(pkg.build.files.includes(glob), `package.json build.files includes ${glob}`)

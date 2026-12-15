@@ -94,5 +94,25 @@ export function createBotEsp() {
     }
   }
 
-  return { draw, dispose() { geometry.dispose(); material.dispose(); } };
+  // Its first draw would otherwise finish linking the program synchronously mid-round (~270-300 ms on ANGLE).
+  // Compile on the parallel path, then draw one zero-area triangle to the canvas: nothing shows, but the draw
+  // takes the program's first-use path ahead of time.
+  async function warm(renderer) {
+    await renderer.compileAsync(scene, screen);
+    vertices = 0;
+    for (let i = 0; i < 3; i++) vertex(0, 0, outline);
+    position.needsUpdate = color.needsUpdate = true;
+    geometry.setDrawRange(0, vertices);
+    const autoClear = renderer.autoClear;
+    const previousTarget = renderer.getRenderTarget();
+    try {
+      renderer.autoClear = false;
+      renderer.setRenderTarget(null);
+      renderer.render(scene, screen);
+    } finally {
+      renderer.autoClear = autoClear;
+      renderer.setRenderTarget(previousTarget);
+    }
+  }
+  return { draw, warm, dispose() { geometry.dispose(); material.dispose(); } };
 }

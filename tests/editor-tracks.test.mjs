@@ -3,20 +3,21 @@ import assert from 'node:assert/strict';
 import { TRACK_IDS, normalizeHiddenTracks, storedTracks, trackLayout, withTrack } from '../src/editor-tracks.mjs';
 
 test('the tracks run in timeline order', () => {
-  assert.deepEqual(TRACK_IDS, ['highlights', 'kills', 'path']);
+  assert.deepEqual(TRACK_IDS, ['highlights', 'kills', 'path', 'effects']);
 });
 
 test('every track starts shown', () => {
   const hidden = normalizeHiddenTracks(null);
   assert.equal(hidden.size, 0);
-  assert.deepEqual(trackLayout(hidden).index, { highlights: 0, kills: 1, path: 2 });
-  assert.equal(trackLayout(hidden).count, 3);
+  assert.deepEqual(trackLayout(hidden).index, { highlights: 0, kills: 1, path: 2, effects: 3 });
+  assert.equal(trackLayout(hidden).count, 4);
 });
 
 test('hidden tracks close the gap they leave', () => {
   const layout = trackLayout(new Set(['highlights', 'kills']));
-  assert.equal(layout.count, 1);
+  assert.equal(layout.count, 2);
   assert.equal(layout.index.path, 0);
+  assert.equal(layout.index.effects, 1);
   assert.deepEqual(layout.hidden, ['highlights', 'kills']);
 });
 

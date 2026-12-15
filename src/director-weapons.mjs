@@ -5,6 +5,7 @@ import { directorAnimationClips, directorArmBone, directorGripName, directorHand
 import { loadLocalWeapon, MAX_LOCAL_WEAPON_GLB_BYTES } from './local-weapon.mjs';
 import { OPERATOR_SLOT } from './match.mjs';
 import prepared from './prepared-catalog.cjs';
+import { decodeBitmap } from './bitmap-workers.mjs';
 
 const operatorScopeMaterials = ['Boltsniper_S0_Scope_MI', 'Boltsniper_S0_Glass_MI'];
 const slots = {
@@ -220,7 +221,7 @@ async function checkPng(blob) {
 
 async function diffuseTexture(blob, colorSpace = SRGBColorSpace) {
   try {
-    const bitmap = await createImageBitmap(new Blob([blob], { type: 'image/png' }), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+    const bitmap = await decodeBitmap(new Blob([blob], { type: 'image/png' }), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
     const texture = new Texture(bitmap);
     texture.colorSpace = colorSpace;
     texture.flipY = false;

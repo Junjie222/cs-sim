@@ -253,6 +253,53 @@ function supportedMap(id) {
 }
 
 // armorySlots limits the weapons read with the scene; null reads the full armory.
+// The armory without its bytes: each weapon file is located and its hash checked (streamed, and cached by file identity),
+// and the renderer then fetches the file itself. Passing 20-80 MiB through one IPC reply froze the renderer for most of a
+// second while it was deserialised, which is what made picking a weapon in the buy menu hitch.
+async function locateDirectorMapArmory(documents, id, slots) {
+  const map = supportedMap(id);
+  if (!Array.isArray(slots)) throw new Error('Choose the weapons to read.');
+  const locations = await mapLocations(documents);
+  let lastError;
+  for (const { root, directory } of locations.get(map.code)) {
+    try {
+      const located = await inspectMapLocation(root, directory, map);
+      if (located.legacy) return [];
+      const { manifest, inspect } = await readMapManifest(root, located.scene.relativePath, map, located.manifest);
+      return await locateMapArmory(inspect, manifest.armory, slots);
+    } catch (error) {
+      if (error.code !== 'ENOENT') lastError = error;
+    }
+  }
+  throw lastError ?? new Error(`No prepared ${map.name} pack was found.`);
+}
+
+async function locateMapArmory(inspect, armory, slots) {
+  const models = [];
+  const used = new Set();
+  const wanted = new Set(slots);
+  for (const { slot, file, name, sha256: expected, firstPersonOffset, firstPerson } of mapArmoryEntries(armory)) {
+    if (used.has(slot) || !wanted.has(slot)) continue;
+    const model = await inspect(file, 64 * megabyte).catch(() => null);
+    if (!model || await streamedSha256(model).catch(() => null) !== expected) continue;
+    used.add(slot);
+    const offset = Array.isArray(firstPersonOffset) && firstPersonOffset.length === 3 &&
+      firstPersonOffset.every(value => Number.isFinite(value) && Math.abs(value) <= 0.3) ? firstPersonOffset : undefined;
+    models.push({ ...model, weaponSlot: slot, weaponName: name, weaponOffset: offset });
+    const povFile = `source-armory/slot-${slot}-pov.glb`;
+    if (firstPerson?.file === povFile && /^[a-f0-9]{64}$/.test(firstPerson.sha256 ?? '')) {
+      const pov = await inspect(povFile, 64 * megabyte).catch(() => null);
+      if (pov && await streamedSha256(pov).catch(() => null) === firstPerson.sha256) models.push({ ...pov, weaponPovSlot: slot });
+    }
+  }
+  return models;
+}
+
+/** True while a located file is still the one that was checked (same device, inode, size and mtime). */
+async function fileStillMatches(record) {
+  try { return sameFile(record.info, await stat(record.filename, { bigint: true })); } catch { return false; }
+}
+
 async function readDirectorMap(documents, id, { armorySlots = null, lightmap = true, stageScene } = {}) {
   const map = supportedMap(id);
   const { records, staged } = await readPreparedMap(documents, map, armorySlots, lightmap,
@@ -378,6 +425,24 @@ async function readFileRange(handle, buffer, start, changed) {
   }
 }
 
+// SHA-256 of a located file read in 4 MiB chunks, so hashing a large file never holds the main process for long.
+async function streamedSha256(record) {
+  const key = fileHashKey(record);
+  if (verifiedSha256Cache.has(key)) return verifiedSha256Cache.get(key);
+  const hash = await withUnchangedFile(record, async (handle, changed) => {
+    const digest = createHash('sha256');
+    const size = Number(record.info.size);
+    const buffer = Buffer.allocUnsafe(Math.min(size, MAP_SCENE_CHUNK_BYTES));
+    for (let offset = 0; offset < size; offset += buffer.length) {
+      const chunk = buffer.subarray(0, Math.min(buffer.length, size - offset));
+      await readFileRange(handle, chunk, offset, changed);
+      digest.update(chunk);
+    }
+    return digest.digest('hex');
+  });
+  return rememberVerifiedSha256(key, hash);
+}
+
 async function verifyStagedMapScene(scene) {
   const key = fileHashKey(scene);
   const hash = await withUnchangedFile(scene, async (handle, changed) => {
@@ -423,11 +488,12 @@ function parseLocalJson({ bytes }) {
 
 async function readMapManifest(root, scenePath, map, suppliedManifest) {
   const mapDirectory = path.posix.dirname(scenePath);
-  const read = async (file, limit) => readBoundedFile(await inspectFile(root, `${mapDirectory}/${file}`, limit));
+  const inspect = (file, limit) => inspectFile(root, `${mapDirectory}/${file}`, limit);
+  const read = async (file, limit) => readBoundedFile(await inspect(file, limit));
   const manifest = suppliedManifest ?? parseLocalJson(await read('map-manifest.json', 256 * 1024));
   if (manifest?.schema !== 'mvm-map-pack-1' || (manifest.placeholder !== undefined && manifest.placeholder !== false) || manifest.codename !== map.code || ![map.name, map.code, map.manifestName].filter(Boolean).includes(manifest.name) ||
       manifest.scene?.file !== 'scene.glb' || !/^[0-9a-f]{64}$/.test(manifest.scene.sha256)) throw new Error(`Invalid ${map.name} map pack.`);
-  return { manifest, read };
+  return { manifest, read, inspect };
 }
 
 async function readPreparedMapLayers(root, scene, map = maps[0], suppliedManifest, documents, expectedSceneHash = null, armorySlots = null, loadLightmap = true) {
@@ -1437,7 +1503,7 @@ async function readWeaponAudioClip(documents, relativePath) {
 }
 
 module.exports = {
-  flushHashCache, useHashCache, findDirectorPack,
+  fileStillMatches, flushHashCache, locateDirectorMapArmory, useHashCache, findDirectorPack,
   listDirectorCosmetics, listDirectorMaps, listDirectorPlayers, listWeaponAudio,
   readDirectorAgentHands, readDirectorCosmetic, readDirectorMap, readDirectorMapArmory, readDirectorPack, readStagedMapSceneChunk,
   readDirectorPlayerAgent, readDirectorPlayerShared, readWeaponAudioClip,

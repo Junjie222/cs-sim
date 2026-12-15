@@ -80,7 +80,8 @@ export function createMotionBlurPass() {
   let previousTime = -Infinity;
   let previousWidth, previousHeight;
 
-  function renderWorld(renderer, world, camera, strength, time, cut) {
+  // `afterWorld(renderer, target)` runs while the world's target is still bound (occlusion queries test its depth).
+  function renderWorld(renderer, world, camera, strength, time, cut, afterWorld) {
     const { width, height } = renderer.domElement;
     const elapsed = time - previousTime;
     camera.updateMatrixWorld();
@@ -124,6 +125,7 @@ export function createMotionBlurPass() {
       try {
         renderer.setRenderTarget(target);
         renderer.render(world, camera);
+        afterWorld?.(renderer, target);
       } finally {
         renderer.setRenderTarget(previousTarget);
       }
@@ -151,7 +153,9 @@ export function createMotionBlurPass() {
     material.uniforms.worldDepth.value = null;
   }
 
-  return { renderWorld, release, dispose() {
+  // Compile the blur shader before the first moving frame needs it.
+  const warm = renderer => renderer.compileAsync(scene, screenCamera);
+  return { renderWorld, release, warm, dispose() {
     release();
     quad.geometry.dispose();
     material.dispose();

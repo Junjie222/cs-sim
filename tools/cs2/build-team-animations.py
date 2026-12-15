@@ -21,6 +21,12 @@ game files, nothing is downloaded:
   Source2Viewer-CLI.exe -i <csgo>/pak01_dir.vpk -f animation/anims/world/rifle/_default_rifle/ -d -o <dmx-root> -q
   Source2Viewer-CLI.exe -i <csgo>/pak01_dir.vpk -f animation/anims/world/shared/death_ -d -o <dmx-root> -q
 The DMX files land in <dmx-root>/phase2/animation/anims/world/... ; any directory layout works, files are found by name.
+The third-person deploys (draw_<weapon>, draw_crouch_<weapon>) come from --draw-root, exported per weapon folder WITH the .vnmclip
+documents (their m_sourceFilename names the DMX, which several weapons share):
+  Source2Viewer-CLI.exe -i <csgo>/pak01_dir.vpk -f animation/anims/world/rifle/rifle_ak/draw -d -o <draw-root> -q   (each folder)
+They are stored as upper-body layers: pelvis / leg / ankle / ball tracks are dropped, and so are constant position tracks equal
+to the rig's own bone offset. src/actor-draw.mjs layers them over the locomotion pose (the install: install-team-animations.py
+--previous <folder of the rigs installed now>).
 
 Clip names = the vnmclip stem with `_rifle` removed (run_n, walk_se, crouch_w, jump_n, ladder_facing_fast_neg45, death_chest_a ...).
 Retarget convention (identical to the idle/run/crouch clips already on the rigs, reproduced to float32 precision):
@@ -88,6 +94,15 @@ for _n in ("body", "head", "crouch_body", "crouch_head"):
 LEGACY = [("death", "death_chest_b"), ("deathHead", "death_chest_a"), ("deathHeadAlt", "death_rshoulder"), ("deathLeg", "death_rknee_a")]
 for _name, _target in LEGACY:
     CLIPS.append((_name, f"{_target}", "legacy_death", False))
+# Third-person deploy clips (draw_<weapon>, draw_crouch_<weapon>): found by their .vnmclip documents under --draw-root, whose
+# m_sourceFilename names the DMX (several weapons share one, e.g. draw_m4a1s -> _default_rifle/draw_rifle.dmx: stored once).
+# They are upper-body layers: the pelvis and leg tracks are dropped, so the legs keep the locomotion pose under them.
+DRAW_GROUP = "draw"
+LOWER_BODY = ("pelvis", "leg_", "ankle_", "ball_", "attachFoot_")
+
+
+class DrawList(list):
+    root = None
 
 
 def parse_args():
@@ -98,6 +113,8 @@ def parse_args():
     ap.add_argument("--dmx-root", type=Path, default=REPO / "build" / "counter-strike-export" / "team-anim-dmx")
     ap.add_argument("--addon", type=Path, default=REPO / "build" / "counter-strike-export" / "addon")
     ap.add_argument("--contract", type=Path, default=None)
+    ap.add_argument("--draw-root", type=Path, default=REPO / "build" / "counter-strike-export" / "draw-anim-dmx",
+                    help="Source2Viewer export of animation/anims/world/*/*/draw* (vnmclip + phase2 DMX); '' skips the draw clips")
     return ap.parse_args()
 
 
@@ -149,6 +166,8 @@ def read_dmx(datamodel_v2, path):
     clip = data.root["animationList"]["animations"][0]
     out = {}
     for ch in clip["channels"]:
+        if ch["toAttribute"] not in ("position", "orientation"):
+            continue                                                     # scalar channels (weapon/morph controls)
         layer = ch["log"]["layers"][0]
         t = np.array([float(x) for x in layer["times"]], dtype=np.float64)
         v = np.array([[float(c) for c in row] for row in layer["values"]], dtype=np.float64)
@@ -202,7 +221,25 @@ def repair_seam(v, kind):
     return out
 
 
-def append_clip(doc, binary, by_name, dmx_path, datamodel_v2, loop):
+def draw_clips(root):
+    """-> [(clip name, dmx path)] for every draw_*.vnmclip (draw2_* alternates are skipped) under `root`."""
+    import re
+    out = []
+    for doc in sorted(Path(root).rglob("draw_*.vnmclip")):
+        m = re.search(r'm_sourceFilename\s*=\s*"([^"]+)"', doc.read_text(encoding="utf-8", errors="replace"))
+        if not m:
+            raise SystemExit(f"{doc}: no m_sourceFilename")
+        dmx = Path(root) / m.group(1)
+        if not dmx.exists():
+            raise SystemExit(f"{doc}: source {dmx} was not exported")
+        out.append((doc.stem, dmx))
+    names = [name for name, _ in out]
+    if len(set(names)) != len(names):
+        raise SystemExit(f"duplicate draw clip names under {root}")
+    return out
+
+
+def append_clip(doc, binary, by_name, dmx_path, datamodel_v2, loop, upper_body=False):
     """Writes one DMX clip's keyframes into `binary`; -> dict(rows=[(node, path, time acc, value acc)], frames, duration, seam)."""
     accessors, views = doc["accessors"], doc["bufferViews"]
     fps, bones = read_dmx(datamodel_v2, dmx_path)
@@ -222,6 +259,8 @@ def append_clip(doc, binary, by_name, dmx_path, datamodel_v2, loop):
     for dmx_bone, props in bones.items():
         node_name = BONE_ALIAS.get(dmx_bone, dmx_bone)
         if dmx_bone in SKIP_BONES or node_name not in by_name:
+            continue
+        if upper_body and dmx_bone.startswith(LOWER_BODY):
             continue
         for prop, gl in (("position", "translation"), ("orientation", "rotation")):
             if prop not in props:
@@ -243,6 +282,10 @@ def append_clip(doc, binary, by_name, dmx_path, datamodel_v2, loop):
                 if bad:
                     repaired.append(f"{dmx_bone}.{gl}")
                     v = repair_seam(v, prop)
+            if upper_body and prop == "position" and is_constant(v, prop):
+                rest = doc["nodes"][by_name[node_name]].get("translation")
+                if rest is not None and np.abs(v[0] - np.array(rest)).max() < 1e-4:
+                    continue                                     # a deploy's bone length equals the rig's: nothing to layer
             if is_constant(v, prop):
                 t = np.array([0.0, max(duration, 1 / 30)])
                 v = np.vstack([v[0], v[0]])
@@ -279,7 +322,7 @@ def append_clip(doc, binary, by_name, dmx_path, datamodel_v2, loop):
                 seam_deg=max(rot_seam or [0.0]), seam_cm=max(pos_seam or [0.0]), repaired=repaired)
 
 
-def build_team(team, source, dmx_root, index, out_path, datamodel_v2):
+def build_team(team, source, dmx_root, index, out_path, datamodel_v2, draws=()):
     doc, binary = read_glb(source)
     names = [a.get("name") for a in doc.get("animations", [])]
     if names != list(EXISTING):
@@ -293,11 +336,12 @@ def build_team(team, source, dmx_root, index, out_path, datamodel_v2):
         keys = max(doc["accessors"][s["input"]]["count"] for s in anim["samplers"])      # idle/crouch: 2-key static poses
         contract.append(dict(name=name, duration=round(end, 4), loop=True, frames=keys, group="existing", source="existing", aliasOf=None,
                              seamDeg=None, seamCm=None, seamRepairedTracks=[]))
-    for name, stem, group, loop in CLIPS:
-        path = pick(index, dmx_root, stem)
+    jobs = [(name, pick(index, dmx_root, stem), group, loop, dmx_root) for name, stem, group, loop in CLIPS]
+    jobs += [(name, path, DRAW_GROUP, False, draws.root) for name, path in draws]
+    for name, path, group, loop, root in jobs:
         key = path.as_posix()
         if key not in cache:
-            cache[key] = append_clip(doc, binary, by_name, path, datamodel_v2, loop)
+            cache[key] = append_clip(doc, binary, by_name, path, datamodel_v2, loop, upper_body=group == DRAW_GROUP)
             cache[key]["name"] = name
         data = cache[key]
         alias_of = None if data["name"] == name else data["name"]
@@ -305,7 +349,7 @@ def build_team(team, source, dmx_root, index, out_path, datamodel_v2):
             raise SystemExit(f"{name}: seam {data['seam_deg']:.2f} deg / {data['seam_cm']:.2f} cm, not a clean loop")
         if loop and data["repaired"] and not alias_of:
             print(f"  seam repaired in {name}: {', '.join(data['repaired'])}")
-        rel = path.relative_to(dmx_root).as_posix()
+        rel = path.relative_to(root).as_posix()
         cs2 = dict(source=rel, fps=30, frames=data["frames"], duration=round(data["duration"], 4), loop=loop, group=group)
         if alias_of:
             cs2["aliasOf"] = alias_of
@@ -331,12 +375,15 @@ def main():
     out_dir = args.out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
     contracts = {}
+    draws = DrawList(draw_clips(args.draw_root) if str(args.draw_root) not in ("", ".") and args.draw_root.exists() else [])
+    draws.root = args.draw_root
+    print(f"{len(draws)} draw clips ({len({p for _, p in draws})} DMX) from {args.draw_root}")
     for team in args.team:
         source = args.source_dir / f"{team}.before-animations.glb"
         if not source.exists():
             source = args.source_dir / f"{team}.glb"
         out_path = out_dir / f"{team}.glb"
-        doc, contract = build_team(team, source, args.dmx_root, index, out_path, datamodel_v2)
+        doc, contract = build_team(team, source, args.dmx_root, index, out_path, datamodel_v2, draws)
         data = out_path.read_bytes()
         contracts[team] = contract
         elements = sum(a["count"] * {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}.get(a["type"], 1) for a in doc["accessors"])

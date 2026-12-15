@@ -607,7 +607,7 @@ export function batchStaticMap(model, { multiDraw = false, materialGroups = fals
           if (!bucket) byCell.set(cellKey, bucket = [])
           bucket.push(mesh)
         }
-        for (const bucket of byCell.values()) safeGroups.push(bucket)
+        for (const bucket of foldSingletonBuckets([...byCell.values()], MERGE_CELL_XZ * 1.5)) safeGroups.push(bucket)
       } else {
         safeGroups.push(segment)
       }
@@ -733,13 +733,23 @@ export function batchStaticMap(model, { multiDraw = false, materialGroups = fals
     const detailKey = mergeStatic && material.color?.isColor
       ? materialContentKey(material, { ignoreColor: true }) ?? material.id
       : material.id
-    const key = [detailKey, cell, mesh.layers.mask, mesh.renderOrder, mesh.castShadow, mesh.receiveShadow,
+    const key = cell + '\u0002' + [detailKey, mesh.layers.mask, mesh.renderOrder, mesh.castShadow, mesh.receiveShadow,
       Boolean(geometry.index), ...geometryLayout(geometry)].join('\u0001')
     let entries = transparentGroups.get(key)
     if (!entries) transparentGroups.set(key, entries = [])
     entries.push(mesh)
   })
-  for (const entries of transparentGroups.values()) {
+  // A lone decal in its cell still costs a draw; join it to the nearest same-material cell close by.
+  const transparentByKey = new Map()
+  for (const [key, entries] of transparentGroups) {
+    const base = key.slice(key.indexOf('\u0002') + 1)
+    let buckets = transparentByKey.get(base)
+    if (!buckets) transparentByKey.set(base, buckets = [])
+    buckets.push(entries)
+  }
+  const transparentBuckets = []
+  for (const buckets of transparentByKey.values()) transparentBuckets.push(...foldSingletonBuckets(buckets, CELL_SIZE * 1.5))
+  for (const entries of transparentBuckets) {
     if (entries.length < 2) continue
     const geometries = new Set(entries.map(mesh => mesh.geometry))
     let vertices = 0, indices = 0, bytes = 0
@@ -899,8 +909,8 @@ export function batchStaticMap(model, { multiDraw = false, materialGroups = fals
 
       }
     },
-    testOcclusion(renderer, camera) {
-      if (occlusionActive) occlusion.issueQueries(renderer, camera)
+    testOcclusion(renderer, camera, target = null) {
+      if (occlusionActive) occlusion.issueQueries(renderer, camera, target)
     },
     occlusionStats: () => occlusion.stats(),
     restore() {
@@ -916,6 +926,36 @@ export function batchStaticMap(model, { multiDraw = false, materialGroups = fals
 function worldBox(mesh) {
   // Give the GPU's float32 instance transform a small margin at the frustum edge.
   return mesh.geometry.boundingBox.clone().applyMatrix4(mesh.matrixWorld).expandByScalar(0.01)
+}
+
+const foldCenter = new Vector3()
+function bucketCenter(meshes, target) {
+  target.set(0, 0, 0)
+  for (const mesh of meshes) {
+    if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox()
+    target.add(mesh.geometry.boundingBox.getCenter(foldCenter).applyMatrix4(mesh.matrixWorld))
+  }
+  return target.divideScalar(meshes.length)
+}
+
+/**
+ * Spatial merge cells leave a lone mesh wherever a material only just reaches into a cell, and a lone mesh is never
+ * merged, so it costs a draw call of its own. Fold each lone mesh into the nearest bucket of the same material within
+ * maxDistance (two lone meshes pair up). Buckets keep their original centres, so a chain cannot creep across the map.
+ */
+export function foldSingletonBuckets(buckets, maxDistance) {
+  const info = buckets.map(meshes => ({ meshes: [...meshes], center: bucketCenter(meshes, new Vector3()) }))
+  for (const single of info) {
+    if (single.meshes.length !== 1) continue
+    let best = null, bestDistance = maxDistance
+    for (const other of info) {
+      if (other === single || !other.meshes.length) continue
+      const distance = other.center.distanceTo(single.center)
+      if (distance < bestDistance) { bestDistance = distance; best = other }
+    }
+    if (best) { best.meshes.push(single.meshes[0]); single.meshes = [] }
+  }
+  return info.map(bucket => bucket.meshes).filter(meshes => meshes.length)
 }
 
 function installBatch(model, mesh, sources, batchBounds) {

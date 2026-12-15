@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, symlink, truncate, writeFile } from 'node
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { findDirectorPack, flushHashCache, listDirectorMaps, listDirectorCosmetics, listWeaponAudio, readDirectorCosmetic, readDirectorMap, readDirectorMapArmory, readDirectorPack, readStagedMapSceneChunk, readWeaponAudioClip, useHashCache } from '../src/located-pack.cjs';
+import { fileStillMatches, findDirectorPack, flushHashCache, locateDirectorMapArmory, listDirectorMaps, listDirectorCosmetics, listWeaponAudio, readDirectorCosmetic, readDirectorMap, readDirectorMapArmory, readDirectorPack, readStagedMapSceneChunk, readWeaponAudioClip, useHashCache } from '../src/located-pack.cjs';
 
 import prepared from '../src/prepared-catalog.cjs';
 
@@ -142,6 +142,31 @@ test('Mirage defers armory slots that are not requested and reads them later on 
 
   assert.deepEqual(slotsOf(await readDirectorMap(documents, 'local-mirage')), [0, 1, 12, 32]);
   await assert.rejects(readDirectorMapArmory(documents, '../x', [0]), /supported prepared map/);
+});
+
+test('armory weapons can be located without their bytes: hash-checked, and only while the file is unchanged', async t => {
+  const { documents } = await fixture(t);
+  const root = path.join(documents, 'Valorant-Source', 'maps', 'de_mirage');
+  const hash = data => createHash('sha256').update(data).digest('hex');
+  await put(root, 'scene.glb', 'map');
+  await put(root, 'source-armory/slot-0.glb', 'AK-47');
+  await put(root, 'source-armory/slot-0-pov.glb', 'AK-47 pov');
+  await put(root, 'source-armory/slot-1.glb', 'tampered');
+  const armory = [
+    { slot: 0, name: 'AK-47', file: 'source-armory/slot-0.glb', sha256: hash('AK-47'),
+      firstPerson: { file: 'source-armory/slot-0-pov.glb', sha256: hash('AK-47 pov') } },
+    { slot: 1, name: 'Glock-18', file: 'source-armory/slot-1.glb', sha256: hash('Glock-18') },
+  ];
+  await put(root, 'map-manifest.json', JSON.stringify({ schema: 'mvm-map-pack-1', name: 'Mirage', codename: 'de_mirage',
+    scene: { file: 'scene.glb', sha256: hash('map') }, armory }));
+  const located = await locateDirectorMapArmory(documents, 'local-mirage', [0, 1]);
+  assert.deepEqual(located.map(record => [record.weaponSlot ?? null, record.weaponPovSlot ?? null]), [[0, null], [null, 0]],
+    'the file that fails its hash is left out');
+  assert.ok(located.every(record => !record.bytes && record.filename && record.info));
+  assert.equal(await fileStillMatches(located[0]), true);
+  await put(root, 'source-armory/slot-0.glb', 'AK-47 changed');
+  assert.equal(await fileStillMatches(located[0]), false);
+  await assert.rejects(locateDirectorMapArmory(documents, '../x', [0]), /supported prepared map/);
 });
 
 test('a staged Counter-Strike scene transfers metadata, then streams bounded verified chunks from the current file', async t => {

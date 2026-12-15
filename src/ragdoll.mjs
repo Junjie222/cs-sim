@@ -10,11 +10,13 @@
 // Bones are never stretched or moved apart: the simulation only produces the root position and one world orientation per bone;
 // the child offsets are the rig's own (the view keeps the local translations of the alive pose).
 
+import { ragdollTuning } from './ragdoll-tuning.mjs';
+
 export const STEP = 1 / 120;
 /** The fall always ends (damped to a stop) by this time, so a settled corpse is exactly static. */
 export const REST_SECONDS = 3;
 const FADE_SECONDS = 1.2; // the extra damping that guarantees the rest starts this long before REST_SECONDS
-const GRAVITY = 800 * 0.0254;
+const BASE_GRAVITY = 800 * 0.0254;
 const SUBSTEPS = 2;
 const ITERATIONS = 6;
 const MAX_LIMB_TURN = 18 * Math.PI / 180; // radians per step
@@ -24,7 +26,7 @@ const MIN_THICKNESS = 0.4; // metres: floors and ledges are solid at least this 
 const GRACE_SECONDS = 0.3; // a collision sphere that starts inside the world takes this long to grow back to full size
 const MOMENTUM = 0.45; // share of the victim's own velocity the corpse keeps
 const AIR_DAMPING = 0.9985;
-const FLOOR_FRICTION = 0.08;
+const BASE_FLOOR_FRICTION = 0.08;
 const MAX_STEP_SPEED = 0.055; // metres per step (6.6 m/s): nothing is thrown faster than this
 // For a moment after the kill the body is not limp: it resists folding so the shot turns it over instead of
 // dropping it through its own knees. The pin fades out so the corpse goes limp as it leaves the ground.
@@ -35,8 +37,8 @@ const SLEEP_STEPS = 24;
 // A shot can start the body's collision spheres inside a wall or crate; the solver then has to push them out. Keep a
 // pathological push from turning the corpse into a projectile: it may slide this far from where it died, and rise this
 // far above its death pose, then it stops.
-const MAX_CORPSE_TRAVEL = 1.8; // metres, horizontal
-const MAX_CORPSE_RISE = 0.7; // metres above the death pose
+const BASE_MAX_CORPSE_TRAVEL = 1.8; // metres, horizontal
+const BASE_MAX_CORPSE_RISE = 0.7; // metres above the death pose
 
 /** Driven bones, parents first; the output has one world quaternion per entry. */
 export const RAGDOLL_BONES = Object.freeze([
@@ -430,6 +432,12 @@ function impulses(zone, b, side, hint) {
  * plane at `floorY` collides. Returns the simulation { done, recorded, restStep, pelvis, quats, advance(step) } (read it with sampleRagdoll).
  */
 export function createRagdoll(input, world = null) {
+  // The take's physics multipliers (ragdoll-tuning.mjs); 1 everywhere is the stock corpse, bit for bit.
+  const tune = ragdollTuning(input.tuning);
+  const throwScale = Math.max(1, tune.force);
+  const GRAVITY = BASE_GRAVITY * tune.gravity;
+  const FLOOR_FRICTION = BASE_FLOOR_FRICTION * tune.friction;
+  const MAX_CORPSE_TRAVEL = BASE_MAX_CORPSE_TRAVEL * throwScale, MAX_CORPSE_RISE = BASE_MAX_CORPSE_RISE * throwScale;
   const model = buildModel(input.rest, input.skin);
   const { base, links, groups, pairs, hinges } = model;
   const angular = Object.values(model.angular);
@@ -538,7 +546,7 @@ export function createRagdoll(input, world = null) {
     }
   }
   for (let i = 0; i < total; i += 1) {
-    for (let k = 0; k < 3; k += 1) prev[i * 3 + k] -= (drift[k] + push[i][k]) * dt;
+    for (let k = 0; k < 3; k += 1) prev[i * 3 + k] -= (drift[k] + push[i][k] * tune.force) * dt;
   }
   // Death stiffness: for a few frames the legs keep the death pose instead of folding under the body. The arms are
   // left free so a wall or crate can bend them instead of forcing a straight limb through it. The leg that was shot is
@@ -746,7 +754,7 @@ export function createRagdoll(input, world = null) {
   model.spheres = spheres;
   record();
   const c3 = [0, 0, 0];
-  const speedLimit = MAX_STEP_SPEED / SUBSTEPS;
+  const speedLimit = MAX_STEP_SPEED * throwScale / SUBSTEPS;
   let step = 0;
   const sim = { done: false, recorded, restStep: Infinity, pelvis: pelvisOut, quats: quatOut, bones: RAGDOLL_BONES, advance, snapshot: () => Float64Array.from(x) };
   /** Simulates (once) until step `target` is stored: a corpse that is only watched for a moment is only simulated that far. */

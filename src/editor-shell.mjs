@@ -26,7 +26,7 @@ const SEGMENT_LABELS = {
   'cam-view': { pov: 'First', free: 'Free', follow: 'Follow', wide: 'Wide' },
 };
 const CAMERA_NAMES = { pov: 'First person', follow: 'Follow', wide: 'Wide', free: 'Free cam', path: 'Camera path' };
-const TABS = ['camera', 'look', 'world', 'export'];
+const TABS = ['camera', 'look', 'world', 'viewmodel', 'export'];
 
 /**
  * Wires the editor's frame. `editor` is the replay editor (undo, redo, setMode), `seek` moves the playhead and

@@ -2,6 +2,7 @@ import * as THREE from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { PLAYER_RADIUS, STAND_HEIGHT } from './movement.mjs'
 import { bakeStaticSkins, batchStaticMap, compactSharedGeometry, releaseGeometryAfterUpload } from './static-map.mjs'
+import { patchCsEffectCard } from './cs-effects.mjs'
 import { restoreMirageMaterialLayers } from './mirage-materials.mjs'
 import { sortOpaqueDraws } from './static-map-materials.mjs'
 import { boundedImageLoader, decodePreparedMapBitmap, disposePreparedMapBitmap } from './map-textures.mjs'
@@ -1840,6 +1841,10 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
     compactSharedGeometry(model)
     scene.userData.staticVisibility = batchStaticMap(model, { multiDraw, materialGroups, mergeStatic: Boolean(multiDraw && !materialGroups) })
     scene.userData.geometrySources = releaseGeometryAfterUpload(model)
+    // CS2 dust and haze cards (csgo_effects) fade edge-on and drift; drawn plain they hang in the sky as flat slabs.
+    model.traverse(node => {
+      if (node.isMesh) for (const material of [node.material].flat()) patchCsEffectCard(material)
+    })
     if (csLighting) {
       // CS2 material inputs (roughness, specular flags, occlusion, overlay blend modes), then the debug views over them.
       model.traverse(node => {

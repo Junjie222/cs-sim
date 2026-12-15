@@ -3,7 +3,12 @@ import {
   normalizeCameraKeys, removeCameraKey, sampleCameraPath, stepFreeCamera, upsertCameraKey,
 } from './editor-camera.mjs';
 import { DEFAULT_LOOK, LOOK_FIELDS, LOOK_PRESETS, lookForPreset, normalizeLook } from './editor-look.mjs';
-import { normalizeTakeEdit } from './take-edit.mjs';
+import { SKY_PRESETS } from './custom-sky.mjs';
+import { lookPresetFile, normalizeUserLooks, parseLookPreset, saveUserLook } from './look-preset.mjs';
+import { LOOK_INTERPOLATIONS, lookKeyAt, normalizeLookKeys, removeLookKey, sameLook, sampleLookKeys, upsertLookKey } from './look-keys.mjs';
+import { normalizeTakeEdit, normalizeTakeFinishes } from './take-edit.mjs';
+import { applyTakeViewmodelPreset, normalizeTakeViewmodel, takeViewmodelFromSettings } from './editor-viewmodel.mjs';
+import { normalizeRagdollTuning, RAGDOLL_TUNING_DEFAULT, RAGDOLL_TUNING_PRESETS } from './ragdoll-tuning.mjs';
 import { CTRL_FLIGHT_MS, ctrlChord, FLIGHT_MODIFIERS, isTypingTarget, keymap, MOVE_AXES } from './editor-keys.mjs';
 import { lockMouse } from './mouse-look.mjs';
 
@@ -31,14 +36,26 @@ const formatSeconds = seconds => {
  * Owns the replay editor's camera (free cam, keyed path, tracking and handheld) and the look panel.
  * The app supplies the clock and the view; the editor answers which camera to draw each frame.
  */
-export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTime, seek, duration, view, changed, notify, saveLook }) {
+export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTime, seek, duration, view, changed, notify, saveLook,
+  userLooks = () => [], saveUserLooks, exportPreset, mapName, viewmodelSettings, takeWeapons = () => null, finishesChanged }) {
   const keysDown = new Set();
   let free = createFreeCamera({ fov: 90 });
   let freeReady = false;
   let keys = [];
   let interpolation = 'smooth';
   let look = normalizeLook(DEFAULT_LOOK);
+  // Effect keys: whole looks at moments of the take. With any keys, `look` is the look at the playhead and edits key it.
+  let lookKeys = [];
+  let lookInterpolation = 'linear';
+  let lastSampled = null;
+  let lastLookSync = 0;
   let handheld = 0;
+  // The take's own viewmodel (editor-viewmodel.mjs); undefined while the take shows the player's settings.
+  let viewmodel;
+  // The take's weapon finishes: slot -> paint-kit id or 'stock' (take-edit.mjs normalizeTakeFinishes).
+  let finishes;
+  // The take's ragdoll physics multipliers (ragdoll-tuning.mjs); undefined is the stock corpse.
+  let ragdoll;
   let dragging = false;
   let lookDelta = [0, 0];
   // Whether the stage holds the pointer lock, and when Ctrl went down (Ctrl falls, and Ctrl+Z then means roll).
@@ -359,10 +376,17 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   }
 
   let markerHost;
+  const cameraTrack = {
+    host: () => markerHost,
+    rows: () => keys,
+    move(key, t) { keys = normalizeCameraKeys(keys.map(row => row === key ? { ...row, t } : row)); },
+    refresh: () => refreshKeys(),
+  };
   // Dragging a key's marker on the timeline retimes it, kept between its neighbours and snapped to 1/128 s.
   // A click without a drag jumps to the key.
-  function draggableKey(mark, key) {
+  function draggableKey(mark, key, track = cameraTrack) {
     mark.onpointerdown = event => {
+      const keys = track.rows(), markerHost = track.host();
       if (!enabled() || event.button !== 0) return;
       event.preventDefault();
       event.stopPropagation();
@@ -381,13 +405,13 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
         mark.style.left = `${100 * Math.min(1, t / total)}%`;
         mark.title = formatSeconds(t);
       };
-      mark.onpointercancel = () => { stop(); refreshKeys(); };
+      mark.onpointercancel = () => { stop(); track.refresh(); };
       mark.onpointerup = () => {
         stop();
         if (Math.abs(t - key.t) < 1e-4) return seek(key.t);
         remember();
-        keys = normalizeCameraKeys(keys.map(row => row === key ? { ...row, t } : row));
-        refreshKeys();
+        track.move(key, t);
+        track.refresh();
         changed();
         seek(t);
         notify(`Moved the key to ${formatSeconds(t)}. Ctrl+Z puts it back.`);
@@ -433,19 +457,191 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   function refreshEnabled() {
     const on = enabled();
     for (const id of ['cam-view', 'cam-fov', 'cam-speed', 'cam-handheld', 'cam-key-add', 'look-preset', 'look-reset', 'look-fogColor', 'look-sunColor',
-      'look-ambientColor', 'look-letterbox']) $(id).disabled = !on;
+      'look-ambientColor', 'look-letterbox', 'look-skybox', 'look-key-add', 'look-key-interp', 'look-preset-name', 'look-preset-save',
+      'look-preset-export', 'look-preset-import']) $(id).disabled = !on;
+    $('look-preset-delete').disabled = !on || !look.preset.startsWith('user:');
+    for (const id of ['look-key-delete', 'look-key-clear']) $(id).disabled = !on || !lookKeys.length;
     for (const id of ['cam-key-delete', 'cam-key-clear']) $(id).disabled = !on || !keys.length;
     for (const host of ['look-controls', 'world-controls']) for (const input of $(host).querySelectorAll('input')) input.disabled = !on;
     $('play-cine').disabled = !on || !cineReady();
     $('cam-toggle').disabled = !on;
     $('cam-toggle').setAttribute('aria-pressed', String(filmCamera()));
+    refreshViewmodel();
   }
+
+  // ── Take viewmodel ──
+  // [control, read, write, label] over a take viewmodel; offsets are CS units, motion is DEFAULT_VIEWMODEL_MOTION's order.
+  const VIEWMODEL_SLIDERS = [
+    ['vm-take-fov', vm => vm.fov, (vm, value) => { vm.fov = value; }, value => `${value}°`],
+    ...['x', 'y', 'z'].map((axis, index) => [`vm-take-${axis}`, vm => vm.offset[index], (vm, value) => { vm.offset[index] = value; },
+      value => value.toFixed(1)]),
+    ...[['lat', 0, 2], ['vert', 1, 2], ['cycle', 2, 2], ['lower', 4, 0]].map(([name, index, digits]) => [`vm-take-${name}`,
+      vm => vm.motion[index], (vm, value) => { vm.motion[index] = value; }, value => value.toFixed(digits)]),
+  ];
+  const playerViewmodel = () => takeViewmodelFromSettings(viewmodelSettings?.() ?? {});
+  function refreshViewmodel() {
+    const on = enabled();
+    const shown = viewmodel ?? playerViewmodel();
+    $('vm-take-own').checked = Boolean(viewmodel);
+    $('vm-take-own').disabled = !on;
+    for (const [id, read, , label] of VIEWMODEL_SLIDERS) {
+      const input = $(id);
+      input.value = String(read(shown));
+      input.disabled = !on || !viewmodel;
+      $(`${id}-val`).textContent = label(read(shown));
+    }
+    $('vm-take-left').checked = shown.leftHand;
+    $('vm-take-left').disabled = !on || !viewmodel;
+    for (const button of document.querySelectorAll('[data-vm-take-preset]')) button.disabled = !on;
+    $('vm-take-mine').disabled = !on;
+    $('vm-take-reset').disabled = !on || !viewmodel;
+    $('vm-take-label').textContent = viewmodel ? "This take's viewmodel" : 'Your viewmodel';
+    refreshFinishes();
+    refreshRagdoll();
+  }
+  function setViewmodel(next, tag = '') {
+    remember(tag);
+    viewmodel = next && normalizeTakeViewmodel(next);
+    refreshViewmodel();
+    changed();
+  }
+  const editableViewmodel = () => {
+    const base = viewmodel ?? playerViewmodel();
+    return { ...base, offset: [...base.offset], motion: [...base.motion] };
+  };
+  $('vm-take-own').addEventListener('change', event => {
+    setViewmodel(event.target.checked ? playerViewmodel() : undefined);
+    notify(viewmodel ? 'This take keeps its own viewmodel.' : 'This take shows your viewmodel settings.');
+  });
+  for (const [id, , write] of VIEWMODEL_SLIDERS) {
+    $(id).addEventListener('input', event => {
+      if (!viewmodel) return;
+      const next = editableViewmodel();
+      write(next, event.target.valueAsNumber);
+      setViewmodel(next, `vm:${id}`);
+    });
+  }
+  $('vm-take-left').addEventListener('change', event => {
+    if (!viewmodel) return;
+    setViewmodel({ ...editableViewmodel(), leftHand: event.target.checked });
+  });
+  for (const button of document.querySelectorAll('[data-vm-take-preset]')) {
+    button.addEventListener('click', () => {
+      setViewmodel(applyTakeViewmodelPreset(editableViewmodel(), button.dataset.vmTakePreset));
+      notify(`Viewmodel: ${button.textContent} framing for this take.`);
+    });
+  }
+  $('vm-take-mine').addEventListener('click', () => {
+    setViewmodel(playerViewmodel());
+    notify('Copied your viewmodel settings into this take.');
+  });
+  // ── Take skins ──
+  // `takeWeapons()` (the app) lists the take's weapons as { slot, name, finishes: [{ id, name }] | null while loading },
+  // or null when the map has no finish library.
+  let finishListSignature = '';
+  function refreshFinishes() {
+    const on = enabled();
+    const weapons = takeWeapons();
+    $('skin-take-reset').disabled = !on || !finishes;
+    const signature = JSON.stringify([on, finishes, weapons?.map(weapon => [weapon.slot, weapon.finishes?.length ?? -1]) ?? null]);
+    if (signature === finishListSignature) return;
+    finishListSignature = signature;
+    $('skin-take-note').textContent = weapons === null
+      ? 'Weapon finishes come with CS2 maps.'
+      : 'Give each weapon in this take its own finish for playback, stills and videos.';
+    $('skin-take-list').replaceChildren(...(weapons ?? []).map(({ slot, name, finishes: options }) => {
+      const label = Object.assign(document.createElement('label'), { className: 'look' });
+      const select = Object.assign(document.createElement('select'), { disabled: !on || !options });
+      select.dataset.slot = String(slot);
+      select.setAttribute('aria-label', `${name} finish`);
+      const chosen = finishes?.[slot] ?? '';
+      const entries = [['', 'Your skin'], ['stock', 'Stock'], ...(options ?? []).map(option => [option.id, option.name])];
+      if (!options) entries.push([chosen || '__loading', 'Loading…']);
+      select.replaceChildren(...entries.map(([value, text]) => Object.assign(document.createElement('option'), { value, textContent: text })));
+      select.value = chosen && entries.some(([value]) => value === chosen) ? chosen : '';
+      select.addEventListener('change', () => {
+        remember();
+        const next = { ...finishes };
+        if (select.value) next[slot] = select.value;
+        else delete next[slot];
+        finishes = normalizeTakeFinishes(next);
+        refreshFinishes();
+        finishesChanged?.();
+        changed();
+      });
+      label.append(Object.assign(document.createElement('span'), { textContent: name }), select);
+      return label;
+    }));
+  }
+  $('skin-take-reset').addEventListener('click', () => {
+    if (!finishes) return;
+    remember();
+    finishes = undefined;
+    refreshFinishes();
+    finishesChanged?.();
+    changed();
+    notify('This take shows your own skins.');
+  });
+  // ── Take ragdoll ──
+  const RAGDOLL_SLIDERS = [['rd-force', 'force'], ['rd-gravity', 'gravity'], ['rd-friction', 'friction'], ['rd-speed', 'speed']];
+  function refreshRagdoll() {
+    const on = enabled();
+    const shown = ragdoll ?? RAGDOLL_TUNING_DEFAULT;
+    for (const [id, key] of RAGDOLL_SLIDERS) {
+      const input = $(id);
+      input.value = String(shown[key]);
+      input.disabled = !on;
+      $(`${id}-val`).textContent = `${shown[key].toFixed(2)}×`;
+    }
+    for (const button of document.querySelectorAll('[data-rd-preset]')) {
+      button.disabled = !on;
+      const preset = RAGDOLL_TUNING_PRESETS[button.dataset.rdPreset];
+      button.setAttribute('aria-pressed', String(Boolean(preset) && Object.keys(RAGDOLL_TUNING_DEFAULT).every(key => preset[key] === shown[key])));
+    }
+    $('rd-reset').disabled = !on || !ragdoll;
+  }
+  function setRagdoll(next, tag = '') {
+    remember(tag);
+    ragdoll = normalizeRagdollTuning(next);
+    refreshRagdoll();
+    changed();
+  }
+  for (const [id, key] of RAGDOLL_SLIDERS) {
+    $(id).addEventListener('input', event => setRagdoll({ ...(ragdoll ?? RAGDOLL_TUNING_DEFAULT), [key]: event.target.valueAsNumber }, `rd:${id}`));
+  }
+  for (const button of document.querySelectorAll('[data-rd-preset]')) {
+    button.addEventListener('click', () => {
+      setRagdoll(RAGDOLL_TUNING_PRESETS[button.dataset.rdPreset]);
+      notify(`Ragdoll: ${button.textContent}.`);
+    });
+  }
+  $('rd-reset').addEventListener('click', () => {
+    setRagdoll(undefined);
+    notify('This take uses the stock ragdoll.');
+  });
+  $('vm-take-reset').addEventListener('click', () => {
+    setViewmodel(undefined);
+    notify('This take shows your viewmodel settings.');
+  });
 
   // ── Look ──
   const presetSelect = $('look-preset');
-  presetSelect.replaceChildren(...Object.entries(LOOK_PRESETS).map(([id, preset]) =>
-    Object.assign(document.createElement('option'), { value: id, textContent: preset.name })),
-  Object.assign(document.createElement('option'), { value: 'custom', textContent: 'Custom', hidden: true }));
+  // Built-in presets, then the ones you saved.
+  function fillPresets() {
+    const saved = normalizeUserLooks(userLooks());
+    const group = Object.assign(document.createElement('optgroup'), { label: 'Saved' });
+    group.append(...saved.map(entry => Object.assign(document.createElement('option'), { value: `user:${entry.id}`, textContent: entry.name })));
+    presetSelect.replaceChildren(...Object.entries(LOOK_PRESETS).map(([id, preset]) =>
+      Object.assign(document.createElement('option'), { value: id, textContent: preset.name })),
+    ...(saved.length ? [group] : []),
+    Object.assign(document.createElement('option'), { value: 'custom', textContent: 'Custom', hidden: true }));
+  }
+  fillPresets();
+  const userLookFor = preset => preset.startsWith('user:') ? normalizeUserLooks(userLooks()).find(entry => `user:${entry.id}` === preset) : undefined;
+  const presetLook = preset => {
+    const saved = userLookFor(preset);
+    return saved ? { ...saved.look, preset } : lookForPreset(preset);
+  };
   const sliders = new Map();
   // The sliders sit in groups; a header goes before the first slider of each group. Light and weather go on the World
   // page, the rest on the Look page.
@@ -473,16 +669,180 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   }
   $('look-controls').replaceChildren(...lookRows);
   $('world-controls').replaceChildren(...worldRows);
-  presetSelect.onchange = () => { remember(); setLook(lookForPreset(presetSelect.value)); };
-  $('look-reset').onclick = () => { remember(); setLook(lookForPreset('default')); };
+  presetSelect.onchange = () => { remember(); setLook(presetLook(presetSelect.value)); keyEdit(); };
+  $('look-preset-save').onclick = () => {
+    const name = $('look-preset-name').value;
+    try {
+      const { list, id } = saveUserLook(userLooks(), name, look);
+      saveUserLooks?.(list);
+      fillPresets();
+      remember();
+      setLook({ ...look, preset: `user:${id}` });
+      $('look-preset-name').value = '';
+      notify(`Saved the look as "${name.trim()}". It is under Saved in the preset list.`);
+    } catch (error) { notify(error.message); }
+  };
+  $('look-preset-name').onkeydown = event => { if (event.key === 'Enter') { event.preventDefault(); $('look-preset-save').click(); } };
+  $('look-preset-delete').onclick = () => {
+    const saved = userLookFor(look.preset);
+    if (!saved) return;
+    saveUserLooks?.(normalizeUserLooks(userLooks()).filter(entry => entry.id !== saved.id));
+    fillPresets();
+    setLook({ ...look, preset: 'custom' }, { persist: false });
+    notify(`Deleted the saved look "${saved.name}". The settings stay on screen.`);
+  };
+  /** The preset file for the current edit; `clip` ({ start, end }) records where an export sat in the take. */
+  function presetFile(clip) {
+    const name = userLookFor(look.preset)?.name ?? LOOK_PRESETS[look.preset]?.name ?? 'Strafe look';
+    return lookPresetFile({ name, map: mapName?.(), look: clip && lookKeys.length ? lookAt(clip.start) : look, lookKeys, lookInterpolation,
+      clipStart: clip?.start, clipEnd: clip?.end });
+  }
+  $('look-preset-export').onclick = () => exportPreset?.(presetFile());
+  $('look-preset-import').onclick = () => $('look-preset-file').click();
+  $('look-preset-file').onchange = async () => {
+    const file = $('look-preset-file').files?.[0];
+    $('look-preset-file').value = '';
+    if (!file) return;
+    try {
+      if (file.size > 8 * 1024 ** 2) throw new Error('That file is too large to be a look preset.');
+      const parsed = parseLookPreset(await file.text());
+      remember();
+      lookKeys = parsed.lookKeys;
+      lookInterpolation = parsed.lookInterpolation;
+      lastSampled = null;
+      setLook(lookKeys.length ? sampleLookKeys(lookKeys, currentTime(), lookInterpolation) : parsed.look);
+      refreshLookKeys();
+      notify(`Imported "${parsed.name}"${lookKeys.length ? ` with ${lookKeys.length} effect keys` : ''}. Ctrl+Z puts your look back.`);
+    } catch (error) { notify(error.message); }
+  };
+  $('look-reset').onclick = () => { remember(); setLook(lookForPreset('default')); keyEdit(); };
   $('look-fogColor').oninput = () => updateLook({ fogColor: $('look-fogColor').value, preset: 'custom' }, 'fogColor');
   $('look-sunColor').oninput = () => updateLook({ sunColor: $('look-sunColor').value, preset: 'custom' }, 'sunColor');
   $('look-ambientColor').oninput = () => updateLook({ ambientColor: $('look-ambientColor').value, preset: 'custom' }, 'ambientColor');
   $('look-letterbox').onchange = () => updateLook({ letterbox: Number($('look-letterbox').value), preset: 'custom' });
+  $('look-skybox').replaceChildren(...Object.entries(SKY_PRESETS).map(([id, sky]) =>
+    Object.assign(document.createElement('option'), { value: id, textContent: sky.name })));
+  $('look-skybox').onchange = () => updateLook({ skybox: $('look-skybox').value, preset: 'custom' });
 
   function updateLook(values, tag) {
     remember(tag);
     setLook({ ...look, ...values });
+    keyEdit();
+  }
+  // Once the take has effect keys, changing the look keys it at the playhead.
+  function keyEdit() {
+    if (!lookKeys.length) return;
+    const t = currentTime();
+    const fresh = !lookKeyAt(lookKeys, t, KEY_SNAP_SECONDS);
+    lookKeys = upsertLookKey(lookKeys, t, look, KEY_SNAP_SECONDS);
+    lastSampled = null;
+    if (fresh) justLookKeyed = t;
+    refreshLookKeys();
+  }
+
+  // ── Effect keys ──
+  let justLookKeyed = null;
+  let lookMarkerHost;
+  const lookTrack = {
+    host: () => lookMarkerHost,
+    rows: () => lookKeys,
+    move(key, t) { lookKeys = normalizeLookKeys(lookKeys.map(row => row === key ? { ...row, t } : row)); lastSampled = null; },
+    refresh: () => refreshLookKeys(),
+  };
+  /** The look to draw at `time`. `sync` also shows it on the sliders (the playhead's frame, not an export frame). */
+  function lookAt(time, { sync = false } = {}) {
+    if (!lookKeys.length) return look;
+    let sampled = sampleLookKeys(lookKeys, time, lookInterpolation);
+    if (sameLook(sampled, lastSampled)) sampled = lastSampled;
+    else lastSampled = sampled;
+    if (sync && sampled !== look) {
+      look = sampled;
+      const now = performance.now();
+      if (now - lastLookSync > 90) { lastLookSync = now; refreshLook(); }
+    }
+    return sampled;
+  }
+  function addLookKey() {
+    const t = currentTime();
+    const existing = lookKeyAt(lookKeys, t, KEY_SNAP_SECONDS);
+    remember();
+    lookKeys = upsertLookKey(lookKeys, t, look, KEY_SNAP_SECONDS);
+    lastSampled = null;
+    justLookKeyed = t;
+    notify(`${existing ? 'Updated' : 'Added'} effect key at ${formatSeconds(t)}. Move the playhead and change any Look or World setting to key it there.`);
+    refreshLookKeys();
+    changed();
+  }
+  function deleteLookKey(t = currentTime()) {
+    let near;
+    for (const key of lookKeys) if (!near || Math.abs(key.t - t) < Math.abs(near.t - t)) near = key;
+    if (!near || Math.abs(near.t - t) > 0.1) return notify('Move the playhead onto an effect key to delete it.');
+    remember();
+    lookKeys = removeLookKey(lookKeys, near.t, 1e-4);
+    lastSampled = null;
+    refreshLookKeys();
+    changed();
+  }
+  $('look-key-add').onclick = addLookKey;
+  $('look-key-delete').onclick = () => deleteLookKey();
+  $('look-key-clear').onclick = () => {
+    if (!lookKeys.length) return;
+    remember();
+    lookKeys = [];
+    lastSampled = null;
+    notify('Cleared the effect keys; the look at the playhead stays. Ctrl+Z brings them back.');
+    refreshLookKeys();
+    changed();
+  };
+  $('look-key-interp').replaceChildren(...LOOK_INTERPOLATIONS.map(id => Object.assign(document.createElement('option'),
+    { value: id, textContent: { linear: 'Linear', ease: 'Ease in/out', hold: 'Hold (cut)' }[id] })));
+  $('look-key-interp').onchange = () => {
+    remember();
+    lookInterpolation = LOOK_INTERPOLATIONS.includes($('look-key-interp').value) ? $('look-key-interp').value : 'linear';
+    lastSampled = null;
+    changed();
+  };
+  function refreshLookKeys() {
+    $('look-key-count').textContent = `${lookKeys.length} ${lookKeys.length === 1 ? 'key' : 'keys'}`;
+    const lane = $('look-key-count-lane');
+    if (lane) lane.textContent = lookKeys.length ? String(lookKeys.length) : '';
+    $('look-key-interp').value = lookInterpolation;
+    const flash = justLookKeyed;
+    justLookKeyed = null;
+    const fresh = key => flash !== null && Math.abs(key.t - flash) <= KEY_SNAP_SECONDS;
+    $('look-key-list').replaceChildren(...lookKeys.map(key => {
+      const item = document.createElement('li');
+      if (fresh(key)) item.className = 'is-new';
+      const jump = Object.assign(document.createElement('button'), { type: 'button', textContent: formatSeconds(key.t),
+        title: `Go to ${formatSeconds(key.t)}` });
+      jump.onclick = () => seek(key.t);
+      const detail = Object.assign(document.createElement('span'), { className: 'fine-print', textContent: lookSummary(key.look) });
+      const remove = Object.assign(document.createElement('button'), { type: 'button', className: 'icon', textContent: '×',
+        title: 'Delete this effect key' });
+      remove.onclick = () => { remember(); lookKeys = removeLookKey(lookKeys, key.t, 1e-4); lastSampled = null; refreshLookKeys(); changed(); };
+      item.append(jump, detail, remove);
+      return item;
+    }));
+    lookMarkerHost ??= $('look-key-markers');
+    const total = duration();
+    lookMarkerHost?.replaceChildren(...(total > 0 ? lookKeys.map(key => {
+      const mark = document.createElement('i');
+      mark.className = fresh(key) ? 'look-key-marker is-new' : 'look-key-marker';
+      mark.style.left = `${100 * Math.min(1, key.t / total)}%`;
+      mark.title = `Effect key ${formatSeconds(key.t)}: ${lookSummary(key.look)} (drag to move)`;
+      draggableKey(mark, key, lookTrack);
+      return mark;
+    }) : []));
+    refreshEnabled();
+  }
+  // A few words on what a key does differently from the map default, for its row and marker.
+  function lookSummary(value) {
+    const parts = [];
+    if (value.skybox !== 'map') parts.push(SKY_PRESETS[value.skybox]?.name ?? value.skybox);
+    for (const name of ['dof', 'fog', 'exposure', 'saturation', 'bloom', 'vignette', 'rain', 'snow']) {
+      if (Math.abs(value[name] - LOOK_FIELDS[name].value) > 1e-3) parts.push(`${LOOK_FIELDS[name].label} ${Math.round(value[name] * 100)}%`);
+    }
+    return parts.slice(0, 3).join(', ') || (LOOK_PRESETS[value.preset]?.name ?? 'Custom');
   }
   function setLook(next, { persist = true } = {}) {
     look = normalizeLook(next);
@@ -499,16 +859,19 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
       output.textContent = field.unit === 'm' ? (look[name] ? `${look[name]} m` : 'Auto')
         : field.min < 0 ? `${look[name] > 0 ? '+' : ''}${Math.round(look[name] * 100)}` : `${Math.round(look[name] * 100)}%`;
     }
-    presetSelect.value = look.preset;
-    $('look-preset-label').textContent = LOOK_PRESETS[look.preset]?.name ?? 'Custom';
+    const saved = userLookFor(look.preset);
+    presetSelect.value = saved || Object.hasOwn(LOOK_PRESETS, look.preset) ? look.preset : 'custom';
+    $('look-preset-label').textContent = saved?.name ?? LOOK_PRESETS[look.preset]?.name ?? 'Custom';
+    $('look-preset-delete').disabled = !enabled() || !saved;
     $('look-fogColor').value = look.fogColor;
     $('look-sunColor').value = look.sunColor;
     $('look-ambientColor').value = look.ambientColor;
     $('look-letterbox').value = String(look.letterbox);
+    $('look-skybox').value = look.skybox;
   }
 
   // ── Undo ──
-  const editState = () => ({ keys, interpolation, handheld, look });
+  const editState = () => ({ keys, interpolation, handheld, look, lookKeys, lookInterpolation, viewmodel, finishes, ragdoll });
   function remember(tag = '') {
     const now = performance.now();
     const merge = tag && tag === lastChange.tag && now - lastChange.at < 1200;
@@ -519,10 +882,15 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     future.length = 0;
   }
   function restore(state) {
-    ({ keys, interpolation, handheld } = state);
+    const finishesBefore = finishes;
+    ({ keys, interpolation, handheld, lookKeys, lookInterpolation, viewmodel, finishes, ragdoll } = state);
+    if (finishes !== finishesBefore) finishesChanged?.();
     lastChange = { tag: '', at: 0 };
+    lastSampled = null;
     setLook(state.look);
     refreshKeys();
+    refreshLookKeys();
+    refreshViewmodel();
     changed();
   }
   function undo() {
@@ -545,18 +913,27 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     keys = parsed?.cameraKeys ?? [];
     interpolation = parsed?.interpolation ?? 'smooth';
     handheld = parsed?.handheld ?? 0;
+    lookKeys = parsed?.lookKeys ?? [];
+    lookInterpolation = parsed?.lookInterpolation ?? 'linear';
+    viewmodel = parsed?.viewmodel;
+    finishes = parsed?.finishes;
+    ragdoll = parsed?.ragdoll;
+    finishesChanged?.();
+    lastSampled = null;
     freeReady = false;
+    refreshViewmodel();
     setLook(parsed?.look ?? fallbackLook ?? DEFAULT_LOOK, { persist: false });
+    refreshLookKeys();
     if (cameraSelect.value === 'path' && !keys.length) cameraSelect.value = 'pov';
     refreshKeys();
     return parsed;
   }
 
   function snapshot(trim) {
-    return normalizeTakeEdit({ cameraKeys: keys, interpolation, look, handheld, ...trim });
+    return normalizeTakeEdit({ cameraKeys: keys, interpolation, look, handheld, lookKeys, lookInterpolation, viewmodel, finishes, ragdoll, ...trim });
   }
 
-  function hasEdit() { return keys.length > 0 || look.preset !== 'default' || handheld > 0; }
+  function hasEdit() { return keys.length > 0 || lookKeys.length > 0 || look.preset !== 'default' || handheld > 0 || Boolean(viewmodel) || Boolean(finishes) || Boolean(ragdoll); }
 
   return {
     cameraFor, step, loadTake, snapshot, hasEdit, refreshEnabled, refreshKeys, refreshCameraControls, refreshCameraFov, undo, redo,
@@ -568,6 +945,20 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     get canUndo() { return history.length > 0; },
     get canRedo() { return future.length > 0; },
     get look() { return look; },
+    lookAt,
+    /** The effect keys and how they blend. Edits replace the key array. */
+    get lookKeys() { return lookKeys; },
+    get lookInterpolation() { return lookInterpolation; },
+    refreshLookKeys,
+    presetFile,
+    /** The take's own viewmodel, or undefined while it shows the player's settings. */
+    get viewmodel() { return viewmodel; },
+    refreshViewmodel,
+    /** The take's weapon finishes (slot -> paint-kit id or 'stock'), or undefined. */
+    get finishes() { return finishes; },
+    /** The take's ragdoll physics multipliers ({ force, gravity, friction, speed }), or undefined for the stock corpse. */
+    get ragdoll() { return ragdoll; },
+    refreshFinishes,
     /** The camera path's keys and interpolation. Edits replace the key array. */
     get cameraKeys() { return keys; },
     get interpolation() { return interpolation; },

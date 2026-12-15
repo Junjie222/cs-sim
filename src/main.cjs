@@ -10,7 +10,7 @@ const { randomUUID } = require('node:crypto');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const {
-  flushHashCache, useHashCache,
+  fileStillMatches, flushHashCache, locateDirectorMapArmory, useHashCache,
   listDirectorCosmetics, listDirectorMaps, listDirectorPlayers, listWeaponAudio,
   readDirectorAgentHands, readDirectorCosmetic, readDirectorMap, readDirectorMapArmory, readDirectorPack,
   readDirectorPlayerAgent, readDirectorPlayerShared, readStagedMapSceneChunk, readWeaponAudioClip,
@@ -66,6 +66,30 @@ async function quickSavePath(name, extension) {
   throw new Error('Too many saved files share this name.');
 }
 
+// A look preset written beside an export (look-preset.mjs): `<file>.strafe-look.json`. Never fails the export itself.
+async function writeLookSidecar(filePath, sidecar) {
+  if (typeof sidecar !== 'string' || !sidecar.length || sidecar.length > 512 * 1024) return;
+  try {
+    if (JSON.parse(sidecar)?.format !== 'strafe-look') return;
+    const target = path.join(path.dirname(filePath), `${path.basename(filePath, path.extname(filePath))}.strafe-look.json`);
+    await writeFile(target, sidecar);
+  } catch (error) { console.warn('Look preset not written:', error.message); }
+}
+// Pack files the renderer may fetch as sandbox://studio/pack/<token>: each one was located and hash-checked by
+// locate-director-map-armory, and is served only while the file on disk is still the one that was checked.
+const packFiles = new Map();
+function registerPackFile(record) {
+  const token = randomUUID();
+  packFiles.set(token, record);
+  if (packFiles.size > 256) packFiles.delete(packFiles.keys().next().value);
+  return `sandbox://studio/pack/${token}`;
+}
+function packFileFor(rawUrl) {
+  let url;
+  try { url = new URL(rawUrl); } catch { return null; }
+  const match = url.host === 'studio' && /^\/pack\/([0-9a-f-]{36})$/.exec(url.pathname);
+  return match ? packFiles.get(match[1]) ?? null : null;
+}
 const formats = new Map([
   ['json', 'Movement replay'], ['mp4', 'MPEG-4 video'], ['webm', 'WebM video'],
   ['csv', 'FPS log'],
@@ -106,7 +130,12 @@ if (!ownsInstance) app.quit();
 
 app.whenReady().then(() => {
   if (!ownsInstance) return;
-  protocol.handle('sandbox', request => {
+  protocol.handle('sandbox', async request => {
+    const packFile = packFileFor(request.url);
+    if (packFile) {
+      if (!await fileStillMatches(packFile)) return new Response(null, { status: 409 });
+      return net.fetch(pathToFileURL(packFile.filename).href).catch(() => new Response(null, { status: 404 }));
+    }
     const file = resolveSandboxAsset(app.getAppPath(), request.url);
     if (!file) return new Response(null, { status: 404 });
     return net.fetch(pathToFileURL(file).href).catch(() => new Response(null, { status: 404 }));
@@ -147,6 +176,12 @@ app.whenReady().then(() => {
       console.error('Profile settings:', error.message);
       event.returnValue = { error: 'The Windows settings profile could not be read or written.' };
     }
+  });
+  // The renderer's usual save: it never waits on this process (a synchronous save stalled whole frames whenever this
+  // process was busy reading a pack). Requests are handled in the order they were sent.
+  ipcMain.handle('profile-settings-save', (event, values) => {
+    getSettingsStore(event).write(values);
+    return true;
   });
   // The window blocks page navigation, so a renderer-requested reload goes through here.
   ipcMain.on('reload-studio', event => { if (fromStudio(event)) event.sender.reload(); });
@@ -224,6 +259,11 @@ app.whenReady().then(() => {
       staged.reading = false;
     }
   });
+  ipcMain.handle('locate-director-map-armory', async (event, id, slots) => {
+    if (!fromStudio(event) || !slotList(slots)) throw new Error('Prepared weapons are unavailable.');
+    const records = await locateDirectorMapArmory(app.getPath('documents'), id, slots);
+    return records.map(({ filename, info, ...record }) => ({ ...record, size: Number(info.size), url: registerPackFile({ filename, info }) }));
+  });
   ipcMain.handle('read-director-map-armory', async (event, id, slots) => {
     if (!fromStudio(event) || !slotList(slots)) throw new Error('Prepared weapons are unavailable.');
     return queueMapRead(() => readDirectorMapArmory(app.getPath('documents'), id, slots));
@@ -273,7 +313,7 @@ app.whenReady().then(() => {
       throw new Error('Save is unavailable.');
     }
     const { extension, name, data } = exportFile;
-    const label = formats.get(extension);
+    const label = extension === 'json' && exportFile.kind === 'look' ? 'Look preset' : formats.get(extension);
     const bytes = (extension === 'json' || extension === 'csv') && typeof data === 'string' ? Buffer.from(data)
       : (extension === 'mp4' || extension === 'webm' || extension === 'png') && data instanceof ArrayBuffer ? Buffer.from(data) : null;
     const validName = typeof name === 'string' && /^[a-z0-9-]{1,115}$/.test(name);
@@ -304,6 +344,7 @@ app.whenReady().then(() => {
       await writeFile(temporary, bytes, { flag: 'wx' });
       await rename(temporary, filePath);
       lastSavedPath = filePath;
+      if (extension !== 'json' && extension !== 'csv') await writeLookSidecar(filePath, exportFile.sidecar);
       return path.basename(filePath);
     } finally {
       saving = false;
@@ -348,13 +389,14 @@ app.whenReady().then(() => {
     await stream.handle.write(data, 0, data.byteLength, position);
     stream.size = Math.max(stream.size, position + data.byteLength);
   });
-  ipcMain.handle('video-stream-close', async (event, token, commit) => {
+  ipcMain.handle('video-stream-close', async (event, token, commit, sidecar) => {
     const stream = streamFor(event, token);
     videoStreams.delete(token);
     await stream.handle.close();
     if (commit === true && stream.size > 0) {
       await rename(stream.temporary, stream.filePath);
       lastSavedPath = stream.filePath;
+      await writeLookSidecar(stream.filePath, sidecar);
       return path.basename(stream.filePath);
     }
     await rm(stream.temporary, { force: true });
@@ -368,8 +410,11 @@ app.whenReady().then(() => {
   const smoke = !app.isPackaged && process.env.STRAFE_SMOKE === '1' && !perf;
   // Benchmark the normal GPU canvas without focusing a window or paying for offscreen frame readback.
   const benchmark = smoke && process.env.STRAFE_BENCHMARK === '1';
+  // STRAFE_SMOKE_SIZE=<w>x<h> sizes a smoke window, so benchmarks can run at a player's resolution.
+  const smokeSize = smoke && /^(\d{3,4})x(\d{3,4})$/.exec(process.env.STRAFE_SMOKE_SIZE ?? '');
   const window = new BrowserWindow({
-    title: `cs-sim ${app.getVersion()}`, width: 1440, height: 960, minWidth: 840, minHeight: 690,
+    title: `cs-sim ${app.getVersion()}`, width: smokeSize ? Number(smokeSize[1]) : 1440, height: smokeSize ? Number(smokeSize[2]) : 960,
+    minWidth: 840, minHeight: 690,
     backgroundColor: '#15171a',
     ...(smoke && { show: false, focusable: false, skipTaskbar: true }),
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), sandbox: true, backgroundThrottling: false,

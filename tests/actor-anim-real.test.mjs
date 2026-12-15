@@ -162,3 +162,30 @@ for (const team of ['ct', 't']) {
     assert.ok(pelvis > 0.9 && pelvis < 1.08, `ladder pelvis ${pelvis}`)
   })
 }
+
+for (const team of ['ct', 't']) {
+  test(`de_mirage ${team}.glb: the CS2 deploy layer moves the rifle up into the hold over the locomotion legs and hands back cleanly`, async t => {
+    const rig = await loadTeam(team)
+    if (rig.skip) return t.skip(rig.skip)
+    const { drawClipNames, poseDraw } = await import('../src/actor-draw.mjs')
+    const names = drawClipNames(rig.clips, 0, 'Rifle')
+    if (!names) return t.skip(`${team}.glb has no draw clips yet`)
+    assert.deepEqual(names, { stand: 'draw_ak', crouch: 'draw_crouch_ak' })
+    const state = {}
+    const at = (seconds, anim = syntheticAnim({}, 0, 0, 0)) => {
+      poseCs2Alive(rig.rig, anim)
+      if (poseDraw(state, rig.scene, rig.clips, names, seconds, anim.crouch) > 0) rig.rig.invalidate()
+      rig.scene.updateMatrixWorld(true)
+      const p = name => rig.bones(name).getWorldPosition(new THREE.Vector3())
+      return { socket: p('ThirdPersonWeaponSocket'), ankle: p('ankle_L'), hand: p('hand_R') }
+    }
+    const idle = at(Infinity)
+    const start = at(0), mid = at(0.5)
+    const walking = syntheticAnim({}, 2.5, 0, 0.4)
+    const walkIdle = at(Infinity, walking), walkDraw = at(0.3, walking)
+    const back = at(Infinity)
+    assert.ok(start.socket.distanceTo(idle.socket) > 0.1, 'the deploy starts away from the hold')
+    assert.ok(walkDraw.ankle.distanceTo(walkIdle.ankle) < 1e-6, 'the legs keep the walk under the deploy')
+    assert.ok(back.socket.distanceTo(idle.socket) < 1e-6, 'after the deploy the rig is back on the locomotion pose')
+  })
+}

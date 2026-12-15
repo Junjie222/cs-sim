@@ -1200,6 +1200,7 @@ body.screen-review {
   --tape-wide: #a07bf2;
   --tape-free: #d9b98a;
   --tape-path: #f2793d;
+  --tape-effects: #c58cf2;
   --tape-highlights: #b8b8b8;
   --tape-kills: #ececec;
   --tape-music: #b8b8b8;
@@ -1376,6 +1377,8 @@ body.screen-review .ed-tabs [role=tab]:hover { background: none; color: var(--ed
 body.screen-review .ed-seg button[aria-checked=true],
 body.screen-review .ed-tabs [role=tab][aria-selected=true] { color: var(--ed-accent); }
 body.screen-review .inspector .ed-seg { grid-auto-columns: minmax(0, 1fr); }
+/* Five property tabs share the inspector's width: their equal cells keep a small fixed gutter around the label. */
+body.screen-review .inspector .ed-tabs [role=tab] { padding: 0 5px; }
 body.screen-review .inspector .ed-seg button { min-width: 0; padding: 0 8px; }
 /* A segmented row takes the panel's full width under its label, so its equal cells always clear their text. */
 body.screen-review .inspector .ed-row:has(> .ed-seg) { grid-template-columns: minmax(0, 1fr); row-gap: 4px; }
@@ -1922,6 +1925,7 @@ body.screen-review .tape-follow { --tape: var(--tape-follow); }
 body.screen-review .tape-wide { --tape: var(--tape-wide); }
 body.screen-review .tape-free { --tape: var(--tape-free); }
 body.screen-review .tape-path { --tape: var(--tape-path); }
+body.screen-review .tape-effects { --tape: var(--tape-effects); }
 body.screen-review .tape-highlights { --tape: var(--tape-highlights); }
 body.screen-review .tape-kills { --tape: var(--tape-kills); }
 body.screen-review .tape-music { --tape: var(--tape-music); }
@@ -2274,6 +2278,7 @@ body.screen-review .ed-ruler-head { display: flex; align-items: center; justify-
 body.screen-review[data-ed-hide~=highlights] :is(.ed-lane-head[data-lane=highlights], .ed-lane-bg i[data-lane=highlights], .marker:not(.kill), #ed-highlights-section),
 body.screen-review[data-ed-hide~=kills] :is(.ed-lane-head[data-lane=kills], .ed-lane-bg i[data-lane=kills], .marker.kill),
 body.screen-review[data-ed-hide~=path] :is(.ed-lane-head[data-lane=path], .ed-lane-bg i[data-lane=path], .cam-key-marker) { display: none; }
+body.screen-review[data-ed-hide~=effects] :is(.ed-lane-head[data-lane=effects], .ed-lane-bg i[data-lane=effects], .look-key-marker) { display: none; }
 body.screen-review .ed-cam-pick[hidden] { display: none; }
 body.screen-review { -webkit-user-select: none; user-select: none; }
 body.screen-review :is(input[type=text], input[type=number], input[type=search], textarea, [contenteditable]) { -webkit-user-select: text; user-select: text; }
@@ -2401,7 +2406,7 @@ body.screen-review #seek:disabled { opacity: 1; }
 body.screen-review #seek::-webkit-slider-runnable-track { height: 100%; background: transparent; }
 body.screen-review #seek::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 1px; height: 1px; opacity: 0; }
 body.screen-review #seek:focus-visible { outline: 1px solid var(--ed-accent); outline-offset: -1px; }
-body.screen-review :is(#markers, #cam-key-markers) {
+body.screen-review :is(#markers, #cam-key-markers, #look-key-markers) {
   position: absolute;
   top: var(--ed-ruler-h);
   bottom: auto;
@@ -2411,7 +2416,7 @@ body.screen-review :is(#markers, #cam-key-markers) {
   pointer-events: none;
 }
 body.screen-review #markers { z-index: 4; }
-body.screen-review #cam-key-markers { z-index: 5; }
+body.screen-review :is(#cam-key-markers, #look-key-markers) { z-index: 5; }
 body.screen-review .marker {
   position: absolute;
   top: calc(var(--ed-i-highlights, 0) * var(--ed-lane-h) + (var(--ed-lane-h) - 12px) / 2);
@@ -2457,10 +2462,24 @@ body.screen-review .cam-key-marker {
   box-shadow: 0 0 0 1px var(--ed-seam);
   transition: scale .1s ease;
 }
-body.screen-review .cam-key-marker { pointer-events: auto; cursor: ew-resize; touch-action: none; }
-body.screen-review .cam-key-marker::before { content: ''; position: absolute; inset: -5px; }
-body.screen-review .cam-key-marker:hover { scale: 1.05; }
-body.screen-review .cam-key-marker:active { outline: 1px solid var(--ed-accent); outline-offset: 1px; }
+body.screen-review .look-key-marker {
+  position: absolute;
+  top: calc(var(--ed-i-effects, 3) * var(--ed-lane-h) + (var(--ed-lane-h) - 9px) / 2);
+  width: 9px;
+  height: 9px;
+  margin-left: -4.5px;
+  rotate: 45deg;
+  scale: .82;
+  background: var(--tape-effects);
+  box-shadow: 0 0 0 1px var(--ed-seam);
+  transition: scale .1s ease;
+}
+body.screen-review :is(.cam-key-marker, .look-key-marker) { pointer-events: auto; cursor: ew-resize; touch-action: none; }
+body.screen-review :is(.cam-key-marker, .look-key-marker)::before { content: ''; position: absolute; inset: -5px; }
+body.screen-review :is(.cam-key-marker, .look-key-marker):hover { scale: 1.05; }
+body.screen-review :is(.cam-key-marker, .look-key-marker):active { outline: 1px solid var(--ed-accent); outline-offset: 1px; }
+body.screen-review .look-key-marker.is-new { animation: ed-key-flash .9s ease-out; }
+body.screen-review .look-key-list li::before { background: var(--tape-effects); }
 /* A key just added or updated flashes once, in the list and on the timeline. */
 @keyframes ed-key-flash { 0% { box-shadow: 0 0 0 1px var(--ed-seam), 0 0 0 0 var(--ed-accent); } 40% { box-shadow: 0 0 0 1px var(--ed-seam), 0 0 0 7px transparent; background-color: var(--ed-accent); } 100% { box-shadow: 0 0 0 1px var(--ed-seam), 0 0 0 0 transparent; } }
 body.screen-review .cam-key-marker.is-new { animation: ed-key-flash .9s ease-out; }
@@ -2531,6 +2550,7 @@ body.screen-review #cancel { height: 20px; padding: 0 8px; font-size: var(--ed-f
 body.screen-review #trim-label { flex: none; font-variant-numeric: tabular-nums; }
 
 body.screen-review .tape-world { --tape: #9bcb4b; }
+body.screen-review .tape-viewmodel { --tape: #e8a04c; }
 /* ── Narrow windows ── */
 @media (max-width: 1499px) {
   body.screen-review .trim .ed-long { display: none; }
@@ -2994,3 +3014,6 @@ body.screen-review .tape-world { --tape: #9bcb4b; }
   #buy.armory-screen .armory-wheel,
   #buy.armory-screen .armory-side { animation: none; }
 }
+/* Ragdoll presets: five short buttons, wrapped to a 3 + 2 grid in the inspector's width; the matching preset is lit. */
+body.screen-review .ed-buttons.rd-presets { grid-auto-flow: row; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+body.screen-review .ed-buttons.rd-presets > button[aria-pressed=true] { border-color: var(--ed-accent, #e8a04c); color: var(--ed-text); }

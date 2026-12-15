@@ -731,6 +731,30 @@ test('route smoothing reuses directed static spans but still probes moving endpo
   assert.equal(nav.travel(a, { ...b, x: 15 }), false);
 });
 
+test('a walking bot steps over the unstandable strip at a ledge lip onto the floor below, but walls still block', () => {
+  // Upper floor ends at x 4.1; the lower floor is 1.2 m down. Between them sits a strip where neither floor is standable.
+  const upper = { x: -2, y: -0.6, z: 0, w: 12.2, h: 1.2, d: 10 };
+  const lower = { x: 9, y: -1.7, z: 0, w: 9.8, h: 1, d: 10 };
+  const wall = { x: 0, y: 1, z: 4.4, w: 12, h: 2, d: 0.4 };
+  const solids = [upper, lower, wall];
+  const spawn = { x: -4, y: 0, z: 0 };
+  const { nav } = createMatch({
+    spawn, solids, matchSpawns: [[-6, -4, -2, 0].map(x => ({ x, y: 0, z: -2 })), [6, 8, 10, 12, 13].map(x => ({ x, y: -1.2, z: 0 }))],
+    nearbySolids: () => solids,
+  });
+  assert.equal(nav.canStand(4.3, 0, 0), null, 'fixture reproduces the lip strip');
+  let at = { x: 4.2, y: 0, z: 0 };
+  for (let i = 0; i < 10 && at.y > -1; i++) {
+    const next = nav.tryStep(at, 0.03, 0, false);
+    assert.ok(next, `step ${i} from x ${at.x.toFixed(2)} is not refused`);
+    at = next;
+  }
+  assert.ok(Math.abs(at.y - -1.2) < 1e-6, 'lands on the lower floor');
+  assert.notEqual(nav.canStand(at.x, at.z, at.y), null, 'and the landing point is standable');
+  const walled = nav.tryStep({ x: 0, y: 0, z: 3.9 }, 0, 0.3, false);
+  assert.ok(walled === null || walled.z < 4.2, 'a wall is not stepped through');
+});
+
 test('bots navigate multi-elevation ramps via spatial navgraph and emit combat tracers', () => {
   const lower = { x: 0, y: -0.5, z: 6, w: 18, h: 1, d: 14 };
   const step1 = { x: 0, y: -0.3, z: -1.5, w: 10, h: 1, d: 3 };
@@ -758,6 +782,12 @@ test('bots navigate multi-elevation ramps via spatial navgraph and emit combat t
   for (let tick = 0; tick < 128 * 20 && match.phase === 'playing'; tick += 1) {
     stepMatch(match, map.spawn);
     if (match.botTracers.length > 0) sawBotTracer = true;
+    // Each tracer names the bot that fired it (the view times that bot's muzzle flash from it), and that bot is its index.
+    for (const tracer of match.botTracers) {
+      const shooter = match.bots[tracer.shooter];
+      assert.ok(shooter && shooter.id === tracer.shooter, 'a bot tracer names its shooter');
+      assert.ok(Math.hypot(tracer.from[0] - shooter.x, tracer.from[2] - shooter.z) < 1, 'the tracer starts at its shooter');
+    }
     if (match.bots.slice(0, 4).some(b => b.y > 0.15)) botClimbed = true;
   }
   assert.ok(sawBotTracer, 'Expected active bots to emit visible shot tracers');

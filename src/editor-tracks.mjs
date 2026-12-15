@@ -5,6 +5,7 @@ export const TRACKS = Object.freeze([
   Object.freeze({ id: 'highlights', label: 'Highlights' }),
   Object.freeze({ id: 'kills', label: 'Kills' }),
   Object.freeze({ id: 'path', label: 'Camera path' }),
+  Object.freeze({ id: 'effects', label: 'Effects' }),
 ]);
 export const TRACK_IDS = Object.freeze(TRACKS.map(track => track.id));
 

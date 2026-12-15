@@ -2,6 +2,7 @@
 // pre-computed fall and writes the sampled bone orientations back. The result is a pure function of (death inputs,
 // seconds since death): the simulation is cached per death and the pose at any time is an interpolation of stored steps.
 import * as THREE from 'three';
+import { ragdollTuningKey } from './ragdoll-tuning.mjs';
 import { createRagdoll, RAGDOLL_BONES, RAGDOLL_PARENTS, ragdollSettled, REST_SECONDS, sampleRagdoll, STEP } from './ragdoll.mjs';
 
 const CACHE_LIMIT = 48;
@@ -88,7 +89,7 @@ function keyOf(input, rig) {
   const a = input.anim;
   const gait = a ? [a.fwd, a.left, a.speed, a.vy, a.crouch, a.phase, a.walk, a.air, a.jumped, a.airTime, a.height,
     a.landAge, a.riding, a.ladder, a.ladderPhase, a.ladderAngle, a.ladderBack].join(',') : '-';
-  return [rigId(rig), input.x, input.y, input.z, input.yaw, input.zone, input.crouched ? 1 : 0, input.bulletYaw, input.bulletPitch, input.hitPoint, input.index, gait].join('|');
+  return [rigId(rig), input.x, input.y, input.z, input.yaw, input.zone, input.crouched ? 1 : 0, input.bulletYaw, input.bulletPitch, input.hitPoint, input.index, gait, ragdollTuningKey(input.tuning)].join('|');
 }
 
 function cacheFor(world) {
@@ -167,6 +168,7 @@ function simulationInput(death, rest) {
     rest, zone: death.zone, index: death.index, airborne: Boolean(a?.air), hitPoint: death.hitPoint,
     velocity: [forward[0] * fwd + left[0] * side, a?.air ? a.vy ?? 0 : 0, forward[1] * fwd + left[1] * side],
     shotPitch: death.bulletPitch ?? 0,
+    tuning: death.tuning,
     shot: Number.isFinite(death.bulletYaw) ? [-Math.sin(death.bulletYaw), -Math.cos(death.bulletYaw)] : null,
     facing: forward, floorY: death.y,
   };

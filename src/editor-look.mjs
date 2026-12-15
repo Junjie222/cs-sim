@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { SKY_PRESETS } from './custom-sky.mjs';
 
 // Scene and grade settings for the replay editor. Every field is a plain number or hex color so a
 // look can be saved with a take, in settings, and copied between maps.
@@ -31,26 +32,38 @@ export const DEFAULT_LOOK = Object.freeze({
   ...Object.fromEntries(Object.entries(LOOK_FIELDS).map(([name, field]) => [name, field.value])),
   ...LOOK_COLORS,
   letterbox: 0,
+  // 'map' keeps the map's own sky; any other id is one of custom-sky.mjs's SKY_PRESETS.
+  skybox: 'map',
 });
 
 export const LOOK_PRESETS = Object.freeze({
   default: { name: 'Map default' },
   night: { name: 'Night', sun: 0.06, ambient: 0.46, sky: 0.08, exposure: 1.25, fog: 0.22, fogColor: '#0b1320',
-    sunColor: '#9db7ff', ambientColor: '#a6bbe8', saturation: 0.72, contrast: 1.12, temperature: -0.42, vignette: 0.4, bloom: 0.35 },
+    sunColor: '#9db7ff', ambientColor: '#a6bbe8', saturation: 0.72, contrast: 1.12, temperature: -0.42, vignette: 0.4, bloom: 0.35,
+    skybox: 'night' },
   dusk: { name: 'Dusk', sun: 0.62, ambient: 0.72, sky: 0.68, fog: 0.24, fogColor: '#c8875c', sunColor: '#ffad6b', ambientColor: '#e2d2d6',
-    saturation: 1.08, contrast: 1.06, temperature: 0.38, tint: 0.06, vignette: 0.28, bloom: 0.25 },
+    saturation: 1.08, contrast: 1.06, temperature: 0.38, tint: 0.06, vignette: 0.28, bloom: 0.25, skybox: 'sunset' },
   overcast: { name: 'Overcast', sun: 0.22, ambient: 1.12, sky: 0.82, fog: 0.3, fogColor: '#a9b2ba', ambientColor: '#e6edf5',
-    saturation: 0.82, contrast: 0.96, temperature: -0.1 },
+    saturation: 0.82, contrast: 0.96, temperature: -0.1, skybox: 'overcast' },
   storm: { name: 'Rainstorm', sun: 0.16, ambient: 0.62, sky: 0.45, exposure: 1.1, fog: 0.36, fogColor: '#5d6a78', sunColor: '#c9d6ff',
-    ambientColor: '#c4cedb', saturation: 0.78, contrast: 1.08, temperature: -0.22, vignette: 0.3, rain: 0.85 },
+    ambientColor: '#c4cedb', saturation: 0.78, contrast: 1.08, temperature: -0.22, vignette: 0.3, rain: 0.85, skybox: 'storm' },
   snowfall: { name: 'Snowfall', sun: 0.42, ambient: 1.08, sky: 0.86, fog: 0.4, fogColor: '#c9d2dc', ambientColor: '#e8eef6',
-    saturation: 0.8, contrast: 0.98, temperature: -0.28, snow: 0.7 },
+    saturation: 0.8, contrast: 0.98, temperature: -0.28, snow: 0.7, skybox: 'overcast' },
   fog: { name: 'Heavy fog', sun: 0.55, ambient: 1.05, sky: 0.9, fog: 0.82, fogColor: '#b7c0c8', saturation: 0.86, contrast: 0.94 },
   cinematic: { name: 'Cinematic', contrast: 1.12, saturation: 0.94, temperature: 0.06, vignette: 0.32, grain: 0.14,
     bloom: 0.2, letterbox: 2.39, dof: 0.25 },
   vivid: { name: 'Vivid', saturation: 1.34, contrast: 1.1, sharpen: 0.35, bloom: 0.12 },
   csgo: { name: 'CS:GO classic', saturation: 1.12, contrast: 1.08, temperature: 0.08, sharpen: 0.2 },
   noir: { name: 'Noir', saturation: 0, contrast: 1.32, vignette: 0.55, grain: 0.3, exposure: 0.95 },
+  golden: { name: 'Golden hour', sun: 0.92, ambient: 0.86, sunColor: '#ffc98a', ambientColor: '#f1dccb', fogColor: '#e2b88a', fog: 0.12,
+    saturation: 1.1, contrast: 1.05, temperature: 0.3, bloom: 0.22, skybox: 'golden' },
+  aurora: { name: 'Aurora night', sun: 0.05, ambient: 0.5, sky: 1, exposure: 1.3, fogColor: '#08141c', fog: 0.15,
+    sunColor: '#9fe8d0', ambientColor: '#9fc8d8', saturation: 0.9, contrast: 1.1, temperature: -0.3, vignette: 0.35, bloom: 0.3,
+    skybox: 'aurora' },
+  toxic: { name: 'Toxic', sun: 0.8, ambient: 0.9, sunColor: '#e4ff9a', ambientColor: '#cfe8b0', fogColor: '#7fae55', fog: 0.28,
+    saturation: 1.05, contrast: 1.08, tint: -0.2, skybox: 'toxic' },
+  neon: { name: 'Neon dusk', sun: 0.55, ambient: 0.75, sunColor: '#ffb06a', ambientColor: '#e0b6e8', fogColor: '#8a3a8c', fog: 0.2,
+    saturation: 1.2, contrast: 1.1, temperature: 0.1, tint: 0.25, bloom: 0.35, vignette: 0.3, skybox: 'neon' },
 });
 
 const HEX = /^#[0-9a-f]{6}$/i;
@@ -64,7 +77,10 @@ export function normalizeLook(look) {
   }
   for (const name of Object.keys(LOOK_COLORS)) if (HEX.test(look[name] ?? '')) result[name] = look[name].toLowerCase();
   if (LETTERBOX_RATIOS.includes(look.letterbox)) result.letterbox = look.letterbox;
-  if (typeof look.preset === 'string' && (LOOK_PRESETS[look.preset] || look.preset === 'custom')) result.preset = look.preset;
+  if (typeof look.skybox === 'string' && Object.hasOwn(SKY_PRESETS, look.skybox)) result.skybox = look.skybox;
+  if (typeof look.preset === 'string' && (Object.hasOwn(LOOK_PRESETS, look.preset) || look.preset === 'custom' || /^user:[a-z0-9-]{1,40}$/.test(look.preset))) {
+    result.preset = look.preset;
+  }
   return result;
 }
 

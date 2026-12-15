@@ -311,7 +311,8 @@ export function createOcclusionCuller(cullEntries) {
     lastCulledMeshes += count;
   }
 
-  function issueQueries(renderer, camera) {
+  // `target` is the render target the world was drawn into (the motion blur pass), else the canvas.
+  function issueQueries(renderer, camera, target = null) {
     lastIssuedQueries = 0;
     if (!resources || !clusters.length || (frameIndex % QUERY_PASS_STRIDE) !== 0) return;
     const { gl, program, vao, uViewProj, uMin, uSize } = resources;
@@ -320,6 +321,12 @@ export function createOcclusionCuller(cullEntries) {
 
     let issued = 0;
     const beginPass = () => {
+      if (target) {
+        // Test against the depth the world was drawn with: the multisampled buffer when the target has one.
+        const properties = renderer.properties.get(target);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, properties.__webglMultisampledFramebuffer ?? properties.__webglFramebuffer ?? null);
+        gl.viewport(0, 0, target.width, target.height);
+      }
       gl.useProgram(program);
       gl.bindVertexArray(vao);
       gl.uniformMatrix4fv(uViewProj, false, viewProj.elements);

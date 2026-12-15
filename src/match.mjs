@@ -1523,15 +1523,23 @@ function createNavigation(map, world, worldIndex) {
       return { y, bidirectional: Math.abs(y - fromY) <= BOT_STEP_HEIGHT + 0.01 };
     }
     const steps = Math.max(1, Math.ceil(dist / walkSubstep));
+    const dirX = (toX - fromX) / dist, dirZ = (toZ - fromZ) / dist;
     let curY = fromY;
     let maxRise = 0;
     let maxDrop = 0;
+    let endX = toX, endZ = toZ;
     for (let s = 1; s <= steps; s += 1) {
       const t = s / steps;
       const px = fromX + (toX - fromX) * t;
       const pz = fromZ + (toZ - fromZ) * t;
-      const nextY = sampleFloor(px, pz, curY);
-      if (nextY === null) return null;
+      let nextY = sampleFloor(px, pz, curY);
+      if (nextY === null) {
+        const lip = floorPastLip(px, pz, dirX, dirZ, curY);
+        if (!lip) return null;
+        nextY = lip.y;
+        // A step that ends inside the strip lands past it, on the floor below.
+        if (s === steps) { endX = lip.x; endZ = lip.z; }
+      }
       const dy = nextY - curY;
       if (dy > maxRise) maxRise = dy;
       if (-dy > maxDrop) maxDrop = -dy;
@@ -1539,9 +1547,26 @@ function createNavigation(map, world, worldIndex) {
     }
     if (targetY !== undefined && Math.abs(curY - targetY) > BOT_STEP_HEIGHT + 0.15) return null;
     return {
+      x: endX,
       y: curY,
+      z: endZ,
       bidirectional: maxDrop <= BOT_STEP_HEIGHT + 0.01 && maxRise <= BOT_MAX_DROP + 0.01,
     };
+  }
+
+  // Where a floor drops away, the upper floor ends a foot-width short of the edge and the lower floor sits too close to
+  // the ledge face to stand on, leaving a ~0.12 m strip at every drop where nothing is standable. Long spans sample past
+  // it, so routes go over the edge, but a walking bot's 3 cm steps land in it and stop there for the round (Mirage T
+  // spawn, the ledge at x 4.1 on the way to B). Step over such a strip onto the floor below. Walls and railings leave
+  // strips of at least twice the clearance radius, wider than this look-ahead, and still block.
+  const LIP_LOOKAHEAD = 2 * (BOT_CLEARANCE_RADIUS - BOT_FOOT_RADIUS) + 0.02;
+  function floorPastLip(x, z, dirX, dirZ, refY) {
+    for (let d = 0.04; d <= LIP_LOOKAHEAD + 1e-9; d += 0.04) {
+      const lx = x + dirX * d, lz = z + dirZ * d;
+      const y = sampleFloor(lx, lz, refY, 0);
+      if (y !== null && y < refY - BOT_STEP_HEIGHT) return { x: lx, y, z: lz };
+    }
+    return null;
   }
 
   // Route smoothing repeatedly tests the same short spans across a static
@@ -1564,7 +1589,7 @@ function createNavigation(map, world, worldIndex) {
   const tryStep = buildWallSlide((from, tx, tz) => {
     const fromY = from.y ?? map.spawn.y;
     const walked = traceWalk(from.x, fromY, from.z, tx, tz);
-    return walked ? { x: tx, y: walked.y, z: tz } : null;
+    return walked ? { x: walked.x ?? tx, y: walked.y, z: walked.z ?? tz } : null;
   });
 
   function findNearestClear(x, z, refY) {
@@ -2082,7 +2107,7 @@ export function stepPracticeRange(range, player, input, enemyFire, options = {})
     bot.fireAt = range.tick + Math.ceil(0.28 * TICK_RATE);
     const ray = shoot(range, bot, bot.team, bot.yaw, bot.pitch, 22, Math.hypot(distance, height - (bot.y + 1.62)) + 0.4, { penetrate: false });
     bot.shot = ray.hit;
-    range.botTracers.push({ from: ray.from, to: ray.to, impact: ray.impact, impacts: ray.impacts });
+    range.botTracers.push({ from: ray.from, to: ray.to, impact: ray.impact, impacts: ray.impacts, shooter: bot.id });
   }
 }
 
@@ -3053,8 +3078,16 @@ function botMove(match, bot, target) {
       }
       goal = bot.patrolGoal ?? bot.tacticalGoal ?? (recentSight ? bot.lastSeenPos : target);
     }
+    // A replan that lands while the bot is pinned short of its waypoint would take the same edge again.
+    if (bot.waypoint && match.tick - bot.waypointSince >= WAYPOINT_REPLAN_STALL_TICKS) {
+      breakStalledEdge(match, bot, bot.waypoint);
+      blockWaypoint(match, bot, bot.waypoint, 8);
+    }
     const avoid = squadAvoidPoints(match, bot);
-    if (match.tick < bot.blockedUntil) avoid.push(bot.blockedPoint);
+    if (bot.blockedPoints?.length) {
+      bot.blockedPoints = bot.blockedPoints.filter(point => match.tick < point.until);
+      avoid.push(...bot.blockedPoints);
+    }
     bot.plannedSite = goal === siteSpot ? siteSpot : null;
     match.routesThisTick = (match.routesThisTick ?? 0) + 1;
     bot.path = goal ? route(match.nav, bot, goal, avoid) : [];
@@ -3139,11 +3172,8 @@ function botMove(match, bot, target) {
     if (steppedBase && !crowdedAt(match, bot, steppedBase, BOT_MIN_SEPARATION * 0.96)) {
       destination = steppedBase;
     } else if (!steppedAdj && !steppedBase) {
-      if (vertigo) {
-        // Discourage the failed corner for this bot only, without closing a narrow route.
-        bot.blockedPoint = { x: point.x, z: point.z, blocked: true };
-        bot.blockedUntil = match.tick + TICK_RATE * 4;
-      }
+      // Discourage the failed corner for this bot only, without closing a narrow route.
+      if (vertigo) blockWaypoint(match, bot, point, 4);
       bot.replanFailCount = Math.min(6, (bot.replanFailCount ?? 0) + 1);
       const backoff = Math.min(96, 18 * bot.replanFailCount);
       bot.minPlanAt = Math.max(bot.minPlanAt ?? 0, match.tick + backoff);
@@ -3170,6 +3200,65 @@ function botMove(match, bot, target) {
 
   if (Math.hypot(bot.x - prevX, bot.z - prevZ) < 0.002) bot.stuckTicks += 1;
   else bot.stuckTicks = 0;
+
+  // A bot sliding along a wall keeps moving without ever closing on its next waypoint, so the stuck counter never
+  // fires and every replan takes the same edge again. On Mirage a T-spawn lurker rocked between x -17.5 and -19.3 for
+  // whole rounds against a ledge it could not round. Mark the waypoint it cannot reach and route round it.
+  const remaining = horizontalDistance(bot, point);
+  if (!bot.waypoint || bot.waypoint.x !== point.x || bot.waypoint.z !== point.z) {
+    bot.waypoint = point;
+    bot.waypointCrowded = false;
+    bot.waypointBest = remaining;
+    bot.waypointSince = match.tick;
+  } else if (remaining < bot.waypointBest - 0.05) {
+    bot.waypointBest = remaining;
+    bot.waypointSince = match.tick;
+  }
+  // A bot held back by squadmates is not evidence that the way is shut.
+  if (crowdedAt(match, bot, bot, BOT_AVOID_RADIUS)) bot.waypointCrowded = true; else if (match.tick - bot.waypointSince > WAYPOINT_STALL_TICKS) {
+    breakStalledEdge(match, bot, point);
+    blockWaypoint(match, bot, point, 8);
+    bot.waypoint = null;
+    bot.path = [];
+    bot.planAt = Math.max(match.tick, bot.minPlanAt ?? 0);
+  }
+}
+
+// How long a bot may go without closing on its next waypoint before it treats the waypoint as out of reach; shorter
+// when a replan is due, since walking bots close in every tick or two.
+const WAYPOINT_STALL_TICKS = Math.round(TICK_RATE * 0.75);
+const WAYPOINT_REPLAN_STALL_TICKS = 12;
+
+/**
+ * The nav graph can link nodes across a wall the bot's collider cannot pass (Mirage T spawn: nodes at x 3.75 joined to
+ * nodes at x 5-7.5 through the wall at x 4.4, so one bot in every round walked into it all round). When a bot stalls
+ * short of a waypoint for the second time on the same edge, without squadmates in the way, the edge goes for the rest
+ * of the match, for every bot.
+ */
+function breakStalledEdge(match, bot, point) {
+  const nav = match.nav;
+  if (!Array.isArray(point?.edges) || bot.waypointCrowded) return false;
+  const failures = nav.edgeFailures ??= new Map();
+  let broke = false;
+  for (const neighbor of [...point.edges]) {
+    if (horizontalDistance(neighbor, bot) > 2.2 || Math.abs((neighbor.y ?? bot.y) - bot.y) > 1) continue;
+    const key = Math.min(neighbor.index, point.index) + ':' + Math.max(neighbor.index, point.index);
+    const count = (failures.get(key) ?? 0) + 1;
+    failures.set(key, count);
+    if (count < 2) continue;
+    neighbor.edges = neighbor.edges.filter(edge => edge !== point && edge.index !== point.index);
+    point.edges = point.edges.filter(edge => edge !== neighbor && edge.index !== neighbor.index);
+    broke = true;
+  }
+  return broke;
+}
+
+/** Makes routes for this bot avoid `point` for `seconds` (a soft cost, so a sole way through stays open). */
+function blockWaypoint(match, bot, point, seconds) {
+  const until = match.tick + Math.round(TICK_RATE * seconds);
+  const kept = (bot.blockedPoints ?? []).filter(other => match.tick < other.until && horizontalDistance(other, point) > 0.5);
+  kept.push({ x: point.x, z: point.z, blocked: true, until });
+  bot.blockedPoints = kept.slice(-4);
 }
 
 function botCombatStrafe(match, bot, enemy) {
@@ -3306,7 +3395,7 @@ function botStep(match, bot, enemies) {
         bot.shot = true;
         bot.suppressShots -= 1;
         bot.fireAt = match.tick + 24;
-        match.botTracers.push({ from: ray.from, to: ray.to, impact: ray.impact, impacts: ray.impacts });
+        match.botTracers.push({ from: ray.from, to: ray.to, impact: ray.impact, impacts: ray.impacts, shooter: bot.id });
       }
     }
     bot.target = null;
@@ -3353,7 +3442,7 @@ function botStep(match, bot, enemies) {
       bot.pitch + Math.cos(drift) * (burstSpread * 0.55),
       18, MAX_RANGE, { headDamage: 42, legDamage: 14, penetrate: true });
     bot.shot = true;
-    match.botTracers.push({ from: ray.from, to: ray.to, impact: ray.impact, impacts: ray.impacts });
+    match.botTracers.push({ from: ray.from, to: ray.to, impact: ray.impact, impacts: ray.impacts, shooter: bot.id });
     bot.shotsInMag = (bot.shotsInMag ?? 0) + 1;
     if (bot.shotsInMag >= 24) {
       bot.shotsInMag = 0;

@@ -45,7 +45,9 @@ import { placeTrimMark } from './take-edit.mjs';
 import { createEditorShell } from './editor-shell.mjs';
 import { autosaveName, createAutosaver, parseAutosaveName } from './take-autosave.mjs';
 import { DEFAULT_LOOK, lookForMotionBlur, normalizeLook } from './editor-look.mjs';
+import { normalizeUserLooks } from './look-preset.mjs';
 import { createReplayKnifeCache } from './replay-knife.mjs';
+import { takeViewmodelPose } from './editor-viewmodel.mjs';
 import { createViewmodelState, CS2_VIEWMODEL_FOV, CS2_VIEWMODEL_X, csgoOffsetToMeters, DEFAULT_VIEWMODEL_MOTION, isCounterStrikeMap, metersToCsgoOffset, readCustomViewmodel, resetViewmodelState, stepViewmodelState, VIEWMODEL_PRESETS } from './viewmodel-motion.mjs';
 import {
   clearCheckpoints, createCheckpointStack, createRoutePlayback, createRouteStore, createStrafeTracker,
@@ -442,15 +444,19 @@ $('video-quick-save').checked = stored.videoQuickSave === true;
 $('video-audio').checked = stored.videoAudio !== false;
 $('video-hide-viewmodel').checked = stored.videoHideViewmodel === true;
 let editorLook = normalizeLook(stored.editorLook ?? DEFAULT_LOOK);
+// Looks saved by name in the editor (look-preset.mjs).
+let userLooks = normalizeUserLooks(stored.userLooks);
 let replayEditor;
 let editorShell;
 // Movement keys held this tick, recorded into takes for the key overlay.
 let tickKeys = 0;
 const appliedLooks = new WeakMap();
 // Puts the editor's look on a view. Depth of field takes over the view's world pass and would switch the camera motion blur
-// off without a word, so while blur is on the look goes without it (see lookForMotionBlur).
-function applyLook(view, blur) {
-  const look = lookForMotionBlur(reviewing && reviewDetails ? replayEditor.look : DEFAULT_LOOK, blur);
+// off without a word, so while blur is on the look goes without it (see lookForMotionBlur). With effect keys the look is the
+// one keyed for `time`; `sync` puts the playhead's look on the editor's sliders as well.
+function applyLook(view, blur, time, sync = false) {
+  const edited = reviewing && reviewDetails ? (Number.isFinite(time) ? replayEditor.lookAt(time, { sync }) : replayEditor.look) : DEFAULT_LOOK;
+  const look = lookForMotionBlur(edited, blur);
   if (appliedLooks.get(view) === look) return;
   view.setLook(look);
   appliedLooks.set(view, look);
@@ -524,7 +530,51 @@ window.__strafePerf = () => {
     sleeves: [...(map.teamModels?.values() ?? [])].map(model => model.sleeves?.children.length ?? 0),
     gloveLayers: [...(map.gloveLayers?.keys() ?? [])], ctHands: Boolean(map.ctHands),
   };
-  return { renderer, scene: view?.scene, camera: view?.camera, frustum: view?.frustum, raycast: view?.raycast?.bind(view), frameLog, map: map?.name, assets };
+  // Bot navigation state, for checks that bots leave spawn and reach their site.
+  const bots = match?.bots.map(bot => ({ id: bot.id, team: bot.team, alive: bot.alive, role: bot.role,
+    x: +bot.x.toFixed(2), y: +bot.y.toFixed(2), z: +bot.z.toFixed(2), stuck: bot.stuckTicks, path: bot.path?.length ?? 0,
+    spot: bot.siteSpot && [+bot.siteSpot.x.toFixed(1), +bot.siteSpot.z.toFixed(1)], arrived: bot.siteArrived, fails: bot.replanFailCount,
+    next: bot.path?.[0] && [+bot.path[0].x.toFixed(2), +bot.path[0].z.toFixed(2)], last: bot.path?.length ? [+bot.path.at(-1).x.toFixed(1), +bot.path.at(-1).z.toFixed(1)] : null,
+    patrol: bot.patrolGoal && [+bot.patrolGoal.x.toFixed(1), +bot.patrolGoal.z.toFixed(1)], planAt: bot.planAt }));
+  return { renderer, scene: view?.scene, camera: view?.camera, frustum: view?.frustum, raycast: view?.raycast?.bind(view), frameLog, map: map?.name, assets,
+    bots, site: match?.activeSite?.id ?? match?.targetSite, tick: match?.tick,
+    // Dev: open and close the buy menu without the keyboard (armory timing checks).
+    openBuy: () => openBuy(), closeBuy: () => { overlay = null; refresh(); },
+    // Dev: step the live match's bots without input (bot route checks); the player stands still and takes no damage.
+    simulateBots: (seconds, sampleEvery = 0.5) => {
+      if (!match) return [];
+      const samples = [];
+      const ticks = Math.round(seconds * TICK_RATE), every = Math.max(1, Math.round(sampleEvery * TICK_RATE));
+      for (let i = 0; i < ticks; i++) {
+        stepMatch(match, basePose(), {}, { playerInvulnerable: true });
+        if (i % every === 0) samples.push({ tick: match.tick, bots: match.bots.map(bot => ({ id: bot.id, role: bot.role, alive: bot.alive,
+          x: +bot.x.toFixed(2), z: +bot.z.toFixed(2), y: +bot.y.toFixed(2), spot: bot.siteSpot && [+bot.siteSpot.x.toFixed(1), +bot.siteSpot.z.toFixed(1)],
+          arrived: bot.siteArrived, next: bot.path?.[0] && [+bot.path[0].x.toFixed(2), +bot.path[0].z.toFixed(2)], blocked: bot.blockedPoints?.length ?? 0,
+          enemy: bot.visibleEnemy ? (bot.visibleEnemy === match.player ? 'player' : `bot${bot.visibleEnemy.id}`) : null,
+          seen: bot.lastSeenPos && [+bot.lastSeenPos.x.toFixed(1), +bot.lastSeenPos.z.toFixed(1), match.tick - bot.lastSeenTick] })),
+          player: [+match.player.x.toFixed(1), +match.player.y.toFixed(1), +match.player.z.toFixed(1)] });
+      }
+      return samples;
+    },
+    // Dev: where bots can stand along a line (nav checks).
+    navProbe: (x0, z0, x1, z1, y, samples = 40) => match?.nav && Array.from({ length: samples + 1 }, (_, i) => {
+      const x = x0 + (x1 - x0) * i / samples, z = z0 + (z1 - z0) * i / samples;
+      const floor = match.nav.canStand(x, z, y);
+      return [+x.toFixed(3), +z.toFixed(3), floor === null ? null : +floor.toFixed(3)];
+    }),
+    navTravel: (a, b) => match?.nav?.travel(a, b),
+    // Dev: stand a bot in front of the player (bot fire and muzzle flash checks).
+    placeBot: (id, distance = 6) => {
+      const bot = match?.bots.find(entry => entry.id === id);
+      if (!bot || !player) return null;
+      Object.assign(bot, { x: player.x - Math.sin(player.yaw) * distance, y: player.y, z: player.z - Math.cos(player.yaw) * distance,
+        path: [], vx: 0, vz: 0 });
+      return [bot.x, bot.y, bot.z];
+    },
+    // Dev: turn the player toward a point (actor checks that need a bot in view).
+    face: (x, z) => { if (player) { player.yaw = Math.atan2(player.x - x, player.z - z); player.pitch = 0; needsDraw = true; } },
+    // Dev preview of an editor look (sky checks); the next applyLook puts the session's own look back.
+    previewLook: values => { view?.setLook?.(normalizeLook({ ...DEFAULT_LOOK, ...values })); if (view) appliedLooks.delete(view); } };
 };
 // CS map debug render modes (cs-look.mjs): 'lightmap-shadow', 'irradiance', 'roughness', 'metalness', 'normals' or 'off'.
 // Moves the baked-shadow B-spline taps (texels of the sun-shadow layer; VRF's CS2 value is -1) for checks against CS2.
@@ -790,6 +840,7 @@ function settingsSnapshot() {
     videoAudio: $('video-audio').checked,
     videoHideViewmodel: $('video-hide-viewmodel').checked,
     editorLook,
+    userLooks,
     reviewCamera: elements.camera.value,
     reviewRate: elements.rate.value,
     leftHand: $('left-hand').checked,
@@ -828,7 +879,15 @@ function saveSettings() {
     const snapshot = settingsSnapshot();
     const changes = Object.entries(snapshot).filter(([name, value]) => JSON.stringify(value) !== savedSettingsJson.get(name));
     if (!changes.length) return true;
-    if (window.studio?.saveSettings) {
+    if (window.studio?.saveSettingsAsync) {
+      const sent = Object.fromEntries(changes);
+      window.studio.saveSettingsAsync(sent).then(() => { if (settingsError.startsWith('Could not save settings.')) settingsError = ''; }, error => {
+        // Forget what failed so the next save sends it again.
+        for (const name of Object.keys(sent)) if (savedSettingsJson.get(name) === JSON.stringify(sent[name])) savedSettingsJson.delete(name);
+        settingsError = 'Could not save settings. ' + error.message;
+        tell(settingsError);
+      });
+    } else if (window.studio?.saveSettings) {
       const result = window.studio.saveSettings(Object.fromEntries(changes));
       if (!result.saved) throw new Error(result.error);
     } else {
@@ -1306,9 +1365,56 @@ function restoreWeaponFinish(slot) {
   } catch { return 0; }
 }
 
+// ── Take finishes (editor Weapon page) ──
+// While a take is reviewed, the finishes its edit names replace the player's for those slots (null = stock).
+const takeFinishTextures = new Map();
+let takeFinishRequest = 0;
+const takeSlotCache = new WeakMap();
+function takeWeaponSlots(take = replay) {
+  if (!take?.frames) return [];
+  if (!takeSlotCache.has(take)) {
+    const slots = new Set();
+    for (const frame of take.frames) if (Number.isInteger(frame.weapon) && WEAPONS[frame.weapon]) slots.add(frame.weapon);
+    takeSlotCache.set(take, [...slots].sort((a, b) => a - b));
+  }
+  return takeSlotCache.get(take);
+}
+function desiredWeaponFinish(slot) {
+  if (reviewing && replay && takeFinishTextures.has(slot)) return takeFinishTextures.get(slot);
+  return weaponFinishes.get(slot) ?? null;
+}
+/** The take's weapons for the editor's Skins list; null when the map has no finish library. */
+function takeFinishWeapons() {
+  if (!map?.nativeArmory) return null;
+  if (!armoryFinishLibrary) void loadArmoryFinishLibrary().then(library => { if (library) replayEditor?.refreshFinishes(); });
+  return takeWeaponSlots().filter(slot => !armoryFinishLibrary || armoryFinishRecords(slot).length).map(slot => ({
+    slot, name: weaponBaseName(slot),
+    finishes: armoryFinishLibrary ? armoryFinishRecords(slot).map(({ id, name }) => ({ id, name })) : null,
+  }));
+}
+async function syncTakeFinishTextures() {
+  const request = ++takeFinishRequest;
+  const wanted = Object.entries(replayEditor?.finishes ?? {});
+  const next = new Map();
+  if (wanted.length && await loadArmoryFinishLibrary()) {
+    for (const [key, id] of wanted) {
+      const slot = Number(key);
+      if (id === 'stock') { next.set(slot, null); continue; }
+      try { next.set(slot, await decodeFinish(slot, id)); }
+      catch (error) { console.warn(`Take finish ${id} for slot ${slot} could not load.`, error); }
+      if (request !== takeFinishRequest) return;
+    }
+  }
+  if (request !== takeFinishRequest) return;
+  takeFinishTextures.clear();
+  for (const [slot, finish] of next) takeFinishTextures.set(slot, finish);
+  syncEquippedWeaponFinish();
+  needsDraw = true;
+}
+
 function syncWeaponFinish(slot) {
   if (!Number.isInteger(slot)) return false;
-  const finish = weaponFinishes.get(slot) ?? null;
+  const finish = desiredWeaponFinish(slot);
   const asset = armoryAssetForSlot(slot);
   const current = weaponFinishHandles.get(slot);
   if (!finish || !asset) {
@@ -1329,6 +1435,13 @@ function syncWeaponFinish(slot) {
 }
 
 function syncEquippedWeaponFinish() {
+  if (reviewing && replay) {
+    // A take draws any of its weapons as it plays: each keeps its finish (the take's, else the player's) while reviewed.
+    const slots = new Set(takeWeaponSlots());
+    for (const slot of [...weaponFinishHandles.keys()]) if (!slots.has(slot)) restoreWeaponFinish(slot);
+    for (const slot of slots) syncWeaponFinish(slot);
+    return;
+  }
   const loadout = match ?? practiceLoadout;
   if (!loadout) return;
   // A finish belongs to the drawn weapon, not to every asset that shares its slot. Restoring
@@ -2893,6 +3006,7 @@ function openReplay(take, { saved = false } = {}) {
       label: `${replayVictimName(kill.bot)} · ${weaponBaseName(kill.weapon)}` })),
   ].sort((a, b) => a.t - b.t));
   replayEditor.refreshKeys();
+  replayEditor.refreshLookKeys();
   takeAutosaveName = autosaveName(take, takeLength);
   takeAutosaveQuick = `${takeEditRevision}|${trimIn}|${trimOut}`;
   takeAutosaveSignature = JSON.stringify(replayEditor.snapshot(currentTrim()));
@@ -3369,7 +3483,7 @@ function advance(yawDelta = 0) {
   // Render bot muzzle tracers and surface impacts during 5v5 & practice combat
   if (loadout.botTracers?.length) {
     for (const bt of loadout.botTracers) {
-      recentTracers.push({ tracer: { start: bt.from, end: bt.to, impact: bt.impact }, seconds: simulated + TICK });
+      recentTracers.push({ tracer: { start: bt.from, end: bt.to, impact: bt.impact, shooter: bt.shooter }, seconds: simulated + TICK });
       if (bt.impacts?.length) pushSurfaceImpacts(bt.impacts, simulated + TICK);
     }
   }
@@ -4736,7 +4850,28 @@ replayEditor = createReplayEditor({
   // What the editor says goes in the status bar and over the picture, so a key press shows its effect.
   notify: message => { tell(message); editorToast(message); },
   saveLook: look => { editorLook = look; saveSettings(); },
+  userLooks: () => userLooks,
+  saveUserLooks: list => { userLooks = normalizeUserLooks(list); saveSettings(); },
+  exportPreset: async file => {
+    if (!window.studio?.save) return tell('Saving files needs the desktop app.');
+    const saved = await window.studio.save({ extension: 'json', kind: 'look', data: JSON.stringify(file, null, 2), name: takeName('look') });
+    tell(saved ? `Saved ${saved}.` : 'Save canceled.');
+    if (saved) showRevealButton();
+  },
+  mapName: () => map?.name ?? map?.id,
+  viewmodelSettings: () => ({ fov: $('viewmodel-fov').valueAsNumber, offset: viewmodelOffset, motion: viewmodelMotion,
+    leftHand: $('left-hand').checked }),
+  takeWeapons: takeFinishWeapons,
+  finishesChanged: () => { void syncTakeFinishTextures(); },
 });
+
+// A take's own viewmodel (editor Weapon page) and ragdoll physics (World page) apply to its playback, stills and videos.
+function takeViewmodelFields() {
+  if (!reviewing || !replayEditor) return null;
+  const ragdoll = replayEditor.ragdoll;
+  const viewmodel = replayEditor.viewmodel && takeViewmodelPose(replayEditor.viewmodel);
+  return viewmodel || ragdoll ? { ...viewmodel, ...(ragdoll && { ragdoll }) } : null;
+}
 
 // The transport's buttons do what Home, End and the arrow keys do.
 $('ed-to-in').onclick = () => seekReview(trimIn);
@@ -4874,9 +5009,9 @@ function takeWithEdit() {
   return { ...replay, edit: replayEditor.snapshot(trim) };
 }
 
-async function saveFile(extension, data, suffix) {
+async function saveFile(extension, data, suffix, sidecar) {
   const quick = extension === 'png' && $('video-quick-save').checked;
-  const saved = await window.studio.save({ extension, data, name: takeName(suffix), quick });
+  const saved = await window.studio.save({ extension, data, name: takeName(suffix), quick, sidecar });
   tell(saved ? `Saved ${saved}.` : 'Save canceled.');
   if (saved) showRevealButton();
 }
@@ -5031,6 +5166,7 @@ function exportPose(replayTime, frameIndex, playbackMotionBlur) {
   const pose = {
     agentCode: replay.agentCode ?? selectedAgentCode, mapProps: [], ...sampleReplay(replay, replayTime),
     viewmodelFov: Number($('viewmodel-fov').value), viewmodelOffset, viewmodelMotion, leftHand: $('left-hand').checked,
+    ...takeViewmodelFields(),
     botEsp: $('review-bot-esp').checked, motionBlur: playbackMotionBlur, motionBlurReset: frameIndex === 0,
     hideViewmodel: $('video-hide-viewmodel').checked, replayTime,
   };
@@ -5040,7 +5176,7 @@ function exportPose(replayTime, frameIndex, playbackMotionBlur) {
 }
 
 // Opens the destination first, then streams encoded data into it, so long and 4K renders never sit in memory.
-function videoStreamFactory(name, onOpened, quick = $('video-quick-save').checked) {
+function videoStreamFactory(name, onOpened, quick = $('video-quick-save').checked, sidecar) {
   if (!window.studio?.openVideoStream) return undefined;
   return extension => {
     let token;
@@ -5052,7 +5188,7 @@ function videoStreamFactory(name, onOpened, quick = $('video-quick-save').checke
         onOpened(opened);
       },
       async write(chunk) { await window.studio.writeVideoStream(token, chunk.position, chunk.data); },
-      async close() { onOpened.saved = await window.studio.closeVideoStream(token, true); },
+      async close() { onOpened.saved = await window.studio.closeVideoStream(token, true, sidecar); },
       async abort() { if (token) await window.studio.closeVideoStream(token, false).catch(() => {}); },
     });
   };
@@ -5060,6 +5196,9 @@ function videoStreamFactory(name, onOpened, quick = $('video-quick-save').checke
 
 // Renders take time [start, end] with the export settings to one video file. Progress goes to `onProgress`
 // (0 to 1, with the seconds left); a cancel through `signal` throws.
+// The look preset written beside an export, so a clip's effects can be imported again.
+const lookSidecar = clip => reviewDetails ? JSON.stringify(replayEditor.presetFile(clip), null, 2) : undefined;
+
 async function renderClip(settings, start, end, { name, quick, signal, onProgress }) {
   const { fps, speed, width, height, quality, blend, fadeIn, fadeOut } = settings;
   const hud = settings.speedo || settings.keys || settings.crosshair || settings.killFeed || Boolean(settings.caption.text);
@@ -5069,7 +5208,8 @@ async function renderClip(settings, start, end, { name, quick, signal, onProgres
   let opened;
   let blender;
   const onOpened = details => { opened = details; };
-  const stream = videoStreamFactory(name, onOpened, quick);
+  const sidecar = lookSidecar({ start, end });
+  const stream = videoStreamFactory(name, onOpened, quick, sidecar);
   try {
     await ensureDirectorPlayerModels(replay);
     if (settings.killFeed) await preloadNoticeIcons();
@@ -5108,6 +5248,7 @@ async function renderClip(settings, start, end, { name, quick, signal, onProgres
             pose.weaponAsset = knife.asset;
           }
           renderer.info.reset();
+          applyLook(view, playbackMotionBlur, replayTime);
           view.draw(renderer, pose, mode, replayTime);
           blender?.add(renderer, 1 / offsets.length);
           framePose ??= pose;
@@ -5176,7 +5317,7 @@ elements.video.onclick = () => runRenderJob(async signal => {
     tell(`Saved ${clip.saved ?? 'the video'}.${clip.silent}`);
     if (clip.saved) showRevealButton();
   } else {
-    await saveFile(clip.result.extension, clip.result.bytes, 'video');
+    await saveFile(clip.result.extension, clip.result.bytes, 'video', lookSidecar({ start: trimIn, end: trimOut }));
     if (clip.silent) tell(clip.silent.trim());
   }
 });
@@ -5190,7 +5331,7 @@ $('video-still').onclick = async () => {
   try {
     renderer.setSize(width, height, false);
     const view = viewFor(map);
-    applyLook(view, 0);
+    applyLook(view, 0, time);
     const { pose, mode } = exportPose(time, 0, 0);
     const knife = knifeForPlayback(pose);
     if (knife?.asset) pose.weaponAsset = knife.asset;
@@ -5200,7 +5341,7 @@ $('video-still').onclick = async () => {
     context.drawImage(renderer.domElement, 0, 0, width, height);
     drawClipHud(context, clipHudState(pose, settings, null, mode), width, height);
     const blob = await canvas.convertToBlob({ type: 'image/png' });
-    await saveFile('png', await blob.arrayBuffer(), 'frame');
+    await saveFile('png', await blob.arrayBuffer(), 'frame', lookSidecar({ start: time, end: time + 1e-3 }));
   } catch (error) { tell(error.message); }
   finally {
     resized = true;
@@ -5484,9 +5625,22 @@ function mapWeaponFiles(files) {
     [file, files.find(candidate => candidate.weaponPovSlot === file.weaponSlot)]);
 }
 
+// Weapon files come by URL where the desktop app offers it (fetched off the main thread), else through IPC.
+async function readMapArmoryRecords(id, slots) {
+  if (!window.studio.locateDirectorMapArmory) return window.studio.readDirectorMapArmory(id, slots);
+  const located = await window.studio.locateDirectorMapArmory(id, slots);
+  return Promise.all(located.map(async ({ url, size, ...record }) => {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`The weapon file changed while loading (${response.status}). Try again.`);
+    const bytes = await response.arrayBuffer();
+    if (bytes.byteLength !== size) throw new Error('The weapon file changed while loading. Try again.');
+    return { ...record, bytes };
+  }));
+}
+
 async function readNativeMapWeapon(definition, slot, audio, lightWeapon) {
   let started = performance.now();
-  const files = localFiles(await window.studio.readDirectorMapArmory(definition.id, [slot]), true);
+  const files = localFiles(await readMapArmoryRecords(definition.id, [slot]), true);
   measureLoad(`weapon-read ${slot}`, started);
   const pair = mapWeaponFiles(files)[0];
   started = performance.now();
@@ -5818,7 +5972,10 @@ function prepareMapGraphics(course) {
     const weapon = weaponAvailable(held, course) ? held : weaponAvailable(primary, course) ? primary : 0;
     const scale = Math.min(1, 640 / window.innerWidth);
     renderer.setSize(Math.max(1, Math.round(window.innerWidth * scale)), Math.max(1, Math.round(window.innerHeight * scale)), false);
-    viewFor(course).draw(renderer, { ...spawn, weapon, health: 100 }, 'pov', 0);
+    const view = viewFor(course);
+    view.draw(renderer, { ...spawn, weapon, health: 100 }, 'pov', 0);
+    view.warmWorld?.(renderer, { motionBlur: motionBlurControl.valueAsNumber > 0, botEsp: $('bot-esp').checked })
+      .catch(error => console.warn(`${course.name} pass warm-up failed.`, error));
     warmedMapCourses.add(course);
   } catch (error) {
     console.warn(`${course.name} graphics warm-up failed.`, error);
@@ -6472,6 +6629,7 @@ function frame(now) {
     viewmodelOffset,
     viewmodelMotion,
     leftHand: frameEls.leftHand.checked,
+    ...(reviewing && takeViewmodelFields()),
     botEsp: reviewing ? reviewBotEspControl.checked : frameEls.botEsp.checked,
     reducedDistance: frameEls.reducedDistance.checked,
     playback: reviewing,
@@ -6490,7 +6648,7 @@ function frame(now) {
     const renderStart = performance.now();
     renderer.info.reset();
     const view = viewFor(map);
-    applyLook(view, motionBlurControl.valueAsNumber);
+    applyLook(view, motionBlurControl.valueAsNumber, reviewing ? viewTime : undefined, reviewing);
     let drawMode = camera;
     if (reviewing) {
       const choice = replayEditor.cameraFor(viewTime);
@@ -6505,6 +6663,13 @@ function frame(now) {
       pose.hideViewmodel = frameEls.videoHideViewmodel.checked;
     }
     view.draw(renderer, pose, drawMode, viewTime);
+    // Dev: a per-frame trace for performance checks, only while a check has switched it on.
+    if (window.__strafeTrace) {
+      const { calls, triangles } = renderer.info.render;
+      window.__strafeTrace.push({ now, frameMs, simulationMs, renderMs: performance.now() - renderStart, calls, triangles,
+        programs: renderer.info.programs?.length ?? 0, textures: renderer.info.memory.textures, geometries: renderer.info.memory.geometries,
+        overlay, weapon: (match ?? practiceLoadout)?.weapon });
+    }
     motionBlurCut = false;
     lastReviewDrawTime = reviewing ? viewTime : null;
     if (consecutiveFrame && active()) {

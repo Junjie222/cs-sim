@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Bone, BoxGeometry, BufferAttribute, BufferGeometry, Frustum, Group, Matrix4, Mesh, MeshStandardMaterial, PerspectiveCamera, PlaneGeometry, ShaderLib, Skeleton, SkinnedMesh, Texture, Vector3, Vector4 } from 'three'
-import { bakeStaticSkins, batchStaticMap, compactSharedGeometry, releaseGeometryAfterUpload } from '../src/static-map.mjs'
+import { bakeStaticSkins, batchStaticMap, compactSharedGeometry, foldSingletonBuckets, releaseGeometryAfterUpload } from '../src/static-map.mjs'
 import { sortOpaqueDraws } from '../src/static-map-materials.mjs'
 
 function place(parent, geometry, material, x, y = 0, z = 0) {
@@ -483,4 +483,16 @@ test('mergeStatic folds tint-only material duplicates into one plain Mesh with b
   assert.ok(col.getX(0) > 0.9 && col.getZ(0) < 0.01, 'first mesh retains red tint')
   assert.ok(col.getX(24) < 0.01 && col.getZ(24) > 0.9, 'second mesh retains blue tint')
   assert.equal(vis.debug.merged, 1)
+})
+
+test('lone meshes join the nearest same-material bucket within range and distant ones stay alone', () => {
+  const geometry = new BoxGeometry(), material = new MeshStandardMaterial()
+  const at = (x, z = 0) => { const mesh = new Mesh(geometry, material); mesh.position.set(x, 0, z); mesh.updateMatrixWorld(true); return mesh }
+  const near = [at(0), at(2)], far = [at(40), at(42)]
+  const loneNear = at(10), loneFar = at(200)
+  const folded = foldSingletonBuckets([near, [loneNear], far, [loneFar]], 30)
+  assert.equal(folded.length, 3)
+  assert.ok(folded.some(bucket => bucket.length === 3 && bucket.includes(loneNear) && bucket.includes(near[0])))
+  assert.ok(folded.some(bucket => bucket.length === 1 && bucket[0] === loneFar))
+  assert.ok(folded.some(bucket => bucket.length === 2 && bucket.includes(far[0])))
 })

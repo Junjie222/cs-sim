@@ -7,7 +7,7 @@ import path from 'node:path';
 
 export const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-export async function launchApp(outDir, { perf = false, benchmark = false } = {}) {
+export async function launchApp(outDir, { perf = false, benchmark = false, size = process.env.STRAFE_SMOKE_SIZE } = {}) {
   const port = 9300 + Math.floor(Math.random() * 400);
   await fs.mkdir(outDir, { recursive: true });
   const saveDir = path.resolve(outDir, 'saved');
@@ -15,7 +15,7 @@ export async function launchApp(outDir, { perf = false, benchmark = false } = {}
   const electron = path.resolve('node_modules/electron/dist/electron.exe');
   const child = spawn(electron, ['.', `--remote-debugging-port=${port}`, `--user-data-dir=${path.resolve(outDir, 'profile')}`], {
     env: { ...process.env, STRAFE_SMOKE: '1', STRAFE_SMOKE_SAVE_DIR: saveDir,
-      STRAFE_PERF: perf ? '1' : '0', STRAFE_BENCHMARK: benchmark ? '1' : '0' }, stdio: ['ignore', 'pipe', 'pipe'],
+      STRAFE_PERF: perf ? '1' : '0', STRAFE_BENCHMARK: benchmark ? '1' : '0', STRAFE_SMOKE_SIZE: size ?? '' }, stdio: ['ignore', 'pipe', 'pipe'],
   });
   const log = [];
   child.stdout.on('data', data => log.push(String(data)));
@@ -39,8 +39,10 @@ export async function launchApp(outDir, { perf = false, benchmark = false } = {}
   let id = 0;
   const pending = new Map();
   const consoleErrors = [];
+  const session = {};
   ws.onmessage = ({ data }) => {
     const message = JSON.parse(data);
+    if (message.method) session.onEvent?.(message.method, message.params);
     if (message.method === 'Runtime.exceptionThrown') consoleErrors.push(message.params.exceptionDetails?.exception?.description ?? message.params.exceptionDetails?.text);
     if (message.method === 'Runtime.consoleAPICalled' && message.params.type === 'error') {
       consoleErrors.push(message.params.args.map(arg => arg.value ?? arg.description).join(' '));
@@ -114,5 +116,6 @@ export async function launchApp(outDir, { perf = false, benchmark = false } = {}
     ws.close();
     child.kill();
   };
-  return { saveDir, send, evaluate, waitFor, shot, key, tap, setValue, drag, waitForMenu, openTake, statuses, consoleErrors, close };
+  // `onEvent(method, params)` may be set to receive every CDP event (tracing, for example).
+  return Object.assign(session, { saveDir, send, evaluate, waitFor, shot, key, tap, setValue, drag, waitForMenu, openTake, statuses, consoleErrors, close });
 }

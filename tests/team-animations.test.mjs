@@ -18,6 +18,17 @@ const AIR = ['stand', 'n', 'e', 's', 'w']
 const LADDER = ['', '_neg135', '_neg90', '_neg45', '_45', '_90', '_135']
 const DEATHS = { chest_a: 2.5, chest_b: 1.467, gut_a: 2.367, gut_b: 3.0, rknee_a: 1.5, rknee_b: 1.3, rshoulder: 3.0, lowviolence: 3.2 }
 const LEGACY = { death: 'death_chest_b', deathHead: 'death_chest_a', deathHeadAlt: 'death_rshoulder', deathLeg: 'death_rknee_a' }
+// The CS2 world-model deploys (animation/anims/world/<class>/<weapon>/draw_<weapon>.vnmclip): weapon -> seconds. Every weapon has a
+// draw_crouch_<weapon> twin of the same length; Valve named two of them differently (MP9: draw__crouch_mp9, USP-S: draw_crouch_pistol).
+const DRAWS = {
+  c4: 1, grenade: 1, molotov: 1, knife: 1, default_ct: 1, default_t: 1, bayonet: 1, bowie: 1.1, butterfly: 1, canis: 1, cord: 1, css: 1,
+  falchion: 1, flip: 1, gut: 1, karambit: 1, kukri: 1, m9: 1, navaja: 1, outdoor: 2.267, push: 1, skeleton: 1, stiletto: 1, tactical: 1,
+  talon: 1, ursus: 1, cz75a: 1.833, deagle: 1, elite: 1, fiveseven: 1, glock: 1, hkp: 1, p250: 1, revolver: 1, taser: 1, tec9: 1, usp: 1,
+  ak: 1, aug: 1.167, awp: 1.267, bizon: 1.1, famas: 1, g3sg1: 1, galilar: 1.1, m249: 1.1, m4a1s: 1.133, m4a4: 1.133, mac10: 1, mag7: 1,
+  mp5sd: 1, mp7: 1, mp9: 1.1, negev: 1.1, nova: 1, p90: 1, sawedoff: 1, scar20: 1, sg556: 1, ssg08: 1, ump45: 1, xm1014: 1,
+}
+// Deploys are upper-body layers: they never key these (the legs keep the locomotion under them).
+const LOWER_BODY = /^(pelvis|leg_|ankle_|ball_)/
 
 /** name -> { duration seconds, loop } for every clip the rigs must carry. */
 function expectedClips() {
@@ -39,6 +50,10 @@ function expectedClips() {
   for (const [name, duration] of Object.entries(DEATHS)) clips.set(`death_${name}`, { duration, loop: false })
   for (const name of ['body', 'head', 'crouch_body', 'crouch_head']) clips.set(`death_poses_${name}`, { duration: 0.3, loop: false })
   for (const [name, target] of Object.entries(LEGACY)) clips.set(name, { duration: clips.get(target).duration, loop: false })
+  for (const [weapon, duration] of Object.entries(DRAWS)) {
+    clips.set(`draw_${weapon}`, { duration, loop: false })
+    clips.set({ mp9: 'draw__crouch_mp9', usp: 'draw_crouch_pistol' }[weapon] ?? `draw_crouch_${weapon}`, { duration, loop: false })
+  }
   return clips
 }
 
@@ -99,6 +114,12 @@ for (const team of ['ct', 't']) {
       }
       assert.equal(targets.size, animation.channels.length, `${animation.name}: duplicate channel targets`)
       if (['idle', 'run', 'crouch'].includes(animation.name)) continue
+      if (animation.extras?.cs2?.group === 'draw') {
+        const bones = new Set([...targets].map(target => target.slice(0, target.lastIndexOf('.'))))
+        for (const bone of bones) assert.ok(!LOWER_BODY.test(bone), `${animation.name}: the deploy layer keys the lower-body bone ${bone}`)
+        for (const bone of ['spine_3', 'arm_upper_R', 'hand_L', 'ThirdPersonWeaponSocket']) assert.ok(bones.has(bone), `${animation.name}: ${bone} is not keyed`)
+        continue
+      }
       assert.equal(animation.channels.length, 126, `${animation.name}: 63 bones x translation + rotation`)
       if (!reference.size) targets.forEach(target => reference.add(target))
       assert.deepEqual([...targets].sort(), [...reference].sort(), `${animation.name}: keys a different bone set`)
