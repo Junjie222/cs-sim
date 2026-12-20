@@ -31,6 +31,8 @@ async function main() {
   }
   await fs.cp(path.join(root, 'assets', 'glove-skins'), path.join(out, 'assets', 'glove-skins'), { recursive: true });
   await fs.cp(path.join(root, 'assets', 'finishes'), path.join(out, 'assets', 'finishes'), { recursive: true });
+  // CS2's blood decals (tools/cs2/export-blood-decals.py); without them the game shows blood mist only.
+  await fs.cp(path.join(root, 'assets', 'blood-decals'), path.join(out, 'assets', 'blood-decals'), { recursive: true }).catch(() => {});
   await fs.cp(path.join(root, 'assets', 'weapon-icons'), path.join(out, 'assets', 'weapon-icons'), { recursive: true });
   const html = await fs.readFile(path.join(root, 'index.html'), 'utf8');
   const tauriHtml = html

@@ -179,6 +179,8 @@ export function createCustomSky() {
     mesh,
     set,
     current: () => current,
+    /** Points the sun disc and its glow along { x, y, z } (toward the sun), after `set`. */
+    setSunDirection({ x, y, z }) { uniforms.skySunDirection.value.set(x, y, z).normalize(); },
     update(time) { if (mesh.visible && Number.isFinite(time)) uniforms.skyTime.value = time; },
     dispose() { mesh.geometry.dispose(); material.dispose(); },
   };

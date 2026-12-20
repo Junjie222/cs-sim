@@ -24,19 +24,19 @@ function loadResolver() {
     if (id.startsWith('node:')) return require(id)
     return {}
   }
-  const context = vm.createContext({ URL, require: fakeRequire })
+  const context = vm.createContext({ URL, require: fakeRequire, process: { env: {} } })
   vm.runInContext(
-    `${source.slice(0, cut)}\n;globalThis.__route = { resolveSandboxAsset, files, assetFolders };`,
+    `${source.slice(0, cut)}\n;globalThis.__route = { resolveSandboxAsset, files, assetFolders, registerPackFile, packFileFor, mapLoadFiles };`,
     context,
   )
   return context.__route
 }
 
-const { resolveSandboxAsset, files, assetFolders } = loadResolver()
+const { resolveSandboxAsset, files, assetFolders, registerPackFile, packFileFor, mapLoadFiles } = loadResolver()
 const appRoot = path.resolve(root, 'test-app-root')
 
-test('sandbox asset folders allow glove skins, weapon icons and finish swatches', () => {
-  assert.deepEqual([...assetFolders].sort(), ['/assets/finishes/', '/assets/glove-skins/', '/assets/weapon-icons/'])
+test('sandbox asset folders allow glove skins, weapon icons, finish swatches and blood decals', () => {
+  assert.deepEqual([...assetFolders].sort(), ['/assets/blood-decals/', '/assets/finishes/', '/assets/glove-skins/', '/assets/weapon-icons/'])
   assert.equal(resolveSandboxAsset(appRoot, 'sandbox://studio/assets/glove-skins/sport-frosty/sport_frosty_color.png'),
     path.join(appRoot, 'assets', 'glove-skins', 'sport-frosty', 'sport_frosty_color.png'))
   assert.equal(resolveSandboxAsset(appRoot, 'sandbox://studio/assets/weapon-icons/0.svg'),
@@ -86,4 +86,24 @@ test('sandbox protocol handler uses the shared resolver and packaged builds incl
   for (const folder of ['glove-skins', 'finishes', 'weapon-icons']) {
     assert.match(tauriWeb, new RegExp(`fs\\.cp\\(path\\.join\\(root, 'assets', '${folder}'\\)`))
   }
+})
+
+test('a map read keeps its own pack tokens, so armory files never push a loading map\'s layers out', () => {
+  const first = new Map()
+  const second = new Map()
+  mapLoadFiles.unshift(first)
+  const team = { filename: 'C:/packs/de_mirage/source-teams/t.glb' }
+  const teamUrl = registerPackFile(team, first)
+  // More armory files than the armory's own token window holds.
+  const armoryUrls = Array.from({ length: 300 }, (_, i) => registerPackFile({ filename: `C:/packs/weapon-${i}.glb` }))
+  assert.equal(packFileFor(teamUrl), team)
+  assert.equal(packFileFor(armoryUrls[0]), null, 'the armory keeps its last 256 only')
+  assert.equal(packFileFor(armoryUrls.at(-1)).filename, 'C:/packs/weapon-299.glb')
+  // The next map read gets a new set; the previous one stays for fetches still in flight.
+  mapLoadFiles.unshift(second)
+  const gloveUrl = registerPackFile({ filename: 'C:/packs/de_train/source-teams/glove-sporty.glb' }, second)
+  assert.equal(packFileFor(teamUrl), team)
+  assert.ok(packFileFor(gloveUrl))
+  assert.equal(packFileFor('sandbox://studio/pack/not-a-token'), null)
+  assert.match(source, /mapLoadFiles\.length = Math\.min\(mapLoadFiles\.length, 2\)/)
 })

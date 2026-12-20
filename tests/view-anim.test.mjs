@@ -426,3 +426,37 @@ test('the mixer weights of every action always sum to 1: no construction-time we
     }
   });
 });
+
+test('third-person CS2 actors aim with the view pitch: the spine bends, the gun stays in the right hand, and frames never stack', () => {
+  const { bot, draw } = createCs2View({ skeleton: true, weapon: true });
+  const row = pitch => ({ ...base, bots: [[3, 0, -4, 0.5, pitch, 100, false]] });
+  const sample = () => {
+    const actor = bot();
+    actor.updateMatrixWorld(true);
+    const hand = actor.getObjectByName('hand_R').matrixWorld;
+    const socket = actor.getObjectByName('ThirdPersonWeaponSocket').matrixWorld;
+    const grip = hand.clone().invert().multiply(socket).elements;
+    const headUp = actor.getObjectByName('head_0').getWorldPosition(new THREE.Vector3());
+    const chest = actor.getObjectByName('spine_3').getWorldPosition(new THREE.Vector3());
+    return { grip, lean: headUp.sub(chest).normalize() };
+  };
+  draw(row(0), 1);
+  const level = sample();
+  draw(row(0.6), 1);
+  const up = sample();
+  draw(row(0.6), 1);
+  const again = sample();
+  draw(row(-0.6), 1);
+  const down = sample();
+  up.grip.forEach((v, i) => near(v, level.grip[i], 1e-4));
+  down.grip.forEach((v, i) => near(v, level.grip[i], 1e-4));
+  again.grip.forEach((v, i) => near(v, up.grip[i], 1e-9));
+  near(again.lean.x, up.lean.x, 1e-9);
+  // Yaw 0.5 faces (-sin 0.5, 0, -cos 0.5): aiming up tips the head back against it, aiming down tips it forward.
+  const forward = new THREE.Vector3(-Math.sin(0.5), 0, -Math.cos(0.5));
+  assert.ok(up.lean.dot(forward) < level.lean.dot(forward) - 0.1, `up ${up.lean.dot(forward)} level ${level.lean.dot(forward)}`);
+  assert.ok(down.lean.dot(forward) > level.lean.dot(forward) + 0.1, `down ${down.lean.dot(forward)}`);
+  draw(row(0), 1);
+  sample().grip.forEach((v, i) => near(v, level.grip[i], 1e-4));
+  near(sample().lean.x, level.lean.x, 1e-6);
+});

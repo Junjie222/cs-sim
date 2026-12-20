@@ -152,9 +152,22 @@ test('rebinding: Esc cancels, Backspace and Delete clear, a bare modifier keeps 
   };
   assert.ok(apply('keyPrev', 0, { code: 'KeyK' }), 'binds');
   assert.equal(keymap.actionFor(press('KeyK')), 'keyPrev');
-  assert.deepEqual(keymap.keys('addKey'), [null, null], 'the key moved from the action that had it');
+  assert.deepEqual(keymap.keys('addKey'), [null, 'MouseMiddle'], 'the key moved from the action that had it');
   assert.ok(apply('keyPrev', 0, { code: 'Backspace' }), 'clears');
   assert.deepEqual(keymap.keys('keyPrev'), [null, null]);
   assert.ok(apply('play', 1, { code: 'Digit9', shiftKey: true }));
   assert.equal(keymap.actionFor({ code: 'Digit9', shiftKey: true }), 'play');
+});
+
+test('the middle and side mouse buttons bind like keys, and middle click keys the camera by default', async () => {
+  const { captureAction, createKeymap, keyName } = await import('../src/editor-keys.mjs');
+  const map = createKeymap(null);
+  assert.equal(map.actionFor({ code: 'MouseMiddle' }), 'addKey');
+  assert.deepEqual(captureAction({ button: 1 }), { type: 'bind', spec: 'MouseMiddle' });
+  assert.deepEqual(captureAction({ button: 4, shiftKey: true }), { type: 'bind', spec: 'Shift+MouseForward' });
+  assert.deepEqual(captureAction({ button: 0 }), { type: 'wait' });
+  assert.ok(map.set('play', 1, 'MouseMiddle'));
+  assert.equal(map.actionFor({ code: 'MouseMiddle' }), 'play');
+  assert.equal(map.keys('addKey')[1], null, 'the button moved to the new action');
+  assert.equal(keyName('Shift+MouseBack'), 'Shift+Mouse 4');
 });

@@ -271,3 +271,27 @@ test('after the bones were posed from outside the mixer, invalidate() makes the 
   poseCs2Alive(rig, walk);
   assert.deepEqual(xy(), [7, 7]);
 });
+
+test('a knife stance poses the knife_ clips and falls back to the rifle clip a rig lacks', () => {
+  const { rig, weights, animations } = setup();
+  // The CS2 knife stance: knife_<clip> twins of the moves (this fixture carries no knife ladder clips).
+  for (const name of Object.keys(animations)) {
+    if (/^(idle|crouch|run_|walk_|crouch_|jump_|inair_)/.test(name)) {
+      const clip = animations[name].clone();
+      clip.name = `knife_${name}`;
+      animations[clip.name] = clip;
+    }
+  }
+  rig.stance = 'knife';
+  poseCs2Alive(rig, anim({ fwd: RUN, phase: 1.1 }));
+  assert.deepEqual(Object.keys(weights()), ['knife_run_n']);
+  poseCs2Alive(rig, anim());
+  assert.deepEqual(Object.keys(weights()), ['knife_idle']);
+  poseCs2Alive(rig, anim({ air: true, jumped: true, airTime: 0.5, height: 2 }));
+  assert.ok(Object.keys(weights()).every(name => name.startsWith('knife_')), JSON.stringify(weights()));
+  poseCs2Alive(rig, anim({ ladder: true, ladderPhase: 0.3 }));
+  assert.deepEqual(Object.keys(weights()), ['ladder_facing_fast'], 'no knife ladder clip: the rifle one');
+  rig.stance = 'rifle';
+  poseCs2Alive(rig, anim({ fwd: RUN, phase: 1.1 }));
+  assert.deepEqual(Object.keys(weights()), ['run_n']);
+});

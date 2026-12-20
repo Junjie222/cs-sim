@@ -1,5 +1,6 @@
-import { Texture } from 'three'
+import { CompressedTexture, RGB_S3TC_DXT1_Format, RGBA_S3TC_DXT5_Format, Texture } from 'three'
 import { decodeBitmap } from './bitmap-workers.mjs'
+import { blockTextureSize } from './block-encoder.mjs'
 
 // Budget the decoded bitmap sources. The renderer allocates another copy of
 // these pixels plus their mip levels; map bitmaps close once that upload is done.
@@ -19,12 +20,8 @@ export const MIRAGE_TEXTURE_BUDGET = Object.freeze({
   maxDataSize: 512,
 })
 
-// Performance mode spends half the texture pixels. The graphics driver holds about
-// 2.75 bytes of RAM per texture byte, so this is the largest memory saving that keeps
-// every map surface and feature (measured on Mirage: about 420 MB).
-export function mapTextureBudget(mapId, performance = false) {
-  const budget = mapId === 'local-mirage' ? MIRAGE_TEXTURE_BUDGET : MAP_TEXTURE_BUDGET
-  return performance ? Object.freeze({ ...budget, maxPixels: budget.maxPixels / 2 }) : budget
+export function mapTextureBudget(mapId) {
+  return mapId === 'local-mirage' ? MIRAGE_TEXTURE_BUDGET : MAP_TEXTURE_BUDGET
 }
 
 const ownedSources = new WeakMap()
@@ -127,6 +124,8 @@ function scaledSize(width, height, limit) {
   return [Math.max(1, Math.floor(width * scale)), Math.max(1, Math.floor(height * scale))]
 }
 
+// With a block encoder (budget.encoder), colour images are block compressed: each side takes the power of two
+// nearest its budgeted size, which every mip level of a block compressed texture needs.
 export function budgetedImageSizes(json, readHeader, overrides) {
   const budget = { ...MAP_TEXTURE_BUDGET, ...overrides }
   const roles = imageRoles(json)
@@ -157,7 +156,10 @@ export function budgetedImageSizes(json, readHeader, overrides) {
     if (pixelsAt(halfway) <= budget.maxPixels) lower = halfway
     else upper = halfway - 1
   }
-  return new Map(Array.from(images, ([index, image]) => [index, sizeAt(image, lower)]))
+  return new Map(Array.from(images, ([index, image]) => {
+    const size = sizeAt(image, lower)
+    return [index, budget.encoder && image.role === 3 ? size.map(blockTextureSize) : size]
+  }))
 }
 
 function dataUriPrefix(uri) {
@@ -193,6 +195,9 @@ export function boundedImageLoader(json, bytes, binaryOffset, budget, { releasab
     }
   }
   const sizes = budgetedImageSizes(json, viewBytes, budget)
+  // Only released sources are compressed: the blocks are dropped from memory once the GPU has them, as bitmaps are.
+  const encoder = releasable ? budget?.encoder : null
+  const roles = encoder ? imageRoles(json) : null
   const resources = { bitmaps: new Set(), closed: false, releasable, released: false }
   const plugin = parser => ({
     name: 'STRAFE_bounded_images',
@@ -221,6 +226,17 @@ export function boundedImageLoader(json, bytes, binaryOffset, budget, { releasab
             bitmap.close?.()
             throw new Error('The embedded texture was released.')
           }
+          if (encoder && (roles.get(index) ?? 3) === 3) {
+            const texture = await blockTexture(encoder, bitmap, resources).catch(error => {
+              if (resources.closed) throw error
+              console.warn('A map colour texture stays uncompressed:', error)
+              return null
+            })
+            if (texture) {
+              texture.userData = { ...image.extras, mimeType }
+              return texture
+            }
+          }
           resources.bitmaps.add(bitmap)
           const texture = new Texture(bitmap)
           texture.userData = { ...image.extras, mimeType }
@@ -238,6 +254,21 @@ export function boundedImageLoader(json, bytes, binaryOffset, budget, { releasab
     close: () => closeBitmapResources(resources),
     own: scene => ownedSources.set(scene, resources),
   }
+}
+
+// A block compressed texture from a decoded bitmap. Its image closes like a bitmap does: closing drops the blocks,
+// which every clone of the texture shares.
+async function blockTexture(encoder, bitmap, resources) {
+  const { alpha, levels } = await encoder.encode(bitmap, { srgb: true })
+  const { width, height } = bitmap
+  bitmap.close?.()
+  if (resources.closed) throw new Error('The embedded texture was released.')
+  const mipmaps = levels.map(({ data, width, height }) => ({ data, width, height }))
+  const texture = new CompressedTexture(mipmaps, width, height, alpha ? RGBA_S3TC_DXT5_Format : RGB_S3TC_DXT1_Format)
+  texture.image.close = () => { for (const mipmap of mipmaps) mipmap.data = null }
+  resources.bitmaps.add(texture.image)
+  texture.needsUpdate = true
+  return texture
 }
 
 function texturesByImage(root) {

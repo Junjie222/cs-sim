@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { BoxGeometry, BufferGeometry, Float32BufferAttribute, Group, Mesh, MeshBasicMaterial, Scene } from 'three';
-import { deriveMeshCollision, restoreMeshCollision } from '../src/mesh-collision.mjs';
+import { deriveMeshCollision, markContainedBoxes, restoreMeshCollision, sortIndices } from '../src/mesh-collision.mjs';
 import { createPlayer, stepPlayer } from '../src/movement.mjs';
 
 function box(scene, name, position, size) {
@@ -373,4 +373,86 @@ test('identified CS decorations stay pass-through while adjacent crates stay sol
     for (let i = 1; i <= names.length; i++) assert.equal(nearbySolids(i * 2, 0, 0.2, 0.3, 0.7).length, 0, names[i - 1]);
     assert.ok(nearbySolids(-3, 0, 0.6, 0.3, 0.7).length > 0);
   }
+});
+
+test('sortIndices orders indices by value with ties by index for 32-bit and 53-bit keys', () => {
+  let seed = 7;
+  const random = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31;
+  for (const [count, range] of [[0, 1], [1, 1], [2, 3], [40, 50], [40, 2 ** 32], [3000, 2 ** 32], [70000, 2 ** 32]]) {
+    const values = new Float64Array(count);
+    for (let i = 0; i < count; i++) values[i] = Math.floor(random() * range);
+    const order = new Int32Array(count);
+    sortIndices(values, 1, count, order);
+    const expected = Array.from({ length: count }, (_, i) => i).sort((a, b) => values[a] - values[b] || a - b);
+    assert.deepEqual([...order], expected, `count ${count}, range ${range}`);
+  }
+  const spans = Int32Array.from([5, 6, 2, 9, 5, 7, 0, 1]);
+  const order = new Int32Array(4);
+  sortIndices(spans, 2, 4, order);
+  assert.deepEqual([...order], [3, 1, 0, 2]);
+});
+
+test('markContainedBoxes drops exactly the boxes another box of the list contains', () => {
+  let seed = 11;
+  const random = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31;
+  const pick = limit => Math.floor(random() * limit);
+  for (const count of [2, 5, 23, 24, 60, 400]) {
+    for (let round = 0; round < 6; round++) {
+      const spans = new Int32Array(count * 2);
+      const footprints = new Uint32Array(count);
+      const seen = new Set();
+      for (let i = 0; i < count;) {
+        const bottom = pick(40), top = bottom + 1 + pick(round % 2 ? 30 : 3);
+        const x0 = pick(8) * 30, x1 = Math.min(255, x0 + 1 + pick(5) * 30);
+        const z0 = pick(8) * 30, z1 = Math.min(255, z0 + 1 + pick(5) * 30);
+        const footprint = (x0 | (x1 << 8) | (z0 << 16) | (z1 << 24)) >>> 0;
+        if (seen.has(`${bottom},${top},${footprint}`)) continue;
+        seen.add(`${bottom},${top},${footprint}`);
+        spans[i * 2] = bottom;
+        spans[i * 2 + 1] = top;
+        footprints[i++] = footprint;
+      }
+      const contained = new Uint8Array(count).fill(9);
+      markContainedBoxes(spans, footprints, count, contained);
+      const inside = (outer, inner) => (outer & 0xff) <= (inner & 0xff) && ((outer >>> 8) & 0xff) >= ((inner >>> 8) & 0xff) &&
+        ((outer >>> 16) & 0xff) <= ((inner >>> 16) & 0xff) && (outer >>> 24) >= (inner >>> 24);
+      for (let i = 0; i < count; i++) {
+        let expected = 0;
+        for (let j = 0; j < count && !expected; j++) {
+          if (j !== i && spans[j * 2] <= spans[i * 2] && spans[j * 2 + 1] >= spans[i * 2 + 1] &&
+              inside(footprints[j], footprints[i])) expected = 1;
+        }
+        assert.equal(contained[i], expected, `count ${count}, round ${round}, box ${i}`);
+      }
+    }
+  }
+});
+
+test('a mesh indexing part of a shared vertex buffer collides like the same mesh on its own buffer', () => {
+  const solids = shared => {
+    const scene = new Scene();
+    box(scene, 'Floor_AttackerSpawn', [0, -0.5, 0], [12, 1, 12]);
+    const crate = new BoxGeometry(1.1, 0.9, 0.7);
+    if (shared) {
+      // Prepared CS maps index a small slice of one big buffer: unused vertices sit on both sides of it.
+      const own = crate.attributes.position.array;
+      const before = 11, after = 7;
+      const positions = new Float32Array(own.length + (before + after) * 3);
+      for (let i = 0; i < before + after; i++) positions.set(own.subarray(0, 3), (i < before ? i : own.length / 3 + i) * 3);
+      positions.set(own, before * 3);
+      const index = Array.from(crate.index.array, value => value + before);
+      crate.setAttribute('position', new Float32BufferAttribute(positions, 3));
+      crate.setIndex(index);
+    }
+    const mesh = new Mesh(crate, new MeshBasicMaterial());
+    mesh.name = 'Crate';
+    mesh.position.set(1.37, 0.45, -0.81);
+    mesh.rotation.y = 0.6;
+    scene.add(mesh);
+    const { nearbySolids } = deriveMeshCollision(scene);
+    return nearbySolids(1.37, -0.81, 1.2, 0.05, 2);
+  };
+  const own = solids(false);
+  assert.ok(own.length > 0);
+  assert.deepEqual(solids(true), own);
 });

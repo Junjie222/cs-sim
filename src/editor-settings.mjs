@@ -66,6 +66,7 @@ const HINTS = [
   ['#cam-key-add', 'addKey'], ['[data-proxy="cam-key-add"]', 'addKey'], ['#cam-key-delete', 'deleteKey'], ['[data-proxy="cam-key-delete"]', 'deleteKey'],
   ['#mark-in', 'markIn'], ['[data-proxy="mark-in"]', 'markIn'], ['#mark-out', 'markOut'], ['[data-proxy="mark-out"]', 'markOut'],
   ['#trim-kills', 'markKills'], ['[data-proxy="trim-kills"]', 'markKills'],
+  ['#trim-cine', 'markCine'], ['[data-proxy="trim-cine"]', 'markCine'],
   ['[data-proxy="ed-to-in"]', 'toIn'], ['[data-proxy="ed-to-out"]', 'toOut'],
   ['[data-proxy="ed-step-back"]', 'stepBack'], ['[data-proxy="ed-step-fwd"]', 'stepForward'],
   ['[data-action="highlight-prev"]', 'highlightPrev'], ['[data-action="highlight-next"]', 'highlightNext'],
@@ -165,7 +166,7 @@ export function createEditorSettings({ $, keymap, zoom = factor => window.studio
           const waiting = capturing?.id === action.id && capturing.slot === slot;
           const cell = Object.assign(document.createElement('span'), { className: 'ed-set-key-cell' });
           const key = Object.assign(document.createElement('button'), { type: 'button',
-            className: `ed-set-key${waiting ? ' is-waiting' : ''}`, textContent: waiting ? 'Press a key…' : spec ? keyName(spec) : '—' });
+            className: `ed-set-key${waiting ? ' is-waiting' : ''}`, textContent: waiting ? 'Press a key or mouse button…' : spec ? keyName(spec) : '—' });
           key.title = `Change ${action.label.toLowerCase()}`;
           key.onclick = () => { capturing = waiting ? null : { id: action.id, slot }; renderKeys(); };
           cell.append(key);
@@ -196,6 +197,17 @@ export function createEditorSettings({ $, keymap, zoom = factor => window.studio
     capturing = null;
     if (action.type === 'cancel') renderKeys();
     else if (!keymap.set(id, slot, action.type === 'clear' ? null : action.spec)) renderKeys();
+  }, true);
+  // The middle and side mouse buttons bind too (left and right click stay clicks).
+  window.addEventListener('mousedown', event => {
+    if (!capturing || !dialog.open) return;
+    const action = captureAction({ button: event.button, shiftKey: event.shiftKey });
+    if (action.type !== 'bind') return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    const { id, slot } = capturing;
+    capturing = null;
+    if (!keymap.set(id, slot, action.spec)) renderKeys();
   }, true);
   // Clicking anywhere but a key, the window closing or the window losing the keyboard gives up the wait too.
   dialog.addEventListener('click', event => { if (!event.target.closest?.('.ed-set-key')) stopWaiting(); });

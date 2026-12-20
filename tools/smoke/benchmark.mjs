@@ -47,8 +47,18 @@ try {
   await click('run-benchmark');
   assert.equal(await evaluate('window.__strafeBenchmark.active()'), true);
   console.log('started', mapName, mode);
+  // STRAFE_BENCH_TRACE=1 keeps every frame (frame, render and simulation ms, draws) in trace.json, to tell slow
+  // frames that spent their time in JS from those that waited on the GPU or the compositor.
+  const tracing = process.env.STRAFE_BENCH_TRACE === '1';
+  if (tracing) await evaluate('window.__strafeTrace = [], true');
   await waitFor('!window.__strafeBenchmark.active()', 95000, 'benchmark finish');
   const summary = await evaluate('window.__strafeBenchmark.summary()');
+  if (tracing) {
+    const trace = await evaluate(`(() => { const t = window.__strafeTrace; window.__strafeTrace = null;
+      return t.map(r => ({ now: Math.round(r.now), frameMs: +r.frameMs.toFixed(2), renderMs: +r.renderMs.toFixed(2),
+        simulationMs: +(r.simulationMs ?? 0).toFixed(2), calls: r.calls, programs: r.programs, textures: r.textures })); })()`);
+    await fs.writeFile(path.join(outDir, 'trace.json'), JSON.stringify(trace));
+  }
   assert.ok(summary?.samples > 0 && summary.zones.length && summary.avgFps > 0);
   assert.equal(await evaluate(restored), true);
   assert.equal(await evaluate(checkpoint), originalCheckpoint);

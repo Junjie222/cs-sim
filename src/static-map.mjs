@@ -1,10 +1,16 @@
 import { BatchedMesh, Box3, BufferAttribute, BufferGeometry, InstancedMesh, Matrix3, Matrix4, Mesh, Object3D, Vector3 } from 'three'
-import { createOcclusionCuller } from './occlusion-culler.mjs'
+import { createOcclusionCuller, frustumContainsBox } from './occlusion-culler.mjs'
 import { collectOverlayBounds, multiMapMaterial, sourceMaterialKey } from './static-map-materials.mjs'
 
 const CELL_SIZE = 24
 const MERGE_CELL_XZ = 44
 const MERGE_CELL_Y = 12
+// A material with fewer triangles than this merges map-wide instead of per cell. The draw call costs far more CPU
+// (~25 µs) than the GPU spends on its few triangles, and the merged mesh is still skipped when none of its parts is
+// in view; it only loses occlusion culling. Train and Nuke carry hundreds of such materials spread over many cells.
+const SMALL_MERGE_INDICES = 15000
+// Batches with more source boxes than this test them in spatial groups (see groupBoxes).
+const BOX_GROUP_MIN = 16
 // A guard against a malformed pack, not a budget: the supplied maps batch 45-170 MiB in total,
 // and the page gives that memory back once the renderer has uploaded it (see below).
 const MAX_BATCH_GEOMETRY_BYTES = 384 * 1024 ** 2
@@ -589,15 +595,18 @@ export function batchStaticMap(model, { multiDraw = false, materialGroups = fals
   for (const segment of drawGroups) {
     // When merging single-material static geometry, keep compact materials as one single draw call,
     // and split map-spanning materials into room/floor-sized spatial cells so occlusion culling
-    // can discard hidden rooms and lower floors without fragmenting local surfaces.
+    // can discard hidden rooms and lower floors without fragmenting local surfaces. Low-poly materials stay whole.
     if (mergeStatic && !materialGroups) {
       groupSpanBox.makeEmpty()
+      let segmentIndices = 0
       for (let i = 0; i < segment.length; i += 1) {
         memberBox.copy(segment[i].geometry.boundingBox).applyMatrix4(segment[i].matrixWorld)
         groupSpanBox.union(memberBox)
+        segmentIndices += segment[i].geometry.index?.count ?? segment[i].geometry.getAttribute('position').count
       }
       groupSpanBox.getSize(groupSpanSize)
-      if (groupSpanSize.x > MERGE_CELL_XZ || groupSpanSize.z > MERGE_CELL_XZ || groupSpanSize.y > MERGE_CELL_Y) {
+      const spansCells = groupSpanSize.x > MERGE_CELL_XZ || groupSpanSize.z > MERGE_CELL_XZ || groupSpanSize.y > MERGE_CELL_Y
+      if (spansCells && segmentIndices >= SMALL_MERGE_INDICES) {
         const byCell = new Map()
         for (let i = 0; i < segment.length; i += 1) {
           const mesh = segment[i]
@@ -827,7 +836,7 @@ export function batchStaticMap(model, { multiDraw = false, materialGroups = fals
       unionBox = boxes[0].clone()
       for (let i = 1; i < boxes.length; i += 1) unionBox.union(boxes[i])
     }
-    cullEntries.push({ mesh, boxes, unionBox })
+    cullEntries.push({ mesh, boxes, unionBox, groups: boxes.length > BOX_GROUP_MIN ? groupBoxes(boxes) : null })
   }
   const occlusion = createOcclusionCuller(cullEntries)
   const hidden = []
@@ -839,20 +848,43 @@ export function batchStaticMap(model, { multiDraw = false, materialGroups = fals
       mesh.visible = false
       return
     }
-    const boxes = entry.boxes
     let visible = false
-    for (let j = 0; j < boxes.length; j += 1) {
-      if (frustum.intersectsBox(boxes[j])) { visible = true; break }
-    }
+    const groups = entry.groups
+    if (groups) {
+      for (let j = 0; j < groups.length && !visible; j += 1) {
+        if (frustum.intersectsBox(groups[j].box)) visible = anyBoxInFrustum(groups[j].boxes, frustum)
+      }
+    } else visible = anyBoxInFrustum(entry.boxes, frustum)
     if (!visible) {
       hidden.push(mesh)
       mesh.visible = false
     }
   }
+  const hideEntries = entries => {
+    for (let k = 0; k < entries.length; k += 1) {
+      const mesh = entries[k].mesh
+      if (mesh.visible && mesh.frustumCulled) {
+        hidden.push(mesh)
+        mesh.visible = false
+      }
+    }
+  }
+  // A node's box holds every box of its entries: wholly inside the frustum, they are all in the shot and need no
+  // test of their own. With the grouped boxes this drops about a third of Train's box tests per frame.
+  const cullNodeEntries = (node, frustum) => {
+    if (frustumContainsBox(frustum, node.unionBox)) return
+    const entries = node.entries
+    for (let k = 0; k < entries.length; k += 1) cullEntry(entries[k], frustum)
+  }
   let occlusionActive = false
+  // The culling closures below share this scope, so the source meshes the batches were built from would stay in
+  // memory with their vertex data (about 20 MB on Train) unless the lists that grouped them are let go.
+  const groups = materialBatches.size
+  batches.clear()
+  materialBatches.clear()
   return {
     deduped,
-    debug: { meshes: debug.meshes, valid: debug.valid, uniqueKeys: debug.keys.size, created: debug.created, merged: debug.merged, transparent: debug.transparent, groups: materialBatches.size, overlays: overlays.length },
+    debug: { meshes: debug.meshes, valid: debug.valid, uniqueKeys: debug.keys.size, created: debug.created, merged: debug.merged, transparent: debug.transparent, groups, overlays: overlays.length },
     cull(frustum, cameraPos, detailLimit = Infinity, occlusionRenderer = null, occlusionCamera = null) {
       const state = occlusion.beginFrame(occlusionRenderer, occlusionCamera, frustum, Boolean(occlusionRenderer && occlusionCamera))
       occlusionActive = state.enabled
@@ -863,16 +895,7 @@ export function batchStaticMap(model, { multiDraw = false, materialGroups = fals
           const children = cluster.children
           if (!cluster.inFrustum || cluster.occluded) {
             if (cluster.inFrustum && cluster.occluded) occlusion.recordCulledCluster(cluster.meshCount)
-            for (let j = 0; j < children.length; j += 1) {
-              const entries = children[j].entries
-              for (let k = 0; k < entries.length; k += 1) {
-                const mesh = entries[k].mesh
-                if (mesh.visible && mesh.frustumCulled) {
-                  hidden.push(mesh)
-                  mesh.visible = false
-                }
-              }
-            }
+            for (let j = 0; j < children.length; j += 1) hideEntries(children[j].entries)
             continue
           }
           for (let j = 0; j < children.length; j += 1) {
@@ -880,20 +903,29 @@ export function batchStaticMap(model, { multiDraw = false, materialGroups = fals
             const entries = sub.entries
             if (!sub.inFrustum || sub.occluded) {
               if (sub.inFrustum && sub.occluded) occlusion.recordCulledMesh(entries.length)
-              for (let k = 0; k < entries.length; k += 1) {
-                const mesh = entries[k].mesh
-                if (mesh.visible && mesh.frustumCulled) {
-                  hidden.push(mesh)
-                  mesh.visible = false
-                }
-              }
+              hideEntries(entries)
               continue
             }
-            for (let k = 0; k < entries.length; k += 1) cullEntry(entries[k], frustum)
+            cullNodeEntries(sub, frustum)
           }
         }
       } else {
-        for (let i = 0; i < cullEntries.length; i += 1) cullEntry(cullEntries[i], frustum)
+        // Without occlusion (playback, renders, depth of field) the clusters still serve as a frustum hierarchy.
+        for (let i = 0; i < state.alwaysEntries.length; i += 1) cullEntry(state.alwaysEntries[i], frustum)
+        for (let i = 0; i < state.clusters.length; i += 1) {
+          const cluster = state.clusters[i]
+          const children = cluster.children
+          if (!frustum.intersectsBox(cluster.unionBox)) {
+            for (let j = 0; j < children.length; j += 1) hideEntries(children[j].entries)
+            continue
+          }
+          if (frustumContainsBox(frustum, cluster.unionBox)) continue
+          for (let j = 0; j < children.length; j += 1) {
+            const sub = children[j]
+            if (frustum.intersectsBox(sub.unionBox)) cullNodeEntries(sub, frustum)
+            else hideEntries(sub.entries)
+          }
+        }
       }
       // Retain the existing distance limit for decals during live play.
       if (Number.isFinite(detailLimit) && cameraPos) {
@@ -921,6 +953,27 @@ export function batchStaticMap(model, { multiDraw = false, materialGroups = fals
       occlusion.dispose()
     },
   }
+}
+
+function anyBoxInFrustum(boxes, frustum) {
+  for (let i = 0; i < boxes.length; i += 1) if (frustum.intersectsBox(boxes[i])) return true
+  return false
+}
+
+// A map-wide batch can carry hundreds of source boxes. Grouped by cell under a box of their own, the frustum test
+// skips whole groups off screen; a group's box holds its members', so the answer is the same as testing each.
+function groupBoxes(boxes) {
+  const byCell = new Map()
+  const center = new Vector3()
+  for (const box of boxes) {
+    box.getCenter(center)
+    const key = `${Math.floor(center.x / CELL_SIZE)},${Math.floor(center.y / CELL_SIZE)},${Math.floor(center.z / CELL_SIZE)}`
+    let group = byCell.get(key)
+    if (!group) byCell.set(key, group = { box: box.clone(), boxes: [] })
+    else group.box.union(box)
+    group.boxes.push(box)
+  }
+  return [...byCell.values()]
 }
 
 function worldBox(mesh) {

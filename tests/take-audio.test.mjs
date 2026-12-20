@@ -69,3 +69,9 @@ test('the export time map stretches the clip by its slow motion and places sound
   assert.deepEqual(exportCueTimes(cues, 2, 6, slow).map(row => row.at), [4]);
   assert.deepEqual(exportCueTimes(cues, 2, 6, 0.25).map(row => row.at), [4]);
 });
+
+test('the clip time map reports its speed so weapon sounds can follow the timescale', async () => {
+  const { clipTimeMap } = await import('../src/take-audio.mjs');
+  assert.equal(clipTimeMap(2, 6, 0.25).speed, 0.25);
+  assert.equal(clipTimeMap(2, 6).speed, 1);
+});

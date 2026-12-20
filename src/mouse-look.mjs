@@ -42,10 +42,14 @@ export function createMouseLook() {
   let next = 0;
 
   return {
-    add(x, y, timestamp = -Infinity) {
+    add(x, y, timestamp = -Infinity, arrivedAt = Infinity) {
       if ((!x && !y) || !Number.isFinite(x) || !Number.isFinite(y)) return;
+      // An event cannot have happened after it arrived. A stamp ahead of the page clock (Windows input timestamps
+      // can run ahead of it) would hold this event, and every later one ordered behind it, until the frame
+      // clock caught up: high FPS with late aim until a pause cleared the queue.
+      const stamped = Math.min(Number.isNaN(timestamp) ? -Infinity : timestamp, arrivedAt);
       // Keep dispatch order when the browser rounds adjacent timestamps differently.
-      const time = Math.max(timestamp, events.at(-1)?.time ?? -Infinity);
+      const time = Math.max(stamped, events.at(-1)?.time ?? -Infinity);
       events.push({ x, y, time });
       queuedX += x;
       queuedY += y;

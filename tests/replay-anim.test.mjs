@@ -382,7 +382,7 @@ test('the new optional fields are emitted only when set and survive a round trip
 
   const rich = recorder();
   rich.capture({ ...stand, ladder: true, ladderYaw: 1.23456 }, [], { bots: [[0, 0, 0, 0, 0, 100, false], [1, 0, 1, 0, 0, 100, false]], botCrouch: 2 });
-  rich.capture({ ...stand, ladder: false, ladderYaw: 1 }, [], { bots: [[0, 0, 0, 0, 0, 0, false], [1, 0, 1, 0, 0, 100, false]], botDeathYaws: [-7.5, null], botDeathZones: ['leg', null] });
+  rich.capture({ ...stand, ladder: false, ladderYaw: 1 }, [], { bots: [[0, 0, 0, 0, 0, 0, false], [1, 0, 1, 0, 0, 100, false]], botDeathYaws: [-7.5, null], botDeathZones: ['leg', null], botDeathWall: [true, false] });
   const raw = rich.finish();
   assert.equal(raw.version, 1);
   assert.equal(raw.frames[0].ladderYaw, 1.235);
@@ -391,6 +391,7 @@ test('the new optional fields are emitted only when set and survive a round trip
   assert.equal(raw.frames[1].botCrouch, undefined);
   near(raw.frames[1].botDeathYaws[0], -7.5 + 2 * Math.PI, 0.001);
   assert.equal(raw.frames[1].botDeathYaws[1], null);
+  assert.deepEqual(raw.frames[1].botDeathWall, [true, false]);
   const parsed = parseReplay(JSON.stringify(raw), MAPS);
   assert.deepEqual(parsed.frames, raw.frames);
   assert.deepEqual(Object.keys(parsed.frames[0]).filter(key => !(key in stand)).sort(), ['bots', 'botCrouch', 'ladder', 'ladderYaw'].sort());

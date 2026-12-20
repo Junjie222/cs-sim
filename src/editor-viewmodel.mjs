@@ -1,4 +1,4 @@
-import { csgoOffsetToMeters, DEFAULT_VIEWMODEL_MOTION, metersToCsgoOffset, VIEWMODEL_PRESETS } from './viewmodel-motion.mjs';
+import { csgoOffsetToMeters, DEFAULT_VIEWMODEL_MOTION, metersToCsgoOffset, VIEWMODEL_PRESETS, VIEWMODEL_SWAY_MAX } from './viewmodel-motion.mjs';
 
 /**
  * A take's own viewmodel: the framing its playback, stills and videos use instead of the player's settings.
@@ -9,19 +9,23 @@ export const TAKE_VIEWMODEL_LIMITS = Object.freeze({
   fov: Object.freeze([40, 110]),
   offset: Object.freeze([-8, 8]),
   // [lateral bob, vertical bob, bob cycle, look sway, running lower amount], as DEFAULT_VIEWMODEL_MOTION.
-  motion: Object.freeze([[0, 2], [0, 2], [0.1, 2], [0, 2], [0, 30]].map(Object.freeze)),
+  motion: Object.freeze([[0, 2], [0, 2], [0.1, 2], [0, VIEWMODEL_SWAY_MAX], [0, 30]].map(Object.freeze)),
 });
 
 /** The framing presets a take can start from (the settings drawer's, in CS units). */
-export const TAKE_VIEWMODEL_PRESETS = Object.freeze(Object.fromEntries(['cs-classic', 'cs-desktop', 'cs-pro', 'minimal'].map(id => {
-  const preset = VIEWMODEL_PRESETS[id];
-  return [id, Object.freeze({
-    name: { 'cs-classic': 'Classic', 'cs-desktop': 'Desktop', 'cs-pro': 'Extended', minimal: 'Low bob' }[id],
-    fov: preset.fov,
-    offset: Object.freeze(metersToCsgoOffset(preset.offset)),
-    ...(preset.motion && { motion: preset.motion }),
-  })];
-})));
+export const TAKE_VIEWMODEL_PRESETS = Object.freeze({
+  ...Object.fromEntries(['cs-classic', 'cs-desktop', 'cs-pro', 'minimal'].map(id => {
+    const preset = VIEWMODEL_PRESETS[id];
+    return [id, Object.freeze({
+      name: { 'cs-classic': 'Classic', 'cs-desktop': 'Desktop', 'cs-pro': 'Extended', minimal: 'Low bob' }[id],
+      fov: preset.fov,
+      offset: Object.freeze(metersToCsgoOffset(preset.offset)),
+      ...(preset.motion && { motion: preset.motion }),
+    })];
+  })),
+  // The default close framing (FOV 64, right 2.5, forward -1.6, up -0.4), saved from the editor.
+  close: Object.freeze({ name: 'Close', fov: 64, offset: Object.freeze([2.5, -1.6, -0.4]) }),
+});
 
 const clamp = (value, [min, max], fallback) => Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
 const tenth = value => Math.round(value * 10) / 10;

@@ -43,3 +43,10 @@ test('the take edit keeps a viewmodel only when one is set', () => {
   assert.deepEqual(edit.viewmodel, { fov: 90, offset: [3, 0, -2], leftHand: true, motion: [...DEFAULT_VIEWMODEL_MOTION] });
   assert.deepEqual(normalizeTakeEdit(JSON.parse(JSON.stringify(edit))).viewmodel, edit.viewmodel);
 });
+
+test('the Close preset is the saved framing: FOV 64 at right 2.5, forward -1.6, up -0.4', () => {
+  const close = applyTakeViewmodelPreset(normalizeTakeViewmodel({ fov: 68, offset: [0, 0, 0], leftHand: false }), 'close');
+  assert.equal(close.fov, 64);
+  assert.deepEqual(close.offset, [2.5, -1.6, -0.4]);
+  assert.equal(close.leftHand, false);
+});

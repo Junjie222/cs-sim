@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { screenSize } from './screen-target.mjs';
 
 export function createMotionBlurPass() {
   const scene = new THREE.Scene();
@@ -50,19 +51,40 @@ export function createMotionBlurPass() {
         vec2 previousUv = previousClip.xy / previousClip.w * 0.5 + 0.5;
         vec2 velocity = (screenUv - previousUv) * exposure;
         float speed = length(velocity);
-        if (length(velocity / pixelSize) < 1.0) return;
-        velocity *= min(1.0, 0.06 / speed);
+        float pixelSpeed = length(velocity / pixelSize);
+        if (pixelSpeed < 0.75 || speed <= 0.0) return;
+        float clampScale = min(1.0, 0.06 / speed);
+        velocity *= clampScale;
+        float clampedPixels = pixelSpeed * clampScale;
 
-        float distance = -perspectiveDepthToViewZ(depth, cameraRange.x, cameraRange.y);
-        vec4 sum = sRGBTransferEOTF(color);
-        float totalWeight = 1.0;
-        for (int tap = 0; tap < 8; tap++) {
-          float offset = (float(tap) + 0.5) / 8.0 - 0.5;
+        // Adaptive stratified sampling with interleaved gradient noise eliminates the
+        // banding and discrete ghosts of a fixed low-tap gather while staying light on slow motion.
+        int tapCount = int(clamp(ceil(clampedPixels * 0.65), 8.0, 32.0));
+        float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+        float distance = max(-perspectiveDepthToViewZ(depth, cameraRange.x, cameraRange.y), 0.01);
+        float invDistance = 1.0 / distance;
+        vec2 uvMin = pixelSize * 0.5;
+        vec2 uvMax = 1.0 - uvMin;
+
+        // Soft raised-cosine shutter kernel so streaks taper cleanly at their ends.
+        float centerWeight = 0.55 + 0.45;
+        vec4 sum = sRGBTransferEOTF(color) * centerWeight;
+        float totalWeight = centerWeight;
+        float invCount = 1.0 / float(tapCount);
+        for (int tap = 0; tap < 32; tap++) {
+          if (tap >= tapCount) break;
+          float offset = (float(tap) + jitter) * invCount - 0.5;
           vec2 uv = screenUv + velocity * offset;
-          if (any(lessThan(uv, pixelSize * 0.5)) || any(greaterThan(uv, 1.0 - pixelSize * 0.5))) continue;
+          if (any(lessThan(uv, uvMin)) || any(greaterThan(uv, uvMax))) continue;
           float sampleDepth = texture2D(worldDepth, uv).r;
-          float sampleDistance = -perspectiveDepthToViewZ(sampleDepth, cameraRange.x, cameraRange.y);
-          float weight = 1.0 - 0.90 * smoothstep(0.05, 0.20, abs(sampleDistance / distance - 1.0));
+          float sampleDistance = max(-perspectiveDepthToViewZ(sampleDepth, cameraRange.x, cameraRange.y), 0.01);
+          float depthDelta = (sampleDistance - distance) * invDistance;
+          // Reject far background strongly behind a closer surface; blend nearby foreground softly.
+          float behindReject = smoothstep(0.05, 0.18, depthDelta);
+          float frontReject = smoothstep(0.08, 0.30, -depthDelta);
+          float depthWeight = (1.0 - 0.94 * behindReject) * (1.0 - 0.65 * frontReject);
+          float kernelWeight = 0.55 + 0.45 * cos(offset * 6.2831853);
+          float weight = kernelWeight * depthWeight;
           sum += sRGBTransferEOTF(texture2D(worldColor, uv)) * weight;
           totalWeight += weight;
         }
@@ -82,7 +104,8 @@ export function createMotionBlurPass() {
 
   // `afterWorld(renderer, target)` runs while the world's target is still bound (occlusion queries test its depth).
   function renderWorld(renderer, world, camera, strength, time, cut, afterWorld) {
-    const { width, height } = renderer.domElement;
+    // The screen being drawn: the canvas, or the frame pipeline's lower-resolution target.
+    const { width, height } = screenSize(renderer);
     const elapsed = time - previousTime;
     camera.updateMatrixWorld();
     viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
@@ -155,7 +178,7 @@ export function createMotionBlurPass() {
 
   // Compile the blur shader before the first moving frame needs it.
   const warm = renderer => renderer.compileAsync(scene, screenCamera);
-  return { renderWorld, release, warm, dispose() {
+  return { renderWorld, release, warm, depthTexture: () => target?.depthTexture ?? null, dispose() {
     release();
     quad.geometry.dispose();
     material.dispose();

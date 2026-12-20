@@ -3,12 +3,13 @@ import { MOVEMENT, PLAYER_RADIUS, SOURCE_UNITS_PER_METER, STAND_HEIGHT } from '.
 import prepared from './prepared-catalog.cjs';
 
 const CELL = 0.30;
+// Lists with fewer merged boxes than this keep the plain pairwise containment test.
+const CONTAINMENT_INDEX_MIN = 24;
 const HEIGHT = 0.05;
 const CS_HEIGHT = 1 / (4 * SOURCE_UNITS_PER_METER);
 const SUB_MAX = 255;
 const MIN_CLIP_SPAN = 0.002;
 const TRIANGLE_CELL_LIMIT = 40_000_000;
-const INTERVAL_REF_STRIDE = TRIANGLE_CELL_LIMIT + 1;
 const INTERVAL_PAGE_SHIFT = 14;
 const INTERVAL_PAGE_SIZE = 1 << INTERVAL_PAGE_SHIFT;
 const INTERVAL_PAGE_MASK = INTERVAL_PAGE_SIZE - 1;
@@ -17,7 +18,7 @@ const MAX_OCCUPIED_COLUMNS = 1_200_000;
 const MAX_FLAT_GRID_CELLS = 6_000_000;
 const MAX_COORDINATE = 100_000;
 const EPSILON = 1e-6;
-export const COLLISION_CACHE_VERSION = 12;
+export const COLLISION_CACHE_VERSION = 13;
 const FLOOR_NAME = /(?:floor|ground|terrain|walkway|platform)/i;
 const SPAWN_NAME = /(?:atk|attack(?:er)?)[_\s-]*spawn/i;
 const DECORATION = /(?:^|[_\s])(?:sky(?:box|dome)?|fog|decal|floater|puddle|tiretrack|graffiti|mural|billboard|leaves|foliage|canopy|plant|bush|vine|ivy|flower|grass|papers?|poster|banner|flag|cloth|curtain|cobweb|trash|debris|wires?|cables?|ropes?|chains?|cloud|vfx|fx|water|vista|background|snowpile|lights?|lamps?|lanterns?|fixtures?|chandeliers?|bulbs?|neon|fluorescent|spotlights?|streetlights?|ceiling_?lights?|wall_?lights?)(?:$|[_\s\d])|mesh_overlay/i;
@@ -37,6 +38,9 @@ const MIRAGE_SCENERY = /(?:^|_)(?:aztec_scaffolding_system|(?:mall|urban)_trees_
 const CS_DECORATIVE_PROPS = new Map([
   ['local-mirage', /(?:^|_)(?:garbage_(?:sodacup|metalcan|plasticbottle|glassbottle|spraypaintcan|coffeemug)\d+a|magixx_sauce_bottle_breakable_01a|metalbucket01a|paper_towels)(?:[_.]|$)/i],
   ['local-nuke', /(?:^|_)(?:nuke_clipboard(?:_holder)?|nuke_fire_extinguisher|nuke_office_desk_mug)(?:[_.]|$)/i],
+  // CS2's world physics is flat across Train's tracks: the rails are render-only, so feet pass
+  // through them instead of stepping up 10-20 cm on each one.
+  ['local-train', /(?:^|_)train_tracks_rails_01(?:[_.]|$)/i],
 ]);
 // The B sign and nearby pole share merged render meshes with other panels
 // and railings. Keep only their individual triangles out of player collision.
@@ -150,6 +154,109 @@ function clipPolygon(input, output, count, axis, plane, direction) {
   return written / 3;
 }
 
+let sortKeys32 = new Uint32Array(0);
+let sortKeys64 = new Float64Array(0);
+
+/**
+ * Writes 0..count-1 to `order`, sorted by the non-negative integers values[i * stride], ties by index.
+ * Each value and its index share one key for a native typed sort, which is several times faster than
+ * a comparator. Keys fit 32 bits when the value range is small enough, else 53 bits.
+ */
+export function sortIndices(values, stride, count, order) {
+  if (count < 2) {
+    if (count) order[0] = 0;
+    return;
+  }
+  let low = values[0], high = low;
+  for (let i = stride; i < count * stride; i += stride) {
+    const value = values[i];
+    if (value < low) low = value;
+    else if (value > high) high = value;
+  }
+  const bits = 32 - Math.clz32(count - 1);
+  const scale = 2 ** bits;
+  if (high - low < 2 ** (32 - bits)) {
+    if (sortKeys32.length < count) sortKeys32 = new Uint32Array(count * 2);
+    for (let i = 0; i < count; i++) sortKeys32[i] = (values[i * stride] - low) * scale + i;
+    const keys = sortKeys32.subarray(0, count).sort();
+    const mask = scale - 1;
+    for (let p = 0; p < count; p++) order[p] = keys[p] & mask;
+  } else if ((high - low) * scale < 2 ** 53) {
+    if (sortKeys64.length < count) sortKeys64 = new Float64Array(count * 2);
+    for (let i = 0; i < count; i++) sortKeys64[i] = (values[i * stride] - low) * scale + i;
+    const keys = sortKeys64.subarray(0, count).sort();
+    for (let p = 0; p < count; p++) order[p] = keys[p] - Math.floor(keys[p] / scale) * scale;
+  } else {
+    for (let i = 0; i < count; i++) order[i] = i;
+    order.subarray(0, count).sort((a, b) => values[a * stride] - values[b * stride] || a - b);
+  }
+}
+
+// The same inside test as clipPolygon, for a polygon an earlier cell side already clipped. When every
+// vertex passes, clipPolygon would only copy the polygon, so the caller keeps the polygon it has.
+function insidePlane(points, count, axis, plane, direction) {
+  for (let i = axis; i < count * 3; i += 3) if (!(direction * (points[i] - plane) >= 0)) return false;
+  return true;
+}
+
+/**
+ * Sets contained[i] = 1 for each box that lies entirely inside another box of the list, in both its
+ * [bottom, top] height span and its packed sub-cell footprint. No two boxes in a list are equal.
+ * Dense prop columns hold thousands of boxes, so long lists visit each box as a container instead:
+ * it can only hold boxes that start inside its own height span. A box already inside another adds
+ * nothing (its container holds everything it holds), so it is not visited at all.
+ */
+export function markContainedBoxes(spans, footprints, count, contained, byBottom = new Int32Array(count)) {
+  contained.fill(0, 0, count);
+  if (count < CONTAINMENT_INDEX_MIN) {
+    for (let i = 0; i < count; i++) {
+      const bottom = spans[i * 2], top = spans[i * 2 + 1], inner = footprints[i];
+      for (let j = 0; j < count; j++) {
+        if (i === j || spans[j * 2] > bottom || spans[j * 2 + 1] < top) continue;
+        if (containsFootprint(footprints[j], inner)) {
+          contained[i] = 1;
+          break;
+        }
+      }
+    }
+    return;
+  }
+  sortIndices(spans, 2, count, byBottom);
+  let runStart = 0;
+  for (let q = 0; q < count; q++) {
+    const outer = byBottom[q];
+    const bottom = spans[outer * 2];
+    if (bottom !== spans[byBottom[runStart] * 2]) runStart = q;
+    if (contained[outer]) continue;
+    const top = spans[outer * 2 + 1], footprint = footprints[outer];
+    for (let p = runStart; p < count; p++) {
+      const inner = byBottom[p];
+      if (spans[inner * 2] >= top) break;
+      if (inner === outer || contained[inner] || spans[inner * 2 + 1] > top) continue;
+      if (containsFootprint(footprint, footprints[inner])) contained[inner] = 1;
+    }
+  }
+}
+
+function growTyped(array) {
+  const grown = new array.constructor(array.length * 2);
+  grown.set(array);
+  return grown;
+}
+
+function containsFootprint(outer, inner) {
+  return (outer & 0xff) <= (inner & 0xff)
+    && ((outer >>> 8) & 0xff) >= ((inner >>> 8) & 0xff)
+    && ((outer >>> 16) & 0xff) <= ((inner >>> 16) & 0xff)
+    && (outer >>> 24) >= (inner >>> 24);
+}
+
+// Boxes are built from the packed grid on demand and kept in a small direct-mapped cache, so a query hands out the
+// same object for a solid it saw recently (wall scans skip solids they already tested by identity; a box rebuilt after
+// eviction only repeats a span, which merges away). Caching every box ever touched held most of a big map's solids
+// as objects once bots and navigation had swept it: over 100 MB on Train.
+const BOX_CACHE_SIZE = 1 << 16;
+
 function buildGridQuery(gridData) {
   const { startX, startZ, width, depth, lowY, height, columnKeys, offsets, solidBounds, solidXY } = gridData;
   const landingSurfaces = gridData.landingSurfaces ?? [];
@@ -166,12 +273,15 @@ function buildGridQuery(gridData) {
     mapLookup = new Map();
     for (let i = 0; i < numCols; i++) mapLookup.set(columnKeys[i], i);
   }
-  const boxCache = new Array(numSolids);
+  const boxKeys = new Int32Array(Math.min(BOX_CACHE_SIZE, Math.max(1, numSolids))).fill(-1);
+  const boxCache = new Array(boxKeys.length);
+  const boxMask = boxKeys.length === BOX_CACHE_SIZE ? BOX_CACHE_SIZE - 1 : -1;
   const invSub = CELL / SUB_MAX;
   let allSolids = null;
 
   function boxAt(i, cellMinX, cellMinZ) {
-    let box = boxCache[i];
+    const slot = boxMask < 0 ? i : i & boxMask;
+    let box = boxKeys[slot] === i ? boxCache[slot] : null;
     if (!box) {
       const bottom = solidBounds[i * 2];
       const top = solidBounds[i * 2 + 1];
@@ -189,7 +299,8 @@ function buildGridQuery(gridData) {
         h,
         d: Math.max(MIN_CLIP_SPAN, maxZ - minZ),
       };
-      boxCache[i] = box;
+      boxKeys[slot] = i;
+      boxCache[slot] = box;
     }
     return box;
   }
@@ -263,10 +374,16 @@ function collisionGrid(meshes, csMap) {
   const lowY = Math.floor(world.min.y / height) * height - height;
   const highY = Math.ceil(world.max.y / height) * height + height;
   const heightStride = Math.ceil((highY - lowY) / height) + 2;
-  const columns = new Map();
-  // Raster hits stay in typed pages until the column is merged. Keeping each
-  // column's head and short duplicate-scan count in a single number avoids
-  // allocating and growing a separate JS array for every occupied cell.
+  // Raster hits stay in typed pages until the column is merged, chained from
+  // the column's newest hit. Occupied columns get slots in first-hit order;
+  // a flat cell-to-slot table replaces a Map lookup for every rasterized cell
+  // when the grid is no larger than the one buildGridQuery allocates anyway.
+  const slotOfCell = width * depth <= MAX_FLAT_GRID_CELLS ? new Int32Array(width * depth) : null;
+  const slotOfKey = slotOfCell ? null : new Map();
+  let slotKeys = new Float64Array(1024);
+  let slotHeads = new Int32Array(1024);
+  let slotCounts = new Int32Array(1024);
+  let occupied = 0;
   const IntervalPage = heightStride ** 2 <= 2 ** 32 ? Uint32Array : Float64Array;
   const pages = [];
   let intervalCount = 0;
@@ -287,8 +404,22 @@ function collisionGrid(meshes, csMap) {
     const { geometry, transform, ignoredBounds, landOnTop } = meshes[mIdx];
     const position = geometry.attributes.position;
     const index = geometry.index;
+    const indexArray = index && !index.isInterleavedBufferAttribute ? index.array : null;
+    const count = index?.count ?? position.count;
     const needed = position.count * 3;
     if (vertices.length < needed) vertices = new Float64Array(needed);
+    // Prepared CS maps share one vertex buffer between many meshes that each index a small part
+    // of it (Mirage indexes 1.1 M of 21 M shared vertices), so only the indexed range is moved.
+    let firstVertex = 0, lastVertex = position.count - 1;
+    if (indexArray) {
+      firstVertex = position.count;
+      lastVertex = -1;
+      for (let i = 0; i < count; i++) {
+        const v = indexArray[i];
+        if (v < firstVertex) firstVertex = v;
+        if (v > lastVertex) lastVertex = v;
+      }
+    }
     const te = transform.elements;
     const m0 = te[0], m1 = te[1], m2 = te[2];
     const m4 = te[4], m5 = te[5], m6 = te[6];
@@ -296,22 +427,20 @@ function collisionGrid(meshes, csMap) {
     const m12 = te[12], m13 = te[13], m14 = te[14];
     if (!position.isInterleavedBufferAttribute && position.itemSize === 3 && position.array instanceof Float32Array) {
       const src = position.array;
-      for (let i = 0; i < needed; i += 3) {
+      for (let i = firstVertex * 3, end = (lastVertex + 1) * 3; i < end; i += 3) {
         const vx = src[i], vy = src[i + 1], vz = src[i + 2];
         vertices[i] = m0 * vx + m4 * vy + m8 * vz + m12;
         vertices[i + 1] = m1 * vx + m5 * vy + m9 * vz + m13;
         vertices[i + 2] = m2 * vx + m6 * vy + m10 * vz + m14;
       }
     } else {
-      for (let i = 0; i < position.count; i++) {
+      for (let i = firstVertex; i <= lastVertex; i++) {
         vector.fromBufferAttribute(position, i).applyMatrix4(transform);
         const o = i * 3;
         vertices[o] = vector.x; vertices[o + 1] = vector.y; vertices[o + 2] = vector.z;
       }
     }
 
-    const indexArray = index && !index.isInterleavedBufferAttribute ? index.array : null;
-    const count = index?.count ?? position.count;
     for (let i = 0; i + 2 < count; i += 3) {
       const a = (indexArray ? indexArray[i] : index ? index.getX(i) : i) * 3;
       const b = (indexArray ? indexArray[i + 1] : index ? index.getX(i + 1) : i + 1) * 3;
@@ -462,27 +591,52 @@ function collisionGrid(meshes, csMap) {
           } else {
             // Clip the triangle to this cell in XZ so box edges, crate tops, and walls
             // never swell out to fill the entire cell into empty air!
+            // A side the whole triangle is already inside leaves it unchanged, so that
+            // test uses the triangle's bounds; most detailed props sit inside one cell.
             const half = halfCell + EPSILON;
-            let cnt = clipPolygon(triangle, polygon, 3, 0, x - half, 1);
-            if (!cnt) continue;
-            cnt = clipPolygon(polygon, scratch, cnt, 0, x + half, -1);
-            if (!cnt) continue;
-            cnt = clipPolygon(scratch, polygon, cnt, 2, z - half, 1);
-            if (!cnt) continue;
-            cnt = clipPolygon(polygon, scratch, cnt, 2, z + half, -1);
-            if (!cnt) continue;
-            let cMinX = Infinity, cMaxX = -Infinity;
-            let cMinY = Infinity, cMaxY = -Infinity;
-            let cMinZ = Infinity, cMaxZ = -Infinity;
-            for (let k = 0; k < cnt; k++) {
-              const o = k * 3;
-              const sx = scratch[o], sy = scratch[o + 1], sz = scratch[o + 2];
-              if (sx < cMinX) cMinX = sx;
-              if (sx > cMaxX) cMaxX = sx;
-              if (sy < cMinY) cMinY = sy;
-              if (sy > cMaxY) cMaxY = sy;
-              if (sz < cMinZ) cMinZ = sz;
-              if (sz > cMaxZ) cMaxZ = sz;
+            const left = x - half, right = x + half, near = z - half, far = z + half;
+            let points = triangle;
+            let cnt = 3;
+            if (minX < left) {
+              cnt = clipPolygon(points, polygon, cnt, 0, left, 1);
+              if (!cnt) continue;
+              points = polygon;
+            }
+            if (points === triangle ? maxX > right : !insidePlane(points, cnt, 0, right, -1)) {
+              const clipped = points === polygon ? scratch : polygon;
+              cnt = clipPolygon(points, clipped, cnt, 0, right, -1);
+              if (!cnt) continue;
+              points = clipped;
+            }
+            if (points === triangle ? minZ < near : !insidePlane(points, cnt, 2, near, 1)) {
+              const clipped = points === polygon ? scratch : polygon;
+              cnt = clipPolygon(points, clipped, cnt, 2, near, 1);
+              if (!cnt) continue;
+              points = clipped;
+            }
+            if (points === triangle ? maxZ > far : !insidePlane(points, cnt, 2, far, -1)) {
+              const clipped = points === polygon ? scratch : polygon;
+              cnt = clipPolygon(points, clipped, cnt, 2, far, -1);
+              if (!cnt) continue;
+              points = clipped;
+            }
+            let cMinX = minX, cMaxX = maxX;
+            let cMinY = triMinY, cMaxY = triMaxY;
+            let cMinZ = minZ, cMaxZ = maxZ;
+            if (points !== triangle) {
+              cMinX = Infinity; cMaxX = -Infinity;
+              cMinY = Infinity; cMaxY = -Infinity;
+              cMinZ = Infinity; cMaxZ = -Infinity;
+              for (let k = 0; k < cnt; k++) {
+                const o = k * 3;
+                const sx = points[o], sy = points[o + 1], sz = points[o + 2];
+                if (sx < cMinX) cMinX = sx;
+                if (sx > cMaxX) cMaxX = sx;
+                if (sy < cMinY) cMinY = sy;
+                if (sy > cMaxY) cMaxY = sy;
+                if (sz < cMinZ) cMinZ = sz;
+                if (sz > cMaxZ) cMaxZ = sz;
+              }
             }
             if (cMaxY < lowY || cMinY > highY) continue;
             // Skip grazing hairlines (< 2 mm) on a cell border except for exact vertical faces inside the cell.
@@ -520,12 +674,23 @@ function collisionGrid(meshes, csMap) {
           const xyPacked = (x0q | (x1q << 8) | (z0q << 16) | (z1q << 24)) >>> 0;
           const key = rowBase + col;
           const encoded = bottom * heightStride + top;
-          const bucket = columns.get(key) ?? 0;
-          const head = bucket % INTERVAL_REF_STRIDE;
-          const count = Math.floor(bucket / INTERVAL_REF_STRIDE);
-          if (!head && columns.size >= MAX_OCCUPIED_COLUMNS) {
-            throw new Error('The scene has too many occupied collision cells. Supply a collision manifest.');
+          let slot = slotOfCell ? slotOfCell[key] - 1 : (slotOfKey.get(key) ?? -1);
+          if (slot < 0) {
+            if (occupied >= MAX_OCCUPIED_COLUMNS) {
+              throw new Error('The scene has too many occupied collision cells. Supply a collision manifest.');
+            }
+            if (occupied === slotKeys.length) {
+              slotKeys = growTyped(slotKeys);
+              slotHeads = growTyped(slotHeads);
+              slotCounts = growTyped(slotCounts);
+            }
+            slot = occupied++;
+            slotKeys[slot] = key;
+            if (slotOfCell) slotOfCell[key] = slot + 1;
+            else slotOfKey.set(key, slot);
           }
+          const head = slotHeads[slot];
+          const count = slotCounts[slot];
           if (count <= INTERVAL_SCAN_LIMIT) {
             let ref = head;
             while (ref) {
@@ -543,20 +708,20 @@ function collisionGrid(meshes, csMap) {
           page[offset] = encoded;
           page[offset + 1] = xyPacked;
           page[offset + 2] = head;
-          columns.set(key, Math.min(count + 1, INTERVAL_SCAN_LIMIT + 1) * INTERVAL_REF_STRIDE + ref);
+          slotHeads[slot] = ref;
+          slotCounts[slot] = count + 1;
         }
       }
     }
   }
 
-  const numCols = columns.size;
-  const columnKeys = new Float64Array(numCols);
+  const numCols = occupied;
+  const columnKeys = slotKeys.slice(0, numCols);
   const offsets = new Uint32Array(numCols + 1);
   let capacity = Math.max(1024, numCols * 2);
   let solidBounds = new Int32Array(capacity * 2);
   let solidXY = new Uint32Array(capacity);
   let solidCount = 0;
-  let columnIndex = 0;
 
   function appendSolid(bottom, top, xyPacked) {
     if (solidCount >= capacity) {
@@ -575,89 +740,111 @@ function collisionGrid(meshes, csMap) {
     solidCount++;
   }
 
-  function containsFootprint(outer, inner) {
-    return (outer & 0xff) <= (inner & 0xff)
-      && ((outer >>> 8) & 0xff) >= ((inner >>> 8) & 0xff)
-      && ((outer >>> 16) & 0xff) <= ((inner >>> 16) & 0xff)
-      && (outer >>> 24) >= (inner >>> 24);
+  // Per-column scratch: [bottom, top] spans and footprints of the slab and wall
+  // boxes, then of the merged boxes, sized for the longest column so far.
+  let listCapacity = 0;
+  let slabSpans, slabXY, wallSpans, wallXY, mergedSpans, mergedXY, order, contained;
+  function reserveLists(count) {
+    if (count <= listCapacity) return;
+    listCapacity = Math.max(64, count * 2);
+    slabSpans = new Int32Array(listCapacity * 2);
+    slabXY = new Uint32Array(listCapacity);
+    wallSpans = new Int32Array(listCapacity * 2);
+    wallXY = new Uint32Array(listCapacity);
+    mergedSpans = new Int32Array(listCapacity * 2);
+    mergedXY = new Uint32Array(listCapacity);
+    order = new Int32Array(listCapacity);
+    contained = new Uint8Array(listCapacity);
   }
 
-  const merged = [];
-  const order = [];
-  function mergeIntervalList(list) {
-    if (!list.length) return;
-    if (list.length === 2) {
-      const encoded = list[0];
-      appendSolid(Math.floor(encoded / heightStride), encoded % heightStride, list[1]);
+  // Order boxes by footprint, then by bottom: the short runs that share a
+  // footprint are insertion-sorted by bottom. The tops of boxes sharing a bottom
+  // can stay in any order: the merge below takes the highest of them either way.
+  function sortByFootprint(spans, footprints, count) {
+    sortIndices(footprints, 1, count, order);
+    let run = 0;
+    for (let i = 1; i <= count; i++) {
+      if (i < count && footprints[order[i]] === footprints[order[run]]) continue;
+      for (let a = run + 1; a < i; a++) {
+        const item = order[a];
+        const bottom = spans[item * 2];
+        let b = a - 1;
+        while (b >= run && spans[order[b] * 2] > bottom) {
+          order[b + 1] = order[b];
+          b--;
+        }
+        order[b + 1] = item;
+      }
+      run = i;
+    }
+  }
+
+  function mergeIntervalList(spans, footprints, count) {
+    if (!count) return;
+    if (count === 1) {
+      appendSolid(spans[0], spans[1], footprints[0]);
       return;
     }
     // Compact duplicates and vertical joins without pulling an overhead
     // face down into a path beside a narrower wall.
-    merged.length = 0;
-    const count = list.length >> 1;
-    order.length = count;
-    for (let i = 0; i < count; i++) order[i] = i;
-    order.sort((a, b) => list[a * 2 + 1] - list[b * 2 + 1] || list[a * 2] - list[b * 2]);
-    let low = -Infinity;
-    let high = -Infinity;
-    let footprint;
-    for (let k = 0; k < count; k++) {
-      const idx = order[k] * 2;
-      const encoded = list[idx];
-      const xy = list[idx + 1];
-      const bottom = Math.floor(encoded / heightStride);
-      const top = encoded % heightStride;
-      if (xy !== footprint || bottom > high) {
-        if (high > low) merged.push(low, high, footprint);
-        low = bottom;
-        high = top;
-        footprint = xy;
-      } else {
-        high = Math.max(high, top);
+    sortByFootprint(spans, footprints, count);
+    let merged = 0;
+    let low = spans[order[0] * 2];
+    let high = spans[order[0] * 2 + 1];
+    let footprint = footprints[order[0]];
+    for (let k = 1; k < count; k++) {
+      const item = order[k];
+      if (footprints[item] !== footprint || spans[item * 2] > high) {
+        mergedSpans[merged * 2] = low;
+        mergedSpans[merged * 2 + 1] = high;
+        mergedXY[merged++] = footprint;
+        low = spans[item * 2];
+        high = spans[item * 2 + 1];
+        footprint = footprints[item];
+      } else if (spans[item * 2 + 1] > high) {
+        high = spans[item * 2 + 1];
       }
     }
-    if (high > low) merged.push(low, high, footprint);
+    mergedSpans[merged * 2] = low;
+    mergedSpans[merged * 2 + 1] = high;
+    mergedXY[merged++] = footprint;
 
     // Overlapping render meshes often contribute extra boxes entirely inside
     // another solid. Skip them so each physics query visits fewer boxes.
-    for (let i = 0; i < merged.length; i += 3) {
-      const bottom = merged[i], top = merged[i + 1], xy = merged[i + 2];
-      let contained = false;
-      for (let j = 0; j < merged.length; j += 3) {
-        if (i === j || merged[j] > bottom || merged[j + 1] < top) continue;
-        if (containsFootprint(merged[j + 2], xy)) {
-          contained = true;
-          break;
-        }
-      }
-      if (!contained) appendSolid(bottom, top, xy);
+    markContainedBoxes(mergedSpans, mergedXY, merged, contained, order);
+    for (let i = 0; i < merged; i++) {
+      if (!contained[i]) appendSolid(mergedSpans[i * 2], mergedSpans[i * 2 + 1], mergedXY[i]);
     }
   }
 
-  const slabs = [];
-  const walls = [];
-  for (const [key, bucket] of columns) {
-    columnKeys[columnIndex] = key;
-    offsets[columnIndex++] = solidCount;
-    slabs.length = 0;
-    walls.length = 0;
-    let ref = bucket % INTERVAL_REF_STRIDE;
+  for (let slot = 0; slot < numCols; slot++) {
+    offsets[slot] = solidCount;
+    reserveLists(slotCounts[slot]);
+    let slabs = 0;
+    let walls = 0;
+    let ref = slotHeads[slot];
     while (ref) {
       const page = pages[ref >>> INTERVAL_PAGE_SHIFT];
       const offset = (ref & INTERVAL_PAGE_MASK) * 3;
       const encoded = page[offset];
       const bottom = Math.floor(encoded / heightStride);
       const top = encoded % heightStride;
-      if (top - bottom <= 1) slabs.push(encoded, page[offset + 1]);
-      else walls.push(encoded, page[offset + 1]);
+      if (top - bottom <= 1) {
+        slabSpans[slabs * 2] = bottom;
+        slabSpans[slabs * 2 + 1] = top;
+        slabXY[slabs++] = page[offset + 1];
+      } else {
+        wallSpans[walls * 2] = bottom;
+        wallSpans[walls * 2 + 1] = top;
+        wallXY[walls++] = page[offset + 1];
+      }
       ref = page[offset + 2];
     }
-    mergeIntervalList(slabs);
-    mergeIntervalList(walls);
+    mergeIntervalList(slabSpans, slabXY, slabs);
+    mergeIntervalList(wallSpans, wallXY, walls);
   }
-  offsets[columnIndex] = solidCount;
+  offsets[numCols] = solidCount;
   pages.length = 0;
-  columns.clear();
 
   const trimmedBounds = solidBounds.slice(0, solidCount * 2);
   const trimmedXY = solidXY.slice(0, solidCount);
@@ -752,35 +939,65 @@ function pickCheckpoints(markers, nearbySolids, spawn, authored) {
   return checkpoints;
 }
 
+let floorCandidates = new Float64Array(64);
+let bodyTops = new Float64Array(64);
+let bodyBottoms = new Float64Array(64);
+let bodyNear = new Uint8Array(64);
+
 function findWalkableFloor(x, z, expectedY, below, above, nearbySolids) {
   const stepMax = MOVEMENT.stepHeight + 0.02;
   const solids = nearbySolids(x, z, PLAYER_RADIUS + 0.06, expectedY - below - 0.2, expectedY + above + STAND_HEIGHT + 0.2);
   if (!solids.length) return undefined;
   const minY = expectedY - below - EPSILON;
   const maxY = expectedY + above + EPSILON;
-  const candidates = [];
+  const bodyRadius = PLAYER_RADIUS - 0.02;
+  if (floorCandidates.length < solids.length) {
+    floorCandidates = new Float64Array(solids.length * 2);
+    bodyTops = new Float64Array(solids.length * 2);
+    bodyBottoms = new Float64Array(solids.length * 2);
+    bodyNear = new Uint8Array(solids.length * 2);
+  }
+  // One pass collects the floor heights under the feet and the boxes the body overlaps sideways;
+  // only those boxes can block a candidate floor, whatever its height.
+  let candidateCount = 0;
+  let bodyCount = 0;
   for (let i = 0; i < solids.length; i++) {
     const box = solids[i];
+    const bTop = box.y + box.h / 2;
+    const dx = Math.abs(x - box.x) - box.w / 2;
+    const dz = Math.abs(z - box.z) - box.d / 2;
+    if (dx < bodyRadius && dz < bodyRadius) {
+      bodyTops[bodyCount] = bTop;
+      bodyBottoms[bodyCount] = box.y - box.h / 2;
+      bodyNear[bodyCount++] = dx < 0.10 && dz < 0.10 ? 1 : 0;
+    }
     if (Math.abs(x - box.x) >= box.w / 2 + 0.16 || Math.abs(z - box.z) >= box.d / 2 + 0.16) continue;
-    const top = box.y + box.h / 2;
-    if (top >= minY && top <= maxY) candidates.push(top);
+    if (bTop >= minY && bTop <= maxY) floorCandidates[candidateCount++] = bTop;
   }
-  if (!candidates.length) return undefined;
-  candidates.sort((a, b) => b - a);
-  const bodyRadius = PLAYER_RADIUS - 0.02;
-  for (let c = 0; c < candidates.length; c++) {
+  if (!candidateCount) return undefined;
+  // Highest floor first, read from the end. Equal heights are interchangeable (never -0), so a
+  // typed sort, or an insertion sort for the usual handful, gives the same order as the old one.
+  const candidates = floorCandidates;
+  if (candidateCount > 16) floorCandidates.subarray(0, candidateCount).sort();
+  else {
+    for (let i = 1; i < candidateCount; i++) {
+      const value = candidates[i];
+      let j = i - 1;
+      while (j >= 0 && candidates[j] > value) {
+        candidates[j + 1] = candidates[j];
+        j--;
+      }
+      candidates[j + 1] = value;
+    }
+  }
+  for (let c = candidateCount - 1; c >= 0; c--) {
     const y = candidates[c];
-    if (c > 0 && Math.abs(candidates[c - 1] - y) < 0.005) continue;
+    if (c < candidateCount - 1 && Math.abs(candidates[c + 1] - y) < 0.005) continue;
     let blocked = false;
-    for (let i = 0; i < solids.length; i++) {
-      const box = solids[i];
-      const bTop = box.y + box.h / 2;
-      const bBot = box.y - box.h / 2;
-      if (bTop <= y + 0.06 || bBot >= y + STAND_HEIGHT - 0.05) continue;
-      const dx = Math.abs(x - box.x) - box.w / 2;
-      const dz = Math.abs(z - box.z) - box.d / 2;
-      if (dx >= bodyRadius || dz >= bodyRadius) continue;
-      if (bTop > y + stepMax || (dx < 0.10 && dz < 0.10)) {
+    for (let i = 0; i < bodyCount; i++) {
+      const bTop = bodyTops[i];
+      if (bTop <= y + 0.06 || bodyBottoms[i] >= y + STAND_HEIGHT - 0.05) continue;
+      if (bTop > y + stepMax || bodyNear[i]) {
         blocked = true;
         break;
       }

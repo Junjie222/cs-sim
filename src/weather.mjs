@@ -1,17 +1,22 @@
 import * as THREE from 'three';
+import { screenSize } from './screen-target.mjs';
 
-// Rain and snow for the replay editor's looks. Drops live in a box that follows the camera and fall on
+// Rain, snow, dust motes and lightning for the replay editor's looks. Drops live in a box that follows the camera and fall on
 // the take's clock, entirely on the GPU, so slow motion slows the rain and frame blending averages it like
-// everything else. A top-down depth map of the map around the camera keeps them out from under roofs.
+// everything else. A top-down depth map of the map around the camera keeps them out from under roofs, and keeps
+// wet ground and puddles (ssr.mjs) out from under them too.
 
 export const RAIN_DROPS = 20000;
 export const SNOW_FLAKES = 26000;
+export const DUST_MOTES = 6000;
 // Meters around the camera that hold the drops (x, y, z).
 const RAIN_BOX = [44, 26, 44];
 const SNOW_BOX = [30, 18, 30];
-// Fall velocity in m/s, with a little wind.
+const DUST_BOX = [14, 7, 14];
+// Fall velocity in m/s, with a little wind; dust only drifts.
 const RAIN_VELOCITY = [1.4, -9.5, 0.7];
 const SNOW_VELOCITY = [0.35, -1.1, 0.2];
+const DUST_VELOCITY = [0.05, 0.02, 0.03];
 // Each rain streak covers this much of its fall, like a film camera's shutter.
 const RAIN_STREAK_SECONDS = 0.032;
 // The roof map covers this many meters around the camera and is redrawn when the camera strays past a
@@ -20,12 +25,50 @@ export const ROOF_SPAN = 140;
 const ROOF_RESOLUTION = 2048;
 const ROOF_HEIGHT = 220;
 const ROOF_DEPTH = 480;
-const ROOF_LAYER = 29;
+// The map's casters are split over these layers, about the same number of triangles on each. A camera past an eighth
+// of the span gets a fresh map drawn one layer per frame while the old one still covers it, so moving through rain
+// never pays for the whole depth pass in one frame (5-15 ms on the big maps).
+export const ROOF_LAYERS = Object.freeze([26, 27, 28, 29]);
 
-/** How much rain and snow a look asks for, 0 to 1 each. */
+/** How much rain, snow and dust a look asks for, 0 to 1 each. */
 export function weatherAmounts(look) {
   const amount = value => (Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0);
-  return { rain: amount(look?.rain), snow: amount(look?.snow) };
+  return { rain: amount(look?.rain), snow: amount(look?.snow), dust: amount(look?.dust) };
+}
+
+const slotHash = (slot, salt) => {
+  const value = Math.sin(slot * 12.9898 + salt * 78.233) * 43758.5453;
+  return value - Math.floor(value);
+};
+// A strike's flickers: delay in seconds and strength. Each decays over LIGHTNING_DECAY seconds, over a faint afterglow.
+const LIGHTNING_PULSES = [[0, 1], [0.08, 0.45], [0.19, 0.85], [0.27, 0.3]];
+const LIGHTNING_DECAY = 0.045;
+const LIGHTNING_GLOW = 0.35;
+// At lightning 1 about one second in four has a strike.
+const LIGHTNING_RATE = 0.25;
+
+/**
+ * Lightning brightness at `time` seconds for a 0-1 `amount`: 0 between strikes, about 1 at a strike's peak. The strikes
+ * come from the take's clock alone, so scrubbing and every render of a take flash at the same moments.
+ */
+export function lightningFlash(amount, time) {
+  const rate = Number.isFinite(amount) ? Math.min(1, Math.max(0, amount)) * LIGHTNING_RATE : 0;
+  if (!(rate > 0) || !Number.isFinite(time)) return 0;
+  let flash = 0;
+  const slot = Math.floor(time);
+  // A strike starts inside its second and flickers on for under half a second, so only this second and the last matter.
+  for (let index = slot - 1; index <= slot; index++) {
+    if (slotHash(index, 1) >= rate) continue;
+    const since = time - (index + slotHash(index, 2) * 0.7);
+    if (since < 0) continue;
+    const strength = 0.45 + 0.55 * slotHash(index, 3);
+    let strike = 0.12 * Math.exp(-since / LIGHTNING_GLOW);
+    for (const [delay, pulse] of LIGHTNING_PULSES) {
+      if (since >= delay) strike += pulse * Math.exp(-(since - delay) / LIGHTNING_DECAY);
+    }
+    flash = Math.max(flash, strike * strength);
+  }
+  return Math.min(1.2, flash);
 }
 
 /** Drops drawn for `amount` of a system holding `capacity`: none at 0, all at 1. */
@@ -37,6 +80,28 @@ export function dropCount(amount, capacity) {
 export function roofCovers(center, position, span = ROOF_SPAN) {
   return Boolean(center) && Math.abs(position.x - center.x) < span / 4 && Math.abs(position.z - center.z) < span / 4 &&
     Math.abs(position.y - center.y) < ROOF_HEIGHT / 3;
+}
+
+/**
+ * What the roof map around `center` needs for a camera at `position`: 'keep' near its middle, 'refresh' past an eighth of
+ * the span (a new map is drawn a layer per frame while this one still covers), 'redraw' once it no longer covers the
+ * camera (the first frame, a cut), which draws the whole map at once.
+ */
+export function roofNeed(center, position, span = ROOF_SPAN) {
+  if (!roofCovers(center, position, span)) return 'redraw';
+  return roofCovers(center, position, span / 2) ? 'keep' : 'refresh';
+}
+
+/** Splits meshes over `count` groups of about the same triangle count: the group index for each mesh, in order. */
+export function balanceRoofLayers(meshes, count = ROOF_LAYERS.length) {
+  const loads = new Array(count).fill(0);
+  return meshes.map(mesh => {
+    const geometry = mesh.geometry;
+    const vertices = geometry?.index?.count ?? geometry?.attributes?.position?.count ?? 0;
+    const group = loads.indexOf(Math.min(...loads));
+    loads[group] += vertices * (mesh.count ?? 1);
+    return group;
+  });
 }
 
 // A deterministic spread of drops, so every render of a take rains the same way.
@@ -149,6 +214,45 @@ const SNOW_FRAGMENT = `
   }
 `;
 
+// Dust motes drift around the camera and light up in the sun, most when looking toward it (forward scattering,
+// Henyey-Greenstein with g = 0.6); under a roof only the ambient light shows them. They twinkle as they turn.
+const DUST_VERTEX = `${SHARED_VERTEX}
+  uniform float pointScale;
+  uniform float moteSize;
+  uniform vec3 sunDirection;
+  varying float lit;
+  void main() {
+    vec3 world = dropPosition(0.3);
+    vec3 edge = abs(world - boxCenter) / (boxSize * 0.5);
+    float soft = 1.0 - smoothstep(0.72, 1.0, max(edge.x, max(edge.y, edge.z)));
+    float cosine = dot(normalize(world - cameraPosition), sunDirection);
+    float phase = 0.64 / pow(1.36 - 1.2 * cosine, 1.5);
+    float twinkle = 0.55 + 0.45 * sin(time * (1.3 + seed.w * 2.4) + seed.x * 60.0);
+    vec4 view = viewMatrix * vec4(world, 1.0);
+    // Motes right at the lens would be blurred blobs: they fade out inside the first metre.
+    fade = soft * smoothstep(0.25, 0.8, -view.z);
+    lit = openSky(world) * phase * twinkle;
+    gl_Position = fade > 0.0 ? projectionMatrix * view : vec4(2.0, 2.0, 2.0, 1.0);
+    gl_PointSize = clamp(moteSize * (0.5 + seed.w) * pointScale / max(0.1, -view.z), 1.0, 5.0);
+  }
+`;
+
+const DUST_FRAGMENT = `
+  uniform vec3 color;
+  uniform vec3 sunColor;
+  uniform float opacity;
+  varying float fade;
+  varying float lit;
+  void main() {
+    float radius = length(gl_PointCoord - 0.5) * 2.0;
+    float soft = 1.0 - smoothstep(0.2, 1.0, radius);
+    if (soft <= 0.0) discard;
+    gl_FragColor = vec4(color * 0.35 + sunColor * lit * 0.25, opacity * fade * soft);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }
+`;
+
 function weatherMaterial(vertexShader, fragmentShader, box, velocity, roof, extra = {}) {
   return new THREE.ShaderMaterial({
     uniforms: {
@@ -178,7 +282,9 @@ export function createWeather(scene) {
     const sky = node.renderOrder <= -1000 || /sky/i.test(node.name) || /sky/i.test(node.parent?.name ?? '');
     if (node.isMesh && !node.isSkinnedMesh && !sky) casters.push(node);
   });
-  for (const mesh of casters) mesh.layers.enable(ROOF_LAYER);
+  const casterLayers = balanceRoofLayers(casters).map(group => ROOF_LAYERS[group]);
+  casters.forEach((mesh, index) => mesh.layers.enable(casterLayers[index]));
+  const allRoofLayers = ROOF_LAYERS.reduce((mask, layer) => mask | (1 << layer), 0);
 
   const roof = {
     matrix: { value: new THREE.Matrix4() },
@@ -186,10 +292,12 @@ export function createWeather(scene) {
     ready: { value: 0 },
     target: null,
     center: null,
+    // The next map, drawn a layer per frame into `spare` while `target` is in use: { center, layer } until it swaps in.
+    spare: null,
+    next: null,
     camera: new THREE.OrthographicCamera(-ROOF_SPAN / 2, ROOF_SPAN / 2, ROOF_SPAN / 2, -ROOF_SPAN / 2, 0.5, ROOF_DEPTH),
     material: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, colorWrite: false }),
   };
-  roof.camera.layers.set(ROOF_LAYER);
   roof.camera.up.set(0, 0, -1);
 
   const rainGeometry = new THREE.BufferGeometry();
@@ -227,7 +335,15 @@ export function createWeather(scene) {
   const snow = new THREE.Points(snowGeometry, weatherMaterial(SNOW_VERTEX, SNOW_FRAGMENT, SNOW_BOX, SNOW_VELOCITY, roof,
     { pointScale: { value: 1 }, flakeSize: { value: 0.05 } }));
 
-  for (const system of [rain, snow]) {
+  const dustGeometry = new THREE.BufferGeometry();
+  dustGeometry.setAttribute('seed', new THREE.BufferAttribute(seeds(DUST_MOTES, 3), 4));
+  dustGeometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(DUST_MOTES * 3), 3));
+  const dust = new THREE.Points(dustGeometry, weatherMaterial(DUST_VERTEX, DUST_FRAGMENT, DUST_BOX, DUST_VELOCITY, roof,
+    { pointScale: { value: 1 }, moteSize: { value: 0.006 }, sunDirection: { value: new THREE.Vector3(0, 1, 0) },
+      sunColor: { value: new THREE.Color() } }));
+  dust.material.blending = THREE.AdditiveBlending;
+
+  for (const system of [rain, snow, dust]) {
     system.name = 'Weather';
     system.frustumCulled = false;
     system.visible = false;
@@ -235,47 +351,88 @@ export function createWeather(scene) {
     scene.add(system);
   }
 
-  // Draws the map's depth from straight above the camera: anything lower than that surface is under cover.
-  function drawRoof(renderer, at) {
-    roof.target ??= new THREE.WebGLRenderTarget(ROOF_RESOLUTION, ROOF_RESOLUTION, {
-      depthTexture: new THREE.DepthTexture(ROOF_RESOLUTION, ROOF_RESOLUTION), depthBuffer: true,
-    });
-    roof.center = { x: at.x, y: at.y, z: at.z };
+  const roofTarget = () => new THREE.WebGLRenderTarget(ROOF_RESOLUTION, ROOF_RESOLUTION, {
+    depthTexture: new THREE.DepthTexture(ROOF_RESOLUTION, ROOF_RESOLUTION), depthBuffer: true,
+  });
+
+  // Draws the casters on `layerMask` into `target`'s depth from straight above `at`: anything lower than that surface is
+  // under cover. `clear` starts the map afresh; later layers add to it.
+  function drawRoofLayers(renderer, target, at, layerMask, clear) {
     roof.camera.position.set(at.x, at.y + ROOF_HEIGHT, at.z);
     roof.camera.lookAt(at.x, at.y, at.z);
     roof.camera.updateMatrixWorld();
-    roof.matrix.value.multiplyMatrices(roof.camera.projectionMatrix, roof.camera.matrixWorldInverse);
+    roof.camera.layers.mask = layerMask;
+    const shadows = renderer.shadowMap;
     const previous = { target: renderer.getRenderTarget(), override: scene.overrideMaterial, background: scene.background,
-      autoClear: renderer.autoClear, systems: [rain.visible, snow.visible] };
-    rain.visible = snow.visible = false;
+      autoClear: renderer.autoClear, systems: [rain.visible, snow.visible, dust.visible],
+      shadowAuto: shadows?.autoUpdate, shadowNeeded: shadows?.needsUpdate };
+    rain.visible = snow.visible = dust.visible = false;
     scene.overrideMaterial = roof.material;
     scene.background = null;
-    renderer.autoClear = true;
-    renderer.setRenderTarget(roof.target);
-    renderer.clear(true, true, true);
+    // three would draw any due shadow map inside this render, with only this pass's layers: the frame's own render
+    // draws it with everything.
+    if (shadows) shadows.autoUpdate = shadows.needsUpdate = false;
+    renderer.autoClear = false;
+    renderer.setRenderTarget(target);
+    if (clear) renderer.clear(true, true, true);
     renderer.render(scene, roof.camera);
     renderer.setRenderTarget(previous.target);
     renderer.autoClear = previous.autoClear;
+    if (shadows) {
+      shadows.autoUpdate = previous.shadowAuto;
+      shadows.needsUpdate = previous.shadowNeeded;
+    }
     scene.background = previous.background;
     scene.overrideMaterial = previous.override;
-    [rain.visible, snow.visible] = previous.systems;
+    [rain.visible, snow.visible, dust.visible] = previous.systems;
+  }
+
+  // The whole roof map around `at` at once, replacing any map half drawn.
+  function drawRoof(renderer, at) {
+    roof.target ??= roofTarget();
+    roof.next = null;
+    drawRoofLayers(renderer, roof.target, at, allRoofLayers, true);
+    roof.center = { x: at.x, y: at.y, z: at.z };
+    roof.matrix.value.multiplyMatrices(roof.camera.projectionMatrix, roof.camera.matrixWorldInverse);
     roof.texture.value = roof.target.depthTexture;
     roof.ready.value = 1;
+  }
+
+  // One more layer of the next roof map around `at` (where the camera was when it started); the last one swaps it in.
+  function refreshRoof(renderer, at) {
+    roof.spare ??= roofTarget();
+    roof.next ??= { center: { x: at.x, y: at.y, z: at.z }, layer: 0 };
+    const next = roof.next;
+    drawRoofLayers(renderer, roof.spare, next.center, 1 << ROOF_LAYERS[next.layer], next.layer === 0);
+    next.layer += 1;
+    if (next.layer < ROOF_LAYERS.length) return;
+    [roof.target, roof.spare] = [roof.spare, roof.target];
+    roof.next = null;
+    roof.center = next.center;
+    roof.matrix.value.multiplyMatrices(roof.camera.projectionMatrix, roof.camera.matrixWorldInverse);
+    roof.texture.value = roof.target.depthTexture;
   }
 
   const sceneLight = look => Math.min(1.4, Math.max(0.08, 0.35 * look.sun + 0.65 * look.ambient));
 
   return {
-    update(renderer, camera, look, time = 0) {
-      const { rain: rainAmount, snow: snowAmount } = weatherAmounts(look);
+    /** `sun` ({ direction, color, visible }, towards the sun) lights the dust. */
+    update(renderer, camera, look, time = 0, sun = null) {
+      const { rain: rainAmount, snow: snowAmount, dust: dustAmount } = weatherAmounts(look);
       rain.visible = rainAmount > 0;
       snow.visible = snowAmount > 0;
-      if (!rain.visible && !snow.visible) return false;
-      if (renderer.isWebGLRenderer && !roofCovers(roof.center, camera.position)) drawRoof(renderer, camera.position);
+      dust.visible = dustAmount > 0;
+      // Wet ground needs the roofs too, rain or not: floors under cover stay dry.
+      const wet = look?.wetness > 0 || look?.puddles > 0;
+      if ((rain.visible || snow.visible || dust.visible || wet) && renderer.isWebGLRenderer) {
+        const need = roofNeed(roof.center, camera.position);
+        if (need === 'redraw') drawRoof(renderer, camera.position);
+        else if (need === 'refresh' || roof.next) refreshRoof(renderer, camera.position);
+      }
+      if (!rain.visible && !snow.visible && !dust.visible) return false;
       const light = sceneLight(look);
       const seconds = Number.isFinite(time) ? time : 0;
-      const width = renderer.domElement?.width ?? 1920;
-      const height = renderer.domElement?.height ?? 1080;
+      const { width, height } = renderer.domElement ? screenSize(renderer) : { width: 1920, height: 1080 };
       if (rain.visible) {
         rain.geometry.setDrawRange(0, dropCount(rainAmount, RAIN_DROPS) * 6);
         rain.material.uniforms.resolution.value.set(width, height);
@@ -295,20 +452,38 @@ export function createWeather(scene) {
         snow.material.uniforms.color.value.setRGB(0.92, 0.94, 0.97).multiplyScalar(light);
         snow.material.uniforms.opacity.value = 0.85;
       }
+      if (dust.visible) {
+        const uniforms = dust.material.uniforms;
+        dust.geometry.setDrawRange(0, dropCount(dustAmount, DUST_MOTES));
+        uniforms.boxCenter.value.copy(camera.position);
+        uniforms.time.value = seconds;
+        uniforms.pointScale.value = height / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2));
+        uniforms.color.value.setRGB(1, 0.96, 0.9).multiplyScalar(light);
+        if (sun?.visible) uniforms.sunColor.value.copy(sun.color).multiplyScalar(Number.isFinite(look.sun) ? look.sun : 1);
+        else uniforms.sunColor.value.setRGB(0, 0, 0);
+        if (sun?.direction) uniforms.sunDirection.value.copy(sun.direction);
+        uniforms.opacity.value = 0.9;
+      }
       return true;
     },
     hide() {
-      rain.visible = snow.visible = false;
+      rain.visible = snow.visible = dust.visible = false;
+    },
+    /** The roof map, once drawn: `matrix` takes world positions to its clip space and `depth` is its depth texture. */
+    shelter() {
+      return roof.ready.value ? { matrix: roof.matrix.value, depth: roof.target.depthTexture } : null;
     },
     dispose() {
-      for (const system of [rain, snow]) {
+      for (const system of [rain, snow, dust]) {
         system.removeFromParent();
         system.geometry.dispose();
         system.material.dispose();
       }
-      for (const mesh of casters) mesh.layers.disable(ROOF_LAYER);
-      roof.target?.depthTexture?.dispose();
-      roof.target?.dispose();
+      casters.forEach((mesh, index) => mesh.layers.disable(casterLayers[index]));
+      for (const target of [roof.target, roof.spare]) {
+        target?.depthTexture?.dispose();
+        target?.dispose();
+      }
       roof.material.dispose();
     },
   };

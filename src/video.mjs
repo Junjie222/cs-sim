@@ -12,10 +12,10 @@ import {
   getFirstEncodableAudioCodec,
 } from 'mediabunny';
 
+// MP4 (H.264) only: WebM does not open in QuickTime, Messages or most editors, so a clip that cannot be encoded as MP4 fails
+// with a reason instead of silently coming out as WebM.
 const codecs = [
   { codec: 'avc', extension: 'mp4' },
-  { codec: 'vp9', extension: 'webm' },
-  { codec: 'vp8', extension: 'webm' },
 ];
 export const VIDEO_FPS_OPTIONS = Object.freeze([24, 30, 60, 120, 240]);
 export const VIDEO_RESOLUTIONS = Object.freeze({ 720: 720, 1080: 1080, 1440: 1440, 2160: 2160 });
@@ -108,7 +108,7 @@ async function selectEncoder(canvas, fps, quality, signal) {
     }
   }
 
-  throw new Error('No video encoder is available for this resolution and frame rate.', { cause: encoderError });
+  throw new Error(`MP4 (H.264) cannot be encoded at ${canvas.width}x${canvas.height} and ${fps} fps on this machine. Try a lower frame rate or resolution.`, { cause: encoderError });
 }
 
 async function audioCodecFor(extension, audio) {

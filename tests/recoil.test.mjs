@@ -4,7 +4,7 @@ import test from 'node:test';
 import { aimWithRecoil, cameraRecoilPitch, cameraWithRecoil, compensateRecoil, createRecoil, stepRecoil } from '../src/recoil.mjs';
 import { TICK, TICK_RATE } from '../src/movement.mjs';
 import { createMouseLook } from '../src/mouse-look.mjs';
-import { createPracticeRange, equipWeapon, OPERATOR_SLOT, placePracticeBot, shotAim, stepPracticeRange, WEAPONS } from '../src/match.mjs';
+import { createPracticeRange, DEAGLE_SLOT, equipWeapon, OPERATOR_SLOT, USP_SLOT, placePracticeBot, shotAim, stepPracticeRange, WEAPONS } from '../src/match.mjs';
 
 test('shots kick the camera and change the aim without editing raw mouse angles', () => {
   const pose = { yaw: 0.4, pitch: 0.1 };
@@ -254,4 +254,18 @@ test('camera gets partial visual recoil while bullets climb higher above the cro
   assert.match(source, /stepMatch\(match, shotPose,/);
   assert.match(source, /stepPracticeRange\(practiceLoadout, shotPose,/);
   assert.match(source, /trace(?:PracticeShot|BulletSurface)\(map, shotAim\(shotPose, loadout(?:\s*,\s*\w+)?\)/);
+});
+
+test('the Desert Eagle kicks harder than the Glock and the USP, and settles more slowly', () => {
+  const kick = slot => {
+    const state = createRecoil(slot);
+    stepRecoil(state, slot, true);
+    return { first: cameraRecoilPitch(state), state };
+  };
+  const deagle = kick(DEAGLE_SLOT);
+  for (const slot of [1, USP_SLOT]) assert.ok(deagle.first > kick(slot).first * 1.8, `slot ${slot}`);
+  assert.ok(deagle.first * 180 / Math.PI > 2.2, 'about a 3 degree camera punch');
+  // 0.3 s after the tap the Deagle is still well off target.
+  for (let tick = 0; tick < 0.3 * TICK_RATE; tick += 1) stepRecoil(deagle.state, DEAGLE_SLOT, false);
+  assert.ok(deagle.state.pitch > 0.01);
 });

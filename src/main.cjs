@@ -4,8 +4,10 @@ app.commandLine.appendSwitch('force_high_performance_gpu');
 // Unlock the compositor's refresh-rate cap; the in-app FPS overlay should show the real frame rate rather than the
 // monitor's 60/75 Hz refresh. Tearing is possible on displays without adaptive sync.
 app.commandLine.appendSwitch('disable-gpu-vsync');
-app.commandLine.appendSwitch('disable-frame-rate-limit');
-const { access, mkdir, open, rename, rm, writeFile } = require('node:fs/promises');
+// STRAFE_FRAME_LIMITER=1 keeps Chromium's frame limiter, so frames start on the display's refresh (presents still
+// skip the vblank wait): a check of whether the uncapped loop is behind late aim, beside the in-app FPS limit.
+if (process.env.STRAFE_FRAME_LIMITER !== '1') app.commandLine.appendSwitch('disable-frame-rate-limit');
+const { access, appendFile, constants: fsConstants, copyFile, mkdir, open, readdir, readFile, rename, rm, stat, writeFile } = require('node:fs/promises');
 const { randomUUID } = require('node:crypto');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -13,10 +15,11 @@ const {
   fileStillMatches, flushHashCache, locateDirectorMapArmory, useHashCache,
   listDirectorCosmetics, listDirectorMaps, listDirectorPlayers, listWeaponAudio,
   readDirectorAgentHands, readDirectorCosmetic, readDirectorMap, readDirectorMapArmory, readDirectorPack,
-  readDirectorPlayerAgent, readDirectorPlayerShared, readStagedMapSceneChunk, readWeaponAudioClip,
+  readDirectorPlayerAgent, readDirectorPlayerShared, readWeaponAudioClip,
 } = require('./located-pack.cjs');
 const { createCursorGuard } = require('./cursor-guard.cjs');
 const { listTakeFiles, validRecentName, writeRecentTake } = require('./recent-takes.cjs');
+const { takeDetails, validTakeName } = require('./take-files.cjs');
 
 const origin = 'sandbox://studio';
 const entry = `${origin}/index.html`;
@@ -24,7 +27,7 @@ const files = new Set(['/index.html', '/src/styles.css', '/build/renderer.js', '
 // Read-only data assets live under their own folders rather than an arbitrary file route.
 // Weapon silhouettes feed the armory panel and finish swatches feed the skin picker; both are
 // shipped by electron-builder (`build.files`) and copied by tools/build-tauri-web.cjs.
-const assetFolders = ['/assets/glove-skins/', '/assets/weapon-icons/', '/assets/finishes/'];
+const assetFolders = ['/assets/glove-skins/', '/assets/weapon-icons/', '/assets/finishes/', '/assets/blood-decals/'];
 // Resolve a sandbox:// URL to a file inside the app directory, or null when the route is not allowlisted.
 // The resolved path must stay inside a listed asset folder, so dot segments, backslashes and encoded
 // separators cannot escape the packaged assets even on Windows.
@@ -76,19 +79,25 @@ async function writeLookSidecar(filePath, sidecar) {
   } catch (error) { console.warn('Look preset not written:', error.message); }
 }
 // Pack files the renderer may fetch as sandbox://studio/pack/<token>: each one was located and hash-checked by
-// locate-director-map-armory, and is served only while the file on disk is still the one that was checked.
+// locate-director-map-armory or read-director-map, and is served only while the file on disk is still the one that was
+// checked.
+// The armory's files share the last 256 tokens. read-director-map's large layers get a set per map read instead (see
+// mapLoadFiles), so the armory can never push a loading map's files out before the page has fetched them.
 const packFiles = new Map();
-function registerPackFile(record) {
+// The newest map read's token set first, then the one before it, kept for fetches still in flight.
+const mapLoadFiles = [];
+function registerPackFile(record, files = packFiles) {
   const token = randomUUID();
-  packFiles.set(token, record);
-  if (packFiles.size > 256) packFiles.delete(packFiles.keys().next().value);
+  files.set(token, record);
+  if (files === packFiles && packFiles.size > 256) packFiles.delete(packFiles.keys().next().value);
   return `sandbox://studio/pack/${token}`;
 }
 function packFileFor(rawUrl) {
   let url;
   try { url = new URL(rawUrl); } catch { return null; }
   const match = url.host === 'studio' && /^\/pack\/([0-9a-f-]{36})$/.exec(url.pathname);
-  return match ? packFiles.get(match[1]) ?? null : null;
+  if (!match) return null;
+  return packFiles.get(match[1]) ?? mapLoadFiles.find(files => files.has(match[1]))?.get(match[1]) ?? null;
 }
 const formats = new Map([
   ['json', 'Movement replay'], ['mp4', 'MPEG-4 video'], ['webm', 'WebM video'],
@@ -115,8 +124,61 @@ const recentTakeFolder = () => path.join(app.getPath('userData'), 'Recent takes'
 // Writes queue, so two quick saves of one take never race on its file, and quitting waits for the last one.
 let recentTakeWrites = Promise.resolve();
 
+// Saved takes live here; Load take and Save take open their dialogs in it, so saves show up in the take library.
+const takeFolder = () => path.join(app.getPath('documents'), directorFolder, 'Projects');
+
+// Crashes of the page or the GPU process go to crash.log in the app's data folder, one line each, so a lost frame or a
+// blank window can be traced afterwards. Kept to the last few hundred kB.
+const crashLogFile = () => path.join(app.getPath('userData'), 'crash.log');
+function logCrash(kind, details) {
+  const line = `${new Date().toISOString()} ${kind} ${JSON.stringify(details)}\n`;
+  console.error(line.trimEnd());
+  void appendFile(crashLogFile(), line).catch(() => {});
+}
+async function trimCrashLog() {
+  const info = await stat(crashLogFile()).catch(() => null);
+  if (info && info.size > 512 * 1024) {
+    const text = await readFile(crashLogFile(), 'utf8');
+    await writeFile(crashLogFile(), text.slice(-256 * 1024).replace(/^[^\n]*\n/, ''));
+  }
+}
+
+// Removes a leftover temporary file unless something wrote it in the last two minutes (another copy of the app
+// started from source may still be using it).
+async function removeStale(file) {
+  const info = await stat(file).catch(() => null);
+  if (info?.isFile() && Date.now() - info.mtimeMs > 120_000) await rm(file, { force: true }).catch(() => {});
+}
+// Render temporaries (`.strafe-render-<id>.tmp`, beside wherever a render goes) are listed here while they are open,
+// so one left by a crash or a closed window mid-render is removed at the next start instead of staying for good.
+const openRenderFile = () => path.join(app.getPath('userData'), 'open-renders.json');
+// Returns the listed temporaries it left in place, which stay listed so a later start checks them again.
+async function removeOrphanRenders() {
+  let listed = [];
+  try { listed = JSON.parse(await readFile(openRenderFile(), 'utf8')); } catch { return []; }
+  const temporaries = Array.isArray(listed) ? listed.filter(file => typeof file === 'string' &&
+    path.isAbsolute(file) && /^\.strafe-render-[0-9a-f-]{36}\.tmp$/.test(path.basename(file))) : [];
+  // A packaged app holds the single-instance lock, so every render listed from an earlier run is over, however recent.
+  if (app.isPackaged) {
+    await Promise.all(temporaries.map(file => rm(file, { force: true }).catch(() => {})));
+    return [];
+  }
+  // Copies started from source share this folder and can run side by side; a render still open in one of them keeps
+  // writing its file, so only one untouched for two minutes is removed.
+  await Promise.all(temporaries.map(removeStale));
+  const left = await Promise.all(temporaries.map(file => stat(file).then(() => file, () => null)));
+  return left.filter(Boolean);
+}
+// Recent takes are written through `<name>.take.json.<id>.tmp`; one an exit cut short is removed at the next start.
+async function removeOrphanTakeWrites() {
+  const folder = recentTakeFolder();
+  const names = await readdir(folder).catch(() => []);
+  await Promise.all(names.filter(name => /\.take\.json\.[0-9a-f-]{36}\.tmp$/i.test(name))
+    .map(name => removeStale(path.join(folder, name))));
+}
+
 async function takeLibraryChoices() {
-  const saved = await listTakeFiles(path.join(app.getPath('documents'), directorFolder, 'Projects'));
+  const saved = await listTakeFiles(takeFolder());
   const recent = (await listTakeFiles(recentTakeFolder())).map(file => ({ ...file, recent: true }));
   return [...saved, ...recent].sort((a, b) => b.modified - a.modified).slice(0, 48);
 }
@@ -150,7 +212,6 @@ app.whenReady().then(() => {
   const { ipcMain } = require('electron');
   let readingDirectorPack = false;
   let directorMapQueue = Promise.resolve();
-  const stagedMapScenes = new WeakMap();
   function queueMapRead(read) {
     const result = directorMapQueue.then(read);
     // The queue owns completion only. A fulfilled read may contain several hundred MiB.
@@ -198,10 +259,97 @@ app.whenReady().then(() => {
     recentTakeWrites = job.catch(() => {});
     return job;
   });
+  ipcMain.handle('open-take', async event => {
+    if (!fromStudio(event)) throw new Error('The take library is unavailable.');
+    const folder = takeFolder();
+    await mkdir(folder, { recursive: true });
+    const result = await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender), {
+      title: 'Load take', defaultPath: folder, properties: ['openFile'],
+      filters: [{ name: 'Movement replay', extensions: ['json'] }],
+    });
+    if (result.canceled || !result.filePaths[0]) return null;
+    const file = result.filePaths[0];
+    return { name: path.basename(file), text: await readJsonText(file, 128 * 1024 ** 2) };
+  });
   ipcMain.handle('read-take', async (event, id) => {
     const entry = Number.isInteger(id) ? takeLibrary[id] : null;
     if (!fromStudio(event) || !entry) throw new Error('Choose an available take.');
     return { name: entry.name, text: await readJsonText(entry.path, 128 * 1024 ** 2) };
+  });
+  // The take manager: every take in the take folder and every recent take, with its map and length. The page only
+  // ever sees one-use ids for the files, never their paths.
+  let managedTakes = new Map();
+  const detailCache = new Map();
+  const managed = (event, id) => {
+    const entry = fromStudio(event) && typeof id === 'string' ? managedTakes.get(id) : null;
+    if (!entry) throw new Error('That take is no longer there. Refresh the list.');
+    return entry;
+  };
+  ipcMain.handle('take-manager-list', async event => {
+    if (!fromStudio(event)) throw new Error('The take manager is unavailable.');
+    const saved = await listTakeFiles(takeFolder());
+    const recent = (await listTakeFiles(recentTakeFolder())).map(file => ({ ...file, recent: true }));
+    managedTakes = new Map();
+    const rows = [];
+    for (const file of [...saved, ...recent]) {
+      const key = `${file.path}|${file.size}|${file.modified}`;
+      let details = detailCache.get(key);
+      if (!details) {
+        details = await takeDetails(file.path).catch(() => ({ valid: false }));
+        detailCache.set(key, details);
+      }
+      const id = randomUUID();
+      managedTakes.set(id, file);
+      rows.push({ id, name: file.name, size: file.size, modified: file.modified, recent: file.recent === true, ...details });
+    }
+    return { folder: takeFolder(), rows };
+  });
+  ipcMain.handle('take-manager-read', async (event, id) => {
+    const entry = managed(event, id);
+    return { name: entry.name, text: await readJsonText(entry.path, 128 * 1024 ** 2) };
+  });
+  ipcMain.handle('take-manager-rename', async (event, id, name) => {
+    const entry = managed(event, id);
+    if (entry.recent) throw new Error('Keep this recent take first, then rename it.');
+    if (!validTakeName(name)) throw new Error('Use a name without \\ / : * ? " < > | and not ending in a dot or space.');
+    const target = path.join(path.dirname(entry.path), `${name.trim()}.take.json`);
+    if (target === entry.path) return true;
+    // A case-only rename is the same file on Windows; any other existing take keeps its name.
+    if (target.toLowerCase() !== entry.path.toLowerCase() && await access(target).then(() => true, () => false)) {
+      throw new Error(`A take named "${name.trim()}" already exists.`);
+    }
+    await rename(entry.path, target);
+    return true;
+  });
+  ipcMain.handle('take-manager-keep', async (event, id, name) => {
+    const entry = managed(event, id);
+    if (!validTakeName(name)) throw new Error('Use a name without \\ / : * ? " < > | and not ending in a dot or space.');
+    await mkdir(takeFolder(), { recursive: true });
+    const target = path.join(takeFolder(), `${name.trim()}.take.json`);
+    try { await copyFile(entry.path, target, fsConstants.COPYFILE_EXCL); }
+    catch (error) {
+      if (error.code === 'EEXIST') throw new Error(`A take named "${name.trim()}" already exists.`);
+      throw error;
+    }
+    return true;
+  });
+  // Deleting moves the take to the Recycle Bin, so a wrong click can be undone there.
+  ipcMain.handle('take-manager-delete', async (event, id) => {
+    const entry = managed(event, id);
+    await shell.trashItem(entry.path);
+    managedTakes.delete(id);
+    return true;
+  });
+  ipcMain.handle('take-manager-reveal', (event, id) => {
+    shell.showItemInFolder(managed(event, id).path);
+    return true;
+  });
+  ipcMain.handle('take-manager-folder', async event => {
+    if (!fromStudio(event)) throw new Error('The take manager is unavailable.');
+    await mkdir(takeFolder(), { recursive: true });
+    const failure = await shell.openPath(takeFolder());
+    if (failure) throw new Error(failure);
+    return true;
   });
   ipcMain.handle('read-director-pack', async (event, includeHaven, slots) => {
     if (!fromStudio(event) || readingDirectorPack) throw new Error('Prepared files are unavailable.');
@@ -219,45 +367,37 @@ app.whenReady().then(() => {
     return listDirectorMaps(app.getPath('documents'));
   });
   useHashCache(path.join(app.getPath('userData'), 'pack-hashes.json'));
-  app.on('before-quit', () => { void flushHashCache(); });
-  // The editor saves its take as the window closes; give that write up to 3 s to land before exiting.
+  void trimCrashLog().catch(() => {});
+  void removeOrphanTakeWrites();
+  // The GPU process restarting (a driver reset, often with another game on the GPU) is logged; Chromium restarts it.
+  app.on('child-process-gone', (_event, details) => logCrash('child-process-gone', details));
+  // The editor saves its take as the window closes, and the pack hash cache may still hold its last second of new
+  // hashes; give both writes up to 3 s to land before exiting.
   let recentTakesSettled = false;
   app.on('will-quit', event => {
     if (recentTakesSettled) return;
     recentTakesSettled = true;
     event.preventDefault();
-    void Promise.race([recentTakeWrites, new Promise(resolve => setTimeout(resolve, 3000))]).finally(() => app.quit());
+    void Promise.race([Promise.all([recentTakeWrites, flushHashCache()]), new Promise(resolve => setTimeout(resolve, 3000))])
+      .finally(() => app.quit());
   });
   const slotList = slots => Array.isArray(slots) && slots.length <= 64 && slots.every(Number.isInteger) ? slots : null;
   ipcMain.handle('read-director-map', async (event, id, options) => {
     if (!fromStudio(event)) throw new Error('Prepared maps are unavailable.');
     const armorySlots = slotList(options?.armorySlots);
-    const stageScene = options?.streamScene === true ? scene => {
-      const token = randomUUID();
-      stagedMapScenes.set(event.sender, { token, scene, offset: 0, reading: false, frame: event.senderFrame });
-      return token;
-    } : undefined;
-    return queueMapRead(() => readDirectorMap(app.getPath('documents'), id, {
-      armorySlots, lightmap: options?.lightmap === 'atlas' ? 'atlas' : options?.lightmap !== false, stageScene,
-    }));
-  });
-  ipcMain.handle('read-director-map-chunk', async (event, token, offset) => {
-    const staged = stagedMapScenes.get(event.sender);
-    if (!fromStudio(event) || !staged || staged.frame !== event.senderFrame || staged.token !== token ||
-        staged.offset !== offset || staged.reading) throw new Error('The map scene stream is unavailable.');
-    staged.reading = true;
-    try {
-      const bytes = await readStagedMapSceneChunk(staged.scene, offset);
-      if (stagedMapScenes.get(event.sender) !== staged) throw new Error('The map scene stream was replaced.');
-      staged.offset += bytes.byteLength;
-      if (staged.offset === Number(staged.scene.info.size)) stagedMapScenes.delete(event.sender);
-      return bytes;
-    } catch (error) {
-      if (stagedMapScenes.get(event.sender) === staged) stagedMapScenes.delete(event.sender);
-      throw error;
-    } finally {
-      staged.reading = false;
-    }
+    return queueMapRead(() => {
+      // locateLarge: the scene and layers of 1 MiB or more come back as pack URLs the page fetches, not as bytes in
+      // this reply.
+      const files = options?.locateLarge === true ? new Map() : null;
+      if (files) {
+        mapLoadFiles.unshift(files);
+        mapLoadFiles.length = Math.min(mapLoadFiles.length, 2);
+      }
+      return readDirectorMap(app.getPath('documents'), id, {
+        armorySlots, lightmap: options?.lightmap === 'atlas' ? 'atlas' : options?.lightmap !== false,
+        locateFile: files ? record => registerPackFile(record, files) : undefined,
+      });
+    });
   });
   ipcMain.handle('locate-director-map-armory', async (event, id, slots) => {
     if (!fromStudio(event) || !slotList(slots)) throw new Error('Prepared weapons are unavailable.');
@@ -328,9 +468,11 @@ app.whenReady().then(() => {
       if (extension === 'png' && exportFile.quick === true) {
         filePath = await quickSavePath(name, extension);
       } else {
+        const take = extension === 'json' && exportFile.kind !== 'look';
+        if (take) await mkdir(takeFolder(), { recursive: true });
         const result = await showSaveDialog(BrowserWindow.fromWebContents(event.sender), {
           title: `Save ${label.toLowerCase()}`,
-          defaultPath: `${name}.${extension}`,
+          defaultPath: take ? path.join(takeFolder(), `${name}.${extension}`) : `${name}.${extension}`,
           filters: [{ name: label, extensions: [extension] }],
           properties: ['showOverwriteConfirmation'],
         });
@@ -356,6 +498,26 @@ app.whenReady().then(() => {
   // so long or high-resolution renders never have to fit in memory.
   const videoStreams = new Map();
   const maxStreamedVideoBytes = 16 * 1024 ** 3;
+  const orphanRendersRemoved = removeOrphanRenders();
+  let renderListWrites = Promise.resolve();
+  function listOpenRenders() {
+    const open = [...videoStreams.values()].map(stream => stream.temporary);
+    renderListWrites = renderListWrites.then(() => orphanRendersRemoved)
+      .then(left => [...left, ...open])
+      .then(temporaries => temporaries.length ? writeFile(openRenderFile(), JSON.stringify(temporaries)) : rm(openRenderFile(), { force: true }))
+      .catch(() => {});
+  }
+  // A page that reloads or crashes mid-render never closes its stream: close it here and drop the half-written file.
+  function abandonRenders(senderId) {
+    let abandoned = false;
+    for (const [token, stream] of videoStreams) {
+      if (stream.sender !== senderId) continue;
+      videoStreams.delete(token);
+      abandoned = true;
+      void stream.handle.close().catch(() => {}).then(() => rm(stream.temporary, { force: true })).catch(() => {});
+    }
+    if (abandoned) listOpenRenders();
+  }
   ipcMain.handle('video-stream-open', async (event, { name, extension, quick } = {}) => {
     if (!fromStudio(event) || (extension !== 'mp4' && extension !== 'webm') ||
         typeof name !== 'string' || !/^[a-z0-9-]{1,115}$/.test(name)) throw new Error('Save is unavailable.');
@@ -375,6 +537,7 @@ app.whenReady().then(() => {
     const handle = await open(temporary, 'wx');
     const token = randomUUID();
     videoStreams.set(token, { handle, temporary, filePath, sender: event.sender.id, size: 0 });
+    listOpenRenders();
     return { token, filename: path.basename(filePath) };
   });
   const streamFor = (event, token) => {
@@ -392,6 +555,7 @@ app.whenReady().then(() => {
   ipcMain.handle('video-stream-close', async (event, token, commit, sidecar) => {
     const stream = streamFor(event, token);
     videoStreams.delete(token);
+    listOpenRenders();
     await stream.handle.close();
     if (commit === true && stream.size > 0) {
       await rename(stream.temporary, stream.filePath);
@@ -441,6 +605,23 @@ app.whenReady().then(() => {
     window.webContents.on('did-start-loading', () => cursorGuard.setActive(false));
     window.on('close', () => cursorGuard.close());
   }
+  // A crashed page reloads instead of leaving a blank window (an edited take is already under Recent takes), at most
+  // twice a minute so a page that crashes as it starts cannot loop. Automated checks only log it.
+  const pageId = window.webContents.id;
+  let crashReloads = [];
+  window.webContents.on('render-process-gone', (_event, details) => {
+    logCrash('render-process-gone', details);
+    abandonRenders(pageId);
+    if (smoke || details.reason === 'clean-exit' || window.isDestroyed()) return;
+    const now = Date.now();
+    crashReloads = crashReloads.filter(at => now - at < 60_000);
+    if (crashReloads.length >= 2) return;
+    crashReloads.push(now);
+    window.webContents.reload();
+  });
+  window.webContents.on('did-start-loading', () => abandonRenders(pageId));
+  window.on('unresponsive', () => logCrash('unresponsive', { url: window.webContents.getURL() }));
+  window.on('responsive', () => logCrash('responsive', {}));
   window.removeMenu();
   app.on('second-instance', () => {
     if (window.isDestroyed() || smoke) return;

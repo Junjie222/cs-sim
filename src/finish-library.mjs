@@ -46,7 +46,8 @@ import { NoColorSpace, RepeatWrapping, SRGBColorSpace, TextureLoader } from 'thr
 //
 // `decodeFinish()` uses three's TextureLoader and returns textures ready for
 // `applyWeaponFinish()`. The textures are cached and owned by this module;
-// call `disposeFinishTextures()` when the skin menu is torn down for good.
+// `releaseFinishTextures(inUse)` frees the ones no weapon uses beyond a few
+// recent spares, and `disposeFinishTextures()` frees them all.
 
 export const FINISH_MANIFEST_VERSION = 2;
 
@@ -795,25 +796,52 @@ function prepareTexture(texture, kind, url) {
   return texture;
 }
 
+// The cache's entries are { promise, texture }, oldest request first: a hit moves its entry to the end.
 function loadTexture(url, kind, label) {
   const key = `${kind}\u0000${url}`;
   const cached = textureCache.get(key);
-  if (cached) return cached;
+  if (cached) {
+    textureCache.delete(key);
+    textureCache.set(key, cached);
+    return cached.promise;
+  }
 
   const generation = textureGeneration;
-  const promise = textureLoader.loadAsync(url).then(texture => {
+  const entry = { promise: null, texture: null };
+  entry.promise = textureLoader.loadAsync(url).then(texture => {
     if (!texture?.isTexture) throw new Error('the loader did not return a three Texture');
     if (generation !== textureGeneration) {
       texture.dispose();
       throw new Error('the finish texture cache was disposed while loading');
     }
-    return prepareTexture(texture, kind, url);
+    entry.texture = prepareTexture(texture, kind, url);
+    return entry.texture;
   }).catch(error => {
-    if (textureCache.get(key) === promise) textureCache.delete(key);
+    if (textureCache.get(key) === entry) textureCache.delete(key);
     throw new Error(`Could not decode ${kind} texture for ${label}: ${error?.message ?? error}`);
   });
-  textureCache.set(key, promise);
-  return promise;
+  textureCache.set(key, entry);
+  return entry.promise;
+}
+
+// Decoded textures kept beyond the ones in use, for going back to a recent kit: about four finishes' colour and normal.
+export const SPARE_FINISH_TEXTURES = 8;
+
+/**
+ * Releases the GPU copies of decoded finish textures nothing uses any more. A finish is 21-85 MB of VRAM per map
+ * (4096² kits with mipmaps), and every kit tried in the buy menu stayed resident until quit. `inUse` lists the textures
+ * applied or chosen anywhere; those and the SPARE_FINISH_TEXTURES most recently requested others stay. Restore a
+ * weapon's materials before its finish is released, so a disposed texture is never drawn again.
+ */
+export function releaseFinishTextures(inUse = []) {
+  const live = new Set(inUse);
+  let spare = 0;
+  for (const [key, entry] of [...textureCache].reverse()) {
+    if (!entry.texture || live.has(entry.texture)) continue;
+    if (spare++ < SPARE_FINISH_TEXTURES) continue;
+    textureCache.delete(key);
+    entry.texture.dispose();
+  }
 }
 
 /**
@@ -847,7 +875,7 @@ export async function decodeFinish(slot, id) {
 /** Disposes every texture decoded by `decodeFinish` and empties the cache. */
 export function disposeFinishTextures() {
   textureGeneration++;
-  for (const promise of textureCache.values()) {
+  for (const { promise } of textureCache.values()) {
     promise.then(texture => texture.dispose()).catch(() => {});
   }
   textureCache.clear();

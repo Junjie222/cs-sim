@@ -7,13 +7,13 @@ import path from 'node:path';
 
 export const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-export async function launchApp(outDir, { perf = false, benchmark = false, size = process.env.STRAFE_SMOKE_SIZE } = {}) {
+export async function launchApp(outDir, { perf = false, benchmark = false, size = process.env.STRAFE_SMOKE_SIZE, extraArgs = [] } = {}) {
   const port = 9300 + Math.floor(Math.random() * 400);
   await fs.mkdir(outDir, { recursive: true });
   const saveDir = path.resolve(outDir, 'saved');
   await fs.mkdir(saveDir, { recursive: true });
   const electron = path.resolve('node_modules/electron/dist/electron.exe');
-  const child = spawn(electron, ['.', `--remote-debugging-port=${port}`, `--user-data-dir=${path.resolve(outDir, 'profile')}`], {
+  const child = spawn(electron, ['.', `--remote-debugging-port=${port}`, `--user-data-dir=${path.resolve(outDir, 'profile')}`, ...extraArgs], {
     env: { ...process.env, STRAFE_SMOKE: '1', STRAFE_SMOKE_SAVE_DIR: saveDir,
       STRAFE_PERF: perf ? '1' : '0', STRAFE_BENCHMARK: benchmark ? '1' : '0', STRAFE_SMOKE_SIZE: size ?? '' }, stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -117,5 +117,5 @@ export async function launchApp(outDir, { perf = false, benchmark = false, size 
     child.kill();
   };
   // `onEvent(method, params)` may be set to receive every CDP event (tracing, for example).
-  return Object.assign(session, { saveDir, send, evaluate, waitFor, shot, key, tap, setValue, drag, waitForMenu, openTake, statuses, consoleErrors, close });
+  return Object.assign(session, { pid: child.pid, port, saveDir, send, evaluate, waitFor, shot, key, tap, setValue, drag, waitForMenu, openTake, statuses, consoleErrors, close });
 }

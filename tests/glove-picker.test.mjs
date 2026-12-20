@@ -9,8 +9,8 @@ import {
 } from '../src/glove-picker.mjs';
 import { GLOVE_EXPORTED_LAYERS, GLOVE_SKIN_BY_ID, GLOVE_SKINS } from '../src/glove-skins.mjs';
 
-// The picker only calls document.createElement, so the same small element stub
-// as tests/armory-panel.test.mjs is enough to inspect the rendered tree.
+// The picker only calls document.createElement, so a small element stub
+// is enough to inspect the rendered tree.
 function createDocumentStub({ csp = null } = {}) {
   const doc = {
     adoptedStyleSheets: [],

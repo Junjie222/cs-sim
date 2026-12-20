@@ -10,5 +10,6 @@ __pycache__/
 # tools/cs2/install-glove-layers.mjs) are regenerated from a local CS2 export.
 /assets/finishes/
 /assets/glove-skins/
+/assets/blood-decals/
 # Source 2 Viewer crash log.
 /exceptions.txt

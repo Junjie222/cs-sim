@@ -528,9 +528,9 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, redraw = () =>
     setVar(ruler, '--ed-major', `${(width * major / duration).toFixed(3)}px`);
     setVar(ruler, '--ed-minor', `${(width * minor / duration).toFixed(3)}px`);
     const labels = [];
-    for (let t = 0; t <= duration + 1e-6 && labels.length < 400; t += major) {
+    for (let i = 0, t = 0; t <= duration + 1e-6 && labels.length < 2000; t = ++i * major) {
       const label = document.createElement('span');
-      label.textContent = major < 1 ? `${t.toFixed(1)} s` : t >= 60 && major >= 60 ? `${Math.round(t / 60)} min` : `${Math.round(t)} s`;
+      label.textContent = major < 1 ? `${t.toFixed(major === 0.5 || major === 0.1 ? 1 : 2)} s` : t >= 60 && major >= 60 ? `${Math.round(t / 60)} min` : `${Math.round(t)} s`;
       label.style.left = `${(100 * t / duration).toFixed(4)}%`;
       labels.push(label);
     }
@@ -543,12 +543,65 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, redraw = () =>
     update();
   }).observe($('timeline'));
 
+  // ── Timeline zoom: the wheel over the timeline zooms around the pointer (the toolbar's - / + / Fit too), Shift+wheel or a
+  // sideways swipe pans a zoomed timeline, and playback keeps the playhead in view. The track area is `--ed-zoom` times the column wide and everything on it is placed in % of its width, so the
+  // marks, keys, handles and ruler follow (the ruler picks finer steps from the wider width it measures).
+  const trackCol = document.querySelector('.ed-track-col');
+  const TIMELINE_ZOOM = { min: 1, max: 64, step: 1.25 };
+  let timelineZoom = 1;
+  let trackColWidth = 0;
+  new ResizeObserver(([entry]) => { trackColWidth = entry.contentRect.width; }).observe(trackCol);
+  function setTimelineZoom(next, clientX) {
+    const zoom = Math.min(TIMELINE_ZOOM.max, Math.max(TIMELINE_ZOOM.min, next));
+    if (Math.abs(zoom - timelineZoom) < 1e-6) return;
+    const area = $('timeline');
+    const colRect = trackCol.getBoundingClientRect();
+    const areaRect = area.getBoundingClientRect();
+    const pad = parseFloat(getComputedStyle(trackCol).paddingLeft) || 0;
+    const x = clientX ?? colRect.left + pad + trackColWidth / 2;
+    const at = Math.min(1, Math.max(0, (x - areaRect.left) / Math.max(1, areaRect.width)));
+    timelineZoom = zoom;
+    setVar(area, '--ed-zoom', String(zoom));
+    trackCol.classList.toggle('is-zoomed', zoom > 1);
+    setText($('ed-zoom-val'), `${zoom < 10 ? Math.round(zoom * 10) / 10 : Math.round(zoom)}×`);
+    $('ed-zoom-out').disabled = $('ed-zoom-fit').disabled = zoom <= TIMELINE_ZOOM.min || !lastTimeline.hasTake;
+    $('ed-zoom-in').disabled = zoom >= TIMELINE_ZOOM.max || !lastTimeline.hasTake;
+    // Keep the moment under the pointer where it was.
+    const width = area.getBoundingClientRect().width;
+    trackCol.scrollLeft = zoom > 1 ? at * width - (x - colRect.left - pad) : 0;
+  }
+  trackCol.addEventListener('wheel', event => {
+    if (!inEditor() || !lastTimeline.hasTake) return;
+    const sideways = event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY);
+    event.preventDefault();
+    if (sideways) trackCol.scrollLeft += event.deltaX || event.deltaY;
+    else if (event.deltaY) setTimelineZoom(timelineZoom * TIMELINE_ZOOM.step ** -Math.sign(event.deltaY), event.clientX);
+  }, { passive: false });
+  // The buttons zoom around the playhead.
+  const playheadX = () => {
+    const rect = $('timeline').getBoundingClientRect();
+    const { time, duration } = lastTimeline;
+    return rect.left + (duration > 0 ? Math.min(1, Math.max(0, time / duration)) : 0) * rect.width;
+  };
+  $('ed-zoom-in').onclick = () => setTimelineZoom(timelineZoom * 2, playheadX());
+  $('ed-zoom-out').onclick = () => setTimelineZoom(timelineZoom / 2, playheadX());
+  $('ed-zoom-fit').onclick = () => setTimelineZoom(1);
+  // While it plays, a zoomed timeline turns the page when the playhead reaches the edge of the view.
+  function followPlayhead(fraction) {
+    if (timelineZoom <= 1 || !lastTimeline.playing || !(timelineWidth > 0) || !(trackColWidth > 0)) return;
+    const x = fraction * timelineWidth;
+    const left = trackCol.scrollLeft;
+    if (x < left || x > left + trackColWidth - 8) trackCol.scrollLeft = x - trackColWidth * 0.1;
+  }
+
   // ── Every refresh: what the frame shows of the editor's state ──
   let lastTimeline = { time: 0, duration: 0, trimIn: 0, trimOut: 0, playing: false, hasTake: false };
   function movePlayhead(time) {
     lastTimeline.time = time;
     const { duration, hasTake } = lastTimeline;
-    setVar($('timeline'), '--ed-t', duration > 0 ? String(Math.min(1, Math.max(0, time / duration))) : '0');
+    const fraction = duration > 0 ? Math.min(1, Math.max(0, time / duration)) : 0;
+    setVar($('timeline'), '--ed-t', String(fraction));
+    followPlayhead(fraction);
     const current = formatSeconds(time);
     for (const item of $('cam-key-list').children) {
       item.classList.toggle('is-current', hasTake && item.firstElementChild?.textContent === current);
@@ -568,6 +621,9 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, redraw = () =>
     movePlayhead(time);
     area.classList.toggle('has-take', hasTake);
     refreshRuler(hasTake ? duration : 0);
+    if (!hasTake && timelineZoom > 1) setTimelineZoom(1);
+    $('ed-zoom-out').disabled = $('ed-zoom-fit').disabled = !hasTake || timelineZoom <= TIMELINE_ZOOM.min;
+    $('ed-zoom-in').disabled = !hasTake || timelineZoom >= TIMELINE_ZOOM.max;
     setText($('ed-mark-in-row').querySelector('.ed-ol-time'), formatSeconds(hasTake ? trimIn : 0));
     setText($('ed-mark-out-row').querySelector('.ed-ol-time'), formatSeconds(hasTake ? trimOut : 0));
     $('ed-mark-in-row').disabled = $('ed-mark-out-row').disabled = !hasTake || $('ed-to-in').disabled;
@@ -608,5 +664,6 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, redraw = () =>
   showTab(tab);
   applyTracks();
 
-  return { update, movePlayhead, setHighlights, syncCameraFov, syncSegments, showTab, get highlights() { return highlightRows; } };
+  return { update, movePlayhead, setHighlights, syncCameraFov, syncSegments, showTab, setTimelineZoom,
+    get timelineZoom() { return timelineZoom; }, get highlights() { return highlightRows; } };
 }

@@ -3,10 +3,12 @@ import { clone as cloneSkeleton } from 'three/addons/utils/SkeletonUtils.js';
 import { directorArmBone, directorHandsAnchor } from './director-clips.mjs';
 import { applyTeamRimTint, setBotGlowActive } from './director-players.mjs';
 import { mountCosmeticPart } from './cosmetic-components.mjs';
-import { setMirageColorGrade } from './local-scene.mjs';
+import { CS_SUN_RELIGHT, setMirageColorGrade } from './local-scene.mjs';
+import { aimSunLight, horizonFade, shadowRadiusFor, sunAngles, sunVector } from './sun-placement.mjs';
 import { createLutPass, setCsDebugView, useSceneToneMapping } from './cs-look.mjs';
 import { CROUCH_HEIGHT, SOURCE_UNITS_PER_METER, STAND_HEIGHT } from './movement.mjs';
-import { BOT_FALL_SECONDS, botAgentCodeForSlot, AWP_SLOT, DEAGLE_SLOT, FIREFLY_SLOT, KESTREL_SLOT, OPERATOR_SLOT, P250_SLOT, USP_SLOT, operatorSteady, usesScope, weaponEquipSeconds, WEAPONS } from './match.mjs';
+import { BOT_FALL_SECONDS, botAgentCodeForSlot, AWP_SLOT, DEAGLE_SLOT, FIREFLY_SLOT, KESTREL_SLOT, OPERATOR_SLOT, P250_SLOT, USP_SLOT, operatorSteady, scopedSpread, usesScope, weaponEquipSeconds, WEAPONS } from './match.mjs';
+import { createScopeBlur, scopeBlurHalfWidth, stepScopeBlur } from './scope-blur.mjs';
 import { TRACER_SECONDS } from './replay.mjs';
 import { createDepthOfFieldPass } from './depth-of-field.mjs';
 import { createMotionBlurPass } from './motion-blur.mjs';
@@ -16,7 +18,9 @@ import { CS_EFFECT_TIME } from './cs-effects.mjs';
 import { createCameraPathPreview } from './camera-path-preview.mjs';
 import { createWeather } from './weather.mjs';
 import { createRoutePreview } from './route-preview.mjs';
-import { applySceneLook, createGradePass, DEFAULT_LOOK, gradeIsNeutral } from './editor-look.mjs';
+import { applySceneLook, DEFAULT_LOOK, worldFxIsNeutral } from './editor-look.mjs';
+import { createLookPost, lookPostIsNeutral } from './look-post.mjs';
+import { onScreen } from './screen-target.mjs';
 import { disposeMapTextureSources, disposePreparedMapBitmap, mapTextureSourcesReleased, releaseMapBitmapsInSlices } from './map-textures.mjs';
 import { clampCs2ViewmodelOffset, CS2_VIEWMODEL_FOV, isCounterStrikeMap, sourceVerticalFov, viewmodelMotion, VIEWMODEL_PRESETS, weaponFireKick } from './viewmodel-motion.mjs';
 import { createGaitTracker, groundBelow } from './anim-gait.mjs';
@@ -24,10 +28,11 @@ import { RAGDOLL_BONES } from './ragdoll.mjs';
 import { createCs2Rig, detectCs2Clips, poseCs2Alive, syntheticAnim } from './actor-anim.mjs';
 import { drawClipNames, poseDraw } from './actor-draw.mjs';
 import { normalizeRagdollTuning } from './ragdoll-tuning.mjs';
-import { poseRagdoll } from './actor-ragdoll.mjs';
+import { poseRagdoll, warmRagdoll } from './actor-ragdoll.mjs';
 import { applyGloveStyle, bindTeamSleeves, gloveRigFor as gloveRigForMap, gloveStyleId } from './gloves.mjs';
 import { SCOPE_CIRCLE_URL } from './scope-circle.mjs';
 import { SCOPE_LENS_URL } from './scope-lens.mjs';
+import { createBloodDecals, isBloodImpact } from './blood-decals.mjs';
 import { LONG_DEAD_SECONDS } from './death-clips.mjs';
 
 const poseRotation = new THREE.Euler(0, 0, 0, 'YXZ');
@@ -55,6 +60,9 @@ const maxImpactPuffs = 96;
 const fallbackInspectSeconds = 1.15;
 const muzzleFlashSeconds = 0.048;
 const suppressedWeapons = new Set(['Ghost', 'Phantom', 'Spectre']);
+// A placed sun's shadow map covers the whole map (a 4096² depth pass of every caster), so the editor's live preview of a
+// moving sun draws it again at most this often (milliseconds). Exports and stills draw it for every move.
+export const SUN_SHADOW_PREVIEW_MS = 100;
 let muzzleFlareTexture;
 let bulletHoleTex;
 let impactPuffTex;
@@ -258,6 +266,8 @@ function muzzlePlume() {
 }
 
 let muzzlePlumeGeometry;
+// Keeps the bot gun-flash star's program compiled for the whole session (see prewarm).
+let warmFlashStar;
 
 /**
  * The world-model flash of a held gun: a camera-facing star at the muzzle plus two crossed flame tongues along the barrel,
@@ -1057,6 +1067,7 @@ function followLeftPalm(local) {
   if (!local.offhand || !local.leftPalm) return;
   const socket = local.offhandSocket;
   local.leftPalm.getWorldPosition(socket.position);
+  socket.parent.updateWorldMatrix(true, false);
   socket.parent.worldToLocal(socket.position);
 }
 
@@ -1087,8 +1098,80 @@ function setActorWeaponsVisible(local, visible) {
   });
 }
 
+// CS2 aims the third-person body with code, not clips: the view pitch bends the spine around the body's right axis, and the
+// weapon bone (wpnPivot, which hangs off root_motion rather than the hand) moves with the right hand so the gun stays gripped.
+const AIM_SPINE = [['spine_0', 0.15], ['spine_1', 0.25], ['spine_2', 0.3], ['spine_3', 0.3]];
+// On a ladder the hands stay on the rungs: the climb clips already turn the body toward the view yaw, and the view
+// pitch tilts only the neck and head.
+const AIM_LADDER = [['neck_0', 0.4], ['head_0', 0.6]];
+const _aimAxis = new THREE.Vector3();
+const _aimLocalAxis = new THREE.Vector3();
+const _aimParentQ = new THREE.Quaternion();
+const _aimQ = new THREE.Quaternion();
+const _aimHandBefore = new THREE.Matrix4();
+const _aimDelta = new THREE.Matrix4();
+const _aimPivot = new THREE.Matrix4();
+
+function aimRig(local, ladder) {
+  const key = ladder ? 'aimLadder' : 'aim';
+  if (local[key] !== undefined) return local[key];
+  const chain = ladder ? AIM_LADDER : AIM_SPINE;
+  const bones = chain.map(([name]) => local.model.getObjectByName(name));
+  const hand = local.model.getObjectByName('hand_R');
+  const pivot = ladder ? null : local.weaponSocket?.parent ?? null;
+  local[key] = bones.every(Boolean) && hand ? {
+    chain, bones, hand, pivot,
+    // What the mixer last wrote, put back before it runs: it skips bones whose blended value did not change.
+    saved: null, quats: bones.map(() => new THREE.Quaternion()), pivotPos: new THREE.Vector3(), pivotQuat: new THREE.Quaternion(),
+  } : null;
+  return local[key];
+}
+
+/** Undoes last frame's aim bend so an unchanged mixer frame does not stack bends. */
+function restoreCs2Aim(local) {
+  for (const aim of [local.aim, local.aimLadder]) {
+    if (!aim?.saved) continue;
+    aim.bones.forEach((bone, i) => bone.quaternion.copy(aim.quats[i]));
+    if (aim.pivot) { aim.pivot.position.copy(aim.pivotPos); aim.pivot.quaternion.copy(aim.pivotQuat); }
+    aim.saved = false;
+  }
+}
+
+function applyCs2Aim(actor, local, pose) {
+  const pitch = Math.max(-1.45, Math.min(1.45, pose.pitch ?? 0));
+  if (Math.abs(pitch) < 1e-4) return;
+  const aim = aimRig(local, pose.anim?.ladder === true);
+  if (!aim) return;
+  aim.bones.forEach((bone, i) => aim.quats[i].copy(bone.quaternion));
+  if (aim.pivot) { aim.pivotPos.copy(aim.pivot.position); aim.pivotQuat.copy(aim.pivot.quaternion); }
+  aim.saved = true;
+  // Only the right hand's chain and the gun pivot's are read here; the frame's render updates the rest of the rig.
+  aim.hand.updateWorldMatrix(true, false);
+  aim.pivot?.updateWorldMatrix(true, false);
+  _aimHandBefore.copy(aim.hand.matrixWorld);
+  // Turning forward (-sin yaw, 0, -cos yaw) toward up is a positive turn about forward x up = (cos yaw, 0, -sin yaw).
+  _aimAxis.set(Math.cos(pose.yaw), 0, -Math.sin(pose.yaw));
+  aim.chain.forEach(([, share], i) => {
+    const bone = aim.bones[i];
+    // A turn about a fixed world axis leaves that axis in place, so every bone's parent frame can be read before the bend.
+    bone.parent.getWorldQuaternion(_aimParentQ);
+    _aimLocalAxis.copy(_aimAxis).applyQuaternion(_aimParentQ.invert());
+    bone.quaternion.premultiply(_aimQ.setFromAxisAngle(_aimLocalAxis, pitch * share));
+  });
+  aim.hand.updateWorldMatrix(true, false);
+  if (aim.pivot) {
+    _aimDelta.copy(aim.hand.matrixWorld).multiply(_aimHandBefore.invert());
+    _aimPivot.copy(aim.pivot.parent.matrixWorld).invert().multiply(_aimDelta).multiply(aim.pivot.matrixWorld);
+    _aimPivot.decompose(aim.pivot.position, aim.pivot.quaternion, _aimLocalAxis);
+    aim.pivot.updateWorldMatrix(false, false);
+  }
+}
+
 function poseCs2Actor(actor, local, pose, stance, swing, speed, extra) {
   const rig = local.cs2;
+  restoreCs2Aim(local);
+  // Holding a knife moves the body in the CS2 knife stance (its knife_* clips), as the game does.
+  rig.stance = local.knifeAsset ? 'knife' : 'rifle';
   const death = extra?.death;
   if (local.weaponSocket) local.weaponSocket.visible = !death;
   setActorWeaponsVisible(local, !death);
@@ -1116,6 +1199,7 @@ function poseCs2Actor(actor, local, pose, stance, swing, speed, extra) {
   poseCs2Alive(rig, extra?.anim ?? syntheticAnim(local.synthAnim ??= {}, speed, stance, swing));
   actor.rotation.set(0, pose.yaw + rig.bodyYaw, 0);
   poseActorDraw(local, pose, extra?.anim?.crouch ?? stance);
+  applyCs2Aim(actor, local, pose);
   followLeftPalm(local);
 }
 
@@ -1267,10 +1351,15 @@ function createShotEffects(scene) {
   sparks.name = 'ShotSparks';
   puffs.name = 'ShotPuffs';
   const meshes = [beams, impacts, holes, sparks, puffs];
+  const white = new THREE.Color(1, 1, 1);
   for (const mesh of meshes) {
     mesh.visible = false;
     mesh.frustumCulled = false;
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    // Every effect is tinted per instance. Creating the colour buffer now keeps the shader the map warm-up compiles;
+    // three adds it on the first setColorAt, which used to compile five programs mid-match on the first shot.
+    mesh.setColorAt(0, white);
+    mesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
     scene.add(mesh);
   }
   const transform = new THREE.Object3D();
@@ -1311,10 +1400,15 @@ function createShotEffects(scene) {
   let lastHoleCount = 0;
   let lastHoleStamp = '';
   let lastHoleHash = NaN;
-  return function update(tracers, surfaceImpacts, camera, muzzleStart) {
+  const updateBlood = createBloodDecals(scene);
+  return function update(tracers, allImpacts, camera, muzzleStart) {
+    // CS2 blood splats are decals of their own; every other impact makes holes, sparks and mist below.
+    const blood = allImpacts?.length ? allImpacts.filter(isBloodImpact) : [];
+    const surfaceImpacts = blood.length ? allImpacts.filter(ev => !isBloodImpact(ev)) : allImpacts;
+    const bloodChanging = updateBlood(blood);
     const hasTracers = Boolean(tracers?.length);
     const hasImpacts = Boolean(surfaceImpacts?.length);
-    if (!hasTracers && !hasImpacts && meshes.every(m => !m.visible)) return false;
+    if (!hasTracers && !hasImpacts && meshes.every(m => !m.visible)) return bloodChanging;
 
     let beamCount = 0;
     let impactCount = 0;
@@ -1508,7 +1602,7 @@ function createShotEffects(scene) {
     lastHoleCount = holeCount;
     lastHoleStamp = holeStamp;
     lastHoleHash = holeHash;
-    return changed;
+    return changed || bloodChanging;
   };
 }
 
@@ -1610,11 +1704,14 @@ function createScopeView() {
           float aperture = scopeReady > 0.5 ? clamp(texture2D(scopeCircle, circleUv).a * 1.35, 0.0, 1.0) : procedural;
           float inside = 1.0 - smoothstep(0.44, 0.5, radius);
           float rimVignette = smoothstep(0.35, 0.492, radius) * 0.30;
-          float blurWidth = mix(0.00075, 0.0135, clamp(blur, 0.0, 1.0));
-          float coreWidth = mix(0.00055, 0.0032, clamp(blur, 0.0, 1.0));
-          float lineX = 1.0 - smoothstep(coreWidth, coreWidth + blurWidth, stroke.x);
-          float lineY = 1.0 - smoothstep(coreWidth, coreWidth + blurWidth, stroke.y);
-          float lineAlpha = max(lineX, lineY) * mix(0.98, 0.46, clamp(blur, 0.0, 1.0));
+          // blur is half the band in screen heights, as far as the weapon's random error reaches at this zoom. The
+          // lines spread into a soft band that fades as it widens, so a wide smear stays a gray haze over the view.
+          float blurWidth = max(blur, 0.00075);
+          float coreWidth = mix(0.00055, 0.0026, smoothstep(0.0, 0.04, blur));
+          vec2 falloff = clamp((stroke - coreWidth) / blurWidth, 0.0, 1.0);
+          vec2 band = (1.0 - falloff) * (1.0 - falloff);
+          float strength = 0.98 * clamp(pow(0.0016 / (coreWidth + blurWidth), 0.42), 0.2, 1.0);
+          float lineAlpha = max(band.x, band.y) * strength;
           float alpha = clamp(max(aperture, max(rimVignette, lineAlpha)), 0.0, 1.0);
           vec3 lens = texture2D(scopeLens, circleUv).rgb;
           gl_FragColor = vec4(lens * 0.85 * inside, max(alpha, inside * 0.14));
@@ -1642,7 +1739,14 @@ function createScopeView() {
     renderer.autoClear = false;
     try { renderer.render(scene, camera); } finally { renderer.autoClear = autoClear; }
   }
-  return { draw, dispose() {
+  // The overlay is its own scene, so the map's warm-up misses it: compile it and upload its two images before the first
+  // scope does. Call with the target the warm-up draws into bound, so the program matches the screen's.
+  function warm(renderer) {
+    return renderer.compileAsync(scene, camera).then(() => {
+      for (const texture of [scopeCircle, scopeLens]) renderer.initTexture(texture);
+    });
+  }
+  return { draw, warm, dispose() {
     mesh.geometry.dispose();
     scopeCircle.dispose();
     scopeLens.dispose();
@@ -1719,6 +1823,53 @@ function liveBotAnim(ud, pose, index, row, time) {
   return tracker.step(sample, step, ud.gaitAnim ??= {});
 }
 
+// The map sun's authored placement: where it and its target stand, its shadow box and softness, its angles, and the
+// map's own procedural sky (local-scene.mjs addImportedAtmosphere) whose glow follows it.
+function recordMapSun(light) {
+  light.updateMatrixWorld();
+  light.target.updateMatrixWorld();
+  const toSun = light.getWorldPosition(new THREE.Vector3()).sub(light.target.getWorldPosition(new THREE.Vector3()));
+  const camera = light.shadow?.camera;
+  let bounds = light.userData.shadowBounds?.isBox3 ? light.userData.shadowBounds.clone() : null;
+  if (!bounds && camera?.isOrthographicCamera) {
+    // Without a recorded box, the ground the map's shadow camera covers: its frustum, flattened to its middle depth.
+    light.shadow.updateMatrices(light);
+    bounds = new THREE.Box3();
+    const middle = -(camera.near + camera.far) / 2, depth = (camera.far - camera.near) / 4;
+    for (let i = 0; i < 8; i += 1) {
+      const corner = new THREE.Vector3(i & 1 ? camera.right : camera.left, i & 2 ? camera.top : camera.bottom, middle + (i & 4 ? depth : -depth));
+      bounds.expandByPoint(corner.applyMatrix4(camera.matrixWorld));
+    }
+  }
+  bounds ??= new THREE.Box3().setFromCenterAndSize(light.target.getWorldPosition(new THREE.Vector3()), new THREE.Vector3(90, 90, 90));
+  const skies = [];
+  let root = light;
+  while (root.parent) root = root.parent;
+  root.traverse(node => {
+    const uniforms = node.material?.uniforms;
+    if (node.name === 'Daylight sky' && uniforms?.sunDirection?.value?.isVector3) skies.push({ uniforms, direction: uniforms.sunDirection.value.clone() });
+  });
+  return {
+    position: light.position.clone(), target: light.target.position.clone(), bounds, skies,
+    radius: light.shadow?.radius ?? 1,
+    camera: camera && { left: camera.left, right: camera.right, top: camera.top, bottom: camera.bottom, near: camera.near, far: camera.far },
+    ...sunAngles(toSun),
+  };
+}
+
+function restoreMapSun(light, authored) {
+  light.position.copy(authored.position);
+  light.target.position.copy(authored.target);
+  light.updateMatrixWorld();
+  light.target.updateMatrixWorld();
+  const camera = light.shadow?.camera;
+  if (camera && authored.camera) {
+    Object.assign(camera, authored.camera);
+    camera.updateProjectionMatrix();
+    light.shadow.updateMatrices(light);
+  }
+}
+
 export function createView(scene, map, { localWeapons = new Map(), localPlayers = new Map(), gloveStyles = {} } = {}) {
   let gloves = { ct: gloveStyleId(gloveStyles.ct), t: gloveStyleId(gloveStyles.t) };
   const gloveFor = team => gloves[team === 'ct' ? 'ct' : 't'] ?? 'default';
@@ -1749,6 +1900,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
   const lastCamera = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, fov: 90 };
   const cameraEuler = new THREE.Euler(0, 0, 0, 'YXZ');
   const scopeView = createScopeView();
+  const scopeBlur = createScopeBlur();
   const viewmodelScene = new THREE.Scene();
   viewmodelScene.name = 'FirstPersonViewmodels';
   const viewmodelCamera = new THREE.PerspectiveCamera(defaultViewmodelFov, 1, viewmodelNear, 10);
@@ -1777,6 +1929,37 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     else if (object.castShadow && object.shadow) dynamicShadows = true;
     if (counterStrike && object.isDirectionalLight && object.castShadow) sceneKey ??= object;
   });
+  // The map's sun, which the World page can move (sun-placement.mjs). Its authored placement is kept to go back to.
+  let sunLight = sceneKey;
+  if (!sunLight) scene.traverse(object => { if (!sunLight && object.isDirectionalLight && object.castShadow) sunLight = object; });
+  const mapSun = sunLight && recordMapSun(sunLight);
+  let sunState = '';
+  let sunRelit = false;
+  // A moved sun whose static shadow maps have not been drawn again yet, and when they last were (performance.now()).
+  let sunShadowStale = false;
+  let sunShadowDrawnAt = -Infinity;
+  const sunShadowDue = () => sunShadowStale && performance.now() - sunShadowDrawnAt >= SUN_SHADOW_PREVIEW_MS;
+  const mapSunIntensity = sunLight?.intensity > 0 ? sunLight.intensity : 1;
+  // The frame pipeline (frame-pipeline.mjs), handed over by the app with its settings: upscaling, temporal anti-aliasing and
+  // the World page's screen-space atmosphere run through it.
+  let framePipeline = null;
+  let hookedPipeline = null;
+  let frameSettings = { mode: 'off', scale: 1, sharpness: 0 };
+  let frameReset = false;
+  const frameSun = { direction: new THREE.Vector3(0, 1, 0), color: new THREE.Color(1, 1, 1), visible: false };
+  /** The sun as the screen-space atmosphere sees it: toward the sun, its colour at the map's strength 1, and whether it shines. */
+  function currentSun() {
+    if (sunLight) {
+      sunLight.getWorldPosition(frameSun.direction).sub(sunLight.target.getWorldPosition(lightTarget)).normalize();
+      frameSun.color.copy(sunLight.color).multiplyScalar(Math.min(3, sunLight.intensity / mapSunIntensity));
+      frameSun.visible = sunLight.intensity > 1e-3 && frameSun.direction.y > -0.05;
+    } else {
+      frameSun.direction.set(0.3, 0.85, 0.2).normalize();
+      frameSun.color.setRGB(1, 1, 1);
+      frameSun.visible = false;
+    }
+    return frameSun;
+  }
   let shadowRenderer;
   let shadowRenderInfo;
   const playerModel = actorModel(0xa1ad76);
@@ -1846,6 +2029,27 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
   // { x, y, z, yaw, pitch, roll, fov } with fov as a Source (4:3 horizontal) field of view.
   function draw(renderer, pose, mode, time, thumbnailSize) {
     useRagdollTuning(pose.ragdoll);
+    // A moved sun draws every shadow caster of the map into its shadow map again. The editor's live preview of a keyed
+    // or dragged sun (pose.throttleSunShadow) moves it at most every SUN_SHADOW_PREVIEW_MS, and the app draws one more
+    // frame once the last move is due (sunShadowDue); exports and stills move it on every change.
+    if (sunShadowStale && (!pose.throttleSunShadow || sunShadowDue())) placeSun();
+    // Shared by every baked program, so each view sets it for its own map.
+    CS_SUN_RELIGHT.value = sunRelit ? 1 : 0;
+    const piped = Boolean(framePipeline) && !thumbnailSize && renderer.isWebGLRenderer && !renderer.getRenderTarget() &&
+      (frameSettings.mode !== 'off' || frameSettings.scale !== 1 || !worldFxIsNeutral(look));
+    if (piped) {
+      if (hookedPipeline !== framePipeline) {
+        framePipeline.hook(scene);
+        framePipeline.hook(viewmodelScene);
+        hookedPipeline = framePipeline;
+      }
+      framePipeline.begin(renderer, { ...frameSettings, cameras: [camera, viewmodelCamera], reset: frameReset || Boolean(pose.motionBlurReset) });
+      frameReset = false;
+    } else if (framePipeline && !thumbnailSize && renderer.isWebGLRenderer && !renderer.getRenderTarget()) framePipeline.idle();
+    const needGrade = !thumbnailSize && !lookPostIsNeutral(look);
+    // The CS2 LUT alone reads the pipeline's finished frame directly instead of copying the canvas back.
+    const lutOnly = !needGrade && Boolean(csLut) && !thumbnailSize;
+    let resolved = null;
     const baseExposure = renderer.toneMappingExposure;
     // CS maps with an environment layer use the map's CS2 curve and authored exposure; the rest keep ACES.
     const sceneExposure = useSceneToneMapping(renderer, scene) ?? baseExposure;
@@ -1855,13 +2059,15 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     } finally {
       staticVisibility?.restore();
       renderer.toneMappingExposure = baseExposure;
+      // Resolves the internal frame onto the canvas at full size (or, for the LUT, into a texture of that size); the grade
+      // below then runs there as before.
+      if (piped) resolved = framePipeline.end(renderer, { camera, toTexture: lutOnly });
     }
-    const needGrade = !thumbnailSize && !gradeIsNeutral(look);
     if (needGrade) {
-      // Combine the CS2 LUT and screen-space grade into a single framebuffer copy + quad pass.
-      (gradePass ??= createGradePass(csLut)).render(renderer, look, time);
-    } else if (csLut && !thumbnailSize) {
-      (lutPass ??= createLutPass(csLut)).render(renderer);
+      // The CS2 LUT, grade and lens effects (look-post.mjs: bloom chain, halation, flare, streak, distortion, grain).
+      (gradePass ??= createLookPost(csLut)).render(renderer, look, time);
+    } else if (lutOnly) {
+      (lutPass ??= createLutPass(csLut)).render(renderer, resolved);
     }
     cameraEuler.setFromQuaternion(camera.quaternion, 'YXZ');
     Object.assign(lastCamera, { x: camera.position.x, y: camera.position.y, z: camera.position.z,
@@ -1922,6 +2128,8 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     }
     // A free camera that starts at the player's eyes would sit inside the head, so the model steps aside until it flies off.
     playerModel.visible = mode !== 'pov' && !(override && camera.position.distanceTo(origin) < 0.5);
+    // A hidden rig is not posed, so its ~150 bones need no world matrices: skip them in the scene's per-frame update.
+    playerModel.matrixWorldAutoUpdate = playerModel.visible;
     const team = pose.team === 'ct' ? 'ct' : 't';
     const opposingTeam = team === 'ct' ? 't' : 'ct';
     if (playerModel.visible) {
@@ -1962,18 +2170,23 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
         playerModel.position.y += fall * 0.19;
       }
     }
+    // The weather's roof map is drawn before the static map is culled for this camera: roofs off screen still shelter.
+    let weatherActive = false;
+    if (thumbnailSize) weather.hide();
+    else weatherActive = weather.update(renderer, camera, look, time, currentSun());
     // Skinned mesh bounds are stale after posing. Cull the entire rig only when its full range of
     // motion is outside the shot, including held items, the possible slide and a drop to a lower floor.
     // A fresh shadow map also needs geometry behind the camera.
     const blurStrength = Number.isFinite(pose.motionBlur)
       ? THREE.MathUtils.clamp(pose.motionBlur, 0, 1.5) : 0;
-    const focusing = look.dof > 0 && renderer.isWebGLRenderer && !thumbnailSize && !renderer.getRenderTarget();
+    // The frame pipeline's targets count as the screen (screen-target.mjs).
+    const focusing = look.dof > 0 && renderer.isWebGLRenderer && !thumbnailSize && onScreen(renderer);
     const canBlur = blurStrength > 0 && renderer.isWebGLRenderer && !thumbnailSize &&
-      mode !== 'wide' && !renderer.getRenderTarget();
+      mode !== 'wide' && onScreen(renderer);
     const cameraOnly = renderer.isWebGLRenderer && !dynamicShadows && !staticShadows.some(shadow => shadow.needsUpdate);
     // Occlusion queries also run under camera motion blur: they test the blur pass's world target.
     const useOcclusion = cameraOnly && staticVisibility && !thumbnailSize && !pose.playback &&
-      !focusing && renderer.getRenderTarget?.() === null;
+      !focusing && onScreen(renderer);
     const cullActors = cameraOnly && map.teamModels;
     if (cameraOnly && (staticVisibility || cullActors)) {
       camera.updateMatrixWorld();
@@ -1992,6 +2205,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       const model = bots[index];
       const row = pose.bots?.[index];
       model.visible = Boolean(row);
+      model.matrixWorldAutoUpdate = model.visible;
       if (model.visible) {
         const defeated = row[5] === 0;
         const deathAge = defeated ? pose.botDeathAges?.[index] ?? BOT_FALL_SECONDS : null;
@@ -2071,7 +2285,8 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
             scratchBox.max.set(row[0] + reach, row[1] + (defeated ? 3.5 : 2.6), row[2] + reach);
             model.visible = viewFrustum.intersectsBox(scratchBox);
             // Keep live gait and falls advancing off camera. A take can reconstruct either on demand.
-            if (!model.visible && (!defeated || pose.botDeathAnim)) continue;
+            // An unposed rig keeps its last bones; leave it out of the scene's world-matrix update until it is back in view.
+            if (!model.visible && (!defeated || pose.botDeathAnim)) { model.matrixWorldAutoUpdate = false; continue; }
           }
         }
         botPoseScratch.x = row[0];
@@ -2083,7 +2298,10 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
         botPoseScratch.botDeathAge = deathAge;
         botPoseScratch.botDeathZone = deathZone;
         botPoseScratch.botIndex = index;
-        botPoseScratch.weapon = 0;
+        // A pistol round puts the team pistol in every bot's hand; other rounds keep the rig's own rifle.
+        const botGun = Number.isInteger(pose.botWeapon) && cs2 ? weaponAt(pose.botWeapon) : undefined;
+        if (cs2) setActorHeldWeapon(model, botGun, false);
+        botPoseScratch.weapon = botGun ? pose.botWeapon : 0;
         botPoseScratch.equipAge = ud.drawAt == null ? Infinity : time - ud.drawAt;
         poseActor(model, botPoseScratch, defeated ? 0 : time + index * 0.23, botSpeed, extra);
         // A take keeps only each tick's shot flag: the flash runs from the first frame that shows a firing tick.
@@ -2119,6 +2337,8 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       const allyCode = botAgentCodeForSlot(0, { playerAgent: pose.agentCode ?? 'Wushu' });
       const source = map.teamModels ? map.teamModels.get(team) : resolveLocalPlayer(localPlayers, allyCode);
       useLocalActor(teammateModel, source, 'ally');
+      // The runboost teammate runs with the knife out, as players do.
+      if (source) setActorHeldWeapon(teammateModel, weaponAt(FIREFLY_SLOT), true);
       teammateModel.userData.weapon.visible = !source;
       teammateModel.visible = true;
       poseActor(teammateModel, teammate, time, teammate.speed);
@@ -2162,25 +2382,13 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       model.position.x -= 0.05 * inspect;
       poseWeapon(model, pose, time);
     }
+    // CS2 draws no blob under a living player (a fixed disc at the feet read as a stain, even mid-jump); only a corpse keeps
+    // soft contacts under its settling bones.
     let shadowCount = playerModel.visible && dead ? addFallShadows(playerModel, 0) : 0;
-    if (playerModel.visible && !dead) {
-      shadowTransform.position.set(x, y + 0.015, z);
-      shadowTransform.scale.set(1, 1, 1);
-      shadowTransform.updateMatrix();
-      contactShadows.setMatrixAt(shadowCount++, shadowTransform.matrix);
-    }
     for (let index = 0; index < bots.length; index += 1) {
       const model = bots[index];
       const row = pose.bots?.[index];
-      if (!model.visible || !row) continue;
-      if (row[5] <= 0) {
-        shadowCount = addFallShadows(model, shadowCount);
-        continue;
-      }
-      shadowTransform.position.set(row[0], row[1] + 0.015, row[2]);
-      shadowTransform.scale.set(1, 1, 1);
-      shadowTransform.updateMatrix();
-      contactShadows.setMatrixAt(shadowCount++, shadowTransform.matrix);
+      if (model.visible && row && row[5] <= 0) shadowCount = addFallShadows(model, shadowCount);
     }
     contactShadows.count = shadowCount;
     contactShadows.visible = shadowCount > 0;
@@ -2209,9 +2417,6 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       const spinTime = grenade.restedAt ?? grenade.age;
       model.rotation.set(spinTime * 9, spinTime * 5, 0.3);
     }
-    let weatherActive = false;
-    if (thumbnailSize) weather.hide();
-    else weatherActive = weather.update(renderer, camera, look, time);
     editorSky?.update(time);
     if (Number.isFinite(time)) CS_EFFECT_TIME.value = time;
     let blurred = false;
@@ -2241,13 +2446,19 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       }
     }
     if (useOcclusion && renderedWorld) staticVisibility?.testOcclusion?.(renderer, camera);
+    if (framePipeline?.active()) {
+      // The world is drawn: screen-space atmosphere goes on it now, under the scope, viewmodel and overlays. Depth of field
+      // and motion blur drew the world into their own targets, so the world's depth is theirs.
+      const ownDepth = focusing ? depthOfField?.depthTexture() : blurred && canBlur ? motionBlur?.depthTexture() : null;
+      framePipeline.afterWorld(renderer, { camera, look, time, sun: currentSun(), depthTexture: ownDepth ?? null, shelter: weather.shelter() });
+    }
     if (scopeLevel) {
       const csgoScope = counterStrike || pose.weapon === AWP_SLOT;
-      const moveBlur = csgoScope
-        ? THREE.MathUtils.clamp((pose.grounded === false ? 0.88 : 0) + speed / 3.4, 0, 1)
+      const blur = csgoScope
+        ? stepScopeBlur(scopeBlur, scopeBlurHalfWidth(scopedSpread(pose, pose.weapon), camera.fov), time)
         : 0;
-      scopeView.draw(renderer, camera.aspect, pose.weapon === OPERATOR_SLOT || operatorSteady(pose), { csgo: csgoScope, blur: moveBlur });
-    }
+      scopeView.draw(renderer, camera.aspect, pose.weapon === OPERATOR_SLOT || operatorSteady(pose), { csgo: csgoScope, blur });
+    } else scopeBlur.time = null;
     if (!held) {
       if (showBotEsp) (botEsp ??= createBotEsp()).draw(renderer, camera, pose);
       return;
@@ -2352,13 +2563,23 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       disposeMapTextureSources(root);
       root.clear();
     }
+    const shared = new Set([muzzleFlareTexture, bulletHoleTex, impactPuffTex, contactShadowTex]);
     for (const material of materials) {
       for (const value of Object.values(material)) {
-        if (value?.isTexture && value !== muzzleFlareTexture && value !== bulletHoleTex &&
-            value !== impactPuffTex && value !== contactShadowTex) textures.add(value);
+        if (value?.isTexture && !shared.has(value)) textures.add(value);
+      }
+      // Shader materials sample through uniforms (the blood decal atlas). Render-target and depth textures there belong
+      // to the pass that drew them, which releases them itself.
+      for (const uniform of Object.values(material.uniforms ?? {})) {
+        for (const value of [uniform?.value].flat()) {
+          if (value?.isTexture && !value.isRenderTargetTexture && !value.isDepthTexture && !shared.has(value)) textures.add(value);
+        }
       }
       material.dispose();
     }
+    // Textures the world samples only through onBeforeCompile uniforms (the CS2 baked sun shadow and stationary lights),
+    // which no material property leads to; map-load.mjs lists them here so they go with the map.
+    for (const texture of scene.userData.ownedTextures ?? []) textures.add(texture);
     for (const texture of textures) {
       texture.dispose();
       disposePreparedMapBitmap(texture);
@@ -2385,9 +2606,18 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     }
     const prevShadowVis = contactShadows.visible
     contactShadows.visible = true
+    // A bot's gun flash hangs off its held gun, which is only attached in play: compile the flash's star and
+    // flame materials with the map, or the first bot that shoots compiles three programs mid-round.
+    // The warm star is never disposed: disposing its material would release the program it just compiled.
+    const flashWarm = new THREE.Group()
+    warmFlashStar ??= muzzleFlare()
+    muzzlePlumeGeometry ??= new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0)
+    flashWarm.add(warmFlashStar, new THREE.Mesh(muzzlePlumeGeometry, muzzlePlume()))
+    scene.add(flashWarm)
     try {
       await renderer.compileAsync(scene, camera)
     } finally {
+      flashWarm.removeFromParent()
       contactShadows.visible = prevShadowVis
       for (const [bot, vis] of mountedTeamBots) bot.visible = vis
     }
@@ -2460,8 +2690,14 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
 
   async function warmHotbarNow(renderer, slots, team) {
     if (!renderer.isWebGLRenderer || renderer.getRenderTarget()) return;
+    // A warm-up holds for one renderer and one pair of hands: another glove, glove rig or sleeve brings textures of its own.
+    const hands = { info: renderer.info, glove: gloveFor(team), rig: gloveRigFor(team), sleeve: sleeveFor(team) };
+    const warmed = asset => {
+      const done = warmedHotbar.get(asset);
+      return Boolean(done) && Object.keys(hands).every(key => done[key] === hands[key]);
+    };
     const pending = [...new Set(slots)].map(slot => [slot, weaponAt(slot)])
-      .filter(([slot, asset]) => viewWeapons[slot] && asset && warmedHotbar.get(asset) !== renderer.info);
+      .filter(([slot, asset]) => viewWeapons[slot] && asset && !warmed(asset));
     if (!pending.length) return;
     // Use the display shader path in a tiny target. Weapons still upload their original textures and buffers.
     const target = new THREE.WebGLRenderTarget(4, 4, { colorSpace: renderer.outputColorSpace, internalFormat: 'RGBA8' });
@@ -2525,7 +2761,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
           renderer.autoClear = true;
           renderer.setRenderTarget(target);
           renderer.render(viewmodelScene, viewmodelCamera);
-          warmedHotbar.set(asset, renderer.info);
+          warmedHotbar.set(asset, hands);
         } finally {
           renderer.setRenderTarget(null);
           renderer.autoClear = autoClear;
@@ -2535,6 +2771,8 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     } finally {
       target.dispose();
     }
+    // A grenade is also thrown into the world as its world model.
+    await warmWorldModels(renderer, pending.map(([slot]) => slot).filter(slot => WEAPONS[slot]?.category === 'Grenade'));
   }
 
   function releaseWeaponAsset(asset) {
@@ -2562,6 +2800,40 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     }
     const custom = editorSky.set(id, { brightness: look.sky, fog: look.fog, fogColor: look.fogColor });
     for (const [node, visible] of mapSkies) node.visible = custom ? false : visible;
+    // A placed sun takes the sky's sun disc and glow with it, so the sky never shows the sun opposite the shadows.
+    if (custom && look.sunPlace === 'placed') editorSky.setSunDirection(sunVector(look.sunAzimuth, look.sunElevation));
+  }
+
+  /**
+   * Sets the sun's softness and fade for the look, and notes when the look moves it (placeSun then moves it). Softness is
+   * the PCF filter width the lit shaders sample the shadow map with, so a softer sun reuses the map as it is.
+   */
+  function applySun() {
+    if (!sunLight) return;
+    const placed = look.sunPlace === 'placed';
+    const state = placed ? `${look.sunAzimuth}|${look.sunElevation}` : 'map';
+    if (placed) sunLight.intensity *= horizonFade(look.sunElevation);
+    sunLight.shadow.radius = shadowRadiusFor(mapSun.radius, look.sunSoftness);
+    if (state === sunState) return;
+    sunState = state;
+    sunShadowStale = true;
+  }
+
+  /**
+   * Moves the map's sun to the look's placement (or back to the map's own), refits its shadow map around the same ground
+   * and draws the shadow maps again. The light, its shadow and the sky's sun move together, so a throttled preview shows
+   * the sun a moment late rather than shadows that no longer fit the light.
+   */
+  function placeSun() {
+    const placed = look.sunPlace === 'placed';
+    sunRelit = placed;
+    if (placed) aimSunLight(THREE, sunLight, sunVector(look.sunAzimuth, look.sunElevation), mapSun.bounds);
+    else restoreMapSun(sunLight, mapSun);
+    for (const sky of mapSun.skies) sky.uniforms.sunDirection.value.copy(placed ? vector.copy(sunVector(look.sunAzimuth, look.sunElevation)) : sky.direction);
+    for (const shadow of staticShadows) shadow.needsUpdate = true;
+    sunShadowStale = false;
+    sunShadowDrawnAt = performance.now();
+    stillView?.invalidate();
   }
 
   async function warmWorld(renderer, { motionBlur: blur = false, botEsp: esp = false } = {}) {
@@ -2569,6 +2841,9 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     const passes = [];
     if (blur) passes.push((motionBlur ??= createMotionBlurPass()).warm(renderer));
     if (esp) passes.push((botEsp ??= createBotEsp()).warm(renderer));
+    // The first corpse of a session would otherwise build its ragdoll on cold code, on the kill frame.
+    const rigSource = map.teamModels?.values().next().value;
+    if (rigSource?.scene && map.spawn) warmRagdoll(() => cloneSkeleton(rigSource.scene), ragdollWorld, map.spawn);
     staticVisibility?.restore();
     const culled = [];
     scene.traverse(node => {
@@ -2580,15 +2855,65 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     try {
       renderer.setRenderTarget(target);
       renderer.render(scene, camera);
+      passes.push(scopeView.warm(renderer));
     } finally {
       renderer.setRenderTarget(previousTarget);
       for (const node of culled) node.frustumCulled = true;
       target.dispose();
     }
+    passes.push(warmWorldModels(renderer, [...map.weapons?.keys() ?? []].filter(slot =>
+      slot === 1 || slot === USP_SLOT || slot === FIREFLY_SLOT || WEAPONS[slot]?.category === 'Grenade')));
     await Promise.all(passes);
   }
 
-  return { draw, dispose, prewarm, warmWorld, warmHotbar, releaseWeaponAsset, releaseTextureSources,
+  /**
+   * Weapons join the world scene mid-round as thrown grenades, the pistol-round bots' pistols (slot 1 or the USP-S) and a
+   * runboost teammate's knife, each a copy of the armory's world model. Compile those models against the map's lights and
+   * upload their textures a few at a time, so the first throw or pistol round does not link programs and upload mid-play.
+   */
+  async function warmWorldModels(renderer, slots) {
+    const entries = [];
+    for (const slot of slots) {
+      const asset = map.weapons?.get(slot);
+      if (!asset?.scene) continue;
+      const models = WEAPONS[slot]?.category === 'Grenade' ? [asset.scene]
+        : [asset.socketModel ?? asset.scene, asset.offhandSocketModel, ...(asset.actorParts ?? []).map(part => part.model)];
+      entries.push({ slot, asset, models: models.filter(Boolean) });
+    }
+    if (!entries.length) return;
+    const target = new THREE.WebGLRenderTarget(4, 4, { colorSpace: renderer.outputColorSpace, internalFormat: 'RGBA8' });
+    target.isXRRenderTarget = true;
+    const previousTarget = renderer.getRenderTarget();
+    const compiling = [];
+    try {
+      renderer.setRenderTarget(target);
+      for (const { models } of entries) for (const model of models) compiling.push(renderer.compileAsync(model, camera, scene));
+    } finally {
+      renderer.setRenderTarget(previousTarget);
+      target.dispose();
+    }
+    await Promise.all(compiling);
+    let sliceStart = performance.now();
+    for (const { slot, asset, models } of entries) {
+      const textures = new Set();
+      for (const model of models) model.traverse(node => {
+        for (const material of node.material ? [node.material].flat() : []) {
+          for (const value of Object.values(material)) if (value?.isTexture) textures.add(value);
+        }
+      });
+      for (const texture of textures) {
+        if (performance.now() - sliceStart >= 4) {
+          await new Promise(resolve => setTimeout(resolve, 0));
+          sliceStart = performance.now();
+        }
+        // A weapon released meanwhile (another map, a smaller armory) is not uploaded again.
+        if (map.weapons?.get(slot) !== asset) break;
+        renderer.initTexture(texture);
+      }
+    }
+  }
+
+  return { debugScenes: () => [{ name: 'world', scene }, { name: 'viewmodel', scene: viewmodelScene }], draw, dispose, prewarm, warmWorld, warmHotbar, releaseWeaponAsset, releaseTextureSources,
     setGloveStyles(next) {
       gloves = { ct: gloveStyleId(next?.ct ?? gloves.ct), t: gloveStyleId(next?.t ?? gloves.t) };
     },
@@ -2605,8 +2930,10 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     setLook(next) {
       look = next ?? DEFAULT_LOOK;
       applyEditorSky();
-      if (applySceneLook(scene, look)) {
-        for (const shadow of staticShadows) shadow.needsUpdate = true;
+      const lit = applySceneLook(scene, look);
+      // Colour, strength and softness leave a shadow map as it is; only a moved sun draws them again (placeSun, in draw).
+      applySun();
+      if (lit) {
         viewmodelFill.intensity = 1.4 * look.ambient;
         if (viewmodelHemisphere && sceneFill) {
           viewmodelHemisphere.intensity = sceneFill.intensity * 0.75;
@@ -2619,6 +2946,20 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     },
     /** The camera of the last drawn frame, as a free-camera pose. */
     cameraState: () => ({ ...lastCamera }),
+    /** True when a throttled preview frame left the moved sun's shadow behind and the next frame would draw it. */
+    sunShadowDue,
+    /**
+     * Hands over the frame pipeline (frame-pipeline.mjs) and its settings { mode, scale, sharpness }. Without a pipeline, or
+     * with mode 'off', scale 1 and no screen-space atmosphere, frames draw straight to the canvas as before.
+     */
+    setFrame(pipeline, settings) {
+      framePipeline = pipeline ?? null;
+      if (settings) frameSettings = { mode: settings.mode ?? 'off', scale: settings.scale ?? 1, sharpness: settings.sharpness ?? 0 };
+    },
+    /** The next frame starts the temporal history fresh (a cut, a seek, a new take). */
+    resetFrame() { frameReset = true; },
+    /** The sun for the World page: the map's own direction (degrees) and whether this map has a sun to move. */
+    sunInfo: () => mapSun ? { available: true, azimuth: mapSun.azimuth, elevation: mapSun.elevation } : { available: false, azimuth: 0, elevation: 45 },
     camera,
     frustum: viewFrustum,
     scene,

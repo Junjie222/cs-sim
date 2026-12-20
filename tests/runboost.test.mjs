@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createPlayer, CROUCH_HEIGHT, mirageMovement, STAND_HEIGHT, stepPlayer } from '../src/movement.mjs';
-import { createRunboostTeammate, cueRunboost, isOnRunboostTeammate, resetRunboostTeammate,
+import { createRunboostTeammate, cueRunboost, isOnRunboostTeammate, placeRunboostUnderPlayer, resetRunboostTeammate,
   runboostTeammatePose, stepRunboost } from '../src/runboost.mjs';
 
 const floor = { x: 0, y: -0.5, z: 0, w: 40, h: 1, d: 40 };
@@ -108,4 +108,64 @@ test('teammate carry respects walls and does not leak into ordinary movement', (
     stepPlayer(b, { forward: 1 }, map.solids, movement);
   }
   assert.deepEqual(a, b);
+});
+
+test('a dynamic teammate mirrors the rider\'s movement keys until the rider jumps clear with its speed', () => {
+  const player = groundedPlayer({ x: 0, y: STAND_HEIGHT, z: 0, yaw: 0 });
+  const teammate = createRunboostTeammate(point, map, player, true);
+  assert.ok(teammate);
+  assert.equal(runboostTeammatePose(teammate).crouched, false, 'a dynamic teammate stands');
+  assert.equal(cueRunboost(teammate, player), false, 'there is no cue to give');
+  for (let i = 0; i < 12; i++) assert.ok(tick(teammate, player, { yaw: 0 }).mounted);
+  assert.equal(runboostTeammatePose(teammate).speed, 0, 'it stands still while the rider does');
+
+  // Hold forward, then strafe right: the teammate walks the way the keys point, carrying the rider.
+  for (const [input, axis, sign] of [[{ forward: 1, yaw: 0 }, 'z', -1], [{ strafe: 1, yaw: 0 }, 'x', 1]]) {
+    const start = { x: teammate.actor.x, z: teammate.actor.z };
+    for (let i = 0; i < 40; i++) assert.ok(tick(teammate, player, input).mounted, 'the rider stays on the head');
+    const moved = (teammate.actor[axis] - start[axis]) * sign;
+    assert.ok(moved > 0.5, `the teammate walked ${axis} (${moved})`);
+    assert.ok(Math.abs(player.x - teammate.actor.x) < 0.2 && Math.abs(player.z - teammate.actor.z) < 0.2, 'the rider is carried along');
+    for (let i = 0; i < 40; i++) tick(teammate, player, {});
+  }
+  // Jumping off while it walks gives the rider its speed.
+  for (let i = 0; i < 40; i++) tick(teammate, player, { forward: 1, yaw: 0 });
+  const result = tick(teammate, player, { jump: true, forward: 1, yaw: 0 });
+  assert.ok(result.events.includes('jump'));
+  assert.equal(result.mounted, false);
+  assert.ok(result.takeoffSpeed > 4, `takeoff speed ${result.takeoffSpeed}`);
+  assert.ok(player.vz < -4 && player.vy > 0);
+  // Once the rider is gone the teammate stops walking.
+  for (let i = 0; i < 200 && !player.grounded; i++) tick(teammate, player, { forward: 1, yaw: 0 });
+  for (let i = 0; i < 128; i++) tick(teammate, player, {});
+  assert.equal(runboostTeammatePose(teammate).speed, 0);
+  // Resetting a dynamic teammate keeps it standing.
+  const far = groundedPlayer({ x: 12, y: 0, z: 12, yaw: 0 });
+  assert.ok(resetRunboostTeammate(teammate, far));
+  assert.equal(runboostTeammatePose(teammate).crouched, false);
+});
+
+test('placing the teammate puts it where the player stands and lifts the player onto its head', () => {
+  for (const dynamic of [false, true]) {
+    const player = groundedPlayer({ x: 1.5, y: 0, z: -2, yaw: 0.7 });
+    const teammate = placeRunboostUnderPlayer(player, map, dynamic);
+    assert.ok(teammate, `placed (dynamic ${dynamic})`);
+    const pose = runboostTeammatePose(teammate);
+    assert.deepEqual([pose.x, pose.y, pose.z, pose.yaw], [1.5, 0, -2, 0.7], 'the teammate stands on the player\'s spot, facing the player\'s way');
+    assert.equal(pose.crouched, !dynamic);
+    assert.equal(player.y, dynamic ? STAND_HEIGHT : CROUCH_HEIGHT, 'the player rides on the head');
+    assert.ok(isOnRunboostTeammate(teammate, player));
+    assert.ok(tick(teammate, player, { yaw: 0.7 }).mounted, 'the player stays mounted on the next tick');
+  }
+});
+
+test('placing under the player refuses in the air and under a low ceiling, leaving the player as they were', () => {
+  const airborne = Object.assign(createPlayer({ x: 0, y: 1, z: 0 }), { grounded: false });
+  assert.equal(placeRunboostUnderPlayer(airborne, map, true), null);
+  assert.equal(airborne.y, 1);
+  const lowCeiling = { solids: [floor, { x: 0, y: 3, z: 0, w: 40, h: 1, d: 40 }] };
+  const player = groundedPlayer({ x: 0, y: 0, z: 0 });
+  assert.equal(placeRunboostUnderPlayer(player, lowCeiling, true), null);
+  assert.equal(player.y, 0);
+  assert.equal(player.grounded, true);
 });

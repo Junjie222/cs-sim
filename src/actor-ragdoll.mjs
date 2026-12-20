@@ -92,12 +92,36 @@ function keyOf(input, rig) {
   return [rigId(rig), input.x, input.y, input.z, input.yaw, input.zone, input.crouched ? 1 : 0, input.bulletYaw, input.bulletPitch, input.hitPoint, input.index, gait, ragdollTuningKey(input.tuning)].join('|');
 }
 
-function cacheFor(world) {
+const GAIT_FIELDS = ['fwd', 'left', 'speed', 'vy', 'crouch', 'phase', 'walk', 'air', 'jumped', 'airTime', 'height', 'landAge',
+  'riding', 'ladder', 'ladderPhase', 'ladderAngle', 'ladderBack'];
+/**
+ * The values keyOf is built from, in a reused array. A corpse is drawn every frame with the same death, so comparing
+ * these spares building its key string each frame; equal values always give the equal key.
+ */
+function readFacts(input, rig, out) {
+  const hit = input.hitPoint, a = input.anim;
+  out.length = 0;
+  out.push(rigId(rig), input.x, input.y, input.z, input.yaw, input.zone, input.crouched ? 1 : 0, input.bulletYaw, input.bulletPitch,
+    input.index, ragdollTuningKey(input.tuning), hit ? hit.length : -1, a ? 1 : 0);
+  if (hit) for (let k = 0; k < hit.length; k += 1) out.push(hit[k]);
+  if (a) for (const field of GAIT_FIELDS) out.push(a[field]);
+  return out;
+}
+const sameFacts = (a, b) => a.length === b.length && a.every((value, index) => Object.is(value, b[index]));
+const facts = [];
+
+function cacheFor(world, store = caches) {
   const owner = world ?? noWorld;
-  let cache = caches.get(owner);
-  if (!cache) caches.set(owner, cache = new Map());
+  let cache = store.get(owner);
+  if (!cache) store.set(owner, cache = new Map());
   return cache;
 }
+
+// The final pose of each death that has come to rest, far smaller than its simulation, so many more are kept. A seek
+// to a corpse already at rest (scrubbing a take with more deaths than CACHE_LIMIT back and forth) applies it instead
+// of simulating the whole fall again.
+const SETTLED_LIMIT = 1024;
+const settledCaches = new WeakMap();
 
 /**
  * Poses a dead actor. `death` = { elapsed, zone, crouched, index, yaw, bulletYaw, anim, x, y, z } (anim: the gait data of
@@ -109,8 +133,12 @@ export function poseRagdoll(local, death, world, poseAlive) {
   const bones = local.ragdollBones ??= findRagdollBones(model);
   if (!bones) return null;
   let state = local.ragdoll;
-  const key = keyOf(death, local.source ?? model);
-  if (!state || state.key !== key) {
+  const rig = local.source ?? model;
+  const unchanged = state && sameFacts(readFacts(death, rig, facts), state.facts);
+  const key = unchanged ? state.key : keyOf(death, rig);
+  const seconds = Math.max(0, death.elapsed);
+  // A corpse shown from its stored rest pose builds its simulation once it is shown still falling.
+  if (!state || state.key !== key || (!state.sim && !(seconds >= state.settled.seconds))) {
     // The living pose the fall starts from, and the simulation (cached per death).
     poseAlive(death.anim);
     // The solver drives the arms, but the living clip still curls the fingers
@@ -128,8 +156,10 @@ export function poseRagdoll(local, death, world, poseAlive) {
       }
     }
     const cache = cacheFor(world);
+    const settledCache = cacheFor(world, settledCaches);
+    const settled = settledCache.get(key);
     let sim = cache.get(key);
-    if (sim) { cache.delete(key); cache.set(key, sim); } else {
+    if (sim) { cache.delete(key); cache.set(key, sim); } else if (!(seconds >= settled?.seconds)) {
       // SkinnedMesh refreshes its inverse bind transform in updateMatrixWorld only.
       // A seek can move the actor between renders. Stale transforms offset the skin
       // from its bones and turn that displacement into oversized collision capsules.
@@ -141,21 +171,59 @@ export function poseRagdoll(local, death, world, poseAlive) {
       cache.set(key, sim);
       if (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value);
     }
-    state = local.ragdoll = { key, sim, grip, time: -1, out: { pelvis: [0, 0, 0], quats: new Float32Array(RAGDOLL_BONES.length * 4) } };
+    if (settled) { settledCache.delete(key); settledCache.set(key, settled); }
+    state = local.ragdoll = { key, sim, settled, settledCache, grip, time: -1, facts: [],
+      out: { pelvis: [0, 0, 0], quats: new Float32Array(RAGDOLL_BONES.length * 4) } };
   }
+  if (!unchanged || !state.facts.length) readFacts(death, rig, state.facts);
   const { sim } = state;
-  const seconds = Math.max(0, death.elapsed);
   // The fall is simulated only as far as it is looked at; a settled corpse is a constant and costs nothing.
-  sim.advance(Math.ceil(seconds / STEP) + 1);
-  const time = ragdollSettled(sim, seconds) ? Infinity : seconds;
+  sim?.advance(Math.ceil(seconds / STEP) + 1);
+  const time = !sim || ragdollSettled(sim, seconds) ? Infinity : seconds;
   if (state.time === time) return false;
   state.time = time;
-  sampleRagdoll(sim, seconds, state.out);
+  if (sim) sampleRagdoll(sim, seconds, state.out);
+  else copyPose(state.settled.pose, state.out);
+  if (sim && time === Infinity && !state.settled) {
+    state.settled = { seconds: sim.restStep * STEP, pose: copyPose(state.out, { pelvis: [0, 0, 0], quats: new Float32Array(state.out.quats.length) }) };
+    state.settledCache.set(key, state.settled);
+    if (state.settledCache.size > SETTLED_LIMIT) state.settledCache.delete(state.settledCache.keys().next().value);
+  }
   apply(bones, state.out);
   const release = THREE.MathUtils.smoothstep(seconds, 0.025, 0.21);
   for (const { bone, from, to } of state.grip) {
     bone.quaternion.slerpQuaternions(from, to, release);
   }
+  return true;
+}
+
+function copyPose(from, to) {
+  to.pelvis[0] = from.pelvis[0]; to.pelvis[1] = from.pelvis[1]; to.pelvis[2] = from.pelvis[2];
+  to.quats.set(from.quats);
+  return to;
+}
+
+// Steps of the throwaway fall in warmRagdoll: enough for V8 to optimise the solver's loops, a fraction of a full fall.
+const WARM_STEPS = 60;
+let warmed = false;
+
+/**
+ * Runs one throwaway corpse through the skin capture and the solver, once per session, so the first real death does not
+ * build its ragdoll on cold code (on the CT rig: a 40-60 ms kill frame instead of 100-280 ms, for about 0.2 s of
+ * loading). `makeModel()` returns a spare copy of a team rig, placed at `at` on the map; nothing is cached and no real
+ * corpse changes.
+ */
+export function warmRagdoll(makeModel, world, at) {
+  if (warmed) return false;
+  const model = makeModel();
+  const bones = findRagdollBones(model);
+  if (!bones) return false;
+  warmed = true;
+  model.position.set(at.x, at.y, at.z);
+  model.updateMatrixWorld(true);
+  const death = { yaw: 0, zone: 'head', index: 0, bulletYaw: Math.PI, bulletPitch: 0, y: at.y, anim: null, hitPoint: null };
+  createRagdoll({ ...simulationInput(death, captureRest(bones)), skin: captureSkin(model, bones) }, world).advance(WARM_STEPS);
+  model.traverse(object => { if (object.isSkinnedMesh) object.skeleton?.dispose(); });
   return true;
 }
 

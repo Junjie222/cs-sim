@@ -25,7 +25,7 @@ test('bob and sway controls can zero the viewmodel motion without editing aim', 
   const motion = viewmodelMotion(pose, 0.2);
   assert.ok(motion.x > 0 && motion.y < 0 && motion.yaw < 0);
   assert.equal(motion.roll, 0);
-  assert.ok(Math.abs(motion.x) < 0.006 && Math.abs(motion.yaw) < 0.01);
+  assert.ok(Math.abs(motion.x) < 0.03 && Math.abs(motion.yaw) < 0.06);
   const disabled = viewmodelMotion({ ...pose, viewmodelMotion: [0, 0, 0.78, 0] }, 0.2);
   assert.ok(Object.values(disabled).every(value => value === 0));
   assert.equal(pose.yaw, 1.2);
@@ -145,4 +145,20 @@ test('ladders ease viewmodel height smoothly without popping on attach or strafe
   stepViewmodelState(state, { grounded: false, ladder: {}, vx: 5.08, vy: 5.08, vz: 0 }, 0, 0, 1 / 128);
   const strafeClimb = viewmodelMotion({ grounded: false, ladder: {}, vx: 5.08, vy: 5.08, vz: 0, ...state }, 0, false).y;
   assert.equal(strafeClimb, steadyClimb);
+});
+
+test('a fast turn lags the gun about CS:GO viewmodel lag at sway 1 and the slider scales it up to 4', () => {
+  const state = createViewmodelState();
+  const player = { grounded: true, vx: 0, vz: 0 };
+  for (let i = 0; i < 32; i++) stepViewmodelState(state, player, 0.08, 0, 1 / 128);
+  const pose = { grounded: true, vx: 0, vz: 0, sway: state.sway };
+  const at = scale => viewmodelMotion({ ...pose, viewmodelMotion: [0, 0, 0.98, scale, 0] }, 0);
+  const one = at(1);
+  // Turning left slides the gun right and points it right, behind the turn.
+  assert.ok(one.x > 0.01 && one.x < 0.02, `lag ${one.x}`);
+  assert.ok(-one.yaw > 0.03 && -one.yaw < 0.06, `turn ${one.yaw}`);
+  assert.ok(Math.abs(at(4).x - one.x * 4) < 1e-9);
+  assert.equal(at(0).x, 0);
+  assert.equal(readCustomViewmodel({ fov: 68, offset: [0, 0, 0], motion: [0.4, 0.25, 0.98, 4, 21], leftHand: false }).motion[3], 4);
+  assert.equal(readCustomViewmodel({ fov: 68, offset: [0, 0, 0], motion: [0.4, 0.25, 0.98, 4.5, 21], leftHand: false }), null);
 });

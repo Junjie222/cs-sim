@@ -34,7 +34,9 @@ export const clampCs2ViewmodelOffset = ([right, up, forward]) => [
 ];
 
 // [lateral bob, vertical bob, bob cycle, look sway, running lower amount]
-export const DEFAULT_VIEWMODEL_MOTION = Object.freeze([0.4, 0.25, 0.98, 0.65, 21]);
+export const DEFAULT_VIEWMODEL_MOTION = Object.freeze([0.4, 0.25, 0.98, 1, 21]);
+// Look sway 1 lets the gun trail about 6 mm and 1.4 degrees behind a fast turn; 4 is the most.
+export const VIEWMODEL_SWAY_MAX = 4;
 const { runSpeed } = MOVEMENT;
 
 export const VIEWMODEL_PRESETS = Object.freeze({
@@ -66,6 +68,7 @@ export function readCustomViewmodel(value) {
       !Array.isArray(motion) || (motion.length !== 4 && motion.length !== 5)) return null;
   const validMotion = [...motion].every((n, i) => {
     if (i === 2) return inRange(n, 0.1, 2.0);
+    if (i === 3) return inRange(n, 0, VIEWMODEL_SWAY_MAX);
     if (i === 4) return inRange(n, 0, 30);
     return inRange(n, 0, 2);
   });
@@ -196,12 +199,14 @@ export function viewmodelMotion(pose, time, cyclicBob = true) {
   // Footstep bob decays in air. The smoothed forward-speed offset holds steady without snapping on ladders.
   const lower = lowerAmt / 21 * 0.021 * lowerTravel;
 
+  // The sway state is the recent turn in radians (at most 0.18, positive turning left and looking up). The gun
+  // stays close to its place and mostly turns, so the sleeves never float off-screen.
   return {
-    x: latWave * 0.010 - yaw * scale * 0.015,
-    y: vertWave * 0.012 - lower - pitch * scale * 0.012 + airY,
+    x: latWave * 0.010 + yaw * scale * 0.032,
+    y: vertWave * 0.012 - lower - pitch * scale * 0.024 + airY,
     z: 0 - vertWave * 0.004,
-    yaw: -yaw * scale * 0.06,
-    pitch: -pitch * scale * 0.05 + airY * 0.70,
+    yaw: -yaw * scale * 0.14,
+    pitch: -pitch * scale * 0.11 + airY * 0.70,
     roll: 0,
   };
 }

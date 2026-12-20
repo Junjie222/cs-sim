@@ -1,5 +1,6 @@
 import { TICK } from './movement.mjs';
-import { KESTREL_SLOT, OPERATOR_SLOT, WEAPONS } from './match.mjs';
+import { DEAGLE_SLOT, KESTREL_SLOT, OPERATOR_SLOT, WEAPONS } from './match.mjs';
+import { createCs2Recoil, cs2AimOffset, cs2CameraOffset, hasCs2Recoil, stepCs2Recoil } from './cs2-recoil.mjs';
 
 const profiles = {
   // Vandal (slot 0): authentic controllable VALORANT rifle recoil (~5.6° vertical climb, bullets rise well above crosshair).
@@ -21,6 +22,11 @@ const profiles = {
   14: {
     climb: [0.006, 0.006, 0.005, 0.004],
     kick: 0.020, kickDecay: 17, hold: 0.05, side: 0,
+  },
+  // Desert Eagle: a heavy punch of about 3 degrees on the camera that settles slowly, so a second tap lands high.
+  [DEAGLE_SLOT]: {
+    climb: [0.030, 0.026, 0.020, 0.014],
+    kick: 0.075, kickDecay: 9, hold: 0.16, side: 0,
   },
   // Spectre (slot 15): controllable SMG spray.
   15: {
@@ -67,8 +73,10 @@ const arsenalProfiles = Object.fromEntries(WEAPONS.flatMap((definition, slot) =>
   }]];
 }));
 
-export function createRecoil(weapon = 0) {
-  return { weapon, pitch: 0, yaw: 0, sinceShot: Infinity, shots: 0, climb: 0, kick: 0, yawTarget: 0, yawSeconds: 0 };
+/** `csName`: the CS2 weapon held on a Counter-Strike map; it recoils by the rule in cs2-recoil.mjs. */
+export function createRecoil(weapon = 0, csName = null) {
+  return { weapon, pitch: 0, yaw: 0, sinceShot: Infinity, shots: 0, climb: 0, kick: 0, yawTarget: 0, yawSeconds: 0,
+    ...(hasCs2Recoil(csName) && { cs2: createCs2Recoil(csName), cameraPitch: 0, cameraYaw: 0 }) };
 }
 
 function recoveryRemaining(seconds, hold, reset) {
@@ -99,8 +107,22 @@ export function compensateRecoil(state, player, pitchDelta, yawDelta = 0) {
   }
 }
 
-export function stepRecoil(state, weapon, fired, seconds = TICK) {
-  if (state.weapon !== weapon) Object.assign(state, createRecoil(weapon));
+export function stepRecoil(state, weapon, fired, seconds = TICK, { csName = null, alt = false, reloading = false } = {}) {
+  const csRecoil = hasCs2Recoil(csName) ? csName : null;
+  if (state.weapon !== weapon || (state.cs2?.name ?? null) !== csRecoil) {
+    for (const key of Object.keys(state)) delete state[key];
+    Object.assign(state, createRecoil(weapon, csRecoil));
+  }
+  if (state.cs2) {
+    if (reloading) state.cs2.index = 0;   // After a reload the next spray starts from shot 1.
+    stepCs2Recoil(state.cs2, fired, seconds, alt);
+    const aim = cs2AimOffset(state.cs2), camera = cs2CameraOffset(state.cs2);
+    state.pitch = aim.pitch;
+    state.yaw = aim.yaw;
+    state.cameraPitch = camera.pitch;
+    state.cameraYaw = camera.yaw;
+    return;
+  }
   const definition = WEAPONS[weapon];
   if (definition?.category === 'Sniper' && definition.zoom) {
     // Prepared BoltSniper camera pop: 3 degrees scaled by the pitch curve's 1.25 peak.
@@ -179,16 +201,17 @@ export function cameraRecoilScale(weapon = 0) {
 }
 
 export function cameraRecoilPitch(state) {
+  if (state.cs2) return state.cameraPitch;
   return state.pitch * cameraRecoilScale(state.weapon).pitch;
 }
 
 export function cameraWithRecoil(pose, state) {
   const scale = cameraRecoilScale(state.weapon);
-  const yaw = pose.yaw + state.yaw * scale.yaw;
+  const yaw = pose.yaw + (state.cs2 ? state.cameraYaw : state.yaw * scale.yaw);
   return {
     ...pose,
     yaw: Math.atan2(Math.sin(yaw), Math.cos(yaw)),
-    pitch: Math.max(-1.53, Math.min(1.53, pose.pitch + state.pitch * scale.pitch)),
+    pitch: Math.max(-1.53, Math.min(1.53, pose.pitch + cameraRecoilPitch(state))),
   };
 }
 

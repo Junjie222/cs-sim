@@ -5,12 +5,14 @@ import {
 import { DEFAULT_LOOK, LOOK_FIELDS, LOOK_PRESETS, lookForPreset, normalizeLook } from './editor-look.mjs';
 import { SKY_PRESETS } from './custom-sky.mjs';
 import { lookPresetFile, normalizeUserLooks, parseLookPreset, saveUserLook } from './look-preset.mjs';
-import { LOOK_INTERPOLATIONS, lookKeyAt, normalizeLookKeys, removeLookKey, sameLook, sampleLookKeys, upsertLookKey } from './look-keys.mjs';
+import { createGraphEditor } from './graph-editor.mjs';
+import { keyRows, moveKeyTime, removeTrackKey, sameLook, sampleLookTracks, setTrackKey, trackCount, trackKeyAt } from './look-tracks.mjs';
 import { normalizeTakeEdit, normalizeTakeFinishes } from './take-edit.mjs';
 import { applyTakeViewmodelPreset, normalizeTakeViewmodel, takeViewmodelFromSettings } from './editor-viewmodel.mjs';
 import { normalizeRagdollTuning, RAGDOLL_TUNING_DEFAULT, RAGDOLL_TUNING_PRESETS } from './ragdoll-tuning.mjs';
-import { CTRL_FLIGHT_MS, ctrlChord, FLIGHT_MODIFIERS, isTypingTarget, keymap, MOVE_AXES } from './editor-keys.mjs';
+import { CTRL_FLIGHT_MS, ctrlChord, FLIGHT_MODIFIERS, isTypingTarget, keymap, mouseButtonCode, MOVE_AXES } from './editor-keys.mjs';
 import { lockMouse } from './mouse-look.mjs';
+import { createSunPad, describeSun, placeSunAt, SUN_SIDES, SUN_TIMES, sunTimeLook } from './sun-placement.mjs';
 
 export { normalizeTakeEdit };
 
@@ -18,13 +20,19 @@ export { normalizeTakeEdit };
 const CAMERA_ACTIONS = { cameraPov: 'pov', cameraFollow: 'follow', cameraWide: 'wide', cameraFree: 'free', cameraPath: 'path' };
 const LOOK_SENSITIVITY = 0.0032;
 const LOOK_GROUPS = {
-  sun: 'Light', ambient: 'Light', sky: 'Light', exposure: 'Light', fog: 'Weather', rain: 'Weather', snow: 'Weather',
-  saturation: 'Colour', contrast: 'Colour', temperature: 'Colour', tint: 'Colour', vignette: 'Lens', grain: 'Lens',
-  sharpen: 'Lens', bloom: 'Lens', chromatic: 'Lens', dof: 'Focus', focus: 'Focus',
+  sun: 'Light', ambient: 'Light', sky: 'Light', exposure: 'Light', sunAzimuth: 'Sun', sunElevation: 'Sun', sunSoftness: 'Sun',
+  fog: 'Weather', heightFog: 'Atmosphere', fogHeight: 'Atmosphere', fogFalloff: 'Atmosphere', shafts: 'Atmosphere',
+  ao: 'Atmosphere', aoRadius: 'Atmosphere', reflections: 'Reflections', wetness: 'Reflections', puddles: 'Reflections',
+  rain: 'Weather', snow: 'Weather', dust: 'Weather', lightning: 'Weather',
+  saturation: 'Colour', contrast: 'Colour', temperature: 'Colour', tint: 'Colour', vignette: 'Lens', grain: 'Grain',
+  grainSize: 'Grain', grainColor: 'Grain', sharpen: 'Lens', bloom: 'Glow', bloomSize: 'Glow', halation: 'Glow', flare: 'Glow',
+  streak: 'Glow', chromatic: 'Lens', distortion: 'Lens', dof: 'Focus', focus: 'Focus',
 };
 // Light and weather belong to the World page; the rest of the sliders to Look.
-const WORLD_GROUPS = new Set(['Light', 'Weather']);
+const WORLD_GROUPS = new Set(['Light', 'Sun', 'Weather', 'Atmosphere', 'Reflections']);
 const KEY_SNAP_SECONDS = 1 / 64;
+const EXTRA_LABELS = { fogColor: 'Fog colour', sunColor: 'Sun colour', ambientColor: 'Ambient colour', letterbox: 'Letterbox', skybox: 'Sky' };
+const labelFor = prop => LOOK_FIELDS[prop]?.label ?? EXTRA_LABELS[prop] ?? prop;
 
 const CONTROL_CODES = /^Control(Left|Right)$/;
 const formatSeconds = seconds => {
@@ -44,9 +52,11 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   let keys = [];
   let interpolation = 'smooth';
   let look = normalizeLook(DEFAULT_LOOK);
-  // Effect keys: whole looks at moments of the take. With any keys, `look` is the look at the playhead and edits key it.
-  let lookKeys = [];
-  let lookInterpolation = 'linear';
+  // Effect keyframes (look-tracks.mjs): setting -> keys. `look` is the look at the playhead; a keyed setting's value there is
+  // sampled from its keys, and changing it keys it.
+  let lookTracks = {};
+  const diamonds = new Map();
+  const graphs = [];
   let lastSampled = null;
   let lastLookSync = 0;
   let handheld = 0;
@@ -148,16 +158,25 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     const active = document.activeElement;
     if (active && active !== document.body) active.blur?.();
   };
-  stage.addEventListener('mousedown', event => { if (event.button === 1 && enabled()) event.preventDefault(); });
-  stage.addEventListener('auxclick', event => { if (event.button === 1 && enabled()) event.preventDefault(); });
+  // The middle and side mouse buttons are keys of the keymap (MouseMiddle, MouseBack, MouseForward): a press anywhere in the
+  // editor outside a dialog runs what they are bound to, through the same keydown path as the keyboard (and keyup on release,
+  // so a fly action bound to one is held like a key). Middle click keys the camera by default.
+  const mouseKeyEvent = (type, event, code) => new KeyboardEvent(type, { code, key: code, shiftKey: event.shiftKey, altKey: event.altKey, bubbles: true, cancelable: true });
+  document.addEventListener('mousedown', event => {
+    const code = mouseButtonCode(event);
+    if (!code || !enabled() || document.querySelector('dialog[open]')) return;
+    event.preventDefault();
+    if (event.target === stage || stage.contains(event.target)) releaseFocus();
+    if (keymap.actionFor({ code, shiftKey: event.shiftKey }) === 'addKey' && !usesEditorCamera()) setMode('free');
+    document.dispatchEvent(mouseKeyEvent('keydown', event, code));
+  });
+  document.addEventListener('mouseup', event => {
+    const code = mouseButtonCode(event);
+    if (code && enabled()) document.dispatchEvent(mouseKeyEvent('keyup', event, code));
+  });
+  // Without this the browser scrolls on a middle press and goes back or forward on the side buttons.
+  document.addEventListener('auxclick', event => { if (mouseButtonCode(event) && enabled()) event.preventDefault(); });
   stage.addEventListener('pointerdown', event => {
-    if (enabled() && event.button === 1) {
-      event.preventDefault();
-      releaseFocus();
-      if (!usesEditorCamera()) setMode('free');
-      addKey();
-      return;
-    }
     if (!enabled() || event.button !== 2) return;
     releaseFocus();
     if (!usesEditorCamera()) setMode('free');
@@ -195,11 +214,9 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     event.preventDefault();
     if (mode() === 'path') setMode('free', { fromPath: true });
     ensureFree();
+    // The wheel zooms (field of view), also while flying; fly speed has its own keys.
     const steps = Math.sign(event.deltaY);
-    if (dragging) {
-      adjustFreeCameraSpeed(free, -steps);
-      notify(`Fly speed ${free.speed.toFixed(free.speed < 2 ? 2 : 1)} m/s`);
-    } else adjustCameraFov(free, steps);
+    notify(`Field of view ${Math.round(adjustCameraFov(free, steps))}°`);
     refreshCameraControls();
     changed();
   }, { passive: false });
@@ -457,12 +474,16 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   function refreshEnabled() {
     const on = enabled();
     for (const id of ['cam-view', 'cam-fov', 'cam-speed', 'cam-handheld', 'cam-key-add', 'look-preset', 'look-reset', 'look-fogColor', 'look-sunColor',
-      'look-ambientColor', 'look-letterbox', 'look-skybox', 'look-key-add', 'look-key-interp', 'look-preset-name', 'look-preset-save',
+      'look-ambientColor', 'look-letterbox', 'look-skybox', 'look-preset-name', 'look-preset-save',
       'look-preset-export', 'look-preset-import']) $(id).disabled = !on;
     $('look-preset-delete').disabled = !on || !look.preset.startsWith('user:');
-    for (const id of ['look-key-delete', 'look-key-clear']) $(id).disabled = !on || !lookKeys.length;
+    for (const button of diamonds.values()) button.disabled = !on;
+    $('ed-graph-toggle').disabled = !on;
+    for (const graph of graphs) graph.refresh();
     for (const id of ['cam-key-delete', 'cam-key-clear']) $(id).disabled = !on || !keys.length;
     for (const host of ['look-controls', 'world-controls']) for (const input of $(host).querySelectorAll('input')) input.disabled = !on;
+    refreshSunPad(true);
+    for (const button of [...atmosphereTools.querySelectorAll('button'), ...reflectionTools.querySelectorAll('button')]) button.disabled = !on;
     $('play-cine').disabled = !on || !cineReady();
     $('cam-toggle').disabled = !on;
     $('cam-toggle').setAttribute('aria-pressed', String(filmCamera()));
@@ -475,7 +496,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     ['vm-take-fov', vm => vm.fov, (vm, value) => { vm.fov = value; }, value => `${value}°`],
     ...['x', 'y', 'z'].map((axis, index) => [`vm-take-${axis}`, vm => vm.offset[index], (vm, value) => { vm.offset[index] = value; },
       value => value.toFixed(1)]),
-    ...[['lat', 0, 2], ['vert', 1, 2], ['cycle', 2, 2], ['lower', 4, 0]].map(([name, index, digits]) => [`vm-take-${name}`,
+    ...[['lat', 0, 2], ['vert', 1, 2], ['cycle', 2, 2], ['sway', 3, 2], ['lower', 4, 0]].map(([name, index, digits]) => [`vm-take-${name}`,
       vm => vm.motion[index], (vm, value) => { vm.motion[index] = value; }, value => value.toFixed(digits)]),
   ];
   const playerViewmodel = () => takeViewmodelFromSettings(viewmodelSettings?.() ?? {});
@@ -643,20 +664,136 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     return saved ? { ...saved.look, preset } : lookForPreset(preset);
   };
   const sliders = new Map();
+  function addDiamond(prop, row) {
+    const button = Object.assign(document.createElement('button'), { type: 'button', className: 'ed-diamond', disabled: true });
+    button.setAttribute('aria-label', `Key ${labelFor(prop)}`);
+    button.onclick = event => { event.preventDefault(); event.stopPropagation(); toggleKey(prop); };
+    row.classList.add('has-key');
+    row.prepend(button);
+    diamonds.set(prop, button);
+  }
+  // ── Sun placement (World page) ──
+  // A camera-relative sky pad: drag the sun around the current view, or use the side and time buttons.
+  // The map's own sun stays until the sun is placed; Reset sun goes back to it.
+  const SUN_ANGLES = new Set(['sunAzimuth', 'sunElevation']);
+  const mapSunInfo = () => view()?.sunInfo?.() ?? { available: false, azimuth: 0, elevation: 45 };
+  const cameraAngles = () => {
+    const state = view()?.cameraState?.();
+    return { yaw: Number.isFinite(state?.yaw) ? state.yaw : 0, pitch: Number.isFinite(state?.pitch) ? state.pitch : 0 };
+  };
+  /** The placement a sun angle slider starts from: placing the sun from the map's own keeps the map's other angle. */
+  function sunPlacement(name) {
+    if (!SUN_ANGLES.has(name)) return {};
+    if (look.sunPlace === 'placed') return {};
+    const sun = mapSunInfo();
+    return { sunPlace: 'placed', sunAzimuth: Math.round(sun.azimuth * 10) / 10, sunElevation: Math.round(sun.elevation * 10) / 10 };
+  }
+  /** The sun as the World page shows it: the placed sun, or the map's own. */
+  function shownSun() {
+    if (look.sunPlace === 'placed') return { azimuth: look.sunAzimuth, elevation: look.sunElevation, placed: true };
+    const sun = mapSunInfo();
+    return { azimuth: sun.azimuth, elevation: sun.elevation, placed: false };
+  }
+  const sunTools = Object.assign(document.createElement('div'), { className: 'sun-tools' });
+  const sunCanvas = Object.assign(document.createElement('canvas'), { className: 'sun-pad' });
+  const sunReadout = Object.assign(document.createElement('p'), { className: 'sun-readout' });
+  const sunPad = createSunPad(sunCanvas, {
+    place: ({ azimuth, elevation }, { start }) => {
+      if (!enabled() || !mapSunInfo().available) return;
+      updateLook({ sunPlace: 'placed', sunAzimuth: azimuth, sunElevation: elevation, preset: 'custom' }, start ? '' : 'sun-pad');
+    },
+  });
+  const sunButton = (text, title, onclick) => {
+    const button = Object.assign(document.createElement('button'), { type: 'button', textContent: text, title, disabled: true });
+    // Sun buttons need a sun to move; the atmosphere's (built later) need only the editor.
+    button.onclick = () => { if (enabled() && (!sunTools.contains(button) || mapSunInfo().available)) onclick(); };
+    return button;
+  };
+  const sideRow = Object.assign(document.createElement('div'), { className: 'row ed-buttons sun-buttons' });
+  sideRow.append(...Object.entries(SUN_SIDES).map(([side, entry]) => sunButton(entry.label, entry.title, () => {
+    const { yaw, pitch } = cameraAngles();
+    updateLook({ ...placeSunAt(side, yaw, pitch, shownSun().elevation), preset: 'custom' });
+  })));
+  const timeRow = Object.assign(document.createElement('div'), { className: 'row ed-buttons sun-buttons' });
+  timeRow.append(...Object.entries(SUN_TIMES).map(([time, entry]) => sunButton(entry.label,
+    `${entry.label} light: the sun ${entry.elevation}° high, ahead and to the left of the camera`,
+    () => updateLook({ ...sunTimeLook(time, cameraAngles().yaw), preset: 'custom' }))),
+  sunButton('Reset sun', 'Back to the map\'s own sun', () => updateLook({ sunPlace: 'map', preset: 'custom' })));
+  sunTools.append(sunCanvas, sunReadout, sideRow, timeRow);
+  let sunPadTime = 0;
+  /** Redraws the pad for the camera as it is now (it turns with the view). */
+  function refreshSunPad(force = false) {
+    const now = performance.now();
+    if (!force && (now - sunPadTime < 90 || sunTools.closest('[hidden]') || !sunTools.isConnected)) return;
+    sunPadTime = now;
+    const info = mapSunInfo();
+    const on = enabled() && info.available;
+    const sun = shownSun();
+    const { yaw } = cameraAngles();
+    sunPad.update({ ...sun, yaw, disabled: !on });
+    sunReadout.textContent = !info.available ? 'This map has no sun to move.'
+      : `${sun.placed ? 'Placed sun' : 'Map sun'} · ${describeSun(sun.azimuth, sun.elevation, yaw)}`;
+    for (const button of sunTools.querySelectorAll('button')) button.disabled = !on;
+  }
+
+  // ── Atmosphere (World page) ──
+  // Height fog presets (Haze, Mist, Heavy, Clear), and a button that puts the fog layer at the
+  // camera's height. Turning height fog on while its layer is still at the default puts the layer just under the camera, so
+  // the fog shows up on any map whatever its floor height.
+  const cameraHeight = () => {
+    const y = view()?.cameraState?.()?.y;
+    return Number.isFinite(y) ? Math.round((y - 1) * 2) / 2 : LOOK_FIELDS.fogHeight.value;
+  };
+  const fogLayer = () => look.fogHeight === LOOK_FIELDS.fogHeight.value ? { fogHeight: cameraHeight() } : {};
+  const FOG_PRESETS = [
+    ['Haze', 'A light haze in the distance', { heightFog: 0.15, fogFalloff: 0.2 }],
+    ['Mist', 'Mist hanging over the ground', { heightFog: 0.4, fogFalloff: 0.45 }],
+    ['Heavy', 'A thick fog bank', { heightFog: 0.8, fogFalloff: 0.3 }],
+    ['Clear', 'No height fog', { heightFog: 0 }],
+  ];
+  const atmosphereTools = Object.assign(document.createElement('div'), { className: 'atmosphere-tools' });
+  const fogRow = Object.assign(document.createElement('div'), { className: 'row ed-buttons sun-buttons' });
+  fogRow.append(...FOG_PRESETS.map(([text, title, values]) => sunButton(text, title,
+    () => updateLook({ ...(values.heightFog > 0 ? fogLayer() : {}), ...values, preset: 'custom' }))));
+  const layerRow = Object.assign(document.createElement('div'), { className: 'row ed-buttons sun-buttons' });
+  layerRow.append(sunButton('Layer at camera', 'Move the fog layer to the camera\'s height', () => updateLook({ fogHeight: cameraHeight(), preset: 'custom' })),
+    sunButton('Sunbeams', 'Light shafts through the air toward the sun, with a little haze', () => updateLook({ shafts: 0.6, ...(look.heightFog > 0 ? {} : { ...fogLayer(), heightFog: 0.12, fogFalloff: 0.2 }), preset: 'custom' })));
+  atmosphereTools.append(fogRow, layerRow);
+
+  // ── Reflections (World page) ──
+  // Ray-traced screen-space reflections: quick looks from a dry polished floor to a storm.
+  const REFLECTION_PRESETS = [
+    ['Polished', 'Glossy floors that mirror the map at low angles', { reflections: 0.6, wetness: 0, puddles: 0 }],
+    ['After rain', 'Soaked ground with a few puddles', { reflections: 0, wetness: 0.7, puddles: 0.35 }],
+    ['Storm', 'Rain and lightning over flooded ground', { reflections: 0, wetness: 1, puddles: 0.7, rain: 0.7, lightning: 0.35 }],
+    ['Dry', 'No reflections', { reflections: 0, wetness: 0, puddles: 0 }],
+  ];
+  const reflectionTools = Object.assign(document.createElement('div'), { className: 'atmosphere-tools' });
+  const reflectionRow = Object.assign(document.createElement('div'), { className: 'row ed-buttons sun-buttons' });
+  reflectionRow.append(...REFLECTION_PRESETS.map(([text, title, values]) => sunButton(text, title, () => updateLook({ ...values, preset: 'custom' }))));
+  reflectionTools.append(reflectionRow);
+
   // The sliders sit in groups; a header goes before the first slider of each group. Light and weather go on the World
   // page, the rest on the Look page.
   const lookRows = [];
   const worldRows = [];
   let lookGroup = '';
-  for (const [name, field] of Object.entries(LOOK_FIELDS)) {
+  // Each group's sliders stay together, in the order the groups first appear.
+  const groupOrder = [...new Set(Object.keys(LOOK_FIELDS).map(name => LOOK_GROUPS[name] ?? 'More'))];
+  const groupedFields = Object.entries(LOOK_FIELDS)
+    .map((entry, index) => [entry, groupOrder.indexOf(LOOK_GROUPS[entry[0]] ?? 'More') * 1000 + index])
+    .sort((a, b) => a[1] - b[1]).map(([entry]) => entry);
+  for (const [name, field] of groupedFields) {
     const label = Object.assign(document.createElement('label'), { className: 'look', htmlFor: `look-${name}` });
     const input = Object.assign(document.createElement('input'), { type: 'range', id: `look-${name}`,
       min: field.min, max: field.max, step: field.step, value: field.value, disabled: true });
     const output = document.createElement('output');
     label.append(Object.assign(document.createElement('span'), { textContent: field.label }), input, output);
-    input.oninput = () => updateLook({ [name]: input.valueAsNumber, preset: 'custom' }, `look-${name}`);
-    input.ondblclick = () => updateLook({ [name]: field.value, preset: 'custom' });
+    input.oninput = () => updateLook({ ...sunPlacement(name), ...(name === 'heightFog' && look.heightFog === 0 ? fogLayer() : {}),
+      [name]: input.valueAsNumber, preset: 'custom' }, `look-${name}`);
+    input.ondblclick = () => updateLook(SUN_ANGLES.has(name) ? sunPlacement(name) : { [name]: field.value, preset: 'custom' });
     sliders.set(name, { input, output, field });
+    addDiamond(name, label);
     const group = LOOK_GROUPS[name] ?? 'More';
     const rows = WORLD_GROUPS.has(group) ? worldRows : lookRows;
     if (group !== lookGroup) {
@@ -664,6 +801,9 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
       const header = Object.assign(document.createElement('div'), { className: 'ed-sec-head look-group' });
       header.append(Object.assign(document.createElement('span'), { textContent: group }));
       rows.push(header);
+      if (group === 'Sun') rows.push(sunTools);
+      if (group === 'Atmosphere') rows.push(atmosphereTools);
+      if (group === 'Reflections') rows.push(reflectionTools);
     }
     rows.push(label);
   }
@@ -694,7 +834,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   /** The preset file for the current edit; `clip` ({ start, end }) records where an export sat in the take. */
   function presetFile(clip) {
     const name = userLookFor(look.preset)?.name ?? LOOK_PRESETS[look.preset]?.name ?? 'Strafe look';
-    return lookPresetFile({ name, map: mapName?.(), look: clip && lookKeys.length ? lookAt(clip.start) : look, lookKeys, lookInterpolation,
+    return lookPresetFile({ name, map: mapName?.(), look: clip && trackCount(lookTracks) ? lookAt(clip.start) : look, lookTracks,
       clipStart: clip?.start, clipEnd: clip?.end });
   }
   $('look-preset-export').onclick = () => exportPreset?.(presetFile());
@@ -707,15 +847,18 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
       if (file.size > 8 * 1024 ** 2) throw new Error('That file is too large to be a look preset.');
       const parsed = parseLookPreset(await file.text());
       remember();
-      lookKeys = parsed.lookKeys;
-      lookInterpolation = parsed.lookInterpolation;
+      lookTracks = parsed.lookTracks;
       lastSampled = null;
-      setLook(lookKeys.length ? sampleLookKeys(lookKeys, currentTime(), lookInterpolation) : parsed.look);
+      setLook(parsed.look);
       refreshLookKeys();
-      notify(`Imported "${parsed.name}"${lookKeys.length ? ` with ${lookKeys.length} effect keys` : ''}. Ctrl+Z puts your look back.`);
+      notify(`Imported "${parsed.name}"${trackCount(lookTracks) ? ` with ${trackCount(lookTracks)} animated effects` : ''}. Ctrl+Z puts your look back.`);
     } catch (error) { notify(error.message); }
   };
-  $('look-reset').onclick = () => { remember(); setLook(lookForPreset('default')); keyEdit(); };
+  // Reset puts every setting back to the map's look and drops the keyframes.
+  $('look-reset').onclick = () => { remember(); lookTracks = {}; lastSampled = null; setLook(lookForPreset('default')); refreshLookKeys(); };
+  for (const prop of ['sunColor', 'ambientColor', 'fogColor']) addDiamond(prop, $(`look-${prop}`).closest('label'));
+  addDiamond('skybox', $('look-skybox').closest('label'));
+  addDiamond('letterbox', $('look-letterbox').closest('.ed-row'));
   $('look-fogColor').oninput = () => updateLook({ fogColor: $('look-fogColor').value, preset: 'custom' }, 'fogColor');
   $('look-sunColor').oninput = () => updateLook({ sunColor: $('look-sunColor').value, preset: 'custom' }, 'sunColor');
   $('look-ambientColor').oninput = () => updateLook({ ambientColor: $('look-ambientColor').value, preset: 'custom' }, 'ambientColor');
@@ -727,122 +870,144 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   function updateLook(values, tag) {
     remember(tag);
     setLook({ ...look, ...values });
-    keyEdit();
+    keyEdit(Object.keys(values).filter(name => name !== 'preset'));
   }
-  // Once the take has effect keys, changing the look keys it at the playhead.
-  function keyEdit() {
-    if (!lookKeys.length) return;
+  // A setting that has keys keeps a key at the playhead: changing it there sets that key.
+  function keyEdit(props = Object.keys(lookTracks)) {
     const t = currentTime();
-    const fresh = !lookKeyAt(lookKeys, t, KEY_SNAP_SECONDS);
-    lookKeys = upsertLookKey(lookKeys, t, look, KEY_SNAP_SECONDS);
+    let next = lookTracks;
+    for (const prop of props) if (next[prop]) next = setTrackKey(next, prop, t, look[prop], undefined, KEY_SNAP_SECONDS);
+    if (next === lookTracks) return;
+    lookTracks = next;
     lastSampled = null;
-    if (fresh) justLookKeyed = t;
+    justLookKeyed = t;
     refreshLookKeys();
   }
 
-  // ── Effect keys ──
+  // ── Effect keyframes ──
+  // Every Look and World setting has its own diamond: click it to key the setting at the playhead (again to remove the
+  // key). A keyed setting blends between its keys, and changing it at the playhead sets that key. The curve editor below
+  // each page shapes the blend.
   let justLookKeyed = null;
   let lookMarkerHost;
+  let lookRowsCache = [];
+  let diamondTime = Number.NaN;
   const lookTrack = {
     host: () => lookMarkerHost,
-    rows: () => lookKeys,
-    move(key, t) { lookKeys = normalizeLookKeys(lookKeys.map(row => row === key ? { ...row, t } : row)); lastSampled = null; },
+    rows: () => lookRowsCache,
+    move(row, t) { lookTracks = moveKeyTime(lookTracks, row.t, t, 1e-3); lastSampled = null; },
     refresh: () => refreshLookKeys(),
   };
   /** The look to draw at `time`. `sync` also shows it on the sliders (the playhead's frame, not an export frame). */
   function lookAt(time, { sync = false } = {}) {
-    if (!lookKeys.length) return look;
-    let sampled = sampleLookKeys(lookKeys, time, lookInterpolation);
+    // The sun pad turns with the camera.
+    if (sync) refreshSunPad();
+    if (!trackCount(lookTracks)) return look;
+    let sampled = sampleLookTracks(look, lookTracks, time);
     if (sameLook(sampled, lastSampled)) sampled = lastSampled;
     else lastSampled = sampled;
-    if (sync && sampled !== look) {
-      look = sampled;
+    if (sync) {
       const now = performance.now();
-      if (now - lastLookSync > 90) { lastLookSync = now; refreshLook(); }
+      if (sampled !== look) { look = sampled; slidersStale = true; }
+      // Showing the values on the sliders is throttled; a frame skipped here is shown on the next one.
+      if (slidersStale && now - lastLookSync > 90) { lastLookSync = now; slidersStale = false; refreshLook(); }
+      else if (slidersStale && !staleTimer) {
+        // A paused playhead draws no further frames, so the skipped update is made shortly after.
+        staleTimer = setTimeout(() => {
+          staleTimer = 0;
+          if (!slidersStale) return;
+          slidersStale = false;
+          lastLookSync = performance.now();
+          refreshLook();
+        }, 100);
+      }
+      if (Math.abs(time - diamondTime) > 1e-4 && now - lastDiamondSync > 60) {
+        lastDiamondSync = now;
+        refreshDiamonds(time);
+        for (const graph of graphs) graph.tick();
+      }
     }
     return sampled;
   }
-  function addLookKey() {
+  let lastDiamondSync = 0;
+  let slidersStale = false;
+  let staleTimer = 0;
+  function toggleKey(prop) {
+    if (!enabled()) return;
     const t = currentTime();
-    const existing = lookKeyAt(lookKeys, t, KEY_SNAP_SECONDS);
+    const keyed = trackKeyAt(lookTracks[prop], t, KEY_SNAP_SECONDS);
     remember();
-    lookKeys = upsertLookKey(lookKeys, t, look, KEY_SNAP_SECONDS);
+    if (keyed) {
+      lookTracks = removeTrackKey(lookTracks, prop, t, KEY_SNAP_SECONDS);
+      notify(`Removed the ${labelFor(prop)} key at ${formatSeconds(t)}.`);
+    } else {
+      // Keying a sun angle while the map's sun is in use places the sun where the map has it, then keys that.
+      const placing = sunPlacement(prop);
+      if (placing.sunPlace) look = normalizeLook({ ...look, ...placing, preset: 'custom' });
+      lookTracks = setTrackKey(lookTracks, prop, t, look[prop], undefined, KEY_SNAP_SECONDS);
+      if (placing.sunPlace) { view()?.setLook?.(look); refreshLook(); saveLook?.(look); }
+      justLookKeyed = t;
+      for (const graph of graphs) graph.show(prop, t);
+      notify(`Keyed ${labelFor(prop)} at ${formatSeconds(t)}. Move the playhead and change it to key it again. Shift+F3 opens the Graph Editor.`);
+    }
     lastSampled = null;
-    justLookKeyed = t;
-    notify(`${existing ? 'Updated' : 'Added'} effect key at ${formatSeconds(t)}. Move the playhead and change any Look or World setting to key it there.`);
     refreshLookKeys();
     changed();
   }
-  function deleteLookKey(t = currentTime()) {
-    let near;
-    for (const key of lookKeys) if (!near || Math.abs(key.t - t) < Math.abs(near.t - t)) near = key;
-    if (!near || Math.abs(near.t - t) > 0.1) return notify('Move the playhead onto an effect key to delete it.');
-    remember();
-    lookKeys = removeLookKey(lookKeys, near.t, 1e-4);
-    lastSampled = null;
-    refreshLookKeys();
-    changed();
+  function refreshDiamonds(time = currentTime(), force = false) {
+    if (!force && Math.abs(time - diamondTime) < 1e-4) return;
+    diamondTime = time;
+    for (const [prop, button] of diamonds) {
+      const keys = lookTracks[prop];
+      const on = Boolean(trackKeyAt(keys, time, KEY_SNAP_SECONDS));
+      button.classList.toggle('is-animated', Boolean(keys));
+      button.classList.toggle('is-keyed', on);
+      button.setAttribute('aria-pressed', String(on));
+      button.title = on ? `Remove the ${labelFor(prop)} key at the playhead`
+        : keys ? `Key ${labelFor(prop)} at the playhead` : `Animate ${labelFor(prop)}: key it at the playhead`;
+    }
   }
-  $('look-key-add').onclick = addLookKey;
-  $('look-key-delete').onclick = () => deleteLookKey();
-  $('look-key-clear').onclick = () => {
-    if (!lookKeys.length) return;
-    remember();
-    lookKeys = [];
+  const graphEdit = (next, { commit }) => {
+    if (commit) remember();
+    lookTracks = next;
     lastSampled = null;
-    notify('Cleared the effect keys; the look at the playhead stays. Ctrl+Z brings them back.');
     refreshLookKeys();
     changed();
   };
-  $('look-key-interp').replaceChildren(...LOOK_INTERPOLATIONS.map(id => Object.assign(document.createElement('option'),
-    { value: id, textContent: { linear: 'Linear', ease: 'Ease in/out', hold: 'Hold (cut)' }[id] })));
-  $('look-key-interp').onchange = () => {
-    remember();
-    lookInterpolation = LOOK_INTERPOLATIONS.includes($('look-key-interp').value) ? $('look-key-interp').value : 'linear';
-    lastSampled = null;
-    changed();
-  };
+  // The Graph Editor replaces the timeline lanes while it is open (the Graph button, or Shift+F3).
+  graphs.push(createGraphEditor({ host: $('ed-graph'), labelFor, tracks: () => lookTracks, edit: graphEdit, time: currentTime, duration, seek,
+    enabled, format: formatSeconds }));
+  function setGraphOpen(open) {
+    $('ed-graph').hidden = !open;
+    $('ed-graph-toggle').setAttribute('aria-pressed', String(open));
+    document.querySelector('.ed-lanes')?.classList.toggle('is-graph', open);
+    for (const graph of graphs) graph.refresh();
+  }
+  $('ed-graph-toggle').onclick = () => setGraphOpen($('ed-graph').hidden);
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'F3' || !event.shiftKey || !enabled()) return;
+    event.preventDefault();
+    setGraphOpen($('ed-graph').hidden);
+  });
   function refreshLookKeys() {
-    $('look-key-count').textContent = `${lookKeys.length} ${lookKeys.length === 1 ? 'key' : 'keys'}`;
+    lookRowsCache = keyRows(lookTracks);
     const lane = $('look-key-count-lane');
-    if (lane) lane.textContent = lookKeys.length ? String(lookKeys.length) : '';
-    $('look-key-interp').value = lookInterpolation;
+    if (lane) lane.textContent = lookRowsCache.length ? String(lookRowsCache.length) : '';
     const flash = justLookKeyed;
     justLookKeyed = null;
-    const fresh = key => flash !== null && Math.abs(key.t - flash) <= KEY_SNAP_SECONDS;
-    $('look-key-list').replaceChildren(...lookKeys.map(key => {
-      const item = document.createElement('li');
-      if (fresh(key)) item.className = 'is-new';
-      const jump = Object.assign(document.createElement('button'), { type: 'button', textContent: formatSeconds(key.t),
-        title: `Go to ${formatSeconds(key.t)}` });
-      jump.onclick = () => seek(key.t);
-      const detail = Object.assign(document.createElement('span'), { className: 'fine-print', textContent: lookSummary(key.look) });
-      const remove = Object.assign(document.createElement('button'), { type: 'button', className: 'icon', textContent: '×',
-        title: 'Delete this effect key' });
-      remove.onclick = () => { remember(); lookKeys = removeLookKey(lookKeys, key.t, 1e-4); lastSampled = null; refreshLookKeys(); changed(); };
-      item.append(jump, detail, remove);
-      return item;
-    }));
+    const fresh = row => flash !== null && Math.abs(row.t - flash) <= KEY_SNAP_SECONDS;
     lookMarkerHost ??= $('look-key-markers');
     const total = duration();
-    lookMarkerHost?.replaceChildren(...(total > 0 ? lookKeys.map(key => {
+    lookMarkerHost?.replaceChildren(...(total > 0 ? lookRowsCache.map(row => {
       const mark = document.createElement('i');
-      mark.className = fresh(key) ? 'look-key-marker is-new' : 'look-key-marker';
-      mark.style.left = `${100 * Math.min(1, key.t / total)}%`;
-      mark.title = `Effect key ${formatSeconds(key.t)}: ${lookSummary(key.look)} (drag to move)`;
-      draggableKey(mark, key, lookTrack);
+      mark.className = fresh(row) ? 'look-key-marker is-new' : 'look-key-marker';
+      mark.style.left = `${100 * Math.min(1, row.t / total)}%`;
+      mark.title = `${formatSeconds(row.t)}: ${row.props.map(labelFor).join(', ')} (drag to move)`;
+      draggableKey(mark, row, lookTrack);
       return mark;
     }) : []));
+    refreshDiamonds(currentTime(), true);
     refreshEnabled();
-  }
-  // A few words on what a key does differently from the map default, for its row and marker.
-  function lookSummary(value) {
-    const parts = [];
-    if (value.skybox !== 'map') parts.push(SKY_PRESETS[value.skybox]?.name ?? value.skybox);
-    for (const name of ['dof', 'fog', 'exposure', 'saturation', 'bloom', 'vignette', 'rain', 'snow']) {
-      if (Math.abs(value[name] - LOOK_FIELDS[name].value) > 1e-3) parts.push(`${LOOK_FIELDS[name].label} ${Math.round(value[name] * 100)}%`);
-    }
-    return parts.slice(0, 3).join(', ') || (LOOK_PRESETS[value.preset]?.name ?? 'Custom');
   }
   function setLook(next, { persist = true } = {}) {
     look = normalizeLook(next);
@@ -852,13 +1017,18 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     changed();
   }
   function refreshLook() {
+    const sun = shownSun();
     for (const [name, { input, output, field }] of sliders) {
-      input.value = String(look[name]);
+      // The sun angles show the map's own sun until the sun is placed.
+      const value = name === 'sunAzimuth' ? sun.azimuth : name === 'sunElevation' ? sun.elevation : look[name];
+      input.value = String(value);
       // Every field prints its value; one still at its default is dimmed.
-      output.classList.toggle('is-default', look[name] === field.value);
-      output.textContent = field.unit === 'm' ? (look[name] ? `${look[name]} m` : 'Auto')
-        : field.min < 0 ? `${look[name] > 0 ? '+' : ''}${Math.round(look[name] * 100)}` : `${Math.round(look[name] * 100)}%`;
+      output.classList.toggle('is-default', SUN_ANGLES.has(name) ? !sun.placed : look[name] === field.value);
+      output.textContent = field.unit === 'm' ? (value ? `${value} m` : 'Auto')
+        : field.unit === '°' ? `${Math.round(value)}°`
+          : field.min < 0 ? `${value > 0 ? '+' : ''}${Math.round(value * 100)}` : `${Math.round(value * 100)}%`;
     }
+    refreshSunPad(true);
     const saved = userLookFor(look.preset);
     presetSelect.value = saved || Object.hasOwn(LOOK_PRESETS, look.preset) ? look.preset : 'custom';
     $('look-preset-label').textContent = saved?.name ?? LOOK_PRESETS[look.preset]?.name ?? 'Custom';
@@ -871,7 +1041,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   }
 
   // ── Undo ──
-  const editState = () => ({ keys, interpolation, handheld, look, lookKeys, lookInterpolation, viewmodel, finishes, ragdoll });
+  const editState = () => ({ keys, interpolation, handheld, look, lookTracks, viewmodel, finishes, ragdoll });
   function remember(tag = '') {
     const now = performance.now();
     const merge = tag && tag === lastChange.tag && now - lastChange.at < 1200;
@@ -883,7 +1053,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   }
   function restore(state) {
     const finishesBefore = finishes;
-    ({ keys, interpolation, handheld, lookKeys, lookInterpolation, viewmodel, finishes, ragdoll } = state);
+    ({ keys, interpolation, handheld, lookTracks, viewmodel, finishes, ragdoll } = state);
     if (finishes !== finishesBefore) finishesChanged?.();
     lastChange = { tag: '', at: 0 };
     lastSampled = null;
@@ -913,8 +1083,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     keys = parsed?.cameraKeys ?? [];
     interpolation = parsed?.interpolation ?? 'smooth';
     handheld = parsed?.handheld ?? 0;
-    lookKeys = parsed?.lookKeys ?? [];
-    lookInterpolation = parsed?.lookInterpolation ?? 'linear';
+    lookTracks = parsed?.lookTracks ?? {};
     viewmodel = parsed?.viewmodel;
     finishes = parsed?.finishes;
     ragdoll = parsed?.ragdoll;
@@ -930,10 +1099,10 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   }
 
   function snapshot(trim) {
-    return normalizeTakeEdit({ cameraKeys: keys, interpolation, look, handheld, lookKeys, lookInterpolation, viewmodel, finishes, ragdoll, ...trim });
+    return normalizeTakeEdit({ cameraKeys: keys, interpolation, look, handheld, lookTracks, viewmodel, finishes, ragdoll, ...trim });
   }
 
-  function hasEdit() { return keys.length > 0 || lookKeys.length > 0 || look.preset !== 'default' || handheld > 0 || Boolean(viewmodel) || Boolean(finishes) || Boolean(ragdoll); }
+  function hasEdit() { return keys.length > 0 || trackCount(lookTracks) > 0 || look.preset !== 'default' || handheld > 0 || Boolean(viewmodel) || Boolean(finishes) || Boolean(ragdoll); }
 
   return {
     cameraFor, step, loadTake, snapshot, hasEdit, refreshEnabled, refreshKeys, refreshCameraControls, refreshCameraFov, undo, redo,
@@ -946,9 +1115,8 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     get canRedo() { return future.length > 0; },
     get look() { return look; },
     lookAt,
-    /** The effect keys and how they blend. Edits replace the key array. */
-    get lookKeys() { return lookKeys; },
-    get lookInterpolation() { return lookInterpolation; },
+    /** The effect keyframes: setting -> keys. Edits replace the object. */
+    get lookTracks() { return lookTracks; },
     refreshLookKeys,
     presetFile,
     /** The take's own viewmodel, or undefined while it shows the player's settings. */

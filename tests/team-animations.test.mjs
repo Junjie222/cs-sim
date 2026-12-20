@@ -47,6 +47,10 @@ function expectedClips() {
   for (const side of ['facing', 'back']) for (const kind of ['fast', 'crouch']) for (const suffix of LADDER) {
     clips.set(`ladder_${side}_${kind}${suffix}`, { duration: 1.6, loop: true })
   }
+  // The CS2 knife stance (animation/anims/world/knife/_default_knife): the same moves as the rifle stance, named knife_<clip>.
+  for (const [name, row] of [...clips]) if (/^(run|walk|crouch|jump|inair|ladder)_/.test(name)) clips.set(`knife_${name}`, row)
+  clips.set('knife_idle', { duration: 0.167, loop: true })
+  clips.set('knife_crouch', { duration: 0.167, loop: true })
   for (const [name, duration] of Object.entries(DEATHS)) clips.set(`death_${name}`, { duration, loop: false })
   for (const name of ['body', 'head', 'crouch_body', 'crouch_head']) clips.set(`death_poses_${name}`, { duration: 0.3, loop: false })
   for (const [name, target] of Object.entries(LEGACY)) clips.set(name, { duration: clips.get(target).duration, loop: false })
@@ -133,9 +137,9 @@ for (const team of ['ct', 't']) {
     if (rig.skip) return t.skip(rig.skip)
     const byName = new Map(rig.doc.animations.map(animation => [animation.name, animation]))
     const data = animation => JSON.stringify(animation.samplers.map(sampler => [sampler.input, sampler.output]))
-    for (const a of AIR) {
-      assert.equal(data(byName.get(`inair_${a}`)), data(byName.get(`jump_${a}`)), `inair_${a} must be the jump_${a} data`)
-      assert.equal(data(byName.get(`inair_crouch_${a}`)), data(byName.get(`jump_crouch_${a}`)))
+    for (const a of AIR) for (const prefix of ['', 'knife_']) {
+      assert.equal(data(byName.get(`${prefix}inair_${a}`)), data(byName.get(`${prefix}jump_${a}`)), `${prefix}inair_${a} must be the ${prefix}jump_${a} data`)
+      assert.equal(data(byName.get(`${prefix}inair_crouch_${a}`)), data(byName.get(`${prefix}jump_crouch_${a}`)))
     }
     for (const [name, target] of Object.entries(LEGACY)) assert.equal(data(byName.get(name)), data(byName.get(target)), `${name} must alias ${target}`)
 

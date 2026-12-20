@@ -421,6 +421,97 @@ export function validateBakedLighting(data, codename, sceneSha256) {
   return result.shadow || result.irradiance ? result : undefined;
 }
 
+// CS2's stationary lights (tools/cs2/install-stationary-lights.py): light_barn and light_omni2 entities with directlight 3,
+// which CS2 lights live and only bakes the shadow of (a channel of direct_light_shadows). Each light is the shader's
+// constants as CS_STATIONARY_PARAMS vec4s in Source units; the shadows are direct_light_shadows (RGBA, 1 = blocked).
+export const CS_STATIONARY_SCHEMA = 'strafe-cs-stationary-lights-1';
+export const CS_STATIONARY_FILE = 'stationary-lights.json';
+export const CS_STATIONARY_SHADOWS_FILE = 'stationary-shadows.png';
+export const CS_STATIONARY_COOKIES_FILE = 'stationary-cookies.png';
+export const CS_STATIONARY_PARAMS = 15;
+export const CS_STATIONARY_LIMITS = Object.freeze({ descriptor: 256 * 1024, shadows: 32 * 1024 ** 2, cookies: 4 * 1024 ** 2,
+  lights: 64, shadowSize: 4096, cookieTiles: 16 });
+
+/**
+ * Checks a stationary-lights descriptor against the map and scene it is loaded for. Returns { lights, shadows, cookies }
+ * (lights: { channel, cookie, params: 56 floats }, cookies: { tiles } or null), or undefined when it is not usable.
+ */
+export function validateStationaryLights(data, codename, sceneSha256) {
+  if (!data || typeof data !== 'object' || data.schema !== CS_STATIONARY_SCHEMA) return undefined;
+  if (codename && data.codename !== codename) return undefined;
+  if (sceneSha256 && data.scene !== sceneSha256) return undefined;
+  const shadows = data.shadows;
+  if (shadows?.file !== `${CS_BAKED_LIGHTING_DIR}/${CS_STATIONARY_SHADOWS_FILE}` || shadows.convention !== 'occlusion' ||
+      !positiveSize(shadows.width) || shadows.width > CS_STATIONARY_LIMITS.shadowSize) return undefined;
+  const cookies = data.cookies;
+  const tiles = cookies?.file === `${CS_BAKED_LIGHTING_DIR}/${CS_STATIONARY_COOKIES_FILE}` && Number.isInteger(cookies.tiles) &&
+    cookies.tiles >= 1 && cookies.tiles <= CS_STATIONARY_LIMITS.cookieTiles ? cookies.tiles : 0;
+  if (!Array.isArray(data.lights) || data.lights.length > CS_STATIONARY_LIMITS.lights) return undefined;
+  const lights = [];
+  for (const light of data.lights) {
+    const params = light?.params;
+    if (!Array.isArray(params) || params.length !== CS_STATIONARY_PARAMS * 4 || !params.every(Number.isFinite)) continue;
+    if (!Number.isInteger(light.channel) || light.channel < 0 || light.channel > 3) continue;
+    const values = params.slice();
+    // A cookie tile the atlas does not have (or no atlas at all) falls back to the soft edge.
+    const cookie = values[5 * 4 + 3];
+    if (!(Number.isInteger(cookie) && cookie >= 1 && cookie <= tiles)) values[5 * 4 + 3] = 0;
+    lights.push({ channel: light.channel, cookie: values[5 * 4 + 3], params: values });
+  }
+  if (!lights.length) return undefined;
+  return { lights, shadows: { width: shadows.width }, cookies: tiles ? { tiles } : null };
+}
+
+/** The lights' constants as the rows of a CS_STATIONARY_PARAMS-wide RGBA float texture, one row per light. */
+export function stationaryLightTexels(lights) {
+  const texels = new Float32Array(lights.length * CS_STATIONARY_PARAMS * 4);
+  lights.forEach((light, row) => texels.set(light.params, row * CS_STATIONARY_PARAMS * 4));
+  return texels;
+}
+
+// How far past its bounding sphere a light is still listed, in Source units. The shader finds its cell and tests the
+// sphere in 32-bit floats, which can put a point on the sphere's edge a fraction of a unit outside the CPU's cell or
+// sphere; 1 unit (2.5 cm) is thousands of times that error, so a light the loop would accept is never left out.
+const STATIONARY_GRID_MARGIN = 1;
+
+/**
+ * The light list of the stationary-light loop: a grid over Source x/y (the scene's z/x) with a 64-bit mask per cell
+ * (`masks`, two uint32 per cell, light i in word i >> 5, bit i & 31) of the lights whose bounding sphere (param 14:
+ * centre, radius squared) reaches the cell's column. A point in a cell can only pass the loop's sphere test for the
+ * lights in that cell's mask, and a point outside the grid for none. Cells are `cellMetres` wide, larger when the
+ * lights spread over more than `maxCells` of them. The shader finds a point's cell as floor((p.xy - origin) * scale).
+ */
+export function stationaryLightGrid(lights, { cellMetres = 2, maxCells = 256 } = {}) {
+  if (lights.length > CS_STATIONARY_LIMITS.lights) throw new RangeError(`At most ${CS_STATIONARY_LIMITS.lights} stationary lights fit the grid.`);
+  // A sphere with a negative radius squared fails the loop's test everywhere, so it is never listed.
+  const spheres = lights.map(({ params }, index) => ({ index, x: params[56], y: params[57], w: params[59] }))
+    .filter(sphere => sphere.w >= 0)
+    .map(sphere => ({ ...sphere, r: Math.sqrt(sphere.w) + STATIONARY_GRID_MARGIN }));
+  if (!spheres.length) return { width: 1, height: 1, origin: [0, 0], cellSize: 1, scale: 1, masks: new Uint32Array(2) };
+  const minX = Math.min(...spheres.map(s => s.x - s.r)), maxX = Math.max(...spheres.map(s => s.x + s.r));
+  const minY = Math.min(...spheres.map(s => s.y - s.r)), maxY = Math.max(...spheres.map(s => s.y + s.r));
+  const cellSize = Math.max(cellMetres / 0.0254, (maxX - minX) / maxCells, (maxY - minY) / maxCells);
+  const width = Math.max(1, Math.ceil((maxX - minX) / cellSize));
+  const height = Math.max(1, Math.ceil((maxY - minY) / cellSize));
+  const masks = new Uint32Array(width * height * 2);
+  for (const { index, x, y, r } of spheres) {
+    const bit = 2 ** (index & 31) >>> 0;
+    const word = index >> 5;
+    const firstX = Math.max(0, Math.floor((x - r - minX) / cellSize)), lastX = Math.min(width - 1, Math.floor((x + r - minX) / cellSize));
+    const firstY = Math.max(0, Math.floor((y - r - minY) / cellSize)), lastY = Math.min(height - 1, Math.floor((y + r - minY) / cellSize));
+    for (let cy = firstY; cy <= lastY; cy++) {
+      const low = minY + cy * cellSize;
+      const dy = Math.max(low - y, 0, y - low - cellSize);
+      for (let cx = firstX; cx <= lastX; cx++) {
+        const left = minX + cx * cellSize;
+        const dx = Math.max(left - x, 0, x - left - cellSize);
+        if (dx * dx + dy * dy <= r * r) masks[(cy * width + cx) * 2 + word] |= bit;
+      }
+    }
+  }
+  return { width, height, origin: [minX, minY], cellSize, scale: 1 / cellSize, masks };
+}
+
 /**
  * How CS2 filters the baked sun shadow (VRF lighting.slang SampleLightmapShadows, lighting_profile.slang): the cubic
  * B-spline only when its atlas is wider than 4096, else one bilinear tap. `shift` is where the B-spline's taps sit

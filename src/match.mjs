@@ -1,6 +1,7 @@
-import { STAND_HEIGHT, standingPosition, TICK, TICK_RATE } from './movement.mjs';
+import { CROUCH_HEIGHT, PLAYER_RADIUS, STAND_HEIGHT, standingPosition, TICK, TICK_RATE } from './movement.mjs';
 import prepared from './prepared-catalog.cjs';
 import { corpseSeconds } from './death-clips.mjs';
+import { bloodImpacts } from './blood.mjs';
 
 export const FIREFLY_SLOT = 12;
 export const OPERATOR_SLOT = 16;
@@ -138,7 +139,7 @@ export const WEAPONS = Object.freeze([
     damage: 115, range: 140, interval: 1.455, reload: 3.666667, equip: 0.9, ready: 0.9,
     automatic: false, zoom: [2.05, 8.52], zoomFov: [40, 10], unzoomOnShot: true },
   { name: 'Desert Eagle', category: 'Pistol', magazine: 7, reserve: 21,
-    damage: 53, range: 80, interval: 0.225, reload: 2.2, ready: 1, automatic: false },
+    damage: 53, range: 80, interval: 0.225, reload: 2.2, ready: 1, automatic: false, recoilRecovery: 0.45 },
   { name: 'USP-S', category: 'Pistol', magazine: 12, reserve: 24,
     damage: 35, headDamage: 140, legDamage: 26, armorRatio: 1.01,
     range: 45, interval: 0.17, reload: 2.2, equip: 0.65, ready: 0.75, automatic: false },
@@ -245,6 +246,21 @@ export function operatorSteady(pose) {
   return pose.grounded === true && Math.hypot(pose.vx ?? 0, pose.vz ?? 0) <= 5.13 * 0.15;
 }
 
+// A sniper's random error in radians before burst spread: none scoped and steady, more moving, most in the air.
+export function sniperSpread(pose) {
+  const scoped = Boolean(pose.scopeLevel || pose.scoped);
+  if (scoped && operatorSteady(pose)) return 0;
+  const motion = Math.min(1, Math.hypot(pose.vx ?? 0, pose.vz ?? 0) / 6.25);
+  return (scoped ? 0.014 : 0.065) + motion * 0.033 + (pose.grounded === false ? 0.065 : 0);
+}
+
+// The random error a scoped weapon shows in its scope lines, in radians.
+export function scopedSpread(pose, slot) {
+  if (WEAPONS[slot]?.category === 'Sniper') return sniperSpread({ ...pose, scoped: true });
+  const motion = Math.min(1, Math.hypot(pose.vx ?? 0, pose.vz ?? 0) / 6.25);
+  return pose.grounded !== false && motion < 0.15 ? 0 : 0.0004 + motion * 0.032 + (pose.grounded === false ? 0.062 : 0);
+}
+
 const MAX_RANGE = 80;
 const PRACTICE_TRACE_STEP = 3;
 const TRACE_MARGIN = 0.00001;
@@ -333,6 +349,54 @@ const angleDelta = (target, angle) => Math.atan2(Math.sin(target - angle), Math.
 const horizontalDistance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 const eyes = actor => [actor.x, actor.eyeY ?? actor.y + (actor.crouched ? 1.02 : 1.62), actor.z];
 const wrapYaw = yaw => (Number.isFinite(yaw) ? ((yaw + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI : 0);
+
+// Where a segment from `from` to `to` first enters an axis-aligned box: 0..1 along the segment, or null.
+function segmentEntersBox(from, to, min, max) {
+  let enter = 0, leave = 1;
+  for (const axis of ['x', 'y', 'z']) {
+    const d = to[axis] - from[axis];
+    if (Math.abs(d) < 1e-9) {
+      if (from[axis] < min[axis] || from[axis] > max[axis]) return null;
+      continue;
+    }
+    let t0 = (min[axis] - from[axis]) / d, t1 = (max[axis] - from[axis]) / d;
+    if (t0 > t1) [t0, t1] = [t1, t0];
+    enter = Math.max(enter, t0);
+    leave = Math.min(leave, t1);
+    if (enter > leave) return null;
+  }
+  return enter;
+}
+
+const GRENADE_HIT_RADIUS = 2 / 39.37; // the CS2 grenade hull (2 units)
+
+/**
+ * A grenade in flight (it moved from `grenade.prev` to its position this tick) that strikes a living enemy kills it at
+ * once. Returns the kill events (kill-feed rows) and does the same death bookkeeping as a lethal bullet.
+ */
+export function grenadeBotKills(state, grenade) {
+  const kills = [];
+  if (!state?.bots || !grenade?.prev || grenade.age < 0 || grenade.restedAt !== undefined) return kills;
+  const to = { x: grenade.x, y: grenade.y, z: grenade.z };
+  for (const bot of state.bots) {
+    if (!bot.alive || bot.health <= 0 || bot.team === 0) continue;
+    const height = bot.crouched ? CROUCH_HEIGHT : STAND_HEIGHT;
+    const reach = PLAYER_RADIUS + GRENADE_HIT_RADIUS;
+    const t = segmentEntersBox(grenade.prev, to,
+      { x: bot.x - reach, y: bot.y - GRENADE_HIT_RADIUS, z: bot.z - reach },
+      { x: bot.x + reach, y: bot.y + height + GRENADE_HIT_RADIUS, z: bot.z + reach });
+    if (t === null) continue;
+    const point = ['x', 'y', 'z'].map(axis => grenade.prev[axis] + (to[axis] - grenade.prev[axis]) * t);
+    const hitZone = point[1] >= bot.y + height - 0.3 ? 'head' : point[1] < bot.y + height * 0.45 ? 'leg' : 'body';
+    const yaw = wrapYaw(Math.atan2(-(to.x - grenade.prev.x), -(to.z - grenade.prev.z)));
+    Object.assign(bot, { health: 0, alive: false, deathAge: 0, deathZone: hitZone, deathWallbang: false, deathElapsed: 0,
+      deathCrouched: Boolean(bot.crouched), deathYaw: yaw, deathPitch: 0, deathPoint: point });
+    state.playerKills = (state.playerKills ?? 0) + 1;
+    kills.push({ victimId: bot.id, hitZone, headshot: false, wallbang: false, collateral: kills.length > 0, weapon: grenade.slot,
+      noscope: false, inAir: false });
+  }
+  return kills;
+}
 const direction = (yaw, pitch) => [-Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch)];
 
 function boundsOf({ x, y, z, w, h, d }) {
@@ -399,32 +463,43 @@ function intersectSolidDistance(origin, vector, solid, maxDistance) {
   return enter;
 }
 
+// The running state of one slab test. It lives outside the function so the many misses of a bullet trace allocate
+// nothing; only a hit builds its span.
+let slabEnter = -Infinity;
+let slabExit = Infinity;
+let slabEnterAxis = -1;
+let slabExitAxis = -1;
+let slabEnterSign = 1;
+let slabExitSign = 1;
+
+// Narrows the slab test to one axis; false when the ray misses the box.
+function clipSlabAxis(axis, origin, dir, min, max) {
+  if (Math.abs(dir) < 1e-9) return !(origin < min || origin > max);
+  const tMin = (min - origin) / dir;
+  const tMax = (max - origin) / dir;
+  const near = tMin <= tMax ? tMin : tMax;
+  const far = tMin <= tMax ? tMax : tMin;
+  if (near > slabEnter) { slabEnter = near; slabEnterAxis = axis; slabEnterSign = dir > 0 ? -1 : 1; }
+  if (far < slabExit) { slabExit = far; slabExitAxis = axis; slabExitSign = dir > 0 ? 1 : -1; }
+  return !(slabEnter > slabExit);
+}
+
 // Slab intersection returning [enter, exit] along the ray together with entry & exit face normals.
 function intersectSlabSpan(origin, vector, minX, minY, minZ, maxX, maxY, maxZ, maxDistance) {
-  let enter = -Infinity;
-  let exit = Infinity;
-  let enterAxis = -1;
-  let exitAxis = -1;
-  let enterSign = 1;
-  let exitSign = 1;
-  const mins = [minX, minY, minZ];
-  const maxs = [maxX, maxY, maxZ];
-  for (let axis = 0; axis < 3; axis += 1) {
-    const dir = vector[axis];
-    if (Math.abs(dir) < 1e-9) {
-      if (origin[axis] < mins[axis] || origin[axis] > maxs[axis]) return null;
-      continue;
-    }
-    const tMin = (mins[axis] - origin[axis]) / dir;
-    const tMax = (maxs[axis] - origin[axis]) / dir;
-    const near = tMin <= tMax ? tMin : tMax;
-    const far = tMin <= tMax ? tMax : tMin;
-    const nSign = dir > 0 ? -1 : 1;
-    const xSign = dir > 0 ? 1 : -1;
-    if (near > enter) { enter = near; enterAxis = axis; enterSign = nSign; }
-    if (far < exit) { exit = far; exitAxis = axis; exitSign = xSign; }
-    if (enter > exit) return null;
-  }
+  slabEnter = -Infinity;
+  slabExit = Infinity;
+  slabEnterAxis = -1;
+  slabExitAxis = -1;
+  slabEnterSign = 1;
+  slabExitSign = 1;
+  if (!clipSlabAxis(0, origin[0], vector[0], minX, maxX) || !clipSlabAxis(1, origin[1], vector[1], minY, maxY) ||
+      !clipSlabAxis(2, origin[2], vector[2], minZ, maxZ)) return null;
+  const enter = slabEnter;
+  const exit = slabExit;
+  const enterAxis = slabEnterAxis;
+  const exitAxis = slabExitAxis;
+  const enterSign = slabEnterSign;
+  const exitSign = slabExitSign;
   if (exit <= 1e-5 || enter >= maxDistance) return null;
   const enterNormal = [0, 0, 0];
   if (enterAxis >= 0) enterNormal[enterAxis] = enterSign;
@@ -566,7 +641,7 @@ function createNearbyIndex(map) {
     const uy = vector[1] / len;
     const uz = vector[2] / len;
     let bestT = maxDistance;
-    const stepSize = 3.5;
+    const stepSize = WALL_SCAN_STEP;
     for (let start = 0; start < totalDist; start += stepSize) {
       const end = Math.min(totalDist, start + stepSize);
       const mid = (start + end) * 0.5;
@@ -688,15 +763,18 @@ function penetrationProfile(weapon) {
   return { maxWalls: 4, wallRetention: 0.60, thicknessDecay: 0.18, minScale: 0.22, maxBodies: 3, bodyRetention: 0.58 };
 }
 
+// Adjacent 0.30m collision-grid cells along one wall touch or nearly touch; spans closer than this fuse into one wall.
+const WALL_MERGE_GAP = 0.09;
+const byEnter = (a, b) => a.enter - b.enter;
+
 function mergeWallSpans(rawSpans) {
   if (rawSpans.length <= 1) return rawSpans;
-  rawSpans.sort((a, b) => a.enter - b.enter);
+  rawSpans.sort(byEnter);
   const merged = [rawSpans[0]];
   for (let i = 1; i < rawSpans.length; i += 1) {
     const next = rawSpans[i];
     const cur = merged[merged.length - 1];
-    // Adjacent 0.30m collision-grid cells along one wall touch or nearly touch; fuse them into one wall span.
-    if (next.enter <= cur.exit + 0.09) {
+    if (next.enter <= cur.exit + WALL_MERGE_GAP) {
       if (next.exit > cur.exit) {
         cur.exit = next.exit;
         cur.exitNormal = next.exitNormal;
@@ -708,13 +786,82 @@ function mergeWallSpans(rawSpans) {
   return merged;
 }
 
-function collectWallSpans(map, world, origin, vector, maxDistance) {
+// The first world surface a ray reaches, as `{ distance, normal }`, for blood: null when it starts inside a solid.
+export function worldCast(map) {
+  return (origin, vector, maxDistance) => {
+    // Only the first wall's entry matters, unless the ray starts right at the far side of one and the next wall decides.
+    // (A wall exiting that close is settled after the first query, so its exit is exact.)
+    let spans = collectWallSpans(map, null, origin, vector, maxDistance, { walls: 1, depth: 0 });
+    if (spans[0]?.exit <= 0.005) spans = collectWallSpans(map, null, origin, vector, maxDistance, { walls: 2, depth: 0 });
+    for (const span of spans) {
+      if (span.exit <= 0.005) continue;
+      if (span.enter <= 0.005) return null;
+      return span.enter <= maxDistance ? { distance: span.enter, normal: span.enterNormal } : null;
+    }
+    return null;
+  };
+}
+
+// Impacts a tracer keeps (takes check at most 18); blood never crowds out the wall and exit holes after it.
+const MAX_TRACER_IMPACTS = 18;
+
+// Length of ray each collision query covers when collecting wall spans or tracing a bot's line of sight through the
+// collision grid. Each query is a square around its piece of the ray, so short pieces test far fewer of the 0.30 m
+// collision columns the ray does not cross (on Mirage, 1 m pieces make a 140 m bullet trace about 3.5x cheaper than
+// 3.5 m ones), and a first-wall scan stops closer to the wall.
+const WALL_SCAN_STEP = 1;
+// Solids already tested by the trace in progress. The collision grid and map props hand out the same object for a
+// solid on every query, so identity is enough; collectWallSpans never runs inside itself, so one set is reused.
+const scannedSolids = new Set();
+
+/**
+ * How many leading walls a wall scan that has reached `scanned` along the ray can stop with, or -1 while it must go
+ * on. Every span entering before `scanned` is known by then, but a span the ray enters later can already be known too,
+ * while one entering just past `scanned` may not be yet. So only a merged wall's own exit settles it: the scan must be
+ * past its merge gap. Walls are disjoint and sorted, so the walls after an unsettled one exit later and are unsettled
+ * too. The scan is done when at least `walls` walls are settled and so is every wall entering before `through`.
+ * The last wall the caller needs may also be unsettled once nothing can come before it (it enters before `scanned`)
+ * and the part already known is more than `depth` thick and reaches past `through`, as its exit matters no further.
+ */
+function wallScanKeep(spans, scanned, walls, through, depth) {
+  if (scanned <= through) return -1;
+  spans.sort(byEnter);
+  let settled = 0;
+  for (let i = 0; i < spans.length;) {
+    const enter = spans[i].enter;
+    let exit = spans[i].exit;
+    for (i += 1; i < spans.length && spans[i].enter <= exit + WALL_MERGE_GAP; i += 1) {
+      if (spans[i].exit > exit) exit = spans[i].exit;
+    }
+    if (wallSettled(exit, scanned)) {
+      settled += 1;
+      continue;
+    }
+    if (settled >= walls && enter > through) return settled;
+    return settled + 1 >= walls && enter < scanned && exit > through && exit - enter > depth ? settled + 1 : -1;
+  }
+  return settled >= walls ? settled : -1;
+}
+
+// A little past the merge gap, so a wall is only settled when no span still to come could fuse into it.
+const wallSettled = (exit, scanned) => exit + WALL_MERGE_GAP + 0.01 < scanned;
+
+/**
+ * The walls along a ray as merged spans sorted by entry. A caller that reads only the start of the list can pass
+ * `walls` (how many leading walls it needs; all of them by default) and `through` (it also needs every wall entering
+ * before this distance); the scan then stops once both are exact and leaves out anything later it has not finished.
+ * With `depth`, the caller needs the exact exit of the last wall it needs only where that wall is at most this thick
+ * (0: never) or exits before `through`; a wall known to be thicker and to reach past `through` may come back with a
+ * shorter exit than it really has.
+ */
+function collectWallSpans(map, world, origin, vector, maxDistance, { walls = Infinity, through = -Infinity, depth = Infinity } = {}) {
   const spans = [];
   if (map?.nearbySolids) {
-    const seen = new Set();
-    const stepSize = 3.5;
-    for (let start = 0; start < maxDistance; start += stepSize) {
-      const end = Math.min(maxDistance, start + stepSize);
+    scannedSolids.clear();
+    let keep = -1;
+    let scanned = 0;
+    for (let start = 0; start < maxDistance; start += WALL_SCAN_STEP) {
+      const end = Math.min(maxDistance, start + WALL_SCAN_STEP);
       const mid = (start + end) * 0.5;
       const half = (end - start) * 0.5;
       const px = origin[0] + vector[0] * mid;
@@ -723,9 +870,8 @@ function collectWallSpans(map, world, origin, vector, maxDistance) {
       const radius = half * Math.max(Math.abs(vector[0]), Math.abs(vector[2])) + 0.06;
       const vertical = half * Math.abs(vector[1]) + 0.06;
       for (const solid of map.nearbySolids(px, pz, radius, py - vertical, py + vertical)) {
-        const key = `${Math.round(solid.x * 100)},${Math.round(solid.y * 100)},${Math.round(solid.z * 100)},${Math.round(solid.w * 100)},${Math.round(solid.h * 100)}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
+        if (scannedSolids.has(solid)) continue;
+        scannedSolids.add(solid);
         const span = intersectSlabSpan(
           origin, vector,
           solid.x - solid.w * 0.5, solid.y - solid.h * 0.5, solid.z - solid.d * 0.5,
@@ -734,6 +880,15 @@ function collectWallSpans(map, world, origin, vector, maxDistance) {
         );
         if (span) spans.push(span);
       }
+      scanned = end;
+      if (end < maxDistance && (keep = wallScanKeep(spans, scanned, walls, through, depth)) >= 0) break;
+    }
+    scannedSolids.clear();
+    if (keep >= 0) {
+      // Any wall past those may still grow, fuse or gain a wall before it.
+      const merged = mergeWallSpans(spans);
+      merged.length = keep;
+      return merged;
     }
   } else if (map?.solids) {
     for (const solid of map.solids) {
@@ -754,10 +909,13 @@ function collectWallSpans(map, world, origin, vector, maxDistance) {
   return mergeWallSpans(spans);
 }
 
+// A wall thicker than this gets no exit hole, so a wall scan need not find where the bullet would come out of it.
+const MAX_EXIT_HOLE_THICKNESS = 2.4;
+
 export function traceBulletSurface(map, pose, range = MAX_RANGE) {
   const from = eyes(pose);
   const vector = direction(pose.yaw, pose.pitch);
-  const spans = collectWallSpans(map, null, from, vector, range);
+  const spans = collectWallSpans(map, null, from, vector, range, { walls: 1, depth: MAX_EXIT_HOLE_THICKNESS });
   if (!spans.length) {
     return { from, to: pointAt(from, vector, range), impact: false, normal: null, impacts: [] };
   }
@@ -765,7 +923,7 @@ export function traceBulletSurface(map, pose, range = MAX_RANGE) {
   const entryPos = pointAt(from, vector, first.enter);
   const impacts = [{ pos: entryPos, normal: first.enterNormal, kind: 'wall' }];
   const thickness = first.exit - first.enter;
-  if (first.exit < range - 0.05 && thickness > 0.02 && thickness <= 2.4) {
+  if (first.exit < range - 0.05 && thickness > 0.02 && thickness <= MAX_EXIT_HOLE_THICKNESS) {
     impacts.push({ pos: pointAt(from, vector, first.exit), normal: first.exitNormal, kind: 'exit' });
   }
   return { from, to: entryPos, impact: true, normal: first.enterNormal, impacts };
@@ -782,9 +940,10 @@ function plainHitDamage(damage, armorRatio, armor) {
 function shoot(match, actor, team, yaw, pitch, damage, range = MAX_RANGE, { headDamage = damage, legDamage = damage, melee = false, penetrate = !melee, weapon = null } = {}) {
   const from = eyes(actor);
   const vector = direction(yaw, pitch);
-  const spans = collectWallSpans(match.map, match.world, from, vector, range);
-  const firstWallDist = spans.length ? spans[0].enter : range;
-  const maxActorDist = penetrate ? range : firstWallDist;
+  // A bullet that cannot pierce needs only the first wall. One that can needs the actors on its line first: the walls
+  // before the farthest of them decide the shot, so the wall scan can stop there (or at the first wall on a miss).
+  let spans = penetrate ? null : collectWallSpans(match.map, match.world, from, vector, range, { walls: 1, depth: 0 });
+  const maxActorDist = penetrate ? range : (spans.length ? spans[0].enter : range);
 
   // Collect all actors intersected along the ray so firearms can pierce lined-up targets for collaterals.
   const intersected = [];
@@ -808,6 +967,11 @@ function shoot(match, actor, team, yaw, pitch, damage, range = MAX_RANGE, { head
     }
     intersected.sort((a, b) => a.distance - b.distance);
   }
+  // A pierced wall's exit counts only up to the victim behind it, and the first wall's only for its exit hole.
+  spans ??= collectWallSpans(match.map, match.world, from, vector, range, intersected.length
+    ? { walls: 0, through: intersected[intersected.length - 1].distance, depth: MAX_EXIT_HOLE_THICKNESS }
+    : { walls: 1, depth: MAX_EXIT_HOLE_THICKNESS });
+  const firstWallDist = spans.length ? spans[0].enter : range;
 
   const profile = penetrationProfile(weapon ?? WEAPONS[match.weapon ?? 0]);
   const impacts = [];
@@ -857,7 +1021,8 @@ function shoot(match, actor, team, yaw, pitch, damage, range = MAX_RANGE, { head
     const hitZone = cand.zone;
     const enemyHit = target.team !== team;
     const headshot = enemyHit && !melee && hitZone === 'head';
-    const wallbang = enemyHit && penetratedWalls > 0;
+    // CS2 marks a kill as penetrated when the bullet went through anything first: a wall, or a player (a collateral).
+    const wallbang = enemyHit && (penetratedWalls > 0 || penetratedBodies > 0);
     if (!melee) {
       impacts.push({
         pos: pointAt(from, vector, cand.distance),
@@ -901,6 +1066,8 @@ function shoot(match, actor, team, yaw, pitch, damage, range = MAX_RANGE, { head
           target.alive = false;
           target.deathAge = 0;
           target.deathZone = hitZone ?? 'body';
+          // Whether the killing bullet went through a wall first, for the clip's kill feed.
+          target.deathWallbang = wallbang;
           // View-only death facts: an uncapped clock (deathAge stops at BOT_FALL_SECONDS), the stance at the kill,
           // and the bullet's world yaw so the corpse can fall along the shot.
           target.deathElapsed = 0;
@@ -944,6 +1111,14 @@ function shoot(match, actor, team, yaw, pitch, damage, range = MAX_RANGE, { head
         damage: appliedDamage,
         collateral: hits.length > 0,
       });
+      // CS2 blood on the floor past the victim and on the walls behind it.
+      const room = MAX_TRACER_IMPACTS - 2 - impacts.length;
+      if (room > 0 && appliedDamage > 0) {
+        impacts.push(...bloodImpacts({
+          hit: pointAt(from, vector, cand.distance), vector, damage: appliedDamage, zone: hitZone,
+          cast: worldCast(match.map), limit: Math.min(5, room),
+        }));
+      }
     }
 
     penetratedBodies += 1;
@@ -958,7 +1133,7 @@ function shoot(match, actor, team, yaw, pitch, damage, range = MAX_RANGE, { head
       impacts.length = 0;
       impacts.push({ pos: pointAt(from, vector, first.enter), normal: first.enterNormal, kind: 'wall' });
       const thickness = first.exit - first.enter;
-      if (penetrate && first.exit < range - 0.05 && thickness > 0.02 && thickness <= 2.4) {
+      if (penetrate && first.exit < range - 0.05 && thickness > 0.02 && thickness <= MAX_EXIT_HOLE_THICKNESS) {
         impacts.push({ pos: pointAt(from, vector, first.exit), normal: first.exitNormal, kind: 'exit' });
       }
     }
@@ -1021,7 +1196,7 @@ function aimPointAccess(world, from, point, excludeActor = null, { wallbang = fa
   if (wallDist >= dist - margin) return { ok: true, throughWall: false };
   if (!wallbang) return { ok: false, throughWall: true };
   // Wallbang aimbot: allow locking onto enemies behind penetrable walls within the weapon's penetration budget.
-  const spans = collectWallSpans(world.map, world.world, from, dir, dist - margin);
+  const spans = collectWallSpans(world.map, world.world, from, dir, dist - margin, { walls: maxWalls + 1, depth: 0 });
   return { ok: spans.length <= maxWalls, throughWall: true };
 }
 
@@ -1134,9 +1309,7 @@ export function shotAim(pose, loadout, aimAssist = null) {
   const steadyStanding = pose.grounded !== false && motion < 0.15;
   let spread;
   if (usesScope(loadout.weapon) && WEAPONS[loadout.weapon].category === 'Sniper') {
-    spread = scoped && operatorSteady(pose)
-      ? 0
-      : (scoped ? 0.014 : 0.065) + motion * 0.033 + (pose.grounded === false ? 0.065 : 0);
+    spread = sniperSpread(pose);
   } else {
     const burstSpread = Math.min(0.014, Math.max(0, burst - 2) * 0.0018);
     const moveSpread = motion * 0.032 + (pose.grounded === false ? 0.062 : 0);
@@ -1740,6 +1913,8 @@ function createNavigation(map, world, worldIndex) {
     nodes,
     components,
     travel,
+    // The cached spans were walked against the map's props as they stood then (a door open, a crate broken).
+    resetTravelCache: () => staticSpans.clear(),
     canStand: (x, z, refY) => sampleFloor(x, z, refY),
     tryStep,
     findNearestClear,
@@ -1929,6 +2104,30 @@ function route(nav, from, target, avoidPoints = null) {
 }
 
 const BOT_ROLES = Object.freeze(['entry', 'flank-left', 'flank-right', 'anchor', 'lurker']);
+
+// Every round rolls its own seed, so roles, site setups, patrol picks, lanes and timings change from round to round instead
+// of replaying the same script. `createMatch(map, { seed })` pins the match seed (tests, benchmarks); rounds still differ.
+function mixSeed(a, b) {
+  let h = Math.imul((a ^ 0x9e3779b9) >>> 0, 0x85ebca6b) ^ (b | 0);
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+  return (h ^ (h >>> 16)) >>> 0;
+}
+/** A stable 0..1 value for this round and the given keys (bot id, node index...). */
+export function roundRandom(match, ...keys) {
+  let h = match.roundSeed >>> 0;
+  for (const key of keys) h = mixSeed(h, Math.round(key * 1024));
+  return h / 4294967296;
+}
+/** A small non-negative integer that changes every round, for the modulo-based picks below. */
+const roundSalt = match => (match.roundSeed >>> 0) % 65521;
+function roundRoleOrder(match) {
+  const order = BOT_ROLES.map((_, i) => i);
+  for (let i = order.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(roundRandom(match, 911, i) * (i + 1));
+    [order[i], order[j]] = [order[j], order[i]];
+  }
+  return order;
+}
 const BOT_ROLE_SPEED = Object.freeze({
   entry: 5.15,
   'flank-left': 4.8,
@@ -2085,6 +2284,15 @@ export function respawnAllPracticeTargets(range) {
   return count;
 }
 
+// Whether nothing solid stands between a practice bot's eyes and the runner at `height`.
+function practiceSightClear(range, bot, height) {
+  const from = eyes(bot);
+  const to = [range.player.x - from[0], height - from[1], range.player.z - from[2]];
+  const length = Math.hypot(...to);
+  const spans = collectWallSpans(range.map, range.world, from, to.map(part => part / length), length, { walls: 1, depth: 0 });
+  return !spans.length || spans[0].enter >= length;
+}
+
 export function stepPracticeRange(range, player, input, enemyFire, options = {}) {
   advanceBotEffects(range);
   if (options.respawnTargets) respawnPracticeTargets(range, BOT_FALL_SECONDS, { corpseClips: Boolean(options.corpseClips) });
@@ -2100,10 +2308,25 @@ export function stepPracticeRange(range, player, input, enemyFire, options = {})
   for (const bot of range.bots) {
     if (!bot.alive || range.health <= 0) continue;
     const distance = horizontalDistance(bot, range.player);
-    if (distance > BOT_VIEW) continue;
+    if (distance > BOT_VIEW) { bot.practiceSees = null; continue; }
     const height = range.player.y + (range.player.crouched ? 0.75 : 1.22);
     const alignment = face(bot, range.player.x, height, range.player.z);
-    if (!enemyFire || alignment > 0.035 || range.tick < bot.fireAt) continue;
+    // Practice bots react like the match bots: the clock starts when they can see the runner and aim at them, and like
+    // theirs the sight line is traced at 16 Hz, staggered by bot (a trace costs up to a millisecond on Train). A bot
+    // traces at once when it first lines up, and again before it fires, so it never shoots at a stale sighting.
+    const linedUp = enemyFire && alignment <= 0.035;
+    if (!linedUp) bot.practiceSees = null;
+    else if (bot.practiceSees == null || (range.tick + bot.id) % LOS_SCAN_STRIDE === 0) {
+      bot.practiceSees = practiceSightClear(range, bot, height);
+      bot.practiceSightTick = range.tick;
+    }
+    if (!bot.practiceSees) { bot.practiceSeenAt = null; continue; }
+    bot.practiceSeenAt ??= range.tick;
+    if (range.tick < bot.fireAt || range.tick < bot.practiceSeenAt + botReactionTicks(range, bot, 0.1, distance)) continue;
+    if (bot.practiceSightTick !== range.tick && !(bot.practiceSees = practiceSightClear(range, bot, height))) {
+      bot.practiceSeenAt = null;
+      continue;
+    }
     bot.fireAt = range.tick + Math.ceil(0.28 * TICK_RATE);
     const ray = shoot(range, bot, bot.team, bot.yaw, bot.pitch, 22, Math.hypot(distance, height - (bot.y + 1.62)) + 0.4, { penetrate: false });
     bot.shot = ray.hit;
@@ -2212,7 +2435,7 @@ function resolveMatchSites(map, nav, mainComp) {
 function selectActiveSite(match) {
   if (!match.sites?.length || match.targetSite === 'roam') return null;
   if (!match.targetSite || match.targetSite === 'auto') {
-    return match.sites[(Math.max(1, match.round) - 1) % match.sites.length];
+    return match.sites[(Math.max(1, match.round) - 1 + (match.seed ?? 0)) % match.sites.length];
   }
   return match.sites.find(site => site.id === match.targetSite) ?? match.sites[0];
 }
@@ -2307,7 +2530,7 @@ function assignSiteSetupSpots(match, { resetPaths = false } = {}) {
   const rightZ = appX;
 
   const chosen = [];
-  const roundSpin = ((match.round ?? 1) % 2 === 0 ? -1 : 1);
+  const roundSpin = roundRandom(match, 77) < 0.5 ? -1 : 1;
 
   for (let idx = 0; idx < enemies.length; idx += 1) {
     const bot = enemies[idx];
@@ -2345,6 +2568,8 @@ function assignSiteSetupSpots(match, { resetPaths = false } = {}) {
           // Off-angle / heaven / cubby lurker on edge of site
           score += Math.min(10, Math.abs(lat) * 0.9) + (elevated > 0.5 ? 4.5 : 0) - Math.abs(dist - 10.5) * 0.55;
         }
+        // A per-round preference per bot and spot, so the setup is a different good spread every round.
+        score += (roundRandom(match, bot.id, node.index ?? i) - 0.5) * 5;
         // Slight spacing bonus so all 5 hold natural crossfires instead of clustering.
         for (const other of chosen) {
           const d = horizontalDistance(node, other);
@@ -2370,7 +2595,7 @@ function assignSiteSetupSpots(match, { resetPaths = false } = {}) {
     const rawWatchYaw = Math.atan2(spot.x - watchTargetX, spot.z - watchTargetZ);
     bot.siteWatchYaw = pickBestWatchYaw(match.worldIndex ?? match.world, spot, rawWatchYaw);
     bot.scanBaseYaw = bot.siteWatchYaw;
-    bot.siteShiftAt = match.tick + Math.round((7.0 + idx * 1.4) * TICK_RATE);
+    bot.siteShiftAt = match.tick + Math.round((5.5 + idx * 1.4 + roundRandom(match, bot.id, 5) * 4) * TICK_RATE);
     bot.moveSpeed = SITE_SETUP_SPEED[role] ?? 4.75;
     if (resetPaths) {
       bot.startDelayTicks = Math.min(bot.startDelayTicks ?? 0, match.tick);
@@ -2383,7 +2608,7 @@ function assignSiteSetupSpots(match, { resetPaths = false } = {}) {
       bot.tacticalGoal = null;
       bot.stuckTicks = 0;
     } else {
-      bot.startDelayTicks = SITE_SETUP_DELAY[role] ?? 24;
+      bot.startDelayTicks = (SITE_SETUP_DELAY[role] ?? 24) + Math.floor(roundRandom(match, bot.id, 6) * 0.8 * TICK_RATE);
     }
   }
 }
@@ -2400,7 +2625,7 @@ function pickSiteMicroShift(match, bot) {
   const site = match.activeSite;
   const siteNodes = match.activeSiteNodes;
   if (!site || !siteNodes?.length) return null;
-  const seed = bot.id * 41 + match.round * 19 + Math.floor(match.tick / 128) * 13;
+  const seed = bot.id * 41 + roundSalt(match) * 19 + Math.floor(match.tick / 128) * 13;
   const stride = Math.max(1, Math.floor(siteNodes.length / 40));
   let best = null;
   let bestScore = -Infinity;
@@ -2496,24 +2721,64 @@ export function selectCourseTeam(map, side) {
   return Object.assign(Object.create(map), { team, spawn, checkpoints, matchSpawns: [allies.slice(1, 5), enemies] });
 }
 
-export function createMatch(map, { includeAllies = true, targetSite, meleeWeapon, navigationSource } = {}) {
+// Bot navigation already built for a course, reused by its later matches: a build takes about 1.5 s on Mirage and
+// 5-19 s on Train, and a mode, team or checkpoint change starts a new match on the same layout. Keyed by the course
+// behind a team view (selectCourseTeam makes a new view every start) and checked against everything the build reads,
+// so another team's spawns, other checkpoints or a door left open build afresh. Both sides of a course are kept.
+const builtLayouts = new WeakMap();
+const LAYOUTS_PER_COURSE = 2;
+
+function layoutSignature(map) {
+  const point = p => p && [p.x, p.y, p.z];
+  return JSON.stringify([map.id ?? null, point(map.spawn), map.matchSpawns?.map(group => group.map(point)) ?? null,
+    map.checkpoints?.map(point) ?? null, map.mapProps?.snapshot?.() ?? null]);
+}
+
+function matchLayout(map) {
+  const course = Object.hasOwn(map, 'team') ? Object.getPrototypeOf(map) : map;
+  let layouts = builtLayouts.get(course);
+  if (!layouts) builtLayouts.set(course, layouts = []);
+  const signature = layoutSignature(map);
+  let layout = layouts.find(entry => entry.signature === signature && entry.nearbySolids === map.nearbySolids &&
+    entry.solids === map.solids);
+  if (layout) {
+    // A match drops the edges its bots could not walk (breakStalledEdge); the next one starts from the graph as built,
+    // and walks its spans afresh against the map's props as they now stand (the flat arena caches none).
+    layout.nav.nodes.forEach((node, index) => { node.edges = layout.edges[index]; });
+    delete layout.nav.edgeFailures;
+    layout.nav.resetTravelCache?.();
+    return layout;
+  }
+  const world = map.nearbySolids ? null : map.solids.map(boundsOf);
+  const worldIndex = map.nearbySolids ? createNearbyIndex(map) : createSpatialIndex(world, map.solids);
+  const nav = createNavigation(map, world ?? [], worldIndex);
+  // breakStalledEdge replaces a node's edge array rather than changing it, so these stay as built.
+  layout = { signature, nearbySolids: map.nearbySolids, solids: map.solids, world, worldIndex, nav,
+    edges: nav.nodes.map(node => node.edges) };
+  layouts.push(layout);
+  if (layouts.length > LAYOUTS_PER_COURSE) layouts.shift();
+  return layout;
+}
+
+export function createMatch(map, { includeAllies = true, targetSite, meleeWeapon, navigationSource, pistolRound = false, seed = 0 } = {}) {
   const alliesOk = !includeAllies || map.matchSpawns?.[0]?.length === 4;
   if (!alliesOk || map.matchSpawns?.[1]?.length !== 5) {
     throw new Error('A bot arena needs four allied and five enemy spawn points.');
   }
   // A benchmark can borrow the paused round's map queries. Never share bots, inventory or score.
-  const layout = navigationSource?.map === map ? navigationSource : null;
-  const world = layout ? layout.world : map.nearbySolids ? null : map.solids.map(boundsOf);
-  const worldIndex = layout?.worldIndex ?? (map.nearbySolids ? createNearbyIndex(map) : createSpatialIndex(world, map.solids));
+  const layout = navigationSource?.map === map ? navigationSource : matchLayout(map);
+  const { world, worldIndex } = layout;
   const resolvedTargetSite = targetSite ?? (includeAllies ? 'roam' : 'auto');
   const match = {
-    map, world, worldIndex, nav: layout?.nav ?? createNavigation(map, world ?? [], worldIndex),
+    map, world, worldIndex, nav: layout.nav,
     includeAllies: Boolean(includeAllies),
+    pistolRound: Boolean(pistolRound),
     targetSite: resolvedTargetSite,
     sites: [],
     activeSite: null,
     mainComp: -1,
     round: 0, score: [0, 0],
+    seed: seed >>> 0,
   };
   resetRound(match, meleeWeapon);
   return match;
@@ -2521,6 +2786,8 @@ export function createMatch(map, { includeAllies = true, targetSite, meleeWeapon
 
 export function resetRound(match, preferredMelee = match.meleeWeapon) {
   match.round += 1;
+  match.roundSeed = mixSeed(match.seed ?? 0, match.round);
+  const roleOrder = roundRoleOrder(match);
   match.phase = 'playing';
   match.winner = null;
   match.health = 100;
@@ -2549,7 +2816,8 @@ export function resetRound(match, preferredMelee = match.meleeWeapon) {
     : match.map.matchSpawns[1].map((spawn, slot) => ({ spawn, team: 1, slot }));
 
   match.bots = spawnEntries.map(({ spawn, team, slot }, id) => {
-    const bot = newBot(spawn, id, team, slot + match.round - 1);
+    const bot = newBot(spawn, id, team, roleOrder[slot % roleOrder.length]);
+    bot.startDelayTicks += Math.floor(roundRandom(match, id, 3) * 0.9 * TICK_RATE);
     if (match.nav.canStand(bot.x, bot.z, bot.y) === null) {
       const clear = match.nav.findNearestClear(bot.x, bot.z, bot.y);
       if (clear) {
@@ -2586,6 +2854,12 @@ export function resetRound(match, preferredMelee = match.meleeWeapon) {
     return bot;
   });
   Object.assign(match, createPracticeLoadout(match.map, preferredMelee));
+  if (match.pistolRound) {
+    // A pistol round starts with the team pistol only: no primary, and the enemies carry pistols too.
+    match.primaryWeapon = match.weapon = match.sidearmWeapon;
+    publishWeapon(match);
+    match.botWeaponSlot = match.map?.team === 't' && match.map.weapons?.has(USP_SLOT) ? USP_SLOT : 1;
+  } else match.botWeaponSlot = undefined;
   match.shot = null;
   match.grenadeThrown = false;
   match.botTracers = [];
@@ -2599,12 +2873,19 @@ function publishWeapon(loadout) {
   loadout.reloading = gun.reloadUntil > 0;
 }
 
+/** Whether a weapon may be bought and held in a pistol round: pistols, knives and grenades. */
+export const pistolRoundAllows = weapon => weapon?.category === 'Pistol' || Boolean(weapon?.melee) || weapon?.category === 'Grenade';
+
 export function equipWeapon(loadout, index) {
   if (!Number.isInteger(index) || index < 0 || index >= WEAPONS.length) return false;
   if (index >= P250_SLOT && !loadout.map?.weapons?.has(index)) return false;
   const weapon = weaponFor(loadout, index);
+  if (loadout.pistolRound && !pistolRoundAllows(weapon)) return false;
   if (index !== loadout.weapon) loadout.inventory[loadout.weapon].reloadUntil = 0;
-  if (weapon.category === 'Pistol') loadout.sidearmWeapon = index;
+  if (weapon.category === 'Pistol') {
+    loadout.sidearmWeapon = index;
+    if (loadout.pistolRound) loadout.primaryWeapon = index;
+  }
   else if (weapon.melee) loadout.meleeWeapon = index;
   else if (weapon.category === 'Grenade') loadout.grenadeWeapon = index;
   else loadout.primaryWeapon = index;
@@ -2688,7 +2969,7 @@ function pickPatrolTarget(match, bot, fallbackEnemy) {
     const anchor = nearestWalkableNode(match.nav, bot, { requireTravel: false });
     const pool = (anchor && match.nav.components?.get(anchor.component)) || match.nav.nodes;
     if (pool.length > 0) {
-      const seed = bot.id * 137 + match.round * 53 + Math.floor(match.tick / 96) * 29 + bot.stuckTicks * 7;
+      const seed = bot.id * 137 + roundSalt(match) * 53 + Math.floor(match.tick / 96) * 29 + bot.stuckTicks * 7;
       let chosen = pool[seed % pool.length];
       // Prefer a reachable patrol point at least 4m away so unstuck recovery actually leaves the tight spot.
       for (let attempt = 0; attempt < Math.min(8, pool.length); attempt += 1) {
@@ -2751,7 +3032,7 @@ function pickTacticalWaypoint(match, bot, enemyRef) {
   const role = bot.role ?? 'entry';
   const maxSamples = 64;
   const stride = Math.max(1, Math.floor(pool.length / maxSamples));
-  const seed = (bot.id * 19 + match.round * 13 + Math.floor(match.tick / 192) * 7) % stride;
+  const seed = (bot.id * 19 + roundSalt(match) * 13 + Math.floor(match.tick / 192) * 7) % stride;
 
   let best = null;
   let bestScore = -Infinity;
@@ -2778,7 +3059,7 @@ function pickTacticalWaypoint(match, bot, enemyRef) {
     } else if (role === 'anchor') {
       score += (node.edges.length >= 5 ? 3.5 : 0) - Math.abs(fwdFrac - 0.45) * 12 + Math.min(5, Math.abs(latProj) * 0.55);
     } else if (role === 'lurker') {
-      const sideSign = (match.round + bot.id) % 2 === 0 ? 1 : -1;
+      const sideSign = roundRandom(match, bot.id, 8) < 0.5 ? 1 : -1;
       score += Math.min(11, Math.max(-3, latProj * sideSign * 1.1)) - Math.abs(fwdFrac - 0.62) * 9;
     } else {
       // entry: pushes forward down a direct or slightly off-center lane
@@ -2979,7 +3260,7 @@ function botMove(match, bot, target) {
 
       if (!recentAlert && match.tick >= (bot.siteShiftAt ?? 0)) {
         const shifted = pickSiteMicroShift(match, bot);
-        bot.siteShiftAt = match.tick + Math.round((8.0 + ((bot.id * 3 + match.round) % 5) * 1.5) * TICK_RATE);
+        bot.siteShiftAt = match.tick + Math.round((6.0 + roundRandom(match, bot.id, match.tick) * 7) * TICK_RATE);
         if (shifted) {
           bot.siteSpot = shifted;
           bot.siteWatchYaw = pickBestWatchYaw(match.worldIndex ?? match.world, shifted, bot.siteWatchYaw);
@@ -3268,7 +3549,7 @@ function botCombatStrafe(match, bot, enemy) {
   const bursting = !reloading && bot.burstShots > 0 && bot.burstShots < 3;
 
   // Dynamic CS crouch-peek during close/mid bursts so bots don't stand rigidly at one head height.
-  if (bursting && distToEnemy < 17 && distToEnemy > 3.5 && ((bot.id + match.round + Math.floor(match.tick / 96)) % 3 === 0)) {
+  if (bursting && distToEnemy < 17 && distToEnemy > 3.5 && ((bot.id + roundSalt(match) + Math.floor(match.tick / 96)) % 3 === 0)) {
     bot.crouched = true;
     return;
   }
@@ -3325,6 +3606,43 @@ function botCombatStrafe(match, bot, enemy) {
   } else {
     bot.strafeDir = -bot.strafeDir;
   }
+}
+
+const BOT_RIFLE = Object.freeze({ damage: 18, head: 42, leg: 14, magazine: 24, spread: 0, spec: null, gap: 0 });
+
+// What a bot shoots with: the usual rifle numbers, or in a pistol round its team pistol at a pistol's cadence.
+// Values are the real pistol's scaled to the bots' 100 HP rifle balance (about half the body damage).
+function botGunFor(match) {
+  if (!match.pistolRound) return BOT_RIFLE;
+  let gun = match.botGun;
+  if (gun?.slot === match.botWeaponSlot) return gun;
+  const spec = weaponFor(match, match.botWeaponSlot ?? 1);
+  gun = Object.freeze({
+    slot: match.botWeaponSlot, spec,
+    damage: Math.round(spec.damage * 0.5), head: Math.round(Math.min(spec.headDamage ?? spec.damage * 4, spec.damage * 4) * 0.3),
+    leg: Math.round((spec.legDamage ?? spec.damage) * 0.5), magazine: spec.magazine, spread: 0.012,
+    gap: Math.round(spec.interval * TICK_RATE) + 10,
+  });
+  match.botGun = gun;
+  return gun;
+}
+
+// A bot's human reaction: the time from first seeing a target to the first shot. It grows with how far the
+// target is from where the bot was looking and how far away it is, and varies per bot and per sighting, so a
+// peek is never punished on the same tick it appears.
+function botReactionTicks(match, bot, angleError, distance) {
+  const jitter = ((bot.id * 37 + (match.roundSeed ? roundSalt(match) : 0) * 11 + match.tick) % 29) / 29;
+  // 0.5 s for a target already on the crosshair, up to ~1.45 s for a flick across the screen at range.
+  const seconds = 0.5 + Math.min(0.45, angleError * 0.4) + Math.min(0.2, distance / 150) + jitter * 0.3;
+  return Math.round(seconds * TICK_RATE);
+}
+
+// Aim error added on top of a bot's burst spread: large when it has only just reacted, settling over
+// ~0.6 s, and larger against a runner who is strafing.
+export function botAimPenalty(match, bot, enemy, reactionTicks) {
+  const settle = Math.min(1, Math.max(0, (match.tick - bot.targetSince - reactionTicks) / (0.9 * TICK_RATE)));
+  const moving = Math.min(0.05, Math.hypot(enemy.vx ?? 0, enemy.vz ?? 0) * 0.008);
+  return (1 - settle) * 0.1 + moving;
 }
 
 function botStep(match, bot, enemies) {
@@ -3421,38 +3739,36 @@ function botStep(match, bot, enemies) {
     bot.target = enemy;
     bot.targetSince = match.tick;
     bot.burstShots = 0;
-    // Measure initial angular error BEFORE turning so reaction time is genuinely human (never sub-220ms insta-lock).
+    // Measure the angular error BEFORE turning, so the reaction depends on where the bot was looking.
     const initialYaw = Math.atan2(bot.x - enemy.x, bot.z - enemy.z);
     const initialErr = Math.abs(angleDelta(initialYaw, bot.yaw));
-    const alreadyHoldingAngle = initialErr < 0.16;
-    bot.targetReactionTicks = alreadyHoldingAngle
-      ? (28 + (bot.id * 7 + match.round * 5) % 13)   // ~220–320 ms when enemy walks into crosshair
-      : (42 + (bot.id * 13 + match.round * 7) % 21); // ~330–490 ms when spotting / flicking to enemy
+    bot.targetReactionTicks = botReactionTicks(match, bot, initialErr, horizontalDistance(bot, enemy));
   }
-  // Human flick speed (~350 deg/s) instead of instant snap.
-  const alignment = face(bot, enemy.x, bot.visibleHeight, enemy.z, 0.048, 0.038);
+  // Human flick speed (~250 deg/s) instead of aimbot snap.
+  const alignment = face(bot, enemy.x, bot.visibleHeight, enemy.z, 0.034, 0.028);
   botCombatStrafe(match, bot, enemy);
   if (match.tick < (bot.reloadingUntil ?? 0)) return;
-  const reactionTicks = bot.targetReactionTicks ?? 46;
+  const reactionTicks = bot.targetReactionTicks ?? 64;
   if (alignment < 0.085 && match.tick >= bot.fireAt && match.tick >= bot.targetSince + reactionTicks) {
-    const burstSpread = 0.026 + bot.burstShots * 0.008;
+    const gun = botGunFor(match);
+    const burstSpread = 0.026 + gun.spread + bot.burstShots * 0.008 + botAimPenalty(match, bot, enemy, reactionTicks);
     const drift = (bot.id * 9 + match.tick) * 1.47;
     const ray = shoot(match, bot, bot.team,
       bot.yaw + Math.sin(drift) * burstSpread,
       bot.pitch + Math.cos(drift) * (burstSpread * 0.55),
-      18, MAX_RANGE, { headDamage: 42, legDamage: 14, penetrate: true });
+      gun.damage, gun.spec ? gun.spec.range : MAX_RANGE, { headDamage: gun.head, legDamage: gun.leg, penetrate: true, weapon: gun.spec });
     bot.shot = true;
     match.botTracers.push({ from: ray.from, to: ray.to, impact: ray.impact, impacts: ray.impacts, shooter: bot.id });
     bot.shotsInMag = (bot.shotsInMag ?? 0) + 1;
-    if (bot.shotsInMag >= 24) {
+    if (bot.shotsInMag >= gun.magazine) {
       bot.shotsInMag = 0;
       bot.reloadingUntil = match.tick + Math.round(1.5 * TICK_RATE);
       bot.burstShots = 0;
       bot.fireAt = bot.reloadingUntil;
     } else {
       bot.burstShots = (bot.burstShots + 1) % 3;
-      // Human burst rhythm: 3-shot burst, strafe reset, repeat.
-      bot.fireAt = match.tick + (bot.burstShots === 0 ? 44 : 16 + (bot.id % 3) * 2);
+      // Human burst rhythm: 3-shot burst, strafe reset, repeat. A pistol is tapped at its own cadence.
+      bot.fireAt = match.tick + (bot.burstShots === 0 ? 44 : gun.gap || 16 + (bot.id % 3) * 2);
     }
   }
 }

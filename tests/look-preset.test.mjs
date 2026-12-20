@@ -7,21 +7,27 @@ const night = lookForPreset('night');
 
 test('an export sidecar round-trips the look and re-times its keys to the clip', () => {
   const file = lookPresetFile({ name: 'Night pull', map: 'Mirage', look: night, clipStart: 2, clipEnd: 6,
-    lookKeys: [{ t: 3, look: night }, { t: 5, look: { ...night, fog: 0.9 } }], lookInterpolation: 'ease' });
+    lookTracks: { fog: [{ t: 3, v: 0.2, outType: 'linear' }, { t: 5, v: 0.9 }] } });
   assert.equal(file.format, 'strafe-look');
   const parsed = parseLookPreset(JSON.stringify(file));
   assert.equal(parsed.name, 'Night pull');
   assert.equal(parsed.look.skybox, 'night');
   assert.equal(parsed.look.preset, 'custom', 'an imported look is not mistaken for the built-in preset');
-  assert.deepEqual(parsed.lookKeys.map(key => key.t), [1, 3]);
-  assert.equal(parsed.lookKeys[1].look.fog, 0.9);
-  assert.equal(parsed.lookInterpolation, 'ease');
+  assert.deepEqual(parsed.lookTracks.fog.map(key => key.t), [1, 3]);
+  assert.equal(parsed.lookTracks.fog[1].v, 0.9);
+  assert.equal(parsed.lookTracks.fog[0].outType, 'linear');
+});
+
+test('a sidecar written with whole-look keys still imports, as tracks', () => {
+  const parsed = parseLookPreset(JSON.stringify({ format: 'strafe-look', look: night, clipStart: 1,
+    lookKeys: [{ t: 2, look: { ...night, fog: 0 } }, { t: 4, look: { ...night, fog: 0.9 } }], lookInterpolation: 'hold' }));
+  assert.deepEqual(parsed.lookTracks.fog.map(key => [key.t, key.v, key.outType]), [[1, 0, 'hold'], [3, 0.9, 'hold']]);
 });
 
 test('a saved take is a preset source too, and junk is refused with a message', () => {
   const parsed = parseLookPreset(JSON.stringify({ frames: [], edit: { look: { ...DEFAULT_LOOK, fog: 0.5 } } }));
   assert.equal(parsed.look.fog, 0.5);
-  assert.deepEqual(parsed.lookKeys, []);
+  assert.deepEqual(parsed.lookTracks, {});
   assert.throws(() => parseLookPreset('not json'), /not a look preset/);
   assert.throws(() => parseLookPreset(JSON.stringify({ format: 'strafe-look' })), /no look/);
   assert.throws(() => parseLookPreset('42'), /not a look preset/);

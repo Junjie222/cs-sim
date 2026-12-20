@@ -34,8 +34,13 @@ const MAX_ANIM_AGE = 99;
 export const MAX_REPLAY_SECONDS = 3600;
 export const MAX_REPLAY_TEXT_LENGTH = 128 * 1024 * 1024;
 export const TRACER_SECONDS = 0.18;
+// The largest recoil a frame may store (radians). A recorder clamps to these instead of failing the tick: CS2's MAG-7
+// punch briefly passes 0.35, and the viewmodel clamps the same way when it plays a take back.
+export const RECORDED_RECOIL_PITCH = 0.35;
+export const RECORDED_RECOIL_YAW = 0.15;
 const REPLAY_IMPACT_SECONDS = 25;
-const IMPACT_KINDS = new Set(['wall', 'exit', 'flesh', 'headshot']);
+// blood: a CS2 wall blood splat; bloodfloor: a CS2 floor spray that lands `delay` s after the shot and lasts `life` s.
+const IMPACT_KINDS = new Set(['wall', 'exit', 'flesh', 'headshot', 'blood', 'bloodfloor']);
 
 function normalizeYaw(yaw) {
   if (yaw >= -Math.PI && yaw < Math.PI) {
@@ -81,6 +86,11 @@ function checkedCombat(combat, tick) {
     }
     fields.weapon = weapon;
   }
+  if (combat.botWeapon !== undefined) {
+    // The one gun every bot holds in a pistol round; other rounds leave the rig's own rifle.
+    if (!Number.isInteger(combat.botWeapon) || combat.botWeapon < 0 || combat.botWeapon > MAX_WEAPON_INDEX) throw invalid();
+    fields.botWeapon = combat.botWeapon;
+  }
   if (combat.skin !== undefined) {
     if (weapon === undefined || (combat.skin !== null && (typeof combat.skin !== 'string' || !/^(?:melee:)?[a-f0-9]{16,32}$/.test(combat.skin)))) throw invalid();
     fields.skin = combat.skin;
@@ -114,11 +124,11 @@ function checkedCombat(combat, tick) {
     fields.sway = combat.sway.map(compact);
   }
   if (combat.recoilPitch !== undefined) {
-    if (!bounded(combat.recoilPitch, 0.35) || combat.recoilPitch < 0) throw invalid();
+    if (!bounded(combat.recoilPitch, RECORDED_RECOIL_PITCH) || combat.recoilPitch < 0) throw invalid();
     fields.recoilPitch = compact(combat.recoilPitch);
   }
   if (combat.recoilYaw !== undefined) {
-    if (!bounded(combat.recoilYaw, 0.15)) throw invalid();
+    if (!bounded(combat.recoilYaw, RECORDED_RECOIL_YAW)) throw invalid();
     fields.recoilYaw = compact(combat.recoilYaw);
   }
   if (combat.tracer !== undefined) {
@@ -129,10 +139,16 @@ function checkedCombat(combat, tick) {
       if (!Array.isArray(impacts) || impacts.length > 18) throw invalid();
       checkedImpacts = impacts.map(ev => {
         if (!ev || typeof ev !== 'object' || !IMPACT_KINDS.has(ev.kind)) throw invalid();
+        const blood = ev.kind === 'blood' || ev.kind === 'bloodfloor';
+        if (blood && (!Number.isInteger(ev.tile) || ev.tile < 0 || ev.tile > 63 || !bounded(ev.size, 4) || ev.size <= 0 ||
+          !bounded(ev.spin, 100) || !ev.normal)) throw invalid();
+        if (ev.kind === 'bloodfloor' && (!bounded(ev.delay, 5) || ev.delay < 0 || !bounded(ev.life, 60) || ev.life <= 0)) throw invalid();
         return {
           pos: checkedPoint(ev.pos),
           ...(ev.normal ? { normal: checkedPoint(ev.normal) } : {}),
           kind: ev.kind,
+          ...(blood && { tile: ev.tile, size: compact(ev.size), spin: compact(ev.spin) }),
+          ...(ev.kind === 'bloodfloor' && { delay: compact(ev.delay), life: compact(ev.life) }),
         };
       });
     }
@@ -216,6 +232,11 @@ function checkedCombat(combat, tick) {
       if (zone === null || zone === 'head' || zone === 'body' || zone === 'leg') return zone;
       throw invalid();
     });
+  }
+  if (combat.botDeathWall !== undefined) {
+    const walls = combat.botDeathWall;
+    if (!Array.isArray(walls) || walls.length !== bots?.length || walls.some(flag => typeof flag !== 'boolean')) throw invalid();
+    if (walls.some(Boolean)) fields.botDeathWall = Array.from(walls);
   }
   if (combat.botCrouch !== undefined) {
     const mask = combat.botCrouch;
@@ -330,7 +351,7 @@ function validateIdentifiers(mapId, checkpointId) {
  * `ladderYaw` (the yaw that faces into the ladder while climbing) and, on the first health 0 frame, `deathZone` and
  * `deathYaw`. sampleReplay derives `anim`, `botAnim` and the uncapped death clocks from the recorded frames alone.
  */
-function recordedLoadout(agentCode, weaponSkins) {
+function recordedLoadout(agentCode, weaponSkins, weaponFinishes) {
   const loadout = {};
   if (agentCode !== undefined) {
     if (typeof agentCode !== 'string' || !/^[a-zA-Z0-9_]{1,64}$/.test(agentCode)) throw new Error('Invalid recorded agent.');
@@ -343,28 +364,60 @@ function recordedLoadout(agentCode, weaponSkins) {
       !key.length || key.length > 300 || /[\u0000-\u001f]/.test(key))) throw new Error('Invalid recorded skin.');
     if (entries.length) loadout.weaponSkins = Object.fromEntries(entries);
   }
+  if (weaponFinishes !== undefined) {
+    // The CS2 paint kits the runner had on when the take started: armory slot -> kit id.
+    if (!weaponFinishes || typeof weaponFinishes !== 'object' || Array.isArray(weaponFinishes)) throw new Error('Invalid recorded finishes.');
+    const entries = Object.entries(weaponFinishes);
+    if (entries.length > 64 || entries.some(([slot, id]) => !/^\d{1,3}$/.test(slot) || typeof id !== 'string' || !/^[A-Za-z0-9_.-]{1,64}$/.test(id))) {
+      throw new Error('Invalid recorded finish.');
+    }
+    if (entries.length) loadout.weaponFinishes = Object.fromEntries(entries);
+  }
   return loadout;
 }
 
-export function createRecorder({ mapId, sceneSha256, checkpointId = null, tickRate, quickEquip = false, agentCode, weaponSkins, readMapProps, team, maxSeconds = MAX_REPLAY_SECONDS }) {
+// The JSON text of a recorded take's frames array, written tick by tick while it was recorded (see keepText). It is
+// handed over once: the take text cache keeps it inside the take's text, and a second reference here would hold a
+// second copy of a long take's text (tens of MB) once that text has been sent to disk and flattened.
+const recordedFrameTexts = new WeakMap();
+export function takeRecordedFramesJson(take) {
+  const text = recordedFrameTexts.get(take);
+  recordedFrameTexts.delete(take);
+  return text;
+}
+
+/**
+ * keepText writes each frame's JSON as it is captured (10-15 µs a tick with 9 bots), so saving a long take
+ * afterwards joins text instead of stringifying every frame at once on the main thread, and `full` can also stop the
+ * take once its frames, events and map props reach maxTextLength characters (a take file must stay under
+ * MAX_REPLAY_TEXT_LENGTH to reopen).
+ */
+export function createRecorder({ mapId, sceneSha256, checkpointId = null, tickRate, quickEquip = false, agentCode, weaponSkins, weaponFinishes, readMapProps, team, maxSeconds = MAX_REPLAY_SECONDS, keepText = false, maxTextLength = Infinity }) {
   validateIdentifiers(mapId, checkpointId);
-  const loadout = recordedLoadout(agentCode, weaponSkins);
+  const loadout = recordedLoadout(agentCode, weaponSkins, weaponFinishes);
   const baseLimit = frameLimit(tickRate);
   const limit = maxSeconds === Infinity ? Infinity
     : (Number.isFinite(maxSeconds) && maxSeconds > 0 ? Math.min(baseLimit, Math.round(maxSeconds * tickRate) + 1) : baseLimit);
   const frames = [];
   const events = [];
   const propRecorder = createMapPropRecorder(sceneSha256 && readMapProps);
+  // Frame JSON in joined runs of 1024, so a long take is a few thousand strings rather than one per tick.
+  const textRuns = [];
+  let textRun = [];
+  let textLength = 0;
+  let eventTextLength = 0;
   let finished = false;
   let replay = null;
+  const full = () => frames.length >= limit ||
+    textLength + eventTextLength + (propRecorder?.textLength ?? 0) >= maxTextLength;
 
   return {
     get full() {
-      return frames.length >= limit;
+      return full();
     },
 
     capture(player, markers = [], combat = {}) {
-      if (finished || frames.length >= limit) {
+      if (finished || full()) {
         return false;
       }
       if (!Array.isArray(markers)) {
@@ -394,10 +447,21 @@ export function createRecorder({ mapId, sceneSha256, checkpointId = null, tickRa
         if (values.every(value => value === null)) delete frame[key];
       }
       frames.push(frame);
+      if (keepText) {
+        // A frame is never changed once pushed, so its text now is its text at save time.
+        const text = JSON.stringify(frame);
+        textRun.push(text);
+        textLength += text.length + 1;
+        if (textRun.length === 1024) {
+          textRuns.push(textRun.join(','));
+          textRun = [];
+        }
+      }
       propRecorder?.capture(tick);
       if (markers.length > 0) {
         for (const type of new Set(markers)) {
           events.push({ tick, type });
+          eventTextLength += JSON.stringify({ tick, type }).length + 1;
         }
       }
       return true;
@@ -413,6 +477,12 @@ export function createRecorder({ mapId, sceneSha256, checkpointId = null, tickRa
             ...(quickEquip && { quickEquip: true }) };
           const props = propRecorder?.finish();
           if (props?.length) replay.mapProps = props;
+          if (keepText) {
+            if (textRun.length) textRuns.push(textRun.join(','));
+            recordedFrameTexts.set(replay, `[${textRuns.join(',')}]`);
+            textRuns.length = 0;
+            textRun = [];
+          }
         }
       }
       return replay;
@@ -475,7 +545,7 @@ export function parseReplay(text, mapIds) {
   const props = checkedMapProps(data.mapProps, frames.length);
   const edit = normalizeTakeEdit(data.edit);
   if (props?.length && !data.sceneSha256) throw new Error('Recorded map props need their scene digest.');
-  return { format: FORMAT, version: VERSION, mapId, checkpointId, tickRate, frames, events, ...recordedLoadout(data.agentCode, data.weaponSkins),
+  return { format: FORMAT, version: VERSION, mapId, checkpointId, tickRate, frames, events, ...recordedLoadout(data.agentCode, data.weaponSkins, data.weaponFinishes),
     ...(team && { team }),
     ...(props?.length && { mapProps: props }),
     ...(data.sceneSha256 && { sceneSha256: data.sceneSha256 }),
@@ -930,6 +1000,7 @@ export function sampleReplay(replay, seconds) {
     const botTrack = botTrackFor(replay);
     if (a.bots.some(row => row[5] === 0)) {
       if (a.botDeathZones) sample.botDeathZones = a.botDeathZones;
+      if (a.botDeathWall) sample.botDeathWall = a.botDeathWall;
       // Uncapped seconds since death, the stance at death and the killing bullet's yaw (null when unknown).
       sample.botDeathElapsed = a.bots.map((row, i) => row[5] === 0 ? (tick - botTrack.rows[i].deathStart[index]) / replay.tickRate : null);
       sample.botDeathAges = sample.botDeathElapsed.map((age, i) => {

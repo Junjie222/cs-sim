@@ -1,6 +1,7 @@
 import { CAMERA_INTERPOLATIONS, normalizeCameraKeys } from './editor-camera.mjs';
 import { normalizeLook } from './editor-look.mjs';
-import { LOOK_INTERPOLATIONS, normalizeLookKeys } from './look-keys.mjs';
+import { lookKeysToTracks } from './look-keys.mjs';
+import { normalizeLookTracks, trackCount } from './look-tracks.mjs';
 import { normalizeTakeViewmodel } from './editor-viewmodel.mjs';
 import { normalizeRagdollTuning } from './ragdoll-tuning.mjs';
 
@@ -18,7 +19,7 @@ export function placeTrimMark(edge, time, trimIn, trimOut, duration, tickRate) {
 }
 
 /**
- * The edit that travels with a take: camera keys, their interpolation, handheld, the look, its effect keys, the take's own
+ * The edit that travels with a take: camera keys, their interpolation, handheld, the look, its effect keyframes, the take's own
  * viewmodel and weapon finishes (when set) and the marks. Takes saved by
  * older versions may carry camera cuts, speed keys and an aim-at-the-player flag; those are left out.
  */
@@ -31,11 +32,9 @@ export function normalizeTakeEdit(edit) {
     look: normalizeLook(edit.look),
     handheld: Number.isFinite(edit.handheld) ? Math.min(1, Math.max(0, edit.handheld)) : 0,
   };
-  const lookKeys = normalizeLookKeys(edit.lookKeys);
-  if (lookKeys.length) {
-    result.lookKeys = lookKeys;
-    result.lookInterpolation = LOOK_INTERPOLATIONS.includes(edit.lookInterpolation) ? edit.lookInterpolation : 'linear';
-  }
+  // Takes saved with whole-look effect keys are turned into per-effect tracks.
+  const lookTracks = trackCount(edit.lookTracks) ? normalizeLookTracks(edit.lookTracks) : lookKeysToTracks(edit.lookKeys, edit.lookInterpolation);
+  if (trackCount(lookTracks)) result.lookTracks = lookTracks;
   const viewmodel = normalizeTakeViewmodel(edit.viewmodel);
   if (viewmodel) result.viewmodel = viewmodel;
   const finishes = normalizeTakeFinishes(edit.finishes);

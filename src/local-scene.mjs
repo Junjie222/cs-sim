@@ -8,7 +8,8 @@ import { sortOpaqueDraws } from './static-map-materials.mjs'
 import { boundedImageLoader, decodePreparedMapBitmap, disposePreparedMapBitmap } from './map-textures.mjs'
 import prepared from './prepared-catalog.cjs'
 import { authoredExposure, bakedAmbientHemisphere, bakedBrightness, CS_BAKED_LIGHTING_LIMITS, CS_IRRADIANCE_RGBM_FILE,
-  CS_SUN_SHADOW_FILE, sunShadowFilter, environmentLut, environmentSun, environmentTonemap,
+  CS_STATIONARY_COOKIES_FILE, CS_STATIONARY_FILE, CS_STATIONARY_LIMITS, CS_STATIONARY_PARAMS, CS_STATIONARY_SHADOWS_FILE,
+  CS_SUN_SHADOW_FILE, stationaryLightGrid, stationaryLightTexels, sunShadowFilter, validateStationaryLights, environmentLut, environmentSun, environmentTonemap,
   hemisphereFromAmbient, skyAmbient, tonemapUniforms } from './cs-environment.mjs'
 import { createLutTexture, patchCsDebugViews } from './cs-look.mjs'
 import { patchCsSurface } from './cs-surface.mjs'
@@ -457,6 +458,20 @@ const BAKED_SUN = 'getDirectionalLightInfo( directionalLight, directLight );'
 // against a reference (window.strafeCsShadowTapShift in the app).
 export const CS_SUN_SHADOW_TAP_SHIFT = { value: -1 }
 
+// 1 while the World page has moved the sun (sun-placement.mjs): the baked sun shadow belongs to the map's own sun, so
+// every baked surface takes the sun's live shadow map instead. Shared by every baked program; the view sets it per draw.
+export const CS_SUN_RELIGHT = { value: 0 }
+const SUN_RELIGHT = `
+  uniform float csSunRelight;
+  #if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0
+    float csRelightSunVisibility() {
+      DirectionalLightShadow sunShadow = directionalLightShadows[ 0 ];
+      return getShadow( directionalShadowMap[ 0 ], sunShadow.shadowMapSize, 1.0, sunShadow.shadowBias,
+        sunShadow.shadowRadius, vDirectionalShadowCoord[ 0 ] );
+    }
+  #endif
+`
+
 // The baked sun shadow of the CS2-fidelity layer, ported from VRF (MIT) lighting.slang SampleLightmapShadows and
 // SampleLightmapShadowsBicubic: four bilinear taps at LOD 0 weighted as a cubic B-spline when CS2's atlas is wider than
 // 4096 (CS_SUN_SHADOW_BICUBIC), else one tap.
@@ -516,6 +531,157 @@ const COLLAPSED_SUN_SHADOW = `
   #endif
 `
 
+// Inverse-square light with a clamped near distance: Karis, "Real Shading in Unreal Engine 4" (2013);
+// Lagarde and de Rousiers, "Moving Frostbite to PBR" (2014).
+const LAMP = /* glsl */`
+// Unit vector along v. Where v has no length there is no direction, so the caller says what to use.
+vec3 lmDirection( vec3 v, float squared, vec3 otherwise ) {
+  return squared > 1e-12 ? v * inversesqrt( squared ) : otherwise;
+}
+
+float lampReach( vec4 place, vec4 fades, vec4 axis, vec4 tube, vec3 point, float depth, out vec3 toLamp ) {
+  float reach = 1.0;
+  if ( fades.x > 0.0 ) reach = clamp( depth * fades.x, 0.0, 1.0 );
+  if ( fades.y > 0.0 ) reach *= clamp( ( 1.0 - depth ) * fades.y, 0.0, 1.0 );
+
+  toLamp = place.xyz;
+  if ( place.w == 0.0 ) return reach;
+
+  vec3 offset = place.xyz - point;
+  float squared = dot( offset, offset );
+  // A point inside the lamp counts as straight in front of it.
+  toLamp = lmDirection( offset, squared, - axis.xyz );
+
+  // Same as min( 1, place.w / squared ), but the divisor is never 0.
+  reach *= place.w / max( squared, place.w );
+  reach *= clamp( fades.z + fades.w * sqrt( squared ), 0.0, 1.0 );
+
+  // The nearest point of the tube is place + along * tube, with along in -1..1. A tube without length gives 0.
+  float along = clamp( - dot( offset, tube.xyz ) / max( dot( tube.xyz, tube.xyz ), 1e-12 ), - 1.0, 1.0 );
+  vec3 nearest = offset + along * tube.xyz;
+  float c = dot( axis.xyz, lmDirection( nearest, dot( nearest, nearest ), - axis.xyz ) );
+  return reach * clamp( axis.w + tube.w * c, 0.0, 1.0 );
+}
+`;
+
+// Superellipse barn doors: Gritz, "uberlight", in Apodaca and Gritz, "Advanced RenderMan" (1999);
+// Pellacini and Vidimce, "Cinematic Lighting", GPU Gems (2004).
+const MASK = /* glsl */`
+// How many times the superellipse with half axes 1 has to grow to pass through p: ( x^n + y^n )^( 1/n ), p >= 0.
+// The larger side is taken out first, so a high power of a small number cannot vanish.
+float lmGrowth( vec2 p, float n ) {
+  float large = max( max( p.x, p.y ), 1e-6 );
+  return large * pow( 1.0 + pow( min( p.x, p.y ) / large, n ), 1.0 / n );
+}
+
+float lampMask( vec4 shape, vec2 at ) {
+  vec2 p = abs( at );
+
+  if ( shape.z <= 0.0 ) {
+    vec2 lit = clamp( ( 1.0 - p ) / max( 1.0 - shape.xy, 1e-6 ), 0.0, 1.0 );
+    lit *= lit * ( 3.0 - 2.0 * lit );
+    return lit.x * lit.y;
+  }
+
+  float n = 2.0 / max( shape.z, 0.01 );
+  float outer = lmGrowth( p, n );
+  float inner = max( lmGrowth( p / max( shape.xy, 1e-4 ), n ), 1e-3 );
+  // With the point at distance 1 along its ray, the edges are crossed at 1 / inner and 1 / outer.
+  // This is ( 1 / outer - 1 ) / ( 1 / outer - 1 / inner ) without the divisions: 1 at the inner edge, 0 at the outer.
+  // The lower limits light the centre and make a hard end where the edges coincide.
+  float lit = clamp( inner * ( 1.0 - outer ) / max( inner - outer, 1e-6 ), 0.0, 1.0 );
+  return lit * lit * ( 3.0 - 2.0 * lit );
+}
+`;
+
+// CS2's stationary lights (light_barn and light_omni2 with directlight 3): lit live, their shadows baked into the
+// G/B/A channels of direct_light_shadows. What a lamp gives a point is its colour * its reach (distance,
+// angle and depth) * its mask or cookie * (1 - baked shadow) * N.L, added to the baked irradiance; nothing outside its beam
+// or its box. tools/cs2/install-stationary-lights.py writes the 15 numbers rows of each lamp. Positions are in Source
+// units; the scene frame is Source (y, z, x) in metres. Diffuse only.
+// Each fragment loops only over its cell's light list (stationaryLightGrid): the lights whose bounding sphere reaches
+// its column, in the same order, so the sum is the one the full loop gives. On Train a fragment tests about 1.4 lights
+// instead of all 34, and a third of the lightmapped area has an empty list and skips the shadow fetch too.
+const STATIONARY_LIGHTS_VERTEX = `
+  varying vec3 csStationaryWorld;
+`
+const STATIONARY_LIGHTS_WORLD = `
+  {
+    vec4 csWorld = vec4( transformed, 1.0 );
+    #ifdef USE_BATCHING
+      csWorld = batchingMatrix * csWorld;
+    #endif
+    #ifdef USE_INSTANCING
+      csWorld = instanceMatrix * csWorld;
+    #endif
+    csStationaryWorld = ( modelMatrix * csWorld ).xyz;
+  }
+`
+const STATIONARY_LIGHTS_FRAGMENT = `
+  uniform highp sampler2D csStationaryData;
+  uniform highp usampler2D csStationaryGrid;
+  uniform vec3 csStationaryGridFrame;
+  uniform sampler2D csStationaryShadows;
+  #ifdef CS_STATIONARY_COOKIES
+    uniform sampler2D csStationaryCookies;
+  #endif
+  varying vec3 csStationaryWorld;
+  vec4 csStationaryParam( int light, int index ) {
+    return texelFetch( csStationaryData, ivec2( index, light ), 0 );
+  }
+  ${LAMP}
+  ${MASK}
+  vec3 csStationaryIrradiance( vec2 lightmapUv, vec3 worldNormal ) {
+    vec3 p = vec3( csStationaryWorld.z, csStationaryWorld.x, csStationaryWorld.y ) * 39.37007874;
+    vec3 total = vec3( 0.0 );
+    // The cell's light list; outside the grid no light reaches.
+    ivec2 cell = ivec2( floor( ( p.xy - csStationaryGridFrame.xy ) * csStationaryGridFrame.z ) );
+    if ( any( lessThan( cell, ivec2( 0 ) ) ) || any( greaterThanEqual( cell, textureSize( csStationaryGrid, 0 ) ) ) ) return total;
+    uvec2 lists = texelFetch( csStationaryGrid, cell, 0 ).rg;
+    if ( lists == uvec2( 0u ) ) return total;
+    vec3 n = normalize( vec3( worldNormal.z, worldNormal.x, worldNormal.y ) );
+    vec4 baked = textureLod( csStationaryShadows, lightmapUv, 0.0 );
+    while ( lists != uvec2( 0u ) ) {
+      // The lowest listed light, so lights add up in the full loop's order. GLSL ES 3.00 has no findLSB; log2 of a
+      // power of two is exact to well within the rounding.
+      bool low = lists.x != 0u;
+      uint list = low ? lists.x : lists.y;
+      uint bit = list & ( ~list + 1u );
+      if ( low ) lists.x ^= bit; else lists.y ^= bit;
+      int i = ( low ? 0 : 32 ) + int( log2( float( bit ) ) + 0.5 );
+      float visibility = 1.0 - dot( baked, csStationaryParam( i, 13 ) );
+      if ( visibility <= 0.0 ) continue;
+      vec4 sphere = csStationaryParam( i, 14 );
+      vec3 fromCentre = p - sphere.xyz;
+      if ( dot( fromCentre, fromCentre ) > sphere.w ) continue;
+      // Where the point lies in the lamp's beam: across it (-1..1) and along it (0..1).
+      vec4 here = vec4( p, 1.0 );
+      vec4 beam = csStationaryParam( i, 0 ) * p.x + csStationaryParam( i, 1 ) * p.y + csStationaryParam( i, 2 ) * p.z + csStationaryParam( i, 3 );
+      if ( beam.w <= 0.0 || max( abs( beam.x ), abs( beam.y ) ) >= beam.w || beam.z <= 0.0 || beam.z >= beam.w ) continue;
+      beam.xyz /= beam.w;
+      // The box a mapper put around what the lamp may light; all zeros when there is none.
+      if ( abs( dot( csStationaryParam( i, 10 ), here ) ) > 1.0 || abs( dot( csStationaryParam( i, 11 ), here ) ) > 1.0 ||
+        abs( dot( csStationaryParam( i, 12 ), here ) ) > 1.0 ) continue;
+      vec3 direction;
+      float strength = visibility * lampReach( csStationaryParam( i, 4 ), csStationaryParam( i, 6 ), csStationaryParam( i, 8 ),
+        csStationaryParam( i, 9 ), p, beam.z, direction ) * max( 0.0, dot( n, direction ) );
+      if ( strength <= 0.0 ) continue;
+      // The colour's fourth number is the lamp's cookie, counted from 1; a lamp without one has a mask.
+      vec4 color = csStationaryParam( i, 5 );
+      vec3 light = color.rgb * strength;
+      #ifdef CS_STATIONARY_COOKIES
+        if ( color.w > 0.0 ) {
+          vec2 tile = clamp( 0.5 - 0.5 * beam.xy, 0.0, 1.0 );
+          light *= textureLod( csStationaryCookies, vec2( ( tile.x + color.w - 1.0 ) / float( CS_STATIONARY_COOKIES ), tile.y ), 0.0 ).rgb;
+        } else
+      #endif
+      light *= lampMask( csStationaryParam( i, 7 ), beam.xy );
+      total += light;
+    }
+    return total;
+  }
+`
+
 // CS2 lights a lightmapped surface with albedo * (baked sky and bounce light + sun * N.L * baked sun shadow).
 // The baked light replaces ambient and hemisphere light, and the sun is darkened by the baked shadow.
 // - Maps with an environment layer read the shadow as CS2 does, as the sun's occlusion (VRF: 1 - dot(shadows, mask)),
@@ -526,32 +692,52 @@ const COLLAPSED_SUN_SHADOW = `
 //   expects.
 // - Maps without one keep the old reading (visibility) and its ghost-bar mip filter, plus userData.bakedTint and
 //   userData.bakedShadowLift.
-export function bakeLighting(material, { shadowLift = 0, shadowIsOcclusion = false, sunShadow, rgbmScale } = {}) {
+export function bakeLighting(material, { shadowLift = 0, shadowIsOcclusion = false, sunShadow, rgbmScale, stationary } = {}) {
   const prepare = material.onBeforeCompile
   const key = material.customProgramCacheKey()
   const tint = new THREE.Color(1, 1, 1)
   const liftUniform = { value: shadowLift }
   const shadowMap = shadowIsOcclusion && sunShadow?.texture ? sunShadow : undefined
   const rgbm = shadowIsOcclusion && Number.isFinite(rgbmScale) && rgbmScale > 0 ? rgbmScale : undefined
+  // CS2's stationary lights, only on the CS2-fidelity path that reads direct_light_shadows as CS2 does.
+  const lamps = shadowMap && stationary?.count > 0 ? stationary : undefined
   material.userData.bakedTint = tint
   material.userData.bakedShadowLift = liftUniform
-  const variant = !shadowIsOcclusion ? '' : `:occlusion${shadowMap ? `:sun-shadow${shadowMap.bicubic ? '-bicubic' : ''}` : ''}${rgbm ? ':rgbm' : ''}`
+  const variant = !shadowIsOcclusion ? '' : `:occlusion${shadowMap ? `:sun-shadow${shadowMap.bicubic ? '-bicubic' : ''}` : ''}${rgbm ? ':rgbm' : ''}${lamps ? `:stationary${lamps.cookies ? `-cookies${lamps.cookieTiles}` : ''}` : ''}`
   material.customProgramCacheKey = () => `${key}:baked-lighting${variant}`
   material.onBeforeCompile = function(shader, renderer) {
     prepare.call(this, shader, renderer)
     shader.uniforms.bakedTint = { value: tint }
     shader.uniforms.bakedShadowLift = liftUniform
+    shader.uniforms.csSunRelight = CS_SUN_RELIGHT
     const defines = [
       '#define CS_BAKED_SUN',
       shadowIsOcclusion && '#define CS_BAKED_SHADOW_OCCLUSION',
       shadowMap && '#define CS_SUN_SHADOW_MAP',
       shadowMap?.bicubic && '#define CS_SUN_SHADOW_BICUBIC',
       rgbm && `#define CS_LIGHTMAP_RGBM_SCALE ${rgbm.toFixed(6)}`,
+      // The loop walks the grid's light lists, not a compiled-in count, so one program serves any number of lights.
+      lamps && '#define CS_STATIONARY_LIGHTS',
+      lamps?.cookies && `#define CS_STATIONARY_COOKIES ${lamps.cookieTiles}`,
     ].filter(Boolean).join('\n')
     if (shadowMap) {
       shader.uniforms.csSunShadow = { value: shadowMap.texture }
       shader.uniforms.csSunShadowTapShift = CS_SUN_SHADOW_TAP_SHIFT
     }
+    if (lamps) {
+      shader.uniforms.csStationaryData = { value: lamps.data }
+      shader.uniforms.csStationaryGrid = { value: lamps.grid }
+      shader.uniforms.csStationaryGridFrame = { value: lamps.gridFrame }
+      shader.uniforms.csStationaryShadows = { value: lamps.shadows }
+      if (lamps.cookies) shader.uniforms.csStationaryCookies = { value: lamps.cookies }
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', `#include <common>\n${STATIONARY_LIGHTS_VERTEX}`)
+        .replace('#include <worldpos_vertex>', `#include <worldpos_vertex>\n${STATIONARY_LIGHTS_WORLD}`)
+      shader.fragmentShader = shader.fragmentShader.replace('#include <lights_pars_begin>',
+        `#include <lights_pars_begin>\n${STATIONARY_LIGHTS_FRAGMENT}`)
+    }
+    shader.fragmentShader = shader.fragmentShader.replace('#include <shadowmap_pars_fragment>',
+      `#include <shadowmap_pars_fragment>\n${SUN_RELIGHT}`)
     if (shadowIsOcclusion) {
       shader.fragmentShader = shader.fragmentShader.replace('#include <shadowmap_pars_fragment>',
         `#include <shadowmap_pars_fragment>\n${COLLAPSED_SUN_SHADOW}`)
@@ -585,6 +771,10 @@ export function bakeLighting(material, { shadowLift = 0, shadowIsOcclusion = fal
         #else
           float bakedSun = 1.0;
         #endif
+        #if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0
+          // A placed sun (World page): the baked shadow was cast by the map's own sun, so the live shadow map takes over.
+          if ( csSunRelight > 0.5 ) bakedSun = csRelightSunVisibility();
+        #endif
         ${THREE.ShaderChunk.lights_fragment_begin.replace(BAKED_SUN, `${BAKED_SUN}\n\t\tdirectLight.color *= bakedSun;`)}`)
       .replace('#include <lights_fragment_maps>',
         THREE.ShaderChunk.lights_fragment_maps.replace(
@@ -596,7 +786,9 @@ export function bakeLighting(material, { shadowLift = 0, shadowIsOcclusion = fal
           #endif`,
         ).replace(
           'irradiance += lightMapIrradiance;',
-          'irradiance = lightMapIrradiance * bakedTint;\n\t\tif ( bakedShadowLift > 0.0 ) { float lmLum = max( max( irradiance.r, irradiance.g ), irradiance.b ); float darkMask = exp( -lmLum * 1.6 ); irradiance += bakedTint * ( bakedShadowLift * 1.35 * darkMask ); irradiance *= 1.0 + ( bakedShadowLift * 0.35 ) / ( lmLum + 0.45 ); }',
+          'irradiance = lightMapIrradiance * bakedTint;\n\t\tif ( bakedShadowLift > 0.0 ) { float lmLum = max( max( irradiance.r, irradiance.g ), irradiance.b ); float darkMask = exp( -lmLum * 1.6 ); irradiance += bakedTint * ( bakedShadowLift * 1.35 * darkMask ); irradiance *= 1.0 + ( bakedShadowLift * 0.35 ) / ( lmLum + 0.45 ); }' +
+          // CS2 units: three's Lambert divides irradiance by pi, CS2's does not (as lightMapIntensity carries).
+          '\n\t\t#ifdef CS_STATIONARY_LIGHTS\n\t\t\tirradiance += PI * csStationaryIrradiance( vLightMapUv, inverseTransformDirection( normal, viewMatrix ) );\n\t\t#endif',
         ))
   }
   material.needsUpdate = true
@@ -646,6 +838,60 @@ export async function loadMapSunShadow(blob, code) {
   texture.minFilter = texture.magFilter = THREE.LinearFilter
   closeBitmapOnUpload(texture)
   return texture
+}
+
+// CS2's stationary lights (install-stationary-lights.py) for bakeLighting: the lights' constants as a float texture (one
+// row of CS_STATIONARY_PARAMS texels per light), their grid of light lists, direct_light_shadows (RGBA8, LOD 0 like the
+// sun shadow) and the cookie atlas (sRGB). Undefined when the pack has none for this scene.
+export async function loadMapStationaryLights({ descriptor, shadows, cookies } = {}, code, sceneSha256) {
+  if (!(descriptor instanceof Blob) || descriptor.name !== CS_STATIONARY_FILE || descriptor.size > CS_STATIONARY_LIMITS.descriptor) return undefined
+  const data = validateStationaryLights(JSON.parse(await descriptor.text()), code, sceneSha256)
+  if (!data || !(shadows instanceof Blob) || shadows.name !== CS_STATIONARY_SHADOWS_FILE) return undefined
+  const [shadowTexture, cookieTexture] = await Promise.all([
+    loadPreparedHavenPng(shadows, `${code} stationary light shadows`, CS_STATIONARY_LIMITS.shadowSize, THREE.NoColorSpace,
+      CS_STATIONARY_LIMITS.shadows),
+    data.cookies && cookies instanceof Blob && cookies.name === CS_STATIONARY_COOKIES_FILE
+      ? loadPreparedHavenPng(cookies, `${code} stationary light cookies`, 256 * CS_STATIONARY_LIMITS.cookieTiles, THREE.SRGBColorSpace,
+        CS_STATIONARY_LIMITS.cookies).catch(() => undefined)
+      : undefined,
+  ])
+  shadowTexture.wrapS = shadowTexture.wrapT = THREE.ClampToEdgeWrapping
+  shadowTexture.generateMipmaps = false
+  shadowTexture.minFilter = shadowTexture.magFilter = THREE.LinearFilter
+  closeBitmapOnUpload(shadowTexture)
+  if (cookieTexture) {
+    cookieTexture.wrapS = cookieTexture.wrapT = THREE.ClampToEdgeWrapping
+    cookieTexture.generateMipmaps = false
+    cookieTexture.minFilter = cookieTexture.magFilter = THREE.LinearFilter
+    closeBitmapOnUpload(cookieTexture)
+  }
+  // Without the atlas every light falls back to its soft edge.
+  const lights = cookieTexture ? data.lights : data.lights.map(light => {
+    const params = light.params.slice()
+    params[5 * 4 + 3] = 0
+    return { ...light, params }
+  })
+  const texture = new THREE.DataTexture(stationaryLightTexels(lights), CS_STATIONARY_PARAMS, lights.length, THREE.RGBAFormat, THREE.FloatType)
+  texture.name = `${code} stationary lights`
+  texture.minFilter = texture.magFilter = THREE.NearestFilter
+  texture.generateMipmaps = false
+  texture.needsUpdate = true
+  const { grid, gridFrame } = stationaryLightGridTexture(lights, code)
+  return { count: lights.length, data: texture, grid, gridFrame, shadows: shadowTexture, cookies: cookieTexture,
+    cookieTiles: cookieTexture ? data.cookies.tiles : 0 }
+}
+
+// The lights' grid of light lists (stationaryLightGrid) as an RG32UI texture, read with texelFetch, and the uniform that
+// places it: Source x/y of its corner and cells per Source unit.
+export function stationaryLightGridTexture(lights, code = 'map') {
+  const { width, height, origin, scale, masks } = stationaryLightGrid(lights)
+  const grid = new THREE.DataTexture(masks, width, height, THREE.RGIntegerFormat, THREE.UnsignedIntType)
+  grid.name = `${code} stationary light grid`
+  grid.internalFormat = 'RG32UI'
+  grid.minFilter = grid.magFilter = THREE.NearestFilter
+  grid.generateMipmaps = false
+  grid.needsUpdate = true
+  return { grid, gridFrame: new THREE.Vector3(origin[0], origin[1], scale) }
 }
 
 export async function loadHavenSky(model, image, parts) {
@@ -1397,6 +1643,8 @@ function addLocalLights(scene, point, hasAuthoredLights, staticShadows, sun, map
   key.castShadow = true
   key.shadow.mapSize.set(4096, 4096)
   Object.assign(key.shadow.camera, { left: -45, right: 45, top: 45, bottom: -45, near: 1, far: 115 })
+  // What the shadow map covers, so a sun moved on the World page can be refitted around the same ground.
+  key.userData.shadowBounds = new THREE.Box3().setFromCenterAndSize(key.target.position, new THREE.Vector3(90, 90, 90))
   key.shadow.normalBias = 0.025
   key.shadow.bias = -0.00014
   key.shadow.radius = 2.5
@@ -1499,6 +1747,8 @@ function configureImportedSun(scene, light, model, meshes, map) {
   shadow.radius = 2.5
   // Keep indoor / shaded dynamic props (ladders, steps, crates, railings) softly shadowed instead of pitch black.
   shadow.intensity = 0.55
+  // What the shadow map covers, so a sun moved on the World page can be refitted around the same ground.
+  light.userData.shadowBounds = bounds.clone()
   scene.updateMatrixWorld(true)
   shadow.updateMatrices(light)
   bounds.applyMatrix4(shadow.camera.matrixWorldInverse)
@@ -1605,6 +1855,31 @@ export function flattenUnmappedMetal(material) {
   material.metalnessMap = null
   material.needsUpdate = true
   return material
+}
+
+// GLTFLoader enables vertexColors whenever COLOR_0 is present, but csgo_environment and csgo_environment_blend
+// store layer/paint masks in COLOR_0 unless g_nVertexColorMode1 is 1 (e.g. Train's bomb-site flatbed has 95% zeros).
+export function fixCsEnvironmentVertexColors(material) {
+  if (!material?.isMeshStandardMaterial || !material.vertexColors) return false
+  const vmat = material.userData?.vmat
+  const shader = typeof vmat?.ShaderName === 'string' ? vmat.ShaderName.replace(/\.vfx$/, '') : ''
+  if (shader !== 'csgo_environment' && shader !== 'csgo_environment_blend') return false
+  if (Number(vmat?.IntParams?.g_nVertexColorMode1) === 1) return false
+  material.vertexColors = false
+  material.needsUpdate = true
+  return true
+}
+
+// Some CS2 props export a TEXCOORD_1 attribute filled with zeros (1,931 meshes on Train, 526 on Ancient).
+// Treating them as lightmapped forces them to sample corner (0, 0) of the atlas (black on Ancient/Inferno,
+// 100% shadowed by stationary lights on Train) instead of the scene's ambient and sun lighting.
+export function hasValidLightmapUv(geometry, attributeName) {
+  const attribute = geometry?.getAttribute?.(attributeName)
+  if (!attribute || attribute.count < 1 || attribute.itemSize < 2) return false
+  for (let i = 0; i < attribute.count; i += 1) {
+    if (attribute.getX(i) !== 0 || attribute.getY(i) !== 0) return true
+  }
+  return false
 }
 
 // csgo_water_fancy exports as a blank white blend material: CS2 draws it from its own parameters. Shade it as a
@@ -1744,14 +2019,17 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
   if (irradiance?.userData?.rgbm && !rgbmScale) irradiance = undefined
   // What the CS map is lit with, for the off-screen checks (tools/smoke) and the console.
   if (definition?.external) globalThis.strafeCsBakedLightingInfo = { environment: Boolean(csLighting), occlusion: shadowIsOcclusion,
-    sunShadow: Boolean(sunShadow), bicubic: Boolean(sunShadow?.bicubic), rgbm: Boolean(rgbmScale), atlas: Boolean(irradiance) }
+    sunShadow: Boolean(sunShadow), bicubic: Boolean(sunShadow?.bicubic), rgbm: Boolean(rgbmScale), atlas: Boolean(irradiance),
+    stationaryLights: sunShadow ? csBaked.stationary?.count ?? 0 : 0 }
+  // CS2's stationary lights ride on the sun-shadow layer's reading of direct_light_shadows.
+  const stationary = sunShadow ? csBaked.stationary : undefined
   const bakeMaterial = (material, channel = 1) => {
     if (!material.isMeshStandardMaterial) return material
     const key = `${material.id}:${channel}`
     if (!bakedMaterials.has(key)) {
       const baked = material.clone()
       baked.lightMap = lightMapAt(channel)
-      bakeLighting(baked, { shadowLift, shadowIsOcclusion, sunShadow, rgbmScale })
+      bakeLighting(baked, { shadowLift, shadowIsOcclusion, sunShadow, rgbmScale, stationary })
       const cacheKey = baked.customProgramCacheKey
       baked.customProgramCacheKey = () => `${cacheKey()}:uv${channel}`
       bakedMaterials.set(key, baked)
@@ -1783,6 +2061,7 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
       if (definition?.external) {
         for (const material of [node.material].flat()) {
           flattenUnmappedMetal(material)
+          fixCsEnvironmentVertexColors(material)
           shadeCsSurface(material)
         }
       }
@@ -1790,9 +2069,9 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
       const forceUv2 = materials.some(material => Boolean(material.userData?.vmat?.IntParams?.F_FORCE_UV2))
       // F_FORCE_UV2 props keep their lightmap in the third UV set. A mesh that has only the detail UV set is
       // not lightmapped and must keep the live sun; sampling the atlas with the detail UV is the rainbow-box bug.
-      const useUv2 = forceUv2 && node.geometry.hasAttribute('uv2')
+      const useUv2 = forceUv2 && hasValidLightmapUv(node.geometry, 'uv2')
       const lightmapChannel = useUv2 ? 2 : 1
-      const hasLightmapUv = forceUv2 ? useUv2 : node.geometry.hasAttribute('uv1')
+      const hasLightmapUv = forceUv2 ? useUv2 : hasValidLightmapUv(node.geometry, 'uv1')
       const baked = definition?.external && irradiance && hasLightmapUv && !node.isSkinnedMesh
       if (baked) node.material = Array.isArray(node.material)
         ? node.material.map(material => bakeMaterial(material, lightmapChannel))
@@ -1876,5 +2155,8 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
   if (definition?.external && !sky && (atmosphere?.horizon || skyPanorama?.isTexture)) {
     addImportedAtmosphere(scene, atmosphere ?? {}, importedSun, skyPanorama)
   }
+  // The materials' program keys are closures over this scope, so this list would keep every mesh the static batches
+  // replaced, vertex data and all: about 250 MB on Train.
+  havenMeshes?.splice(0)
   return scene
 }

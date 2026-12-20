@@ -80,14 +80,28 @@ function simplify(keys) {
 export function createMapPropRecorder(snapshot) {
   if (!snapshot) return undefined;
   const tracks = new Map();
+  // The JSON length of every track and key captured so far: an upper bound on what finish() writes, since simplify
+  // only drops keys. A long recording counts it against its take size limit.
+  let textLength = 0;
+  const push = (track, key) => {
+    track.keys.push(key);
+    textLength += JSON.stringify(key).length + 1;
+  };
   return {
+    get textLength() {
+      return textLength;
+    },
     capture(tick) {
       for (const { id, meshSha256, p, q, s, visible } of snapshot()) {
-        const track = tracks.get(id) ?? { id, meshSha256, keys: [] };
+        let track = tracks.get(id);
+        if (!track) {
+          track = { id, meshSha256, keys: [] };
+          textLength += JSON.stringify({ ...track, keys: 0 }).length + 1;
+        }
         const previous = track.keys.at(-1);
         if (previous && previous.visible === visible && equal(previous.p, p) && equal(previous.q, q) && equal(previous.s, s)) continue;
-        if (previous && previous.tick < tick - 1) track.keys.push({ ...previous, tick: tick - 1 });
-        track.keys.push({ tick, p: [...p], q: [...q], s: [...s], visible });
+        if (previous && previous.tick < tick - 1) push(track, { ...previous, tick: tick - 1 });
+        push(track, { tick, p: [...p], q: [...q], s: [...s], visible });
         tracks.set(id, track);
       }
     },

@@ -62,13 +62,25 @@ export function cs2ClipDurations({ legacyDeaths = true } = {}) {
 
 /** Fixture team rig { scene, native, skinned, animations } as the app builds them (`animations` is name -> clip). */
 const { VectorKeyframeTrack, QuaternionKeyframeTrack } = THREE;
-export function cs2Rig(name = 'cs2-fixture', { only, skeleton = false } = {}) {
+export function cs2Rig(name = 'cs2-fixture', { only, skeleton = false, weapon = false } = {}) {
   const scene = new THREE.Group();
   scene.name = name;
   const pelvis = new THREE.Bone();
   pelvis.name = 'pelvis';
   scene.add(pelvis);
   if (skeleton) addRagdollSkeleton(scene);
+  if (weapon) {
+    // The real rigs hang the gun off wpnPivot, a root-level bone the clips move with the right hand.
+    const pivot = new THREE.Bone();
+    pivot.name = 'wpnPivot';
+    scene.updateMatrixWorld(true);
+    scene.getObjectByName('hand_R').getWorldPosition(pivot.position);
+    const socket = new THREE.Object3D();
+    socket.name = 'ThirdPersonWeaponSocket';
+    socket.position.set(0, 0, 0.3);
+    pivot.add(socket);
+    scene.add(pivot);
+  }
   const animations = {};
   let id = 0;
   // With the skeleton every clip also holds all the other bones in their rest pose (like the real clips, which key every driven bone).

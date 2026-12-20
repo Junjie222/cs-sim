@@ -47,15 +47,23 @@ const standardPhysics = Object.freeze({
   ladderScale: 0.78,
 });
 
-const standardLoadouts = new Map([[0, 215], [1, 240], [12, 250], [prepared.p250Slot, 240], [prepared.awpSlot, 200], [prepared.deagleSlot, 230], [prepared.uspSlot, 240], ...prepared.extraPistols.map(({ slot, runSpeed = 240 }) => [slot, runSpeed]), ...prepared.cs2Roster.map(({ slot, runSpeed }) => [slot, runSpeed])].map(([slot, units]) => {
+const loadoutAt = units => {
   const runSpeed = units / SOURCE_UNITS_PER_METER;
-  return [slot, Object.freeze({ competitive: true, cs2GroundMovement: true, physics: Object.freeze({
+  return Object.freeze({ competitive: true, cs2GroundMovement: true, physics: Object.freeze({
     ...standardPhysics, runSpeed, crouchSpeed: runSpeed * 0.34,
-  }) })];
-}));
+  }) });
+};
 
-export function mirageMovement(slot, autoHop = false, overrides = null) {
-  const settings = standardLoadouts.get(slot) ?? standardLoadouts.get(12);
+// CS:GO's scoped max player speed (units/s): the AWP drops to 100 and a crouched scope then walks at 0.34 of that.
+const SCOPED_SPEEDS = Object.freeze({ 'SCAR-20': 120, G3SG1: 120, 'SG 553': 150, AUG: 150 });
+const scopedLoadouts = new Map([[prepared.awpSlot, 100],
+  ...prepared.cs2Roster.filter(({ name }) => SCOPED_SPEEDS[name]).map(({ slot, name }) => [slot, SCOPED_SPEEDS[name]])]
+  .map(([slot, units]) => [slot, loadoutAt(units)]));
+
+const standardLoadouts = new Map([[0, 215], [1, 240], [12, 250], [prepared.p250Slot, 240], [prepared.awpSlot, 200], [prepared.deagleSlot, 230], [prepared.uspSlot, 240], ...prepared.extraPistols.map(({ slot, runSpeed = 240 }) => [slot, runSpeed]), ...prepared.cs2Roster.map(({ slot, runSpeed }) => [slot, runSpeed])].map(([slot, units]) => [slot, loadoutAt(units)]));
+
+export function mirageMovement(slot, autoHop = false, overrides = null, scoped = false) {
+  const settings = (scoped && scopedLoadouts.get(slot)) || standardLoadouts.get(slot) || standardLoadouts.get(12);
   if (!overrides || typeof overrides !== 'object') {
     return autoHop ? { ...settings, autoHop: true } : settings;
   }
@@ -124,7 +132,7 @@ export function resolvePhysics(physics) {
   return {
     runSpeed: pick('runSpeed', 2, 12),
     maxHorizontalSpeed: pick('maxHorizontalSpeed', 4, 30),
-    crouchSpeed: pick('crouchSpeed', 1, 6),
+    crouchSpeed: pick('crouchSpeed', 0.5, 6),
     groundAcceleration: pick('groundAcceleration', 1, 20),
     airAcceleration: pick('airAcceleration', 5, 400),
     airSpeedCap: pick('airSpeedCap', 0.25, 2.5),
@@ -188,7 +196,7 @@ function floorBetween(position, minimum, solids) {
   return Number.isFinite(floor) ? floor : null;
 }
 
-function fits(position, height, solids) {
+export function fits(position, height, solids) {
   return !solids.some((solid) => !solid.landingEdges && coversFeet(solid, position)
     && position.y < solid.y + solid.h / 2 - EPSILON
     && position.y + height > solid.y - solid.h / 2 + EPSILON);

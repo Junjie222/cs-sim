@@ -26,6 +26,7 @@
         <button id="lobby-game-cs2" type="button" class="nav-tab" data-lobby-game="cs2">CS2</button>
       </nav>
       <div class="lobby-status-right">
+        <button id="lobby-takes" type="button" title="See, open, rename and delete your takes">Takes</button>
         <button id="lobby-open-take" type="button">Load take</button>
       </div>
     </header>
@@ -59,6 +60,13 @@
               <option value="b">B Site</option>
               <option value="c">C Site</option>
               <option value="roam">Roam (full map)</option>
+            </select>
+          </div>
+          <div class="lobby-row" id="lobby-round-row">
+            <label for="lobby-round">Round</label>
+            <select id="lobby-round">
+              <option value="full">Full buy</option>
+              <option value="pistol">Pistol round (pistols only)</option>
             </select>
           </div>
           <div class="lobby-row" id="lobby-team-row" hidden>
@@ -154,6 +162,7 @@
 
     <div id="ed-menu-file" class="ed-menu" popover role="menu" aria-label="File">
       <button id="review-open-take" type="button" class="ed-menu-item" role="menuitem">Load take…</button>
+      <button id="review-takes" type="button" class="ed-menu-item" role="menuitem">Take manager…</button>
       <button type="button" class="ed-menu-item" role="menuitem" data-proxy="review-save">Save take</button>
       <hr>
       <button type="button" class="ed-menu-item" role="menuitem" data-proxy="video">Render video</button>
@@ -206,6 +215,7 @@
       <button type="button" class="ed-menu-item" role="menuitem" data-proxy="mark-in">Mark in<kbd>I</kbd></button>
       <button type="button" class="ed-menu-item" role="menuitem" data-proxy="mark-out">Mark out<kbd>O</kbd></button>
       <button type="button" class="ed-menu-item" role="menuitem" data-proxy="trim-kills">Mark around the kills<kbd>M</kbd></button>
+      <button type="button" class="ed-menu-item" role="menuitem" data-proxy="trim-cine">Mark the camera keys<kbd>J</kbd></button>
       <button type="button" class="ed-menu-item" role="menuitem" data-proxy="trim-reset">Reset the marks</button>
       <hr>
       <button type="button" class="ed-menu-item" role="menuitemradio" data-set="rate:0.1">Playback speed 0.1×</button>
@@ -305,7 +315,7 @@
         <p class="ed-ol-empty">None</p>
       </details>
       <details class="ed-ol-section library" data-fold="library" open>
-        <summary><span class="ed-ol-title">Take library</span><span class="ed-ol-actions"><button type="button" class="ed-ol-text" data-proxy="review-open-take" title="Open a take file">Open…</button><button id="take-library-refresh" type="button" class="ed-ol-icon" title="Refresh the take library" aria-label="Refresh"><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M13 8.5A5 5 0 113 7.5 5 5 0 0111.6 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M12.5 1.8v3.4H9.1" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button></span></summary>
+        <summary><span class="ed-ol-title">Take library</span><span class="ed-ol-actions"><button type="button" class="ed-ol-text" data-proxy="review-takes" title="See every take: open, rename, keep or delete">Manage</button><button type="button" class="ed-ol-text" data-proxy="review-open-take" title="Open a take file">Open…</button><button id="take-library-refresh" type="button" class="ed-ol-icon" title="Refresh the take library" aria-label="Refresh"><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M13 8.5A5 5 0 113 7.5 5 5 0 0111.6 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M12.5 1.8v3.4H9.1" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button></span></summary>
         <div id="take-library" class="take-library"></div>
       </details>
     </aside>
@@ -484,30 +494,21 @@
         <div class="ed-page" id="editor-look" data-page="look" role="tabpanel" aria-labelledby="ed-tab-look" hidden>
           <div class="ed-title"><i class="ed-tape tape-look"></i><div><span class="ed-title-main">Look</span><span id="look-preset-label" class="ed-title-sub">Map default</span></div></div>
           <section class="ed-sec">
-            <div class="ed-sec-head"><span>Preset</span><button id="look-reset" type="button" class="ed-reset" disabled>Reset</button></div>
+            <div class="ed-sec-head"><span>Preset</span><button id="look-reset" type="button" class="ed-reset" title="Back to the map's look and drop every keyframe" disabled>Reset</button></div>
             <label class="look" for="look-preset"><span>Preset</span><select id="look-preset" aria-label="Look preset" disabled></select></label>
-            <div class="row ed-buttons look-preset-save">
-              <input id="look-preset-name" type="text" maxlength="40" placeholder="Name this look" aria-label="Preset name" spellcheck="false" disabled>
-              <button id="look-preset-save" type="button" title="Keep the Look and World settings as a preset" disabled>Save</button>
-              <button id="look-preset-delete" type="button" class="ed-remove" title="Delete the selected saved preset" disabled>Delete</button>
-            </div>
-            <div class="row ed-buttons">
-              <button id="look-preset-export" type="button" title="Save the look (and its effect keys) to a .json file" disabled>Export file…</button>
-              <button id="look-preset-import" type="button" title="Use the look from a preset, an export's .strafe-look.json or a saved take" disabled>Import file…</button>
-              <input id="look-preset-file" type="file" accept=".json,application/json" hidden>
-            </div>
-            <p class="fine-print">Every video and still you export also writes its look beside it as <code>.strafe-look.json</code>; import one to reuse a clip's effects.</p>
-          </section>
-          <section class="ed-sec">
-            <div class="ed-sec-head"><span>Effect keys</span><output id="look-key-count" class="ed-ol-count">0 keys</output></div>
-            <p class="fine-print">Key the look at the playhead, move on and change any Look or World setting: it keys there and blends between (fog rolling in, focus pulls, a sky change).</p>
-            <div class="row ed-buttons">
-              <button id="look-key-add" type="button" title="Key the look and world settings at the playhead" disabled>Key effects</button>
-              <button id="look-key-delete" type="button" class="ed-remove" title="Delete the effect key at the playhead" disabled>Delete</button>
-              <button id="look-key-clear" type="button" class="ed-remove" disabled>Clear</button>
-            </div>
-            <label class="look" for="look-key-interp"><span>Blend</span><select id="look-key-interp" aria-label="Blend between effect keys" disabled></select></label>
-            <ol id="look-key-list" class="cam-key-list look-key-list ed-ol-list"></ol>
+            <details class="ed-more">
+              <summary>Save and share</summary>
+              <div class="row ed-buttons look-preset-save">
+                <input id="look-preset-name" type="text" maxlength="40" placeholder="Name this look" aria-label="Preset name" spellcheck="false" disabled>
+                <button id="look-preset-save" type="button" title="Keep the Look and World settings as a preset" disabled>Save</button>
+                <button id="look-preset-delete" type="button" class="ed-remove" title="Delete the selected saved preset" disabled>Delete</button>
+              </div>
+              <div class="row ed-buttons">
+                <button id="look-preset-export" type="button" title="Save the look and its keyframes to a .json file" disabled>Export…</button>
+                <button id="look-preset-import" type="button" title="Use the look from a preset, an export's .strafe-look.json or a saved take" disabled>Import…</button>
+                <input id="look-preset-file" type="file" accept=".json,application/json" hidden>
+              </div>
+            </details>
           </section>
           <div id="look-controls" class="look-controls"></div>
           <section class="ed-sec">
@@ -525,13 +526,6 @@
           <section class="ed-sec">
             <div class="ed-sec-head"><span>Sky</span></div>
             <label class="look" for="look-skybox"><span>Sky</span><select id="look-skybox" aria-label="Sky" disabled></select></label>
-          </section>
-          <section class="ed-sec">
-            <div class="ed-sec-head"><span>Effect keys</span></div>
-            <div class="row ed-buttons">
-              <button type="button" data-proxy="look-key-add" title="Key the look and world settings at the playhead">Key effects</button>
-              <button type="button" class="ed-remove" data-proxy="look-key-delete" title="Delete the effect key at the playhead">Delete</button>
-            </div>
           </section>
           <div id="world-controls" class="look-controls"></div>
           <section class="ed-sec">
@@ -568,6 +562,7 @@
               <button type="button" data-vm-take-preset="cs-desktop" disabled>Desktop</button>
               <button type="button" data-vm-take-preset="cs-pro" disabled>Extended</button>
               <button type="button" data-vm-take-preset="minimal" disabled>Low bob</button>
+              <button type="button" data-vm-take-preset="close" disabled title="FOV 64, right 2.5, forward -1.6, up -0.4">Close</button>
             </div>
             <div class="row ed-buttons"><button id="vm-take-mine" type="button" title="Copy your current viewmodel settings into this take" disabled>Use my settings</button></div>
           </section>
@@ -589,6 +584,7 @@
             <label class="look" for="vm-take-lat"><span>Lateral bob</span><input id="vm-take-lat" type="range" min="0" max="2" step="0.05" value="0.4" disabled><output id="vm-take-lat-val">0.40</output></label>
             <label class="look" for="vm-take-vert"><span>Vertical bob</span><input id="vm-take-vert" type="range" min="0" max="2" step="0.05" value="0.25" disabled><output id="vm-take-vert-val">0.25</output></label>
             <label class="look" for="vm-take-cycle"><span>Bob cycle</span><input id="vm-take-cycle" type="range" min="0.1" max="2" step="0.02" value="0.98" disabled><output id="vm-take-cycle-val">0.98</output></label>
+            <label class="look" for="vm-take-sway" title="How far the gun trails behind turns of the camera."><span>Look sway</span><input id="vm-take-sway" type="range" min="0" max="4" step="0.05" value="1" disabled><output id="vm-take-sway-val">1.00</output></label>
             <label class="look" for="vm-take-lower"><span>Run lowering</span><input id="vm-take-lower" type="range" min="0" max="30" step="1" value="21" disabled><output id="vm-take-lower-val">21</output></label>
           </section>
         </div>
@@ -630,6 +626,9 @@
             </select></label>
             <label class="look video-settings" for="video-shutter"><span>Shutter</span><select id="video-shutter">
               <option value="1" selected>360°</option><option value="0.5">180°</option>
+            </select></label>
+            <label class="look video-settings" for="video-supersample" title="Draws every frame larger and filters it down in linear light: cleaner edges and fine detail. Slower renders."><span>Supersampling</span><select id="video-supersample">
+              <option value="1" selected>Off</option><option value="1.5">1.5×</option><option value="2">2×</option><option value="3">3×</option>
             </select></label>
             <label class="look video-settings" for="video-fade-in"><span>Fade in</span><select id="video-fade-in">
               <option value="0" selected>Off</option><option value="0.25">0.25 s</option><option value="0.5">0.5 s</option><option value="1">1 s</option><option value="2">2 s</option>
@@ -681,15 +680,24 @@
         <div class="ed-seg ed-rate" data-seg-for="rate" role="radiogroup" aria-label="Playback speed"></div>
         <select id="rate" class="ed-seg-select ed-rate-select" aria-label="Playback speed" disabled><option value="0.1">0.1x</option><option value="0.25">0.25x</option><option value="0.5">0.5x</option><option value="1" selected>1x</option><option value="2">2x</option></select>
         <span class="ed-spacer"></span>
+        <div class="ed-group ed-zoom" role="group" aria-label="Timeline zoom">
+          <button id="ed-zoom-out" class="ed-icon" type="button" title="Zoom the timeline out (scroll down over the timeline)" aria-label="Zoom the timeline out" disabled><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M3 7.25h10v1.5H3z" fill="currentColor"/></svg></button>
+          <output id="ed-zoom-val" class="ed-zoom-val" title="Timeline zoom">1×</output>
+          <button id="ed-zoom-in" class="ed-icon" type="button" title="Zoom the timeline in (scroll up over the timeline)" aria-label="Zoom the timeline in" disabled><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M7.25 3h1.5v4.25H13v1.5H8.75V13h-1.5V8.75H3v-1.5h4.25z" fill="currentColor"/></svg></button>
+          <button id="ed-zoom-fit" type="button" title="Show the whole take" disabled>Fit</button>
+        </div>
+        <button id="ed-graph-toggle" class="ed-graph-toggle" type="button" aria-pressed="false" title="Graph Editor: shape the effect keyframes (Shift+F3)" disabled><svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M2 13.5C5 13.5 5 3 8 3s3 10.500 6 10.500" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>Graph</button>
         <div class="trim ed-group" role="group" aria-label="Marks">
           <button id="mark-in" type="button" title="Mark in (I)" disabled><span class="ed-long">In</span><kbd>I</kbd></button>
           <button id="mark-out" type="button" title="Mark out (O)" disabled><span class="ed-long">Out</span><kbd>O</kbd></button>
           <button id="trim-kills" type="button" title="Mark the kills (M)" disabled><span class="ed-long">Kills</span><kbd>M</kbd></button>
+          <button id="trim-cine" type="button" title="Mark from the first to the last camera key, so a render covers the camera path (J)" disabled><span class="ed-long">Cine</span><kbd>J</kbd></button>
           <button id="trim-reset" type="button" class="ed-remove" title="Reset the marks to the whole take" disabled>Reset</button>
         </div>
         <label class="ed-cam-pick" for="camera" hidden><span>Camera</span><select id="camera" aria-label="Replay camera" disabled><option value="pov">First person</option><option value="follow">Follow</option><option value="wide">Wide</option><option value="free">Free cam</option><option value="path">Camera path</option></select></label>
       </div>
       <div class="ed-lanes">
+        <div id="ed-graph" class="ed-graph" hidden></div>
         <div class="ed-lane-grid">
           <div class="ed-lane-heads">
             <div class="ed-lane-head ed-ruler-head"><span>Tracks</span><button id="ed-tracks-button" type="button" class="ed-lane-eye is-shown" popovertarget="ed-menu-tracks" title="Choose which tracks to show" aria-label="Choose tracks"><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M3 4.5h10M3 8h10M3 11.5h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button></div>
@@ -739,6 +747,7 @@
         <button id="record" type="button">Record (F9)</button>
         <button id="discard-rec" type="button" hidden>Discard</button>
         <button id="reset" type="button">Restart (Enter)</button>
+        <button id="settings-takes" type="button" title="See, open, rename and delete your takes">Takes</button>
         <button id="settings-open-take" type="button">Load take</button>
         <button id="return-menu" type="button" class="end-game">End game</button>
       </div>
@@ -902,12 +911,13 @@
           <div id="runboost-controls" class="drawer-group">
             <h3>Teammate runboost</h3>
             <div class="row">
-              <button id="runboost-place" type="button">Place at crosshair</button>
+              <button id="runboost-place" type="button">Place under me</button>
               <button id="runboost-cue" type="button" disabled>Run again (Y)</button>
               <button id="runboost-reset" type="button" disabled>Reset teammate</button>
               <button id="runboost-remove" type="button" disabled>Remove</button>
             </div>
-            <p id="runboost-status" class="fine-print" role="status">Aim at a clear floor before pausing. The teammate runs in the direction you're facing.</p>
+            <label class="check compact-top"><input id="runboost-dynamic" type="checkbox"> Dynamic: the teammate mirrors your movement while you stand on them</label>
+            <p id="runboost-status" class="fine-print" role="status">The teammate appears where you stand, with you on their head, and runs the way you face.</p>
           </div>
         </section>
 
@@ -973,7 +983,7 @@
                 <label class="look" for="cl_bobcycle"><span>Bob cycle</span><input id="cl_bobcycle" type="range" min="0.1" max="2" step="0.02" value="0.98"><output>0.98</output></label>
               </div>
             </div>
-            <label class="look" for="viewmodel-sway"><span>Sandbox look sway</span><input id="viewmodel-sway" type="range" min="0" max="2" step="0.05" value="0.65"><output>0.65</output></label>
+            <label class="look" for="viewmodel-sway" title="How far the gun trails behind your turns. 1 is about CS:GO's viewmodel lag."><span>Look sway</span><input id="viewmodel-sway" type="range" min="0" max="4" step="0.05" value="1"><output>1.00</output></label>
             <div class="row">
               <button id="save-custom-viewmodel" type="button">Save custom</button>
               <button id="load-custom-viewmodel" type="button" disabled>Load custom</button>
@@ -1066,15 +1076,24 @@
           <div class="drawer-group">
             <h3>Video</h3>
             <label class="look" for="motion-blur"><span>Motion blur</span><input id="motion-blur" type="range" min="0" max="1.5" step="0.05" value="0"><output id="motion-blur-val">Off</output></label>
-            <label class="look setting-select" for="render-scale"><span>Render scale</span><select id="render-scale">
-              <option value="0.5">50%</option><option value="0.65">65%</option><option value="0.85">85%</option><option value="1" selected>100%</option>
+            <label class="look setting-select" for="render-scale" title="The share of the screen's resolution the game draws at. With an upscaler the frame is rebuilt to full size."><span>Render scale</span><select id="render-scale">
+              <option value="0.33">33% · Ultra Performance</option><option value="0.5">50% · Performance</option><option value="0.59">59% · Balanced</option><option value="0.65">65%</option><option value="0.67">67% · Quality</option><option value="0.77">77% · Ultra Quality</option><option value="0.85">85%</option><option value="1" selected>100% · Native</option>
             </select></label>
+            <label class="look setting-select" for="upscaler" title="How a frame drawn below full resolution is rebuilt. FSR 1 sharpens edges from one frame. Temporal gathers detail over several jittered frames (like FSR 2 / DLSS) and also anti-aliases at 100%."><span>Upscaling</span><select id="upscaler">
+              <option value="off" selected>Off (stretch)</option><option value="fsr1">FSR 1 · spatial</option><option value="temporal">Temporal · TAAU</option>
+            </select></label>
+            <label class="look" for="upscale-sharpness" title="Contrast-adaptive sharpening after the upscaler (AMD RCAS)."><span>Upscale sharpness</span><input id="upscale-sharpness" type="range" min="0" max="1" step="0.05" value="0.35"><output id="upscale-sharpness-val">35%</output></label>
             <div id="mirage-video-grade" hidden>
               <label class="look" for="mirage-contrast"><span>Mirage contrast</span><input id="mirage-contrast" type="range" min="0" max="200" step="1" value="100"><output id="mirage-contrast-val" for="mirage-contrast">100%</output></label>
               <label class="look" for="mirage-saturation"><span>Mirage saturation</span><input id="mirage-saturation" type="range" min="0" max="160" step="1" value="110"><output id="mirage-saturation-val" for="mirage-saturation">110%</output></label>
             </div>
+            <label class="look setting-select" for="fps-limit" title="Caps how many frames a second the game draws. Lowers GPU and CPU load (good when another game shares the PC) and keeps frames from queueing up behind the GPU."><span>FPS limit</span><select id="fps-limit">
+              <option value="0" selected>Off</option><option value="60">60</option><option value="120">120</option><option value="144">144</option><option value="165">165</option><option value="240">240</option><option value="360">360</option>
+            </select></label>
+            <label class="look setting-select" for="latency-mode" title="How many drawn frames may wait for the GPU before the game skips a draw. Fewer frames means aim shows up sooner when the GPU is busy; 1 frame can lower FPS."><span>Latency mode</span><select id="latency-mode">
+              <option value="2" selected>Low · 2 frames</option><option value="1">Lowest · 1 frame</option><option value="0">Off</option>
+            </select></label>
             <label class="check"><input id="reduced-distance" type="checkbox" checked> Reduced view distance</label>
-            <label class="check" title="Halves map texture memory and turns off antialiasing. Uses about 400 MB less RAM on Mirage. Reloads the app."><input id="performance-mode" type="checkbox"> Performance mode (less RAM, reloads)</label>
             <div class="row">
               <label class="check"><input id="show-fps" type="checkbox" checked> Show FPS</label>
               <button id="run-benchmark" type="button" title="Walk the map with 5 live bots and measure Avg / 1% Low FPS">Run benchmark</button>
@@ -1096,72 +1115,30 @@
     </section>
   </div>
 
-  <!-- CS:GO-style buy menu: radial category wheel on the left, armory list on the right.
-       The wheel's six sectors are owned by src/armory-wheel.mjs; this mount is the single
-       element that module fills. The numbered join hints and footer stay outside it so a
-       re-render cannot discard them. -->
+  <!-- Buy menu: category tabs, one weapon list and the selected weapon's finishes, drawn by
+       src/buy-menu.mjs into #buy-menu. It docks to one side like the settings drawer, so the
+       weapon in hand stays visible while a finish is picked. -->
+  <dialog id="take-manager" class="take-manager" aria-label="Takes"></dialog>
   <div id="buy" class="overlay side-overlay armory-screen" role="dialog" aria-modal="true" aria-labelledby="buy-dialog-title" hidden>
-    <h2 id="buy-dialog-title" hidden>Buy menu</h2>
     <section class="drawer-panel armory-drawer" aria-label="Buy menu">
-      <div class="armory-wheel">
-        <div id="armory-wheel" class="armory-wheel-mount"></div>
-        <div class="armory-wheel-keys" aria-hidden="true">
-          <kbd class="armory-wheel-key armory-key" data-slot="1">1</kbd>
-          <kbd class="armory-wheel-key armory-key" data-slot="2">2</kbd>
-          <kbd class="armory-wheel-key armory-key" data-slot="3">3</kbd>
-          <kbd class="armory-wheel-key armory-key" data-slot="4">4</kbd>
-          <kbd class="armory-wheel-key armory-key" data-slot="5">5</kbd>
-          <kbd class="armory-wheel-key armory-key" data-slot="6">6</kbd>
+      <div class="drawer-head">
+        <div>
+          <h2 id="buy-dialog-title">Buy menu</h2>
+          <p id="buy-round" class="fine-print"></p>
+          <p id="skin-status" class="fine-print" role="status"></p>
+        </div>
+        <div class="row">
+          <select id="buy-agent-hands" aria-label="Agent gloves"><option value="Wushu">Jett</option></select>
+          <button id="buy-done" class="primary" type="button">Resume</button>
         </div>
       </div>
-
-      <aside class="armory-side" aria-label="Armory">
-        <section class="armory-list-panel">
-          <div class="armory-list-head">
-            <div>
-              <h2 class="armory-list-title">Buy menu</h2>
-              <p id="buy-round" class="fine-print"></p>
-            </div>
-            <div class="row">
-              <select id="buy-agent-hands" aria-label="Agent gloves"><option value="Wushu">Jett</option></select>
-              <button id="buy-done" class="primary" type="button">Resume</button>
-            </div>
-          </div>
-
-          <!-- The app still owns these category tabs; the wheel mirrors them. -->
-          <nav id="armory-tabs" class="settings-nav" aria-label="Categories" hidden>
-            <button type="button" data-weapon-cat="all" aria-pressed="true">All</button>
-            <button type="button" data-weapon-cat="Melee" aria-pressed="false">Knives</button>
-            <button type="button" data-weapon-cat="Rifle" aria-pressed="false">Rifles</button>
-            <button type="button" data-weapon-cat="Pistol" aria-pressed="false">Pistols</button>
-            <button type="button" data-weapon-cat="SMG" aria-pressed="false">SMGs</button>
-            <button type="button" data-weapon-cat="Sniper" aria-pressed="false">Snipers</button>
-            <button type="button" data-weapon-cat="Shotgun" aria-pressed="false">Heavy</button>
-            <button type="button" data-weapon-cat="Grenade" aria-pressed="false" hidden>Grenades</button>
-          </nav>
-
-          <div class="drawer-scroll armory-scroll">
-            <div id="weapons" class="weapons"></div>
-            <div id="skin-drawer" class="skin-drawer" aria-label="Skins">
-              <h3 id="skin-weapon-title">Vandal</h3>
-              <input id="knife-search" type="search" placeholder="Search knives" aria-label="Search knives" autocomplete="off" hidden>
-              <div id="skin-list" class="skin-list"></div>
-              <p id="skin-status" class="fine-print" role="status"></p>
-            </div>
-          </div>
-        </section>
-
-        <!-- Empty mounts the modules own. The legacy list above keeps every id the current
-             app queries; the wiring hides it when a module panel takes over the column. -->
-        <div id="armory-panel" class="armory-panel-mount"></div>
-        <div id="skin-menu" class="skin-menu-mount" role="dialog" aria-modal="true" aria-labelledby="skin-menu-dialog-title"></div>
-        <h2 id="skin-menu-dialog-title" hidden>Weapon finishes</h2>
-      </aside>
-
-      <footer class="armory-footer" aria-label="Buy menu shortcuts">
-        <span class="armory-footer__hint"><kbd class="armory-key">[1-6]</kbd><span>CATEGORIES</span></span>
-        <span class="armory-footer__hint"><kbd class="armory-key">[ESC]</kbd><span>BACK</span></span>
-        <span class="armory-footer__hint"><kbd class="armory-key">[ENTER]</kbd><span>EQUIP</span></span>
+      <div id="buy-menu" class="buy-menu-mount"></div>
+      <footer class="buy-footer" aria-label="Buy menu shortcuts">
+        <span><kbd>1-6</kbd> Category</span>
+        <span><kbd>&uarr;</kbd><kbd>&darr;</kbd> Browse</span>
+        <span><kbd>&larr;</kbd><kbd>&rarr;</kbd> Weapons / finishes</span>
+        <span><kbd>Enter</kbd> Choose</span>
+        <span><kbd>Esc</kbd> Back</span>
       </footer>
     </section>
   </div>

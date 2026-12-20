@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, symlink, truncate, writeFile } from 'node
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { fileStillMatches, findDirectorPack, flushHashCache, locateDirectorMapArmory, listDirectorMaps, listDirectorCosmetics, listWeaponAudio, readDirectorCosmetic, readDirectorMap, readDirectorMapArmory, readDirectorPack, readStagedMapSceneChunk, readWeaponAudioClip, useHashCache } from '../src/located-pack.cjs';
+import { fileStillMatches, findDirectorPack, flushHashCache, locateDirectorMapArmory, listDirectorMaps, listDirectorCosmetics, listWeaponAudio, readDirectorCosmetic, readDirectorMap, readDirectorMapArmory, readDirectorPack, readWeaponAudioClip, useHashCache } from '../src/located-pack.cjs';
 
 import prepared from '../src/prepared-catalog.cjs';
 
@@ -105,6 +105,45 @@ test('CS maps leave the old baked-lighting atlas unread when the CS2-fidelity la
   assert.ok(broken.includes(atlas));
 });
 
+test('CS maps read their stationary lights with the CS2-fidelity layers, pinned to the scene and by sha256', async t => {
+  const { documents } = await fixture(t);
+  const root = path.join(documents, 'Valorant-Source', 'maps', 'de_nuke');
+  const hash = data => createHash('sha256').update(data).digest('hex');
+  await put(root, 'scene.glb', 'map');
+  await put(root, 'source-baked-lighting/baked-sun-shadow.png', 'shadow');
+  await put(root, 'source-baked-lighting/baked-irradiance-rgbm.png', 'rgbm');
+  await put(root, 'source-baked-lighting/stationary-shadows.png', 'lamp shadows');
+  await put(root, 'source-baked-lighting/stationary-cookies.png', 'cookies');
+  await put(root, 'source-environment/environment.json', JSON.stringify({schema: 'strafe-cs-environment-1', codename: 'de_nuke'}));
+  await put(root, 'map-manifest.json', JSON.stringify({schema: 'mvm-map-pack-1', name: 'Nuke', codename: 'de_nuke',
+    scene: {file: 'scene.glb', sha256: hash('map')}}));
+  await put(root, 'source-baked-lighting/baked-lighting.json', JSON.stringify({schema: 'strafe-cs-baked-lighting-1', codename: 'de_nuke',
+    scene: hash('map'),
+    shadow: {file: 'source-baked-lighting/baked-sun-shadow.png', sha256: hash('shadow'), width: 8192, channel: 0, convention: 'occlusion'},
+    irradiance: {file: 'source-baked-lighting/baked-irradiance-rgbm.png', sha256: hash('rgbm'), width: 4096, encoding: 'rgbm', range: 16}}));
+  const lamps = (scene, shadowSha, cookieSha) => JSON.stringify({schema: 'strafe-cs-stationary-lights-1', codename: 'de_nuke', scene,
+    shadows: {file: 'source-baked-lighting/stationary-shadows.png', sha256: shadowSha, width: 4096, convention: 'occlusion'},
+    cookies: {file: 'source-baked-lighting/stationary-cookies.png', sha256: cookieSha, tiles: 1}, lights: []});
+  const names = records => records.map(record => record.relativePath.split('/').slice(-2).join('/'));
+  const read = () => readDirectorMap(documents, 'local-nuke', { armorySlots: [] }).then(names);
+
+  await put(root, 'source-baked-lighting/stationary-lights.json', lamps(hash('map'), hash('lamp shadows'), hash('cookies')));
+  const all = await read();
+  for (const name of ['stationary-lights.json', 'stationary-shadows.png', 'stationary-cookies.png']) {
+    assert.ok(all.includes(`source-baked-lighting/${name}`), name);
+  }
+  // A cookie atlas that fails its hash is dropped alone; the lights fall back to their soft edges.
+  await put(root, 'source-baked-lighting/stationary-lights.json', lamps(hash('map'), hash('lamp shadows'), hash('other')));
+  const noCookies = await read();
+  assert.ok(noCookies.includes('source-baked-lighting/stationary-shadows.png'));
+  assert.ok(!noCookies.includes('source-baked-lighting/stationary-cookies.png'));
+  // Shadows that fail their hash, or a descriptor for another scene, drop the lights.
+  await put(root, 'source-baked-lighting/stationary-lights.json', lamps(hash('map'), hash('other'), hash('cookies')));
+  assert.ok(!(await read()).some(name => name.includes('stationary')));
+  await put(root, 'source-baked-lighting/stationary-lights.json', lamps(hash('other map'), hash('lamp shadows'), hash('cookies')));
+  assert.ok(!(await read()).some(name => name.includes('stationary')));
+});
+
 test('Mirage defers armory slots that are not requested and reads them later on their own', async t => {
   const { documents } = await fixture(t);
   const root = path.join(documents, 'Valorant-Source', 'maps', 'de_mirage');
@@ -169,29 +208,25 @@ test('armory weapons can be located without their bytes: hash-checked, and only 
   await assert.rejects(locateDirectorMapArmory(documents, '../x', [0]), /supported prepared map/);
 });
 
-test('a staged Counter-Strike scene transfers metadata, then streams bounded verified chunks from the current file', async t => {
+test('a located Counter-Strike scene is verified without its bytes and handed over by URL', async t => {
   const { documents } = await fixture(t);
   const root = path.join(documents, 'Valorant-Source', 'maps', 'de_mirage');
-  const cap = 4 * 1024 ** 2;
-  const scene = Buffer.alloc(cap + 3, 17);
-  scene[cap] = 32;
+  const scene = Buffer.alloc(4 * 1024 ** 2 + 3, 17);
+  scene[4 * 1024 ** 2] = 32;
   const sha256 = createHash('sha256').update(scene).digest('hex');
   await put(root, 'scene.glb', scene);
   await put(root, 'map-manifest.json', JSON.stringify({schema: 'mvm-map-pack-1', name: 'Mirage', codename: 'de_mirage',
     scene: {file: 'scene.glb', sha256}}));
 
-  let file;
-  const options = { armorySlots: [], stageScene(record) { file = record; return 'test-token'; } };
+  const located = [];
+  const options = { armorySlots: [], locateFile: file => { located.push(file); return `sandbox://studio/pack/${located.length}`; } };
   const [meta] = await readDirectorMap(documents, 'local-mirage', options);
-  assert.deepEqual(meta, { relativePath: 'de_mirage/scene.glb', sceneSha256: sha256,
-    sceneSize: scene.length, sceneToken: 'test-token' });
-  assert.equal(file.bytes, undefined);
-  assert.deepEqual(Buffer.from(await readStagedMapSceneChunk(file, 0)), scene.subarray(0, cap));
-  assert.deepEqual(Buffer.from(await readStagedMapSceneChunk(file, cap)), scene.subarray(cap));
-  await assert.rejects(readStagedMapSceneChunk(file, scene.length), /offset/);
+  assert.deepEqual(meta, { relativePath: 'de_mirage/scene.glb', sceneSha256: sha256, size: scene.length, url: 'sandbox://studio/pack/1' });
+  assert.equal(located[0].bytes, undefined);
+  assert.equal(await fileStillMatches(located[0]), true);
 
   await truncate(path.join(root, 'scene.glb'), 1);
-  await assert.rejects(readStagedMapSceneChunk(file, 0), /changed/);
+  assert.equal(await fileStillMatches(located[0]), false, 'a changed scene is no longer served');
   await assert.rejects(readDirectorMap(documents, 'local-mirage', options), /does not match/);
 });
 
@@ -905,4 +940,157 @@ test('lists and reads verified Valorant and Mirage native weapon WAV audio while
   assert.equal(audioRecords.length, 1);
   assert.equal(audioRecords[0].audioSlot, 0);
   assert.equal(audioRecords[0].audioAction, 'fire');
+});
+
+test('map weapon audio read in parallel keeps manifest order and drops clips that fail verification', async t => {
+  const { documents } = await fixture(t);
+  const root = path.join(documents, 'Valorant-Source', 'maps', 'de_mirage');
+  const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+  const wav = tag => {
+    const bytes = Buffer.alloc(64 + tag);
+    bytes.write('RIFF', 0, 'ascii');
+    bytes.writeUInt32LE(bytes.length - 8, 4);
+    bytes.write('WAVE', 8, 'ascii');
+    return bytes;
+  };
+  const sceneBytes = Buffer.from('glTF parallel audio');
+  await put(root, 'scene.glb', sceneBytes);
+  // 40 clips over two slots: more than the parallel read window, with one changed and one missing file.
+  const slots = [0, 1].map(slot => ({ slot, fire: [], reload: [] }));
+  const expected = [];
+  for (let i = 0; i < 40; i++) {
+    const entry = slots[i % 2];
+    const action = i % 4 < 2 ? 'fire' : 'reload';
+    if (entry[action].length >= 8) continue;
+    const file = `source-audio/clip-${i}.wav`;
+    const bytes = wav(i);
+    entry[action].push({ file, sha256: hash(bytes) });
+    if (i === 5) await put(root, file, wav(99));
+    else if (i !== 9) {
+      await put(root, file, bytes);
+      expected.push([entry.slot, action, `clip-${i}.wav`]);
+    }
+  }
+  await put(root, 'map-manifest.json', JSON.stringify({ schema: 'mvm-map-pack-1', name: 'Mirage', codename: 'de_mirage',
+    scene: { file: 'scene.glb', sha256: hash(sceneBytes) }, armoryAudio: slots }));
+  const records = (await readDirectorMap(documents, 'local-mirage')).filter(record => Number.isInteger(record.audioSlot));
+  const manifestOrder = slots.flatMap(entry => ['fire', 'reload'].flatMap(action =>
+    entry[action].map(clip => [entry.slot, action, clip.file.slice('source-audio/'.length)])))
+    .filter(([, , name]) => expected.some(row => row[2] === name));
+  assert.deepEqual(records.map(record => [record.audioSlot, record.audioAction, record.relativePath.split('/').at(-1)]), manifestOrder);
+  assert.equal(records.length, expected.length);
+});
+
+test('the pack hash cache drops its least recently used entries instead of clearing when full', async t => {
+  const { documents } = await fixture(t);
+  const root = path.join(documents, 'Valorant-Source', 'maps', 'de_mirage');
+  const hash = data => createHash('sha256').update(data).digest('hex');
+  await put(root, 'scene.glb', 'lru map');
+  await put(root, 'map-manifest.json', JSON.stringify({schema: 'mvm-map-pack-1', name: 'Mirage', codename: 'de_mirage',
+    scene: {file: 'scene.glb', sha256: hash('lru map')}}));
+  const cacheFile = path.join(documents, 'pack-hashes.json');
+  const filler = Array.from({ length: 9000 }, (_, i) => [`C:\\old\\file-${i}.wav|1|${i}|64|0`, hash(`old ${i}`)]);
+  await writeFile(cacheFile, JSON.stringify({ version: 1, entries: filler }));
+  useHashCache(cacheFile);
+  t.after(() => useHashCache(null));
+  await readDirectorMap(documents, 'local-mirage');
+  await flushHashCache();
+  const saved = JSON.parse(await readFile(cacheFile, 'utf8')).entries;
+  const keys = new Set(saved.map(([key]) => key));
+  assert.equal(saved.length, 8192);
+  assert.ok(saved.some(([key, value]) => key.includes('scene.glb') && value === hash('lru map')));
+  assert.ok(keys.has(filler.at(-1)[0]), 'recent hashes survive');
+  assert.ok(!keys.has(filler[0][0]), 'the oldest hashes go first');
+});
+
+test('the pack hash cache removes stale and failed temporary files', async t => {
+  const { documents } = await fixture(t);
+  const { readdir, utimes } = await import('node:fs/promises');
+  const stale = path.join(documents, 'pack-hashes.json.4242.tmp');
+  const fresh = path.join(documents, 'pack-hashes.json.4343.tmp');
+  const unrelated = path.join(documents, 'pack-hashes.json.notes.tmp');
+  for (const file of [stale, fresh, unrelated]) await writeFile(file, '{}');
+  const old = new Date(Date.now() - 10 * 60_000);
+  await utimes(stale, old, old);
+  await utimes(unrelated, old, old);
+  // A directory where the cache file should be makes the rename fail after the temporary file was written.
+  const cacheFile = path.join(documents, 'pack-hashes.json');
+  await mkdir(cacheFile);
+  useHashCache(cacheFile);
+  t.after(() => useHashCache(null));
+  const root = path.join(documents, 'Valorant-Source', 'maps', 'de_mirage');
+  const hash = data => createHash('sha256').update(data).digest('hex');
+  await put(root, 'scene.glb', 'tmp map');
+  await put(root, 'map-manifest.json', JSON.stringify({schema: 'mvm-map-pack-1', name: 'Mirage', codename: 'de_mirage',
+    scene: {file: 'scene.glb', sha256: hash('tmp map')}}));
+  await readDirectorMap(documents, 'local-mirage');
+  await flushHashCache();
+  await new Promise(resolve => setTimeout(resolve, 50));
+  const names = await readdir(documents);
+  assert.ok(!names.includes('pack-hashes.json.4242.tmp'), 'a temporary file over a minute old is removed');
+  assert.ok(names.includes('pack-hashes.json.4343.tmp'), 'a recent one may still be in flight');
+  assert.ok(names.includes('pack-hashes.json.notes.tmp'), 'only <pid>.tmp names are touched');
+  assert.ok(!names.includes(`pack-hashes.json.${process.pid}.tmp`), 'a failed write leaves no temporary file');
+});
+
+test('a CS map read can hand its large verified layers to the page by URL instead of in the reply', async t => {
+  const { documents } = await fixture(t);
+  const root = path.join(documents, 'Valorant-Source', 'maps', 'de_mirage');
+  const hash = data => createHash('sha256').update(data).digest('hex');
+  const rig = Buffer.alloc(1024 ** 2 + 5, 7);
+  await put(root, 'scene.glb', 'located map');
+  await put(root, 'source-teams/t.glb', rig);
+  await put(root, 'source-teams/ct.glb', 'small ct rig');
+  await put(root, 'map-manifest.json', JSON.stringify({schema: 'mvm-map-pack-1', name: 'Mirage', codename: 'de_mirage',
+    scene: {file: 'scene.glb', sha256: hash('located map')},
+    teamModels: {t: {file: 'source-teams/t.glb', sha256: hash(rig)}, ct: {file: 'source-teams/ct.glb', sha256: hash('small ct rig')}}}));
+  const located = [];
+  const records = await readDirectorMap(documents, 'local-mirage', {
+    locateFile: file => { located.push(file); return `sandbox://studio/pack/${located.length}`; } });
+  const tRig = records.find(record => record.teamModel === 't');
+  const ct = records.find(record => record.teamModel === 'ct');
+  assert.deepEqual(tRig, { relativePath: 'de_mirage/source-teams/t.glb', teamModel: 't', size: rig.length, url: 'sandbox://studio/pack/2' });
+  assert.equal(located.length, 2);
+  assert.equal(located[1].filename, path.join(root, 'source-teams', 't.glb'));
+  assert.ok(await fileStillMatches(located[1]), 'the located file is the one that was verified');
+  assert.equal(Buffer.from(ct.bytes).toString(), 'small ct rig', 'small layers stay in the reply');
+  // The verified scene is located as well, whatever its size, instead of being staged for chunked reads.
+  assert.deepEqual(records[0], { relativePath: 'de_mirage/scene.glb', sceneSha256: hash('located map'),
+    size: 'located map'.length, url: 'sandbox://studio/pack/1' });
+  assert.equal(located[0].filename, path.join(root, 'scene.glb'));
+  assert.ok(await fileStillMatches(located[0]));
+  assert.ok(records.every(record => record.filename === undefined && record.info === undefined), 'no paths reach the page');
+});
+
+test('a large layer located without its bytes is still checked against its pinned hash', async t => {
+  const { documents } = await fixture(t);
+  const root = path.join(documents, 'Valorant-Source', 'maps', 'de_mirage');
+  const hash = data => createHash('sha256').update(data).digest('hex');
+  const rig = Buffer.alloc(1024 ** 2 + 5, 7);
+  const shadow = Buffer.alloc(1024 ** 2 + 9, 3);
+  await put(root, 'scene.glb', 'located map');
+  await put(root, 'source-teams/t.glb', rig);
+  await put(root, 'source-teams/ct.glb', rig);
+  await put(root, 'source-baked-lighting/baked-sun-shadow.png', shadow);
+  await put(root, 'source-baked-lighting/baked-lighting.json', JSON.stringify({ schema: 'strafe-cs-baked-lighting-1',
+    codename: 'de_mirage', scene: hash('located map'),
+    shadow: { file: 'source-baked-lighting/baked-sun-shadow.png', sha256: hash(shadow), convention: 'occlusion' } }));
+  await put(root, 'map-manifest.json', JSON.stringify({schema: 'mvm-map-pack-1', name: 'Mirage', codename: 'de_mirage',
+    scene: {file: 'scene.glb', sha256: hash('located map')},
+    teamModels: {t: {file: 'source-teams/t.glb', sha256: hash(rig)}, ct: {file: 'source-teams/ct.glb', sha256: hash('another rig')}}}));
+  const located = [];
+  const records = await readDirectorMap(documents, 'local-mirage', {
+    locateFile: file => { located.push(file); return `sandbox://studio/pack/${located.length}`; } });
+  assert.deepEqual(records.find(record => record.teamModel === 't'),
+    { relativePath: 'de_mirage/source-teams/t.glb', teamModel: 't', size: rig.length, url: 'sandbox://studio/pack/2' });
+  assert.equal(records.find(record => record.teamModel === 'ct'), undefined, 'a rig that does not match its hash is dropped');
+  const lighting = records.find(record => record.relativePath.endsWith('baked-sun-shadow.png'));
+  assert.equal(lighting.size, shadow.length);
+  assert.ok(lighting.url && lighting.bytes === undefined, 'a pinned lighting layer is located as well');
+  assert.equal(located.length, 3, 'the scene, the rig and the shadow');
+
+  // Without locateFile the same layers come back with their bytes.
+  const read = await readDirectorMap(documents, 'local-mirage');
+  assert.ok(Buffer.from(read.find(record => record.teamModel === 't').bytes).equals(rig));
+  assert.equal(read.find(record => record.teamModel === 'ct'), undefined);
 });

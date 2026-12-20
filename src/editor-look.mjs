@@ -8,9 +8,30 @@ export const LOOK_FIELDS = Object.freeze({
   ambient: { min: 0, max: 2, step: 0.01, value: 1, label: 'Ambient' },
   sky: { min: 0, max: 2, step: 0.01, value: 1, label: 'Sky' },
   exposure: { min: 0.2, max: 2.5, step: 0.01, value: 1, label: 'Exposure' },
+  // Where the sun sits once it is placed (sunPlace 'placed'): degrees around the vertical axis (custom-sky.mjs convention)
+  // and above the horizon. While sunPlace is 'map' the map's own sun is used and these two wait.
+  sunAzimuth: { min: -180, max: 180, step: 1, value: 0, label: 'Direction', unit: '°', wrap: true },
+  sunElevation: { min: -10, max: 90, step: 0.5, value: 45, label: 'Height', unit: '°' },
+  // Shadow-map softness; 0.25 keeps the map's own.
+  sunSoftness: { min: 0, max: 1, step: 0.01, value: 0.25, label: 'Shadow softness' },
   fog: { min: 0, max: 1, step: 0.01, value: 0, label: 'Fog' },
+  // Screen-space atmosphere (world-fx.mjs), drawn on the world before the viewmodel. Height fog thickens below fogHeight
+  // (world metres) and thins above it at fogFalloff.
+  heightFog: { min: 0, max: 1, step: 0.01, value: 0, label: 'Height fog' },
+  fogHeight: { min: -100, max: 400, step: 0.5, value: 0, label: 'Fog layer', unit: 'm' },
+  fogFalloff: { min: 0, max: 1, step: 0.01, value: 0.35, label: 'Fog falloff' },
+  shafts: { min: 0, max: 1, step: 0.01, value: 0, label: 'Light shafts' },
+  ao: { min: 0, max: 1, step: 0.01, value: 0, label: 'Ambient occlusion' },
+  aoRadius: { min: 0.1, max: 3, step: 0.05, value: 0.8, label: 'AO radius', unit: 'm' },
+  // Screen-space ray-traced reflections (ssr.mjs): glossy floors, soaked ground and standing puddles.
+  reflections: { min: 0, max: 1, step: 0.01, value: 0, label: 'Glossy floors' },
+  wetness: { min: 0, max: 1, step: 0.01, value: 0, label: 'Wet ground' },
+  puddles: { min: 0, max: 1, step: 0.01, value: 0, label: 'Puddles' },
   rain: { min: 0, max: 1, step: 0.01, value: 0, label: 'Rain' },
   snow: { min: 0, max: 1, step: 0.01, value: 0, label: 'Snow' },
+  // Sunlit dust drifting around the camera, and lightning flashes (how often) on the take's clock (weather.mjs).
+  dust: { min: 0, max: 1, step: 0.01, value: 0, label: 'Dust motes' },
+  lightning: { min: 0, max: 1, step: 0.01, value: 0, label: 'Lightning' },
   saturation: { min: 0, max: 2, step: 0.01, value: 1, label: 'Saturation' },
   contrast: { min: 0.5, max: 1.6, step: 0.01, value: 1, label: 'Contrast' },
   temperature: { min: -1, max: 1, step: 0.01, value: 0, label: 'Temperature' },
@@ -19,7 +40,14 @@ export const LOOK_FIELDS = Object.freeze({
   grain: { min: 0, max: 1, step: 0.01, value: 0, label: 'Film grain' },
   sharpen: { min: 0, max: 1, step: 0.01, value: 0, label: 'Sharpen' },
   bloom: { min: 0, max: 1, step: 0.01, value: 0, label: 'Glow' },
+  bloomSize: { min: 0, max: 1, step: 0.01, value: 0.5, label: 'Glow size' },
+  halation: { min: 0, max: 1, step: 0.01, value: 0, label: 'Halation' },
+  flare: { min: 0, max: 1, step: 0.01, value: 0, label: 'Lens flare' },
+  streak: { min: 0, max: 1, step: 0.01, value: 0, label: 'Anamorphic streak' },
   chromatic: { min: 0, max: 1, step: 0.01, value: 0, label: 'Lens fringe' },
+  distortion: { min: -1, max: 1, step: 0.01, value: 0, label: 'Lens distortion' },
+  grainSize: { min: 0.5, max: 3, step: 0.05, value: 1, label: 'Grain size' },
+  grainColor: { min: 0, max: 1, step: 0.01, value: 0, label: 'Grain colour' },
   dof: { min: 0, max: 1, step: 0.01, value: 0, label: 'Depth of field' },
   // Meters to the focus plane; 0 focuses on the centre of the frame.
   focus: { min: 0, max: 50, step: 0.25, value: 0, label: 'Focus', unit: 'm' },
@@ -34,7 +62,10 @@ export const DEFAULT_LOOK = Object.freeze({
   letterbox: 0,
   // 'map' keeps the map's own sky; any other id is one of custom-sky.mjs's SKY_PRESETS.
   skybox: 'map',
+  // 'map' lights the map with its own sun; 'placed' moves it to sunAzimuth / sunElevation (sun-placement.mjs).
+  sunPlace: 'map',
 });
+export const SUN_PLACES = Object.freeze(['map', 'placed']);
 
 export const LOOK_PRESETS = Object.freeze({
   default: { name: 'Map default' },
@@ -46,7 +77,8 @@ export const LOOK_PRESETS = Object.freeze({
   overcast: { name: 'Overcast', sun: 0.22, ambient: 1.12, sky: 0.82, fog: 0.3, fogColor: '#a9b2ba', ambientColor: '#e6edf5',
     saturation: 0.82, contrast: 0.96, temperature: -0.1, skybox: 'overcast' },
   storm: { name: 'Rainstorm', sun: 0.16, ambient: 0.62, sky: 0.45, exposure: 1.1, fog: 0.36, fogColor: '#5d6a78', sunColor: '#c9d6ff',
-    ambientColor: '#c4cedb', saturation: 0.78, contrast: 1.08, temperature: -0.22, vignette: 0.3, rain: 0.85, skybox: 'storm' },
+    ambientColor: '#c4cedb', saturation: 0.78, contrast: 1.08, temperature: -0.22, vignette: 0.3, rain: 0.85, skybox: 'storm',
+    wetness: 0.85, puddles: 0.45, lightning: 0.3 },
   snowfall: { name: 'Snowfall', sun: 0.42, ambient: 1.08, sky: 0.86, fog: 0.4, fogColor: '#c9d2dc', ambientColor: '#e8eef6',
     saturation: 0.8, contrast: 0.98, temperature: -0.28, snow: 0.7, skybox: 'overcast' },
   fog: { name: 'Heavy fog', sun: 0.55, ambient: 1.05, sky: 0.9, fog: 0.82, fogColor: '#b7c0c8', saturation: 0.86, contrast: 0.94 },
@@ -68,16 +100,24 @@ export const LOOK_PRESETS = Object.freeze({
 
 const HEX = /^#[0-9a-f]{6}$/i;
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+/** A value of a field that goes round (an angle), brought into its range: 190° is -170°. */
+export function wrapField(value, field) {
+  const span = field.max - field.min;
+  const wrapped = ((value - field.min) % span + span) % span + field.min;
+  // The top of the range is the same angle as the bottom; keep the top, as the slider shows it.
+  return wrapped === field.min && value !== field.min ? field.max : wrapped;
+}
 
 export function normalizeLook(look) {
   const result = { ...DEFAULT_LOOK };
   if (!look || typeof look !== 'object') return result;
   for (const [name, field] of Object.entries(LOOK_FIELDS)) {
-    if (Number.isFinite(look[name])) result[name] = clamp(look[name], field.min, field.max);
+    if (Number.isFinite(look[name])) result[name] = field.wrap ? wrapField(look[name], field) : clamp(look[name], field.min, field.max);
   }
   for (const name of Object.keys(LOOK_COLORS)) if (HEX.test(look[name] ?? '')) result[name] = look[name].toLowerCase();
   if (LETTERBOX_RATIOS.includes(look.letterbox)) result.letterbox = look.letterbox;
   if (typeof look.skybox === 'string' && Object.hasOwn(SKY_PRESETS, look.skybox)) result.skybox = look.skybox;
+  if (SUN_PLACES.includes(look.sunPlace)) result.sunPlace = look.sunPlace;
   if (typeof look.preset === 'string' && (Object.hasOwn(LOOK_PRESETS, look.preset) || look.preset === 'custom' || /^user:[a-z0-9-]{1,40}$/.test(look.preset))) {
     result.preset = look.preset;
   }
@@ -94,13 +134,20 @@ export function lookForPreset(id) {
 /** True when the scene needs no lighting change for this look. */
 export function sceneLookIsNeutral(look) {
   return look.sun === 1 && look.ambient === 1 && look.sky === 1 && look.fog === 0 && look.sunColor === '#ffffff' &&
-    look.ambientColor === '#ffffff';
+    look.ambientColor === '#ffffff' && look.sunPlace !== 'placed';
 }
 
 /** True when the frame needs no screen-space grade pass. */
 export function gradeIsNeutral(look) {
   return look.saturation === 1 && look.contrast === 1 && look.temperature === 0 && look.tint === 0 &&
-    look.vignette === 0 && look.grain === 0 && look.sharpen === 0 && look.bloom === 0 && look.chromatic === 0 && !look.letterbox;
+    look.vignette === 0 && look.grain === 0 && look.sharpen === 0 && look.bloom === 0 && look.chromatic === 0 && !look.letterbox &&
+    look.halation === 0 && look.flare === 0 && look.streak === 0 && look.distortion === 0 && !(look.lightning > 0);
+}
+
+/** True when the world needs no screen-space pass: no atmosphere (world-fx.mjs) and no reflections (ssr.mjs). */
+export function worldFxIsNeutral(look) {
+  return !(look.heightFog > 0) && !(look.shafts > 0) && !(look.ao > 0) &&
+    !(look.reflections > 0) && !(look.wetness > 0) && !(look.puddles > 0);
 }
 
 /** Linear fog distances for a 0-1 fog amount, in scene meters. */

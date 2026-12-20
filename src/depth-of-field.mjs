@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { screenSize } from './screen-target.mjs';
 
 // Depth of field for the replay editor's look. The world renders into a color and depth target, then a
 // single-pass bokeh gather blurs each pixel by its circle of confusion: |1 - focus / distance| times the
@@ -90,7 +91,8 @@ export function createDepthOfFieldPass() {
 
   /** Draws `world` through `camera` with depth of field. `amount` is 0-1 and `focus` meters (0 is autofocus). */
   function renderWorld(renderer, world, camera, amount, focus) {
-    const { width, height } = renderer.domElement;
+    // The screen being drawn: the canvas, or the frame pipeline's lower-resolution target.
+    const { width, height } = screenSize(renderer);
     if (!target || width !== target.width || height !== target.height) {
       target?.dispose();
       const depthTexture = new THREE.DepthTexture(width, height, THREE.UnsignedInt248Type);
@@ -130,7 +132,7 @@ export function createDepthOfFieldPass() {
     material.uniforms.worldDepth.value = null;
   }
 
-  return { renderWorld, release, dispose() {
+  return { renderWorld, release, depthTexture: () => target?.depthTexture ?? null, dispose() {
     release();
     quad.geometry.dispose();
     material.dispose();

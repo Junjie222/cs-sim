@@ -151,21 +151,21 @@ test('map bitmaps close once every texture sampling them is uploaded, and only f
   assert.equal(new Set(closed).size, 6)
 })
 
-test('performance mode halves the map texture pixel budget and keeps the per-role size caps', () => {
+test('each map has its texture budget, and a block encoder snaps only colour images to powers of two', () => {
   assert.equal(mapTextureBudget('local-mirage'), MIRAGE_TEXTURE_BUDGET)
   assert.equal(mapTextureBudget('local-nuke'), MAP_TEXTURE_BUDGET)
-  const mirage = mapTextureBudget('local-mirage', true)
-  assert.equal(mirage.maxPixels, MIRAGE_TEXTURE_BUDGET.maxPixels / 2)
-  assert.equal(mirage.maxColorSize, MIRAGE_TEXTURE_BUDGET.maxColorSize)
-  assert.equal(mirage.maxNormalSize, MIRAGE_TEXTURE_BUDGET.maxNormalSize)
-  assert.equal(mapTextureBudget('local-nuke', true).maxPixels, MAP_TEXTURE_BUDGET.maxPixels / 2)
-  // A tighter budget plans smaller images for the same map.
-  const json = { images: [0, 1, 2].map(bufferView => ({ bufferView })), materials: [] }
-  const header = () => pngHeader(2048, 2048)
-  const pixels = sizes => [...sizes.values()].reduce((n, [w, h]) => n + w * h, 0)
-  const tight = { ...MAP_TEXTURE_BUDGET, maxPixels: 4 * 1024 ** 2 }
-  assert.ok(pixels(budgetedImageSizes(json, header, { ...tight, maxPixels: tight.maxPixels / 2 })) <= tight.maxPixels / 2)
-  assert.ok(pixels(budgetedImageSizes(json, header, tight)) > tight.maxPixels / 2)
+  const json = {
+    images: [0, 1, 2].map(bufferView => ({ bufferView })),
+    textures: [0, 1, 2].map(source => ({ source })),
+    materials: [{ pbrMetallicRoughness: { baseColorTexture: { index: 0 }, metallicRoughnessTexture: { index: 1 } }, normalTexture: { index: 2 } }],
+  }
+  const header = () => pngHeader(1500, 750)
+  const plain = budgetedImageSizes(json, header, MAP_TEXTURE_BUDGET)
+  const encoded = budgetedImageSizes(json, header, { ...MAP_TEXTURE_BUDGET, encoder: {} })
+  assert.deepEqual(plain.get(0), [1500, 750])
+  assert.deepEqual(encoded.get(0), [2048, 1024])
+  assert.deepEqual(encoded.get(1), plain.get(1))
+  assert.deepEqual(encoded.get(2), plain.get(2))
 })
 
 test('releaseMapBitmapsInSlices yields between frames and stops when cancelled', async (t) => {

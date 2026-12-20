@@ -103,12 +103,14 @@ export function editorLayout({ width, height, aspect = 16 / 9, outliner = true, 
 
 /**
  * Seconds between labelled ruler ticks for `pxPerSecond`: every second while there are at least 40 px per
- * second, then 2, 5, 10, 15, 30 and 60 s steps. Minor ticks split each step in four (or two for 5 s steps).
+ * second, then 2, 5, 10, 15, 30 and 60 s steps. A zoomed-in timeline (160 px a second and more) labels every 0.5, 0.25,
+ * 0.1 or 0.05 s, the finest step still 80 px apart. Minor ticks split each step in four (or five for 5 and 15 s steps).
  */
 export function rulerStep(pxPerSecond) {
   if (!(pxPerSecond > 0)) return { major: 1, minor: 0.25 };
   const steps = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300];
-  const major = pxPerSecond >= 160 ? 0.5 : steps.find(step => step >= 1 && step * pxPerSecond >= 40) ?? 300;
+  const major = pxPerSecond >= 160 ? [0.05, 0.1, 0.25, 0.5].find(step => step * pxPerSecond >= 80) ?? 0.5
+    : steps.find(step => step >= 1 && step * pxPerSecond >= 40) ?? 300;
   const minor = major === 5 || major === 15 ? major / 5 : major / 4;
   return { major, minor };
 }

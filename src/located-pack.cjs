@@ -1,5 +1,5 @@
 const { constants, readFileSync } = require('node:fs');
-const { open, readdir, realpath, rename, stat, writeFile } = require('node:fs/promises');
+const { open, readdir, realpath, rename, stat, unlink, writeFile } = require('node:fs/promises');
 const { createHash } = require('node:crypto');
 const path = require('node:path');
 const { maps, addedFirearms, weaponCodeToSlot, agentCatalog, skinDisplayNames, meleeDisplayNames, butterflyCombVariant, p250Slot, awpSlot, deagleSlot, uspSlot, extraPistols, mirageEquipment, cs2Roster } = require('./prepared-catalog.cjs');
@@ -85,18 +85,36 @@ async function mapConcurrent(items, limit, worker) {
   return results;
 }
 
+// One CS map pack alone has 450-560 hashed files (its WAVs, layers, armory and gloves). The cache keeps the most
+// recently used hashes up to this many (about 1.8 MB of JSON), dropping the least recently used one at a time: clearing
+// it whole once it filled made every map load after the fourth or fifth re-hash its ~230 MiB of layers.
+const HASH_CACHE_ENTRIES = 8192;
 const verifiedSha256Cache = new Map();
 let hashCacheFile = null;
 let hashCacheSave = null;
+let hashCacheDirty = false;
+let hashCacheWrite = Promise.resolve();
 function fileHashKey(record) {
   const info = record?.info;
   return info && record.filename ? `${record.filename}|${info.dev}|${info.ino}|${info.size}|${info.mtimeNs}` : null;
 }
 
+// A hit moves the entry to the newest end of the Map's insertion order, so eviction drops the least recently used.
+function cachedSha256(key) {
+  const hash = verifiedSha256Cache.get(key);
+  if (hash !== undefined) {
+    verifiedSha256Cache.delete(key);
+    verifiedSha256Cache.set(key, hash);
+  }
+  return hash;
+}
+
 function rememberVerifiedSha256(key, hash) {
   if (key) {
-    if (verifiedSha256Cache.size >= 2048) verifiedSha256Cache.clear();
+    verifiedSha256Cache.delete(key);
     verifiedSha256Cache.set(key, hash);
+    while (verifiedSha256Cache.size > HASH_CACHE_ENTRIES) verifiedSha256Cache.delete(verifiedSha256Cache.keys().next().value);
+    hashCacheDirty = true;
     if (hashCacheFile && !hashCacheSave) hashCacheSave = setTimeout(() => void flushHashCache(), 1000);
   }
   return hash;
@@ -104,31 +122,58 @@ function rememberVerifiedSha256(key, hash) {
 
 function verifiedSha256(record) {
   const key = fileHashKey(record);
-  return verifiedSha256Cache.get(key) ?? rememberVerifiedSha256(key, sha256(record.bytes));
+  return cachedSha256(key) ?? rememberVerifiedSha256(key, sha256(record.bytes));
 }
 
 // Hashes are keyed by the file's device, inode, size and nanosecond mtime, so an edited or
 // replaced pack file misses the cache and is hashed again.
 function useHashCache(filename) {
   hashCacheFile = filename;
+  if (!filename) return;
+  void removeStaleHashCacheFiles(filename);
   try {
     const saved = JSON.parse(readFileSync(filename, 'utf8'));
     if (saved?.version !== 1 || !Array.isArray(saved.entries)) return;
-    for (const [key, hash] of saved.entries.slice(-2048)) {
+    for (const [key, hash] of saved.entries.slice(-HASH_CACHE_ENTRIES)) {
       if (typeof key === 'string' && key.length <= 2048 && /^[a-f0-9]{64}$/.test(hash)) verifiedSha256Cache.set(key, hash);
     }
   } catch { /* A missing or damaged cache only costs a rehash. */ }
 }
 
-async function flushHashCache() {
+// Temporary files a crash or a failed rename left behind (pack-hashes.json.<pid>.tmp). Only ones older than a minute,
+// so a write still in flight from another instance sharing the profile is left alone.
+async function removeStaleHashCacheFiles(filename, now = Date.now()) {
+  const directory = path.dirname(filename);
+  const prefix = `${path.basename(filename)}.`;
+  const stale = name => name.startsWith(prefix) && /^\d+\.tmp$/.test(name.slice(prefix.length));
+  const names = await readdir(directory).catch(() => []);
+  await Promise.all(names.filter(stale).map(async name => {
+    const file = path.join(directory, name);
+    const info = await stat(file).catch(() => null);
+    if (info?.isFile() && now - info.mtimeMs > 60_000) await unlink(file).catch(() => {});
+  }));
+}
+
+// Writes the cache when it has new hashes. Writes run one after another, so the debounced save and the save on quit
+// never share the temporary file.
+function flushHashCache() {
   clearTimeout(hashCacheSave);
   hashCacheSave = null;
-  if (!hashCacheFile) return;
-  const temporary = `${hashCacheFile}.${process.pid}.tmp`;
-  try {
-    await writeFile(temporary, JSON.stringify({ version: 1, entries: [...verifiedSha256Cache] }));
-    await rename(temporary, hashCacheFile);
-  } catch { /* The next launch rehashes. */ }
+  if (!hashCacheFile || !hashCacheDirty) return hashCacheWrite;
+  hashCacheDirty = false;
+  const filename = hashCacheFile;
+  const entries = [...verifiedSha256Cache];
+  hashCacheWrite = hashCacheWrite.then(async () => {
+    const temporary = `${filename}.${process.pid}.tmp`;
+    try {
+      await writeFile(temporary, JSON.stringify({ version: 1, entries }));
+      await rename(temporary, filename);
+    } catch {
+      // The next launch rehashes; the half-written temporary file does not stay in the profile.
+      await unlink(temporary).catch(() => {});
+    }
+  });
+  return hashCacheWrite;
 }
 
 async function optionalWeaponAssets(root, supplemental, allowedCodes = null) {
@@ -300,15 +345,33 @@ async function fileStillMatches(record) {
   try { return sameFile(record.info, await stat(record.filename, { bigint: true })); } catch { return false; }
 }
 
-async function readDirectorMap(documents, id, { armorySlots = null, lightmap = true, stageScene } = {}) {
+// Layers at least this large go to the page by URL when the caller offers locateFile.
+const LOCATED_LAYER_BYTES = megabyte;
+
+// A large verified layer becomes { ...its fields, size, url } with the URL locateFile registers for the file; the page
+// fetches it while the file is still the one that was checked. A CS map's team rigs, gloves and lighting atlases are
+// about 170 MiB that would otherwise be structured-cloned through the IPC reply and deserialised on the page's main
+// thread in one task. Pinned layers checked without their bytes (see readMapManifest) arrive here with no bytes.
+function locatedRecords(records, locateFile) {
+  return records.map(({ filename, info, bytes, ...record }) => {
+    const size = bytes ? bytes.byteLength : Number(info?.size);
+    return filename && info && size >= LOCATED_LAYER_BYTES
+      ? { ...record, size, url: locateFile({ filename, info }) }
+      : { ...record, bytes };
+  });
+}
+
+async function readDirectorMap(documents, id, { armorySlots = null, lightmap = true, locateFile } = {}) {
   const map = supportedMap(id);
-  const { records, staged } = await readPreparedMap(documents, map, armorySlots, lightmap,
-    map.external && typeof stageScene === 'function');
-  if (!staged) return transferable(records);
+  const locate = map.external && typeof locateFile === 'function';
+  const { records, sceneLocated } = await readPreparedMap(documents, map, armorySlots, lightmap, locate);
+  const reply = rest => locate ? locatedRecords(rest, locateFile) : transferable(rest);
+  if (!sceneLocated) return reply(records);
+  // The verified scene goes to the page as a pack URL too, whatever its size: one stream the page fetches alongside
+  // the other large layers, rather than many small reads that wait on this process one after another.
   const [scene, ...rest] = records;
-  const token = stageScene(scene);
-  return [{ relativePath: scene.relativePath, sceneSha256: scene.sceneSha256,
-    sceneSize: Number(scene.info.size), sceneToken: token }, ...transferable(rest)];
+  return [{ relativePath: scene.relativePath, sceneSha256: scene.sceneSha256, size: Number(scene.info.size),
+    url: locateFile({ filename: scene.filename, info: scene.info }) }, ...reply(rest)];
 }
 
 // Reads the remaining weapons of a map that was loaded with a partial armory.
@@ -330,14 +393,16 @@ async function readDirectorMapArmory(documents, id, slots) {
   throw lastError ?? new Error(`No prepared ${map.name} pack was found.`);
 }
 
-async function readPreparedMap(documents, map, armorySlots = null, lightmap = true, stageScene = false) {
+async function readPreparedMap(documents, map, armorySlots = null, lightmap = true, locate = false) {
   const locations = await mapLocations(documents);
   let lastError;
   for (const { root, directory } of locations.get(map.code)) {
     try {
       const located = await inspectMapLocation(root, directory, map);
-      const staged = stageScene && !located.legacy;
-      const scenePromise = staged ? verifyStagedMapScene(located.scene) : readBoundedFile(located.scene);
+      // A located scene is hashed (or found in the hash cache) without keeping its bytes; the page fetches it.
+      const sceneLocated = locate && !located.legacy;
+      const scenePromise = sceneLocated ? streamedSha256(located.scene).then(sceneSha256 => ({ ...located.scene, sceneSha256 }))
+        : readBoundedFile(located.scene);
       const extrasPromise = map === maps[0] ? readHavenExtras(documents, root, directory) : Promise.resolve([]);
       if (located.legacy) {
         const scene = await scenePromise;
@@ -351,10 +416,10 @@ async function readPreparedMap(documents, map, armorySlots = null, lightmap = tr
       const expectedHash = located.manifest.scene.sha256;
       const [scene, mapLayers, mapExtras] = await Promise.all([
         scenePromise,
-        readPreparedMapLayers(root, { relativePath: located.scene.relativePath }, map, located.manifest, documents, expectedHash, armorySlots, lightmap),
+        readPreparedMapLayers(root, { relativePath: located.scene.relativePath }, map, located.manifest, documents, expectedHash, armorySlots, lightmap, locate),
         extrasPromise,
       ]);
-      const actualHash = staged ? scene.sceneSha256 : verifiedSha256(scene);
+      const actualHash = sceneLocated ? scene.sceneSha256 : verifiedSha256(scene);
       if (actualHash !== expectedHash) throw new Error(`The prepared ${map.name} scene does not match its manifest.`);
       scene.sceneSha256 = actualHash;
       const records = [scene, ...mapExtras, ...mapLayers];
@@ -363,7 +428,7 @@ async function readPreparedMap(documents, map, armorySlots = null, lightmap = tr
         records.push({ relativePath: `${path.posix.dirname(scene.relativePath)}/source-armory/armory-index.json`,
           bytes: new TextEncoder().encode(JSON.stringify(entries)).buffer });
       }
-      return { directory, legacy: false, records, staged };
+      return { directory, legacy: false, records, sceneLocated };
     } catch (error) {
       if (error.code !== 'ENOENT') lastError = error;
     }
@@ -400,7 +465,7 @@ function sameFile(expected, current) {
     && expected.size === current.size && expected.mtimeNs === current.mtimeNs;
 }
 
-const MAP_SCENE_CHUNK_BYTES = 4 * megabyte;
+const HASH_CHUNK_BYTES = 4 * megabyte;
 
 async function withUnchangedFile(record, read) {
   const { filename, relativePath, info } = record;
@@ -428,11 +493,12 @@ async function readFileRange(handle, buffer, start, changed) {
 // SHA-256 of a located file read in 4 MiB chunks, so hashing a large file never holds the main process for long.
 async function streamedSha256(record) {
   const key = fileHashKey(record);
-  if (verifiedSha256Cache.has(key)) return verifiedSha256Cache.get(key);
+  const cached = cachedSha256(key);
+  if (cached !== undefined) return cached;
   const hash = await withUnchangedFile(record, async (handle, changed) => {
     const digest = createHash('sha256');
     const size = Number(record.info.size);
-    const buffer = Buffer.allocUnsafe(Math.min(size, MAP_SCENE_CHUNK_BYTES));
+    const buffer = Buffer.allocUnsafe(Math.min(size, HASH_CHUNK_BYTES));
     for (let offset = 0; offset < size; offset += buffer.length) {
       const chunk = buffer.subarray(0, Math.min(buffer.length, size - offset));
       await readFileRange(handle, chunk, offset, changed);
@@ -441,33 +507,6 @@ async function streamedSha256(record) {
     return digest.digest('hex');
   });
   return rememberVerifiedSha256(key, hash);
-}
-
-async function verifyStagedMapScene(scene) {
-  const key = fileHashKey(scene);
-  const hash = await withUnchangedFile(scene, async (handle, changed) => {
-    if (verifiedSha256Cache.has(key)) return verifiedSha256Cache.get(key);
-    const digest = createHash('sha256');
-    const size = Number(scene.info.size);
-    const buffer = Buffer.allocUnsafe(Math.min(size, MAP_SCENE_CHUNK_BYTES));
-    for (let offset = 0; offset < size; offset += buffer.length) {
-      const chunk = buffer.subarray(0, Math.min(buffer.length, size - offset));
-      await readFileRange(handle, chunk, offset, changed);
-      digest.update(chunk);
-    }
-    return digest.digest('hex');
-  });
-  return { ...scene, sceneSha256: rememberVerifiedSha256(key, hash) };
-}
-
-async function readStagedMapSceneChunk(scene, offset) {
-  const size = Number(scene.info.size);
-  if (!Number.isSafeInteger(offset) || offset < 0 || offset >= size) throw new Error('Invalid map scene offset.');
-  return withUnchangedFile(scene, async (handle, changed) => {
-    const buffer = new Uint8Array(Math.min(MAP_SCENE_CHUNK_BYTES, size - offset));
-    await readFileRange(handle, buffer, offset, changed);
-    return buffer.buffer;
-  });
 }
 
 async function readBoundedFile({ filename, relativePath, info }) {
@@ -486,18 +525,27 @@ function parseLocalJson({ bytes }) {
   return JSON.parse(Buffer.from(bytes).toString('utf8').replace(/^\uFEFF/, ''));
 }
 
-async function readMapManifest(root, scenePath, map, suppliedManifest) {
+// read(file, limit, sha256) with a pinned hash returns the file only when it matches (otherwise null). When the reply
+// will locate large layers, a pinned file of LOCATED_LAYER_BYTES or more is checked without keeping its bytes (streamed,
+// and only a stat on a warm hash cache): the page fetches it by URL anyway, so reading it here was ~170 MiB of waste.
+async function readMapManifest(root, scenePath, map, suppliedManifest, locate = false) {
   const mapDirectory = path.posix.dirname(scenePath);
   const inspect = (file, limit) => inspectFile(root, `${mapDirectory}/${file}`, limit);
-  const read = async (file, limit) => readBoundedFile(await inspect(file, limit));
+  const read = async (file, limit, sha256) => {
+    const found = await inspect(file, limit);
+    if (sha256 === undefined) return readBoundedFile(found);
+    if (locate && Number(found.info.size) >= LOCATED_LAYER_BYTES) return await streamedSha256(found) === sha256 ? found : null;
+    const record = await readBoundedFile(found);
+    return verifiedSha256(record) === sha256 ? record : null;
+  };
   const manifest = suppliedManifest ?? parseLocalJson(await read('map-manifest.json', 256 * 1024));
   if (manifest?.schema !== 'mvm-map-pack-1' || (manifest.placeholder !== undefined && manifest.placeholder !== false) || manifest.codename !== map.code || ![map.name, map.code, map.manifestName].filter(Boolean).includes(manifest.name) ||
       manifest.scene?.file !== 'scene.glb' || !/^[0-9a-f]{64}$/.test(manifest.scene.sha256)) throw new Error(`Invalid ${map.name} map pack.`);
   return { manifest, read, inspect };
 }
 
-async function readPreparedMapLayers(root, scene, map = maps[0], suppliedManifest, documents, expectedSceneHash = null, armorySlots = null, loadLightmap = true) {
-  const { manifest, read } = await readMapManifest(root, scene.relativePath, map, suppliedManifest);
+async function readPreparedMapLayers(root, scene, map = maps[0], suppliedManifest, documents, expectedSceneHash = null, armorySlots = null, loadLightmap = true, locate = false) {
+  const { manifest, read } = await readMapManifest(root, scene.relativePath, map, suppliedManifest, locate);
   const sceneHash = expectedSceneHash ?? verifiedSha256(scene);
   if (manifest.scene.sha256 !== sceneHash) throw new Error(`The prepared ${map.name} scene does not match its manifest.`);
   scene.sceneSha256 = sceneHash;
@@ -545,9 +593,12 @@ const isWavBuffer = bytes => {
   return buf.length >= 44 && buf.subarray(0, 4).equals(wavHeader) && buf.subarray(8, 12).equals(waveFormat);
 };
 
+// A CS pack lists about 430 clips. Each read is a handful of file-system calls, so read one after another they set
+// the pace of the whole map read (2-4 s on Mirage); 16 at a time takes well under a second. Records keep manifest order.
+const MAP_AUDIO_PARALLEL_READS = 16;
 async function readMapArmoryAudio(read, armoryAudio) {
   if (!Array.isArray(armoryAudio) || armoryAudio.length > mapArmorySlots.size) return [];
-  const records = [];
+  const wanted = [];
   const usedSlots = new Set();
   for (const entry of armoryAudio.filter(Boolean)) {
     if (!mapArmorySlots.has(entry.slot) || usedSlots.has(entry.slot)) continue;
@@ -558,11 +609,21 @@ async function readMapArmoryAudio(read, armoryAudio) {
       for (const clip of clips) {
         if (typeof clip?.file !== 'string' || !/^source-audio\/[a-z0-9_.-]+\.wav$/.test(clip.file) ||
             !/^[a-f0-9]{64}$/.test(clip.sha256 ?? '')) continue;
-        const file = await read(clip.file, 8 * megabyte).catch(() => null);
-        if (!file || verifiedSha256(file) !== clip.sha256 || !isWavBuffer(file.bytes)) continue;
-        records.push({ ...file, audioSlot: entry.slot, audioAction: action });
+        wanted.push({ clip, slot: entry.slot, action });
       }
     }
+  }
+  // Each clip is verified as soon as it is read, so on a cold hash cache the ~57 MiB of hashing is spread between reads
+  // instead of holding the main process (and the scene chunks it is streaming) in one 100-200 ms task at the end.
+  const files = await mapConcurrent(wanted, MAP_AUDIO_PARALLEL_READS, async ({ clip }) => {
+    const file = await read(clip.file, 8 * megabyte).catch(() => null);
+    return file && verifiedSha256(file) === clip.sha256 && isWavBuffer(file.bytes) ? file : null;
+  });
+  const records = [];
+  for (const [i, file] of files.entries()) {
+    if (!file) continue;
+    const { slot, action } = wanted[i];
+    records.push({ ...file, audioSlot: slot, audioAction: action });
   }
   return records;
 }
@@ -609,8 +670,8 @@ async function readMapArmory(read, armory, slots = null) {
   const wanted = slots ? new Set(slots) : null;
   for (const { slot, file, name, sha256, firstPersonOffset, firstPerson } of mapArmoryEntries(armory)) {
     if (used.has(slot) || (wanted && !wanted.has(slot))) continue;
-    const model = await read(file, 64 * megabyte).catch(() => null);
-    if (!model || verifiedSha256(model) !== sha256) continue;
+    const model = await read(file, 64 * megabyte, sha256).catch(() => null);
+    if (!model) continue;
     used.add(slot);
     const offset = Array.isArray(firstPersonOffset) && firstPersonOffset.length === 3 &&
       firstPersonOffset.every(value => Number.isFinite(value) && Math.abs(value) <= 0.3) ? firstPersonOffset : undefined;
@@ -683,14 +744,43 @@ async function readCsBakedLighting(read, layers, map, sceneHash) {
   const files = [descriptor];
   const limits = { shadow: 64 * megabyte, irradiance: 48 * megabyte };
   let complete = data.shadow?.convention === 'occlusion' && data.irradiance?.encoding === 'rgbm';
-  for (const [key, name] of Object.entries(bakedLightingFiles)) {
+  const pinned = await Promise.all(Object.entries(bakedLightingFiles).map(async ([key, name]) => {
     const entry = data[key];
-    const file = entry?.file === `${bakedLightingDir}/${name}` && /^[a-f0-9]{64}$/.test(entry.sha256 ?? '')
-      ? await read(entry.file, limits[key]).catch(() => null) : null;
-    if (file && verifiedSha256(file) === entry.sha256) files.push(file);
+    return entry?.file === `${bakedLightingDir}/${name}` && /^[a-f0-9]{64}$/.test(entry.sha256 ?? '')
+      ? read(entry.file, limits[key], entry.sha256).catch(() => null) : null;
+  }));
+  for (const file of pinned) {
+    if (file) files.push(file);
     else complete = false;
   }
   files.complete = complete;
+  return files;
+}
+
+// CS2's stationary lights (tools/cs2/install-stationary-lights.py): a descriptor pinned to the scene hash, and the shadow
+// channels and cookies it pins by sha256. Only read with the CS2-fidelity layers, which the renderer lights them with.
+const stationaryFiles = { shadows: 'stationary-shadows.png', cookies: 'stationary-cookies.png' };
+async function readCsStationaryLights(read, map, sceneHash) {
+  const descriptor = await read(`${bakedLightingDir}/stationary-lights.json`, 256 * 1024);
+  const data = parseLocalJson(descriptor);
+  if (data?.schema !== 'strafe-cs-stationary-lights-1' || data.codename !== map.code || data.scene !== sceneHash) return [];
+  const files = [descriptor];
+  const limits = { shadows: 32 * megabyte, cookies: 4 * megabyte };
+  const layers = await Promise.all(Object.entries(stationaryFiles).map(async ([key, name]) => {
+    const entry = data[key];
+    if (!entry) return null;
+    const file = entry.file === `${bakedLightingDir}/${name}` && /^[a-f0-9]{64}$/.test(entry.sha256 ?? '')
+      ? await read(entry.file, limits[key], entry.sha256).catch(() => null) : null;
+    return { key, file };
+  }));
+  for (const layer of layers) {
+    if (!layer) continue;
+    if (!layer.file) {
+      if (layer.key === 'shadows') return [];
+      continue;
+    }
+    files.push(layer.file);
+  }
   return files;
 }
 
@@ -703,8 +793,11 @@ async function readLightmapLayers(read, layers, map, sceneHash, environmentLayer
     environmentLayer,
   ]);
   const usable = baked.complete && Array.isArray(environment) && environment.some(Boolean);
-  const atlas = wantAtlas || !usable ? await readLightmapLayer(read, layers).catch(() => []) : [];
-  return [...baked, ...atlas];
+  const [atlas, stationary] = await Promise.all([
+    wantAtlas || !usable ? readLightmapLayer(read, layers).catch(() => []) : [],
+    usable ? readCsStationaryLights(read, map, sceneHash).catch(() => []) : [],
+  ]);
+  return [...baked, ...atlas, ...stationary];
 }
 
 // The CS2 sky panorama from bake-sky.py.
@@ -722,9 +815,10 @@ function readEnvironmentLayer(read, layers) {
 }
 
 async function readPinnedLayer(read, layer, fileName, limit = 32 * 1024) {
-  if (typeof layer?.file !== 'string' || (typeof fileName === 'string' ? layer.file !== fileName : !fileName.test(layer.file))) return [];
-  const file = await read(layer.file, limit);
-  return verifiedSha256(file) === layer.sha256 ? [file] : [];
+  if (typeof layer?.file !== 'string' || (typeof fileName === 'string' ? layer.file !== fileName : !fileName.test(layer.file)) ||
+      typeof layer.sha256 !== 'string') return [];
+  const file = await read(layer.file, limit, layer.sha256);
+  return file ? [file] : [];
 }
 
 async function readEmissiveLayer(read, emissive) {
@@ -1505,6 +1599,6 @@ async function readWeaponAudioClip(documents, relativePath) {
 module.exports = {
   fileStillMatches, flushHashCache, locateDirectorMapArmory, useHashCache, findDirectorPack,
   listDirectorCosmetics, listDirectorMaps, listDirectorPlayers, listWeaponAudio,
-  readDirectorAgentHands, readDirectorCosmetic, readDirectorMap, readDirectorMapArmory, readDirectorPack, readStagedMapSceneChunk,
+  readDirectorAgentHands, readDirectorCosmetic, readDirectorMap, readDirectorMapArmory, readDirectorPack,
   readDirectorPlayerAgent, readDirectorPlayerShared, readWeaponAudioClip,
 };

@@ -89,7 +89,10 @@ const lutFragment = `
     gl_FragColor = vec4( color, 1.0 );
   }`;
 
-/** A full-frame pass that applies a CS2 colour-correction LUT to what is on the canvas. */
+/**
+ * A full-frame pass that applies a CS2 colour-correction LUT to what is on the canvas, or to `source` (a canvas-sized
+ * texture of the finished frame, from the frame pipeline) drawn onto the canvas, which skips copying the canvas back.
+ */
 export function createLutPass(texture) {
   const scene = new THREE.Scene();
   const camera = new THREE.Camera();
@@ -102,16 +105,22 @@ export function createLutPass(texture) {
   scene.add(quad);
   let frame;
   const size = new THREE.Vector2();
-  function render(renderer) {
-    if (!renderer.copyFramebufferToTexture || renderer.getRenderTarget()) return false;
-    renderer.getDrawingBufferSize(size);
-    if (!frame || frame.image.width !== size.x || frame.image.height !== size.y) {
+  function render(renderer, source = null) {
+    if (renderer.getRenderTarget() || (!source && !renderer.copyFramebufferToTexture)) return false;
+    if (source) {
+      material.uniforms.image.value = source;
       frame?.dispose();
-      frame = new THREE.FramebufferTexture(size.x, size.y);
-      frame.minFilter = frame.magFilter = THREE.NearestFilter;
+      frame = undefined;
+    } else {
+      renderer.getDrawingBufferSize(size);
+      if (!frame || frame.image.width !== size.x || frame.image.height !== size.y) {
+        frame?.dispose();
+        frame = new THREE.FramebufferTexture(size.x, size.y);
+        frame.minFilter = frame.magFilter = THREE.NearestFilter;
+      }
+      renderer.copyFramebufferToTexture(frame);
       material.uniforms.image.value = frame;
     }
-    renderer.copyFramebufferToTexture(frame);
     const { autoClear } = renderer;
     renderer.autoClear = false;
     try { renderer.render(scene, camera); } finally { renderer.autoClear = autoClear; }

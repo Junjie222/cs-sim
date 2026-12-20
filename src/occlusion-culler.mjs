@@ -4,28 +4,42 @@ import * as THREE from 'three';
 // Level 1 groups static meshes into room/floor-sized coarse clusters (20m x 8m x 20m).
 // Level 2 partitions each coarse cluster into tight sub-clusters (8m x 4m x 8m) so a room corner
 // peeking into view does not un-cull every hidden prop behind the wall.
-// Queries are strictly budgeted per frame (round-robin) so ANGLE/D3D11 never stalls on query IPC.
+// Queries are strictly budgeted per frame (round-robin) so ANGLE/D3D11 never stalls on query IPC; the budget grows
+// with the nodes in view, so Train and Nuke (300-700 nodes on screen) are not starved by a Mirage-sized cap.
 
 const COARSE_XZ = 20;
 const COARSE_Y = 8;
 const FINE_XZ = 8;
 const FINE_Y = 4;
 const MAX_OCCLUDABLE_EXTENT = 72;
-const COARSE_PAD = 0.45;
-const FINE_PAD = 0.30;
+// Test boxes reach past their meshes, so geometry coming round a corner tests visible a few frames before it
+// is on screen: the query answer arrives a frame or two late, and a late answer must never leave a hole.
+const COARSE_PAD = 1.0;
+const FINE_PAD = 0.75;
 const CAMERA_SAFE_MARGIN = 1.4;
 const FAST_MOVE_METERS = 1.5;
 const FAST_TURN_COS = Math.cos(THREE.MathUtils.degToRad(22));
 const VISIBLE_RETEST_FRAMES = 6;
-const OCCLUDED_RETEST_FRAMES = 2;
-const MAX_QUERIES_PER_FRAME = 72;
-const QUERY_PASS_STRIDE = 2;
+const OCCLUDED_RETEST_FRAMES = 1;
+// A node hides only after this many empty answers in a row: one frame blocked by a smoke, a player or the moving
+// train must not cull the room behind it. A single visible answer shows it again.
+const OCCLUDED_CONFIRMATIONS = 2;
+const MIN_QUERIES_PER_FRAME = 72;
+const MAX_QUERIES_PER_FRAME = 192;
+const NODES_PER_QUERY = 4;
 
-const CUBE_VERTICES = new Float32Array([
+/** Queries one frame may issue with `inFrustum` nodes on screen. */
+export function queryBudget(inFrustum) {
+  return Math.min(MAX_QUERIES_PER_FRAME, Math.max(MIN_QUERIES_PER_FRAME, Math.round(inFrustum / NODES_PER_QUERY)));
+}
+
+// Every face winds counter-clockwise seen from outside, so the test boxes draw front faces only (the camera is never
+// inside one: those are skipped). Back faces could only pass where the front face in front of them already did.
+export const CUBE_VERTICES = new Float32Array([
   0, 0, 0,  1, 0, 0,  1, 1, 0,  0, 1, 0,
   0, 0, 1,  1, 0, 1,  1, 1, 1,  0, 1, 1,
 ]);
-const CUBE_INDICES = new Uint16Array([
+export const CUBE_INDICES = new Uint16Array([
   0, 2, 1,  0, 3, 2,
   4, 5, 6,  4, 6, 7,
   0, 1, 5,  0, 5, 4,
@@ -114,12 +128,42 @@ function makeQueryNode(bounds, pad) {
       Math.max(0.1, paddedBox.max.z - paddedBox.min.z),
     ],
     occluded: false,
+    emptyAnswers: 0,
+    // The latest empty answer, or the query in flight, saw only part of the box: the rest was off screen.
+    partialAnswer: false,
+    queryPartial: false,
+    // In view with no answer since it came into view or was reset: tested before the round robin.
+    fresh: false,
     inFrustum: false,
     wasInFrustum: false,
     pending: false,
     query: null,
     lastTestedFrame: -100,
   };
+}
+
+// Drop what the queries said about a node: it draws until it is tested again.
+function forget(node) {
+  node.discard = true;
+  node.occluded = false;
+  node.emptyAnswers = 0;
+  node.partialAnswer = false;
+}
+
+const insideCorner = new THREE.Vector3();
+/** Whether `box` lies wholly inside `frustum` (every corner on the inner side of all six planes). */
+export function frustumContainsBox(frustum, box) {
+  const planes = frustum.planes;
+  for (let i = 0; i < 6; i += 1) {
+    const normal = planes[i].normal;
+    insideCorner.set(
+      normal.x > 0 ? box.min.x : box.max.x,
+      normal.y > 0 ? box.min.y : box.max.y,
+      normal.z > 0 ? box.min.z : box.max.z,
+    );
+    if (planes[i].distanceToPoint(insideCorner) < 0) return false;
+  }
+  return true;
 }
 
 /**
@@ -187,6 +231,7 @@ export function buildOcclusionClusters(cullEntries) {
 export function createOcclusionCuller(cullEntries) {
   const { clusters, alwaysEntries } = buildOcclusionClusters(cullEntries);
   const viewProj = new THREE.Matrix4();
+  const queryFrustum = new THREE.Frustum();
   const prevCamPos = new THREE.Vector3(NaN, NaN, NaN);
   const prevCamDir = new THREE.Vector3(0, 0, -1);
   const camDir = new THREE.Vector3();
@@ -194,6 +239,10 @@ export function createOcclusionCuller(cullEntries) {
   let glContext = null;
   let unsupported = false;
   let frameIndex = 0;
+  let inFrustumNodes = 0;
+  // Each pass resumes where the budget last ran out, so no node waits behind the start of the list for ever.
+  let urgentCursor = 0;
+  let freshCursor = 0;
   let queryCursor = 0;
   const pendingQueries = [];
   let lastCulledClusters = 0;
@@ -225,7 +274,10 @@ export function createOcclusionCuller(cullEntries) {
       node.pending = false;
       if (!node.discard) {
         const passed = gl.getQueryParameter(node.query, gl.QUERY_RESULT);
-        node.occluded = passed === false || passed === 0;
+        const empty = passed === false || passed === 0;
+        node.emptyAnswers = empty ? (node.emptyAnswers ?? 0) + 1 : 0;
+        node.partialAnswer = empty && node.queryPartial;
+        node.occluded = node.emptyAnswers >= OCCLUDED_CONFIRMATIONS;
       }
       done++;
     }
@@ -235,13 +287,11 @@ export function createOcclusionCuller(cullEntries) {
   function resetVisibility() {
     for (let i = 0; i < clusters.length; i += 1) {
       const c = clusters[i];
-      c.discard = true;
-      c.occluded = false;
+      forget(c);
       c.wasInFrustum = false;
       const children = c.children;
       for (let j = 0; j < children.length; j += 1) {
-        children[j].discard = true;
-        children[j].occluded = false;
+        forget(children[j]);
         children[j].wasInFrustum = false;
       }
     }
@@ -251,13 +301,16 @@ export function createOcclusionCuller(cullEntries) {
     node.wasInFrustum = node.inFrustum;
     node.inFrustum = frustum.intersectsBox(node.unionBox);
     if (!node.inFrustum) {
-      node.discard = true;
-      node.occluded = false;
+      forget(node);
+      node.fresh = false;
       return false;
     }
-    if (jumped || fastTurn || !node.wasInFrustum || node.cameraBox.containsPoint(camPos)) {
-      node.discard = true;
-      node.occluded = false;
+    // Turning on the spot does not change what the eye can see, so a fast turn only distrusts answers that saw part
+    // of the box: the rest of it, off screen then, may be on screen and in plain view now.
+    const turnedIn = fastTurn && (node.partialAnswer || (node.pending && node.queryPartial));
+    if (jumped || turnedIn || !node.wasInFrustum || node.cameraBox.containsPoint(camPos)) {
+      forget(node);
+      node.fresh = true;
     }
     return true;
   }
@@ -282,6 +335,7 @@ export function createOcclusionCuller(cullEntries) {
     prevCamPos.copy(camPos);
     prevCamDir.copy(camDir);
 
+    inFrustumNodes = 0;
     for (let i = 0; i < clusters.length; i += 1) {
       const c = clusters[i];
       const inFrustum = updateNodeFrustum(c, frustum, camPos, jumped, fastTurn);
@@ -289,14 +343,16 @@ export function createOcclusionCuller(cullEntries) {
         const children = c.children;
         for (let j = 0; j < children.length; j += 1) {
           children[j].inFrustum = false;
-          children[j].discard = true;
-          children[j].occluded = false;
+          children[j].fresh = false;
+          forget(children[j]);
         }
+        if (inFrustum) inFrustumNodes += 1;
         continue;
       }
+      inFrustumNodes += 1;
       const children = c.children;
       for (let j = 0; j < children.length; j += 1) {
-        updateNodeFrustum(children[j], frustum, camPos, jumped, fastTurn);
+        if (updateNodeFrustum(children[j], frustum, camPos, jumped, fastTurn)) inFrustumNodes += 1;
       }
     }
     return { clusters, alwaysEntries, enabled: true };
@@ -314,10 +370,12 @@ export function createOcclusionCuller(cullEntries) {
   // `target` is the render target the world was drawn into (the motion blur pass), else the canvas.
   function issueQueries(renderer, camera, target = null) {
     lastIssuedQueries = 0;
-    if (!resources || !clusters.length || (frameIndex % QUERY_PASS_STRIDE) !== 0) return;
+    if (!resources || !clusters.length) return;
     const { gl, program, vao, uViewProj, uMin, uSize } = resources;
     const camPos = camera.position;
     viewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    queryFrustum.setFromProjectionMatrix(viewProj);
+    const budget = queryBudget(inFrustumNodes);
 
     let issued = 0;
     const beginPass = () => {
@@ -334,13 +392,14 @@ export function createOcclusionCuller(cullEntries) {
       gl.depthMask(false);
       gl.enable(gl.DEPTH_TEST);
       gl.depthFunc(gl.LEQUAL);
-      gl.disable(gl.CULL_FACE);
+      gl.enable(gl.CULL_FACE);
+      gl.cullFace(gl.BACK);
+      gl.frontFace(gl.CCW);
     };
     const testNode = node => {
-      if (issued >= MAX_QUERIES_PER_FRAME) return false;
-      if (!node.inFrustum || node.pending || node.cameraBox.containsPoint(camPos)) return true;
-      const cadence = node.occluded ? OCCLUDED_RETEST_FRAMES : VISIBLE_RETEST_FRAMES;
-      if (frameIndex - node.lastTestedFrame < cadence) return true;
+      if (!node.inFrustum || node.pending || node.cameraBox.containsPoint(camPos)) return;
+      const cadence = node.fresh ? 0 : node.occluded || node.emptyAnswers > 0 ? OCCLUDED_RETEST_FRAMES : VISIBLE_RETEST_FRAMES;
+      if (frameIndex - node.lastTestedFrame < cadence) return;
       if (issued === 0) beginPass();
       if (!node.query) node.query = gl.createQuery();
       gl.uniform3f(uMin, node.min[0], node.min[1], node.min[2]);
@@ -349,35 +408,46 @@ export function createOcclusionCuller(cullEntries) {
       gl.drawElements(gl.TRIANGLES, 36, gl.UNSIGNED_SHORT, 0);
       gl.endQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE);
       node.discard = false;
+      node.fresh = false;
+      node.queryPartial = !frustumContainsBox(queryFrustum, node.paddedBox);
       node.pending = true;
       pendingQueries.push(node);
       node.lastTestedFrame = frameIndex;
       issued += 1;
-      return issued < MAX_QUERIES_PER_FRAME;
+    };
+    // Walks the in-frustum clusters from `start`, testing the nodes the pass picks, and returns where it should
+    // resume: the cluster the budget ran out in, so its untested children are next.
+    const runPass = (start, pickCluster, pickChild) => {
+      const count = clusters.length;
+      for (let visited = 0; visited < count; visited += 1) {
+        const index = (start + visited) % count;
+        const c = clusters[index];
+        if (!c.inFrustum) continue;
+        if (pickCluster(c)) testNode(c);
+        if (!c.occluded) {
+          const children = c.children;
+          for (let j = 0; j < children.length && issued < budget; j += 1) {
+            if (pickChild(children[j])) testNode(children[j]);
+          }
+        }
+        if (issued >= budget) return index;
+      }
+      return start % count;
     };
 
-    const count = clusters.length;
-    const start = queryCursor % count;
-    let visited = 0;
-    for (; visited < count && issued < MAX_QUERIES_PER_FRAME; visited += 1) {
-      const c = clusters[(start + visited) % count];
-      if (!c.inFrustum) continue;
-      if (c.children.length > 1) {
-        if (!testNode(c)) break;
-      }
-      if (c.occluded) continue;
-      const children = c.children;
-      for (let j = 0; j < children.length && issued < MAX_QUERIES_PER_FRAME; j += 1) {
-        if (!testNode(children[j])) break;
-      }
-    }
-    queryCursor = (start + Math.max(1, visited)) % count;
+    // Hidden and suspect nodes first, every frame: a culled room comes back as soon as the GPU can say so, and
+    // a first empty answer is confirmed or cleared on the next frame.
+    const urgent = node => node.occluded || node.emptyAnswers > 0;
+    urgentCursor = runPass(urgentCursor, urgent, urgent);
+    // Then what just came into view, so a turn or a jump re-culls quickly instead of drawing it all for many frames;
+    // then the visible round robin. A cluster with one child is tested through that child alone.
+    if (issued < budget) freshCursor = runPass(freshCursor, c => c.fresh && c.children.length > 1, node => node.fresh);
+    if (issued < budget) queryCursor = runPass(queryCursor, c => c.children.length > 1, () => true);
     lastIssuedQueries = issued;
 
     if (issued > 0) {
       gl.colorMask(true, true, true, true);
       gl.depthMask(true);
-      gl.enable(gl.CULL_FACE);
       gl.bindVertexArray(null);
       gl.useProgram(null);
       renderer.state.reset();

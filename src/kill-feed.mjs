@@ -37,7 +37,8 @@ export function killClips(kills, duration, { before = 2, after = 1.2 } = {}) {
 }
 
 /**
- * [{ t, bot, weapon, headshot, practice, scoped, inAir }] in take order: `scoped` is whether the player had the scope up
+ * [{ t, bot, weapon, headshot, wallbang, practice, scoped, inAir }] in take order: `wallbang` is whether the bullet went
+ * through a wall first, `scoped` is whether the player had the scope up
  * just before the kill, `inAir` whether they were off the ground. Bots already down when the take starts are not kills.
  */
 export function takeKills(replay) {
@@ -54,6 +55,7 @@ export function takeKills(replay) {
       const hp = row[5];
       if (index > 0 && hp === 0 && health[bot] > 0) {
         kills.push({ t: index / replay.tickRate, bot, weapon, headshot: frame.botDeathZones?.[bot] === 'head',
+          wallbang: frame.botDeathWall?.[bot] === true,
           practice: Boolean(frame.practiceBots),
           scoped: replay.frames.slice(Math.max(0, index - SCOPE_LOOKBACK), index + 1).some(near => near.scoped === true),
           inAir: frame.grounded === false });

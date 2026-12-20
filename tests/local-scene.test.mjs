@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { BoxGeometry, Color, DirectionalLight, Group, Mesh, MeshStandardMaterial, Texture, Vector3 } from 'three'
-import { BAKED_LIGHT_RANGE, createLocalWorld, createLocalWorldFromModel, flattenUnmappedMetal, loadHavenFog, loadHavenSky, loadHavenSourceColors, loadHavenSun, loadHavenTerrainTexture, loadMapLocations, loadMapSites, parseLocalScene, setMirageColorGrade, shadeCsSurface, shadeCsWater, validateLocalGlb } from '../src/local-scene.mjs'
+import { BoxGeometry, BufferAttribute, Color, DirectionalLight, Group, Mesh, MeshStandardMaterial, Texture, Vector3 } from 'three'
+import { BAKED_LIGHT_RANGE, createLocalWorld, createLocalWorldFromModel, fixCsEnvironmentVertexColors, flattenUnmappedMetal, hasValidLightmapUv, loadHavenFog, loadHavenSky, loadHavenSourceColors, loadHavenSun, loadHavenTerrainTexture, loadMapLocations, loadMapSites, parseLocalScene, setMirageColorGrade, shadeCsSurface, shadeCsWater, validateLocalGlb } from '../src/local-scene.mjs'
 
 const floor = { x: 0, y: -1, z: 0, w: 20, h: 2, d: 20 }
 
@@ -685,4 +685,48 @@ test('CS map metals render as dielectrics instead of black without an environmen
   flattenUnmappedMetal(mapped)
   assert.equal(mapped.metalness, 0)
   assert.equal(mapped.metalnessMap, null)
+})
+
+test('csgo_environment clears GLTFLoader vertexColors unless g_nVertexColorMode1 is enabled', () => {
+  const mask = new MeshStandardMaterial({ vertexColors: true })
+  mask.userData.vmat = { ShaderName: 'csgo_environment.vfx', IntParams: {} }
+  assert.equal(fixCsEnvironmentVertexColors(mask), true)
+  assert.equal(mask.vertexColors, false)
+
+  const blendMask = new MeshStandardMaterial({ vertexColors: true })
+  blendMask.userData.vmat = { ShaderName: 'csgo_environment_blend.vfx', IntParams: { g_nVertexColorMode1: 0 } }
+  assert.equal(fixCsEnvironmentVertexColors(blendMask), true)
+  assert.equal(blendMask.vertexColors, false)
+
+  const tinted = new MeshStandardMaterial({ vertexColors: true })
+  tinted.userData.vmat = { ShaderName: 'csgo_environment_blend.vfx', IntParams: { g_nVertexColorMode1: 1 } }
+  assert.equal(fixCsEnvironmentVertexColors(tinted), false)
+  assert.equal(tinted.vertexColors, true)
+
+  const fx = new MeshStandardMaterial({ vertexColors: true })
+  fx.userData.vmat = { ShaderName: 'csgo_effects.vfx', IntParams: {} }
+  assert.equal(fixCsEnvironmentVertexColors(fx), false)
+  assert.equal(fx.vertexColors, true)
+})
+
+test('all-zero lightmap UVs fall back to scene lighting instead of sampling atlas corner (0, 0)', () => {
+  const zeros = new BoxGeometry()
+  zeros.setAttribute('uv1', new BufferAttribute(new Float32Array(zeros.attributes.position.count * 2), 2))
+  assert.equal(hasValidLightmapUv(zeros, 'uv1'), false)
+
+  const valid = new BoxGeometry()
+  valid.setAttribute('uv1', valid.getAttribute('uv').clone())
+  assert.equal(hasValidLightmapUv(valid, 'uv1'), true)
+
+  const model = new Group()
+  const sun = new DirectionalLight(0xffffff, 2)
+  const unbaked = new Mesh(zeros, new MeshStandardMaterial())
+  const baked = new Mesh(valid, new MeshStandardMaterial())
+  const irradiance = new Texture()
+  model.add(sun, unbaked, baked)
+  createLocalWorldFromModel(parseLocalScene(scene({ id: 'train' })), model, { irradiance })
+  assert.equal(unbaked.material.lightMap, null)
+  assert.equal(unbaked.receiveShadow, true)
+  assert.equal(baked.material.lightMap, irradiance)
+  assert.equal(baked.receiveShadow, false)
 })

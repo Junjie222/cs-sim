@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   AIM_ASSIST_PRESETS, aimAssistSlowdown, applyAimAssist, AWP_SLOT, BOT_FALL_SECONDS, createMatch, createPracticeLoadout, createPracticeRange, DEAGLE_SLOT, ENEMY_ARMOR_MODES, equipWeapon, findAimAssistTarget, FIREFLY_SLOT, infiniteAmmoEnabled, MAP_SITES, matchSnapshot, OPERATOR_SLOT,
-  P250_SLOT, USP_SLOT, cycleGrenade, placePracticeBot, refreshEnemyArmor, resetRound, respawnAllPracticeTargets, respawnPracticeTarget, respawnPracticeTargets, selectCourseTeam, setEnemyArmor, setInfiniteAmmo, setMatchSite, shotAim, stepMatch, stepPracticeLoadout, stepPracticeRange, tracePracticeShot, visibleAgentCodes, weaponFor, weaponReadySeconds, weaponSupportsAimAssist, WEAPONS,
+  P250_SLOT, USP_SLOT, cycleGrenade, placePracticeBot, refreshEnemyArmor, resetRound, respawnAllPracticeTargets, respawnPracticeTarget, respawnPracticeTargets, selectCourseTeam, setEnemyArmor, setInfiniteAmmo, setMatchSite, shotAim, stepMatch, stepPracticeLoadout, stepPracticeRange, traceBulletSurface, tracePracticeShot, botAimPenalty as botAimPenaltyFor, visibleAgentCodes, weaponFor, weaponReadySeconds, weaponSupportsAimAssist, worldCast, WEAPONS,
 } from '../src/match.mjs';
 import { TICK_RATE } from '../src/movement.mjs';
 
@@ -243,7 +243,10 @@ test('player weapon shots drain the magazine, hit enemies, and wallbang through 
   assert.equal(blocked.shot.penetratedWalls, 1);
   assert.ok(blocked.shot.damage > 0 && blocked.shot.damage < clear.shot.damage);
   assert.ok(blocked.bots[4].health < 100);
-  assert.deepEqual(blocked.shot.impacts.map(i => i.kind), ['wall', 'exit', blocked.shot.headshot ? 'headshot' : 'flesh']);
+  // The hit also leaves CS2 blood (floor spray and wall splats) after the bullet's own impacts.
+  const bulletImpacts = blocked.shot.impacts.filter(i => i.kind !== 'blood' && i.kind !== 'bloodfloor');
+  assert.deepEqual(bulletImpacts.map(i => i.kind), ['wall', 'exit', blocked.shot.headshot ? 'headshot' : 'flesh']);
+  assert.ok(blocked.shot.impacts.slice(3).every(i => i.kind === 'blood' || i.kind === 'bloodfloor'));
   assert.deepEqual(blocked.shot.impacts[0].normal, [0, 0, 1]);
   assert.deepEqual(blocked.shot.impacts[1].normal, [0, 0, -1]);
 
@@ -917,7 +920,8 @@ test('bots escape wall penetration immediately and navigate through off-grid nar
     ],
   };
 
-  const match = createMatch(map);
+  // Roles are shuffled per round; seed 5 sends a bot through the doorway lane before the fight ends.
+  const match = createMatch(map, { seed: 5 });
   // Artificially jam bot 0 inside the dividing wall to verify automatic depenetration recovery.
   match.bots[0].x = -3.0;
   match.bots[0].z = 0.0;
@@ -1294,6 +1298,9 @@ test('firearms pierce lined-up bots for double and triple collateral kills (incl
   assert.equal(match.bots[1].alive, false);
   assert.equal(match.bots[2].alive, false);
   assert.ok(match.shot.to[2] <= -4.5, 'tracer should pierce through all 3 collateral victims');
+  // As in CS2, a kill the bullet reached through another player shows the penetration (wallbang) mark; the first does not.
+  assert.deepEqual(match.lastKills.map(kill => kill.wallbang), [false, true, true]);
+  assert.deepEqual([0, 1, 2].map(i => match.bots[i].deathWallbang), [false, true, true]);
 
   // 2. Sniper (Operator/AWP) body-shot double collateral through a wall (wallbang + collateral!)
   const wall = { x: 0, y: 1.5, z: 4, w: 6, h: 3, d: 0.35 };
@@ -1331,7 +1338,7 @@ test('bots turn smoothly at human speed and respect human reaction windows witho
   const deltaFromAway = Math.abs(Math.atan2(Math.sin(bot.yaw - 0), Math.cos(bot.yaw - 0)));
   assert.ok(deltaFromAway < 0.25, `bot should turn smoothly, not insta-snap on damage (delta=${deltaFromAway.toFixed(3)} rad)`);
 
-  // Even when a bot already sees the player, it must not fire within the first 25 ticks (~195ms).
+  // Even when a bot already sees the player, it must not fire within the first 0.34 s (the shortest reaction).
   const duel = createMatch(arena(), { includeAllies: false });
   const enemy = duel.bots[0];
   enemy.x = 0; enemy.z = 0; enemy.yaw = Math.PI; // facing player at z = 8
@@ -1340,11 +1347,25 @@ test('bots turn smoothly at human speed and respect human reaction windows witho
     duel.bots[i].health = 0;
   }
   let firedEarly = false;
-  for (let t = 0; t < 24; t += 1) {
+  for (let t = 0; t < Math.floor(0.33 * TICK_RATE); t += 1) {
     stepMatch(duel, { x: 0, y: 0, z: 8, yaw: 0, pitch: 0 }, {}, { playerInvulnerable: true });
     if (enemy.shot) firedEarly = true;
   }
   assert.equal(firedEarly, false, 'bot should wait a human reaction window before firing on sight');
+});
+
+test('a bot that has only just reacted aims worse than one that has settled, and worse at a strafing runner', () => {
+  const match = createMatch(arena(), { includeAllies: false });
+  const bot = match.bots[0];
+  Object.assign(bot, { targetSince: 100 });
+  match.tick = 100 + 30;
+  const fresh = botAimPenaltyFor(match, bot, { vx: 0, vz: 0 }, 30);
+  match.tick = 100 + 30 + Math.ceil(1.0 * TICK_RATE);
+  const settled = botAimPenaltyFor(match, bot, { vx: 0, vz: 0 }, 30);
+  const strafing = botAimPenaltyFor(match, bot, { vx: 6, vz: 0 }, 30);
+  assert.ok(fresh > settled + 0.05, `fresh ${fresh} settled ${settled}`);
+  assert.equal(settled, 0);
+  assert.ok(strafing > settled);
 });
 
 test('aim assist supports full-screen FOV up to 90 degrees and optional wallbang aimbot', () => {
@@ -1385,4 +1406,214 @@ test('aim assist supports full-screen FOV up to 90 degrees and optional wallbang
   assert.equal(wbMatch.shot.wallbang, true);
   assert.equal(wbMatch.shot.headshot, true);
   assert.equal(wbMatch.bots[0].alive, false);
+});
+
+test('a pistol round starts everyone on a pistol and refuses other weapons', () => {
+  const map = { ...arena(), team: 't', weapons: new Map([[USP_SLOT, {}]]) };
+  const match = createMatch(map, { includeAllies: false, pistolRound: true });
+  assert.equal(match.pistolRound, true);
+  assert.equal(WEAPONS[match.weapon].category, 'Pistol');
+  assert.equal(match.primaryWeapon, match.weapon, 'the primary slot holds the pistol too');
+  assert.equal(match.botWeaponSlot, USP_SLOT, 'T-side bots carry the USP-S where the map has it');
+  assert.equal(equipWeapon(match, 0), false, 'no AK-47');
+  assert.equal(equipWeapon(match, AWP_SLOT), false, 'no AWP');
+  assert.equal(equipWeapon(match, 1), true);
+  assert.equal(match.weapon, 1);
+  const knife = WEAPONS.findIndex(weapon => weapon.melee);
+  if (knife >= 0) assert.equal(equipWeapon(match, knife), true, 'the knife stays');
+  const full = createMatch(arena(), { includeAllies: false });
+  assert.equal(Boolean(full.pistolRound), false);
+  assert.equal(equipWeapon(full, 0), true);
+});
+
+test('every round rolls new bot roles and site setups, and a pinned match seed repeats them', () => {
+  const setup = m => m.bots.map(b => `${b.role}@${b.siteSpot ? `${b.siteSpot.x.toFixed(1)},${b.siteSpot.z.toFixed(1)}` : '-'}:${b.startDelayTicks}`).join(' ');
+  const a = createMatch(arena(), { includeAllies: false, seed: 11 });
+  const b = createMatch(arena(), { includeAllies: false, seed: 11 });
+  assert.equal(setup(a), setup(b), 'the same match seed replays the same round');
+  const rounds = new Set([setup(a)]);
+  for (let i = 0; i < 5; i += 1) { resetRound(a); rounds.add(setup(a)); }
+  assert.ok(rounds.size >= 5, `rounds differ (${rounds.size} distinct of 6)`);
+  const other = createMatch(arena(), { includeAllies: false, seed: 12 });
+  assert.notEqual(setup(other), setup(b), 'another match seed plays differently');
+});
+
+// A field of walls for trace tests: thin and thick slabs, pairs that fuse into one wall (gap under 9 cm) and pairs that
+// stay two walls, some floating, some on the floor. `query` answers like the collision grid (same objects every time).
+function wallField(seed = 1) {
+  let state = seed;
+  const random = () => ((state = (state * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+  const solids = [ground];
+  for (let i = 0; i < 90; i += 1) {
+    const x = (random() - 0.5) * 26, z = (random() - 0.5) * 28, y = random() * 2.4;
+    const along = random() < 0.5;
+    const thick = 0.02 + random() * random() * 1.6;
+    const wall = { x, y, z, w: along ? 0.6 + random() * 4 : thick, h: 0.2 + random() * 2.6, d: along ? thick : 0.6 + random() * 4 };
+    solids.push(wall);
+    if (random() < 0.3) {
+      const gap = random() < 0.5 ? random() * 0.08 : 0.1 + random() * 0.3;
+      solids.push(along ? { ...wall, z: wall.z + wall.d + gap } : { ...wall, x: wall.x + wall.w + gap });
+    }
+  }
+  const query = (x, z, radius, low = -Infinity, high = Infinity) => solids.filter(s =>
+    Math.abs(x - s.x) <= radius + s.w / 2 && Math.abs(z - s.z) <= radius + s.d / 2 &&
+    s.y - s.h / 2 <= high && s.y + s.h / 2 >= low);
+  return { solids, query };
+}
+
+test('bullet traces that stop at the first wall match a full scan of every wall', () => {
+  for (const seed of [1, 2, 3]) {
+    const { solids, query } = wallField(seed);
+    const scanned = { spawn: player, nearbySolids: query };
+    const full = { spawn: player, solids };
+    const castScanned = worldCast(scanned), castFull = worldCast(full);
+    for (let k = 0; k < 160; k += 1) {
+      const pose = { x: (k % 7) - 3, y: (k % 3) * 0.4, z: 9 - (k % 5) * 3, yaw: k * 0.39, pitch: Math.sin(k) * 0.35 };
+      for (const range of [8, 80, 140]) {
+        assert.deepEqual(traceBulletSurface(scanned, pose, range), traceBulletSurface(full, pose, range), `seed ${seed} ray ${k} range ${range}`);
+      }
+      const origin = [pose.x, 0.05 + (k % 4) * 0.5, pose.z];
+      const length = Math.hypot(1, Math.sin(k * 1.3), Math.cos(k));
+      const vector = [1 / length, Math.sin(k * 1.3) / length, Math.cos(k) / length];
+      for (const distance of [0.2, 4.4, 6.5]) {
+        assert.deepEqual(castScanned(origin, vector, distance), castFull(origin, vector, distance), `seed ${seed} cast ${k}`);
+      }
+    }
+  }
+});
+
+test('a first-wall trace keeps scanning until no later slab could fuse into that wall', () => {
+  // Two slabs 8 cm apart are one wall. Wherever the scan's query pieces end, even between the slabs, the trace must
+  // report the far side of both.
+  const near = { x: 3, y: 1.5, z: 0, w: 0.5, h: 3, d: 4 };
+  const far = { x: 3.53, y: 1.5, z: 0, w: 0.4, h: 3, d: 4 };
+  const solids = [near, far];
+  const scanned = { nearbySolids: (x, z, radius) => solids.filter(s => Math.abs(x - s.x) <= radius + s.w / 2 && Math.abs(z - s.z) <= radius + s.d / 2) };
+  for (let offset = 0; offset < 2; offset += 0.01) {
+    const trace = traceBulletSurface(scanned, { x: offset, y: 0, z: 0, yaw: -Math.PI / 2, pitch: 0 }, 80);
+    assert.deepEqual(trace, traceBulletSurface({ solids }, { x: offset, y: 0, z: 0, yaw: -Math.PI / 2, pitch: 0 }, 80));
+    assert.ok(Math.abs(trace.impacts[1].pos[0] - 3.73) < 1e-9, `exit hole at the far slab from x ${offset.toFixed(2)}`);
+  }
+});
+
+test('a later wall the scan already knows does not settle a wall that an unseen slab may still extend', () => {
+  // The first query square reaches S2, which the ray only enters at 1.25 m, but not U, which the ray enters within the
+  // merge gap of G's exit. G and U are one wall, so the exit hole is U's far side.
+  const box = (x0, x1, z0, z1) => ({ x: (x0 + x1) / 2, y: 0, z: (z0 + z1) / 2, w: x1 - x0, h: 2, d: z1 - z0 });
+  const solids = [box(0.4, 0.796, 0, 0.7), box(0.862, 1, 0.5, 0.66), box(0.8, 3, 0.75, 3)];
+  const nearbySolids = (x, z, r, low, high) => solids.filter(s => Math.abs(s.x - x) <= s.w / 2 + r &&
+    Math.abs(s.z - z) <= s.d / 2 + r && s.y + s.h / 2 >= low && s.y - s.h / 2 <= high);
+  const pose = { x: 0, y: 0, eyeY: 0, z: 0, yaw: Math.atan2(-0.8, -0.6), pitch: 0 };
+  const trace = traceBulletSurface({ nearbySolids }, pose, 20);
+  assert.deepEqual(trace, traceBulletSurface({ solids }, pose, 20));
+  assert.ok(Math.abs(Math.hypot(...trace.impacts[1].pos) - 1.1) < 1e-9, 'the exit hole is past both slabs of the wall');
+});
+
+test('solids that differ only in depth are both tested by a wall scan', () => {
+  // Same centre, width and height; only the deeper one reaches the ray.
+  const shallow = { x: 0, y: 1.5, z: 3, w: 4, h: 3, d: 0.2 };
+  const deep = { x: 0, y: 1.5, z: 3, w: 4, h: 3, d: 2 };
+  const pose = { ...player, x: -6, z: 2.5, yaw: -Math.PI / 2, pitch: 0 };
+  for (const solids of [[shallow, deep], [deep, shallow]]) {
+    const trace = traceBulletSurface({ spawn: player, nearbySolids: () => solids }, pose, 40);
+    assert.equal(trace.impacts[0]?.kind, 'wall');
+    assert.ok(Math.abs(trace.impacts[0].pos[0] + 2) < 1e-6, 'enters the deep solid at its side');
+  }
+});
+
+test('wallbangs and collaterals come out the same whether the walls are scanned to the farthest victim or in full', () => {
+  for (const seed of [4, 5]) {
+    const { solids, query } = wallField(seed);
+    for (let k = 0; k < 40; k += 1) {
+      const results = [{ spawn: player, nearbySolids: query }, { spawn: player, solids }].map(map => {
+        const range = createPracticeRange(map);
+        for (let b = 0; b < 4; b += 1) placePracticeBot(range, { x: Math.sin(k + b) * 1.5, y: 0, z: 5 - b * 4.5, yaw: 0 });
+        const aim = { ...player, yaw: Math.sin(k * 0.7) * 0.25, pitch: Math.atan2(1.3 - 1.62, 9) + Math.cos(k) * 0.05, grounded: true, vx: 0, vz: 0 };
+        stepPracticeRange(range, aim, { fire: true, firePressed: true }, false);
+        return [range.shotTrace, range.bots.map(bot => bot.health)];
+      });
+      assert.deepEqual(results[0], results[1], `seed ${seed} shot ${k}`);
+    }
+  }
+});
+
+test('a new match on the same course reuses its navigation, restored to the graph as built', () => {
+  const map = arena({ x: 0, y: 1.5, z: 0, w: 8, h: 3, d: 0.4 });
+  const first = createMatch(map, { includeAllies: false, seed: 3 });
+  const built = first.nav.nodes.map(node => [...node.edges]);
+  const node = first.nav.nodes.find(candidate => candidate.edges.length > 1);
+  node.edges = node.edges.slice(1);
+  first.nav.edgeFailures = new Map([['0:1', 2]]);
+  for (let i = 0; i < 3 * TICK_RATE; i += 1) stepMatch(first, player);
+
+  const second = createMatch(map, { includeAllies: false, seed: 3 });
+  assert.equal(second.nav, first.nav);
+  assert.deepEqual(second.nav.nodes.map(n => n.edges), built);
+  assert.equal(second.nav.edgeFailures, undefined);
+  // It plays exactly like a match on a freshly built graph.
+  const fresh = createMatch(arena({ x: 0, y: 1.5, z: 0, w: 8, h: 3, d: 0.4 }), { includeAllies: false, seed: 3 });
+  assert.notEqual(fresh.nav, second.nav);
+  for (let i = 0; i < 4 * TICK_RATE; i += 1) {
+    stepMatch(second, player);
+    stepMatch(fresh, player);
+    assert.deepEqual(matchSnapshot(second), matchSnapshot(fresh), `tick ${i}`);
+  }
+  // Anything the build reads changing (here a spawn) builds afresh.
+  map.matchSpawns[1][0] = { x: 1, y: 0, z: -9, yaw: Math.PI };
+  assert.notEqual(createMatch(map, { includeAllies: false }).nav, first.nav);
+});
+
+test('a reused navigation walks its spans afresh against the props as the new match finds them', () => {
+  const floor = { x: 0, y: -0.5, z: 0, w: 14, h: 1, d: 14 };
+  let door = null;
+  const map = {
+    spawn: { x: 0, y: 0, z: 0 }, solids: [floor],
+    matchSpawns: [-4, 4].map(z => (z < 0 ? [-4, -2, 2, 4] : [-4, -2, 0, 2, 4]).map(x => ({ x, y: 0, z }))),
+    nearbySolids: () => (door ? [floor, door] : [floor]),
+  };
+  const first = createMatch(map, { includeAllies: false });
+  const a = first.nav.nodes[0], b = a.edges[0];
+  // A prop closes across the span during the first match, then the session resets it open.
+  door = { x: (a.x + b.x) / 2, y: 1, z: (a.z + b.z) / 2, w: 0.6, h: 2, d: 0.6 };
+  assert.equal(first.nav.travel(a, b), false);
+  door = null;
+  const second = createMatch(map, { includeAllies: false });
+  assert.equal(second.nav, first.nav);
+  assert.equal(second.nav.travel(a, b), true);
+});
+
+test('each side of a course keeps its own navigation across new team views', () => {
+  const t = [-6, -3, 0, 3, 6].map(x => ({ x, y: 0, z: 8, yaw: 0 }));
+  const ct = [-6, -3, 0, 3, 6].map(x => ({ x, y: 0, z: -9, yaw: Math.PI }));
+  const course = { spawn: player, solids: [ground], checkpoints: [], teamSpawns: { t, ct } };
+  const navOf = side => createMatch(selectCourseTeam(course, side), { includeAllies: true }).nav;
+  const ctNav = navOf('ct');
+  const tNav = navOf('t');
+  assert.notEqual(tNav, ctNav);
+  assert.equal(navOf('ct'), ctNav);
+  assert.equal(navOf('t'), tNav);
+});
+
+test('a practice bot traces its sight line at 16 Hz but never fires on a stale sighting', () => {
+  const wall = { x: 2.5, y: 1.5, z: 0, w: 3, h: 3, d: 0.4 };
+  const range = createPracticeRange({ spawn: player, solids: [ground, wall] });
+  assert.equal(placePracticeBot(range, { x: 0, y: 0, z: -3, yaw: 0 }), true);
+  const open = { ...player, x: 0, z: 5, grounded: true, vx: 0, vz: 0 };
+  const shots = [];
+  for (let i = 0; i < 3 * TICK_RATE; i += 1) {
+    range.botTracers.length = 0;
+    stepPracticeRange(range, open, {}, true, { playerInvulnerable: true });
+    shots.push(...range.botTracers);
+  }
+  assert.ok(shots.length > 0, 'the bot sees and fires at the runner in the open');
+  // Step behind the wall: every later shot needs a fresh clear sight line, so the bot holds fire.
+  const hidden = { ...open, x: 3, z: 3 };
+  const fired = [];
+  for (let i = 0; i < 3 * TICK_RATE; i += 1) {
+    range.botTracers.length = 0;
+    stepPracticeRange(range, hidden, {}, true, { playerInvulnerable: true });
+    fired.push(...range.botTracers);
+  }
+  assert.equal(fired.length, 0);
+  assert.equal(range.bots[0].practiceSeenAt, null);
 });

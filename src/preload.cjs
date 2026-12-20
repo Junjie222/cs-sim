@@ -17,7 +17,6 @@ contextBridge.exposeInMainWorld('studio', {
   readDirectorPack: (includeHaven, slots) => ipcRenderer.invoke('read-director-pack', includeHaven, slots),
   listDirectorMaps: () => ipcRenderer.invoke('list-director-maps'),
   readDirectorMap: (id, options) => ipcRenderer.invoke('read-director-map', id, options),
-  readDirectorMapChunk: (token, offset) => ipcRenderer.invoke('read-director-map-chunk', token, offset),
   readDirectorMapArmory: (id, slots) => ipcRenderer.invoke('read-director-map-armory', id, slots),
   locateDirectorMapArmory: (id, slots) => ipcRenderer.invoke('locate-director-map-armory', id, slots),
   listDirectorCosmetics: previousSignature => ipcRenderer.invoke('list-director-cosmetics', previousSignature),
@@ -30,5 +29,15 @@ contextBridge.exposeInMainWorld('studio', {
   readWeaponAudioClip: relativePath => ipcRenderer.invoke('read-weapon-audio-clip', relativePath),
   listTakes: () => ipcRenderer.invoke('list-takes'),
   readTake: id => ipcRenderer.invoke('read-take', id),
+  openTake: () => ipcRenderer.invoke('open-take'),
+  takeManager: {
+    list: () => ipcRenderer.invoke('take-manager-list'),
+    read: id => ipcRenderer.invoke('take-manager-read', id),
+    rename: (id, name) => ipcRenderer.invoke('take-manager-rename', id, name),
+    keep: (id, name) => ipcRenderer.invoke('take-manager-keep', id, name),
+    remove: id => ipcRenderer.invoke('take-manager-delete', id),
+    reveal: id => ipcRenderer.invoke('take-manager-reveal', id),
+    openFolder: () => ipcRenderer.invoke('take-manager-folder'),
+  },
   autosaveTake: (name, text) => ipcRenderer.invoke('autosave-take', name, text),
 });

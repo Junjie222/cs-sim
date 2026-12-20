@@ -84,6 +84,12 @@ export function createCs2Rig(mixer, animations, flags) {
   let stamp = 0;
   let total = 0;
   let stale = false;
+  // The stance swaps a clip for its knife_<clip> twin (the CS2 knife stance) when the rig carries one.
+  const stanced = name => {
+    if (rig.stance !== 'knife') return name;
+    const base = name.endsWith(SLOW_SUFFIX) ? name.slice(0, -SLOW_SUFFIX.length) : name;
+    return animations[`knife_${base}`] ? `knife_${name}` : name;
+  };
   const entryFor = name => {
     let entry = entries.get(name);
     if (entry) return entry;
@@ -101,11 +107,13 @@ export function createCs2Rig(mixer, animations, flags) {
   };
   const rig = {
     flags,
+    /** 'rifle' (the rig's own clips) or 'knife': while an actor holds a knife it moves in the CS2 knife stance. */
+    stance: 'rifle',
     /** Clip name -> { action, duration, weight, time, ... } of every clip used so far (read-only, for tests and tools). */
     entries,
     /** Radians added to the view yaw for the actor's body (ladders align the body with the ladder, not the camera). */
     bodyYaw: 0,
-    duration: name => entryFor(name)?.duration ?? 1,
+    duration: name => entryFor(stanced(name))?.duration ?? 1,
     /**
      * Call after the bones were posed from outside the mixer (the corpse ragdoll): the mixer skips writing a bone whose
      * blended value did not change since its last write, so the next commit must be told to write every bone again.
@@ -120,14 +128,14 @@ export function createCs2Rig(mixer, animations, flags) {
     /** Adds `weight` of clip `name` at a normalised time `u` (0..1 of its duration). */
     add(name, weight, u) {
       if (!(weight > EPS)) return;
-      const entry = entryFor(name);
+      const entry = entryFor(stanced(name));
       if (!entry) return;
       rig.addSeconds(name, weight, u * entry.duration);
     },
     /** Adds `weight` of clip `name` at `seconds` into the clip (clamped to its length). */
     addSeconds(name, weight, seconds) {
       if (!(weight > EPS)) return;
-      const entry = entryFor(name);
+      const entry = entryFor(stanced(name));
       if (!entry) return;
       if (entry.stamp !== stamp) {
         entry.stamp = stamp;

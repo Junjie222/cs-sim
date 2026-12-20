@@ -1,7 +1,8 @@
 import { normalizeLook } from './editor-look.mjs';
-import { LOOK_INTERPOLATIONS, normalizeLookKeys } from './look-keys.mjs';
+import { lookKeysToTracks } from './look-keys.mjs';
+import { normalizeLookTracks, trackCount } from './look-tracks.mjs';
 
-// Look presets you keep: the Look and World settings (and any effect keys) saved by name in settings, written beside
+// Look presets you keep: the Look and World settings (and any effect keyframes) saved by name in settings, written beside
 // every exported video and still as `<file>.strafe-look.json`, and read back from either.
 export const LOOK_PRESET_FORMAT = 'strafe-look';
 export const USER_LOOK_LIMIT = 48;
@@ -9,22 +10,19 @@ const NAME_LIMIT = 40;
 
 const cleanName = name => typeof name === 'string' ? name.replace(/[\u0000-\u001f]/g, '').trim().slice(0, NAME_LIMIT) : '';
 
-/** The file written beside an export: the look, its effect keys and where the clip sat in the take. */
-export function lookPresetFile({ name, map, look, lookKeys, lookInterpolation, clipStart, clipEnd } = {}) {
+/** The file written beside an export: the look, its effect keyframes and where the clip sat in the take. */
+export function lookPresetFile({ name, map, look, lookTracks, clipStart, clipEnd } = {}) {
   const file = { format: LOOK_PRESET_FORMAT, version: 1, name: cleanName(name) || 'Strafe look', look: normalizeLook(look) };
   if (typeof map === 'string' && map) file.map = map.slice(0, 80);
-  const keys = normalizeLookKeys(lookKeys);
-  if (keys.length) {
-    file.lookKeys = keys;
-    file.lookInterpolation = LOOK_INTERPOLATIONS.includes(lookInterpolation) ? lookInterpolation : 'linear';
-  }
+  const tracks = normalizeLookTracks(lookTracks);
+  if (trackCount(tracks)) file.lookTracks = tracks;
   if (Number.isFinite(clipStart) && Number.isFinite(clipEnd) && clipEnd > clipStart) Object.assign(file, { clipStart, clipEnd });
   return file;
 }
 
 /**
- * Reads a preset file, a sidecar, or a saved take (its edit carries a look too). Returns { name, look, lookKeys,
- * lookInterpolation } or throws with a message for the status bar.
+ * Reads a preset file, a sidecar, or a saved take (its edit carries a look too). Returns { name, look, lookTracks }
+ * or throws with a message for the status bar.
  */
 export function parseLookPreset(text) {
   let data;
@@ -32,14 +30,16 @@ export function parseLookPreset(text) {
   if (!data || typeof data !== 'object') throw new Error('That file is not a look preset.');
   const source = data.format === LOOK_PRESET_FORMAT ? data : data.edit && typeof data.edit === 'object' ? data.edit : null;
   if (!source?.look || typeof source.look !== 'object') throw new Error('That file has no look in it.');
-  const keys = normalizeLookKeys(source.lookKeys);
-  // Keys keep their timing relative to the clip they came from.
+  // Keys keep their timing relative to the clip they came from. Files from before effects had their own keyframes carry
+  // whole-look keys, which become tracks.
   const offset = Number.isFinite(data.clipStart) ? data.clipStart : 0;
+  const tracks = trackCount(source.lookTracks) ? normalizeLookTracks(source.lookTracks) : lookKeysToTracks(source.lookKeys, source.lookInterpolation);
+  const lookTracks = {};
+  for (const [prop, keys] of Object.entries(tracks)) lookTracks[prop] = keys.map(key => ({ ...key, t: Math.max(0, key.t - offset) }));
   return {
     name: cleanName(data.name) || 'Imported look',
     look: normalizeLook({ ...source.look, preset: 'custom' }),
-    lookKeys: keys.map(key => ({ t: Math.max(0, key.t - offset), look: { ...key.look, preset: 'custom' } })),
-    lookInterpolation: LOOK_INTERPOLATIONS.includes(source.lookInterpolation) ? source.lookInterpolation : 'linear',
+    lookTracks: normalizeLookTracks(lookTracks),
   };
 }
 

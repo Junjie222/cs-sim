@@ -1,11 +1,12 @@
 // The replay editor's keyboard shortcuts. Every action has up to two keys; the defaults live here and the player's own
-// choices (Settings > Keys) are kept in localStorage. A key is a KeyboardEvent.code, optionally behind "Shift+".
+// choices (Settings > Keys) are kept in localStorage. A key is a KeyboardEvent.code, optionally behind "Shift+"; the middle
+// and side mouse buttons bind as the codes MouseMiddle, MouseBack and MouseForward.
 
 export const KEY_GROUPS = ['Playback', 'Cameras', 'Flying'];
 
 export const KEY_ACTIONS = [
   { id: 'play', group: 'Playback', label: 'Play or pause', keys: ['Space', 'KeyN'] },
-  { id: 'playCine', group: 'Playback', label: 'Play Cine from the start', keys: ['F3'] },
+  { id: 'playCine', group: 'Playback', label: 'Play Cine from its first camera key', keys: ['F3'] },
   { id: 'stepBack', group: 'Playback', label: 'Step back (Shift: 1 s)', keys: ['ArrowLeft'] },
   { id: 'stepForward', group: 'Playback', label: 'Step forward (Shift: 1 s)', keys: ['ArrowRight'] },
   { id: 'toIn', group: 'Playback', label: 'Go to the in mark', keys: ['Home'] },
@@ -13,6 +14,7 @@ export const KEY_ACTIONS = [
   { id: 'markIn', group: 'Playback', label: 'Mark in', keys: ['KeyI'] },
   { id: 'markOut', group: 'Playback', label: 'Mark out', keys: ['KeyO'] },
   { id: 'markKills', group: 'Playback', label: 'Mark around the kills', keys: ['KeyM'] },
+  { id: 'markCine', group: 'Playback', label: 'Mark the camera keys (render just the camera path)', keys: ['KeyJ'] },
   { id: 'highlightPrev', group: 'Playback', label: 'Previous highlight or kill', keys: ['BracketLeft'] },
   { id: 'highlightNext', group: 'Playback', label: 'Next highlight or kill', keys: ['BracketRight'] },
   { id: 'cameraPov', group: 'Cameras', label: 'First person camera', keys: ['Digit1'] },
@@ -21,7 +23,7 @@ export const KEY_ACTIONS = [
   { id: 'cameraWide', group: 'Cameras', label: 'Wide camera', keys: ['Digit4'] },
   { id: 'cameraPath', group: 'Cameras', label: 'Camera path', keys: ['Digit5'] },
   { id: 'filmCamera', group: 'Cameras', label: 'Your camera or the film’s', keys: ['KeyV'] },
-  { id: 'addKey', group: 'Cameras', label: 'Key the camera at the playhead', keys: ['KeyK'] },
+  { id: 'addKey', group: 'Cameras', label: 'Key the camera at the playhead', keys: ['KeyK', 'MouseMiddle'] },
   { id: 'deleteKey', group: 'Cameras', label: 'Delete the key at the playhead', keys: ['Delete'] },
   { id: 'keyPrev', group: 'Cameras', label: 'Previous camera key', keys: ['Comma'] },
   { id: 'keyNext', group: 'Cameras', label: 'Next camera key', keys: ['Period'] },
@@ -49,7 +51,13 @@ const NAMES = {
   Space: 'Space', ArrowLeft: '←', ArrowRight: '→', ArrowUp: '↑', ArrowDown: '↓', Comma: ',', Period: '.',
   BracketLeft: '[', BracketRight: ']', Backquote: '`', Minus: '-', Equal: '=', Semicolon: ';', Quote: '\'', Slash: '/',
   Backslash: '\\', Delete: 'Del', PageUp: 'PgUp', PageDown: 'PgDn', Escape: 'Esc',
+  MouseMiddle: 'Middle mouse', MouseBack: 'Mouse 4', MouseForward: 'Mouse 5',
 };
+
+/** The bindable mouse buttons (MouseEvent.button -> code). Left and right stay the editor's own: select, and look while flying. */
+export const MOUSE_BUTTON_CODES = Object.freeze({ 1: 'MouseMiddle', 3: 'MouseBack', 4: 'MouseForward' });
+/** The key code a mouse press binds as, or null for a button that is not bindable. */
+export const mouseButtonCode = event => MOUSE_BUTTON_CODES[event?.button] ?? null;
 
 /** A key's short name for display, "Shift+KeyK" -> "Shift+K". */
 export function keyName(spec) {
@@ -71,6 +79,10 @@ export function specFor(event) {
  * a bare modifier keeps waiting (it may be the start of Shift+K) and anything else is the new binding.
  */
 export function captureAction(event) {
+  if (!event?.code && Number.isInteger(event?.button)) {
+    const code = mouseButtonCode(event);
+    return code ? { type: 'bind', spec: event.shiftKey ? `Shift+${code}` : code } : { type: 'wait' };
+  }
   if (event?.code === 'Escape') return { type: 'cancel' };
   if (event?.code === 'Backspace' || event?.code === 'Delete') return { type: 'clear' };
   const spec = specFor(event);

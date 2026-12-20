@@ -203,7 +203,8 @@ test('AWP uses the CS2 40 and 10 degree scope fields of view and CS:GO scope sha
   assert.equal(scopeUniforms.blur.value, 0);
   view.draw(spy, { ...pose, weapon: AWP_SLOT, scopeLevel: 2, scoped: true, grounded: true, vx: 4.2, vz: 0 }, 'pov', 0);
   assert.equal(scopeUniforms.csgo.value, 1);
-  assert.ok(scopeUniforms.blur.value > 0.9, 'moving while scoped with AWP blurs the CS:GO scope lines');
+  // The blur is half the band in screen heights: running at the second zoom spreads it to the widest smear.
+  assert.ok(scopeUniforms.blur.value > 0.2, 'moving while scoped with AWP blurs the CS:GO scope lines');
   assert.ok(Math.abs(fovs[0] - sourceVerticalFov(40)) < 1e-10);
   assert.ok(Math.abs(fovs[1] - sourceVerticalFov(10)) < 1e-10);
 });

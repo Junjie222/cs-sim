@@ -119,3 +119,53 @@ test('raw catch-up ticks consume timestamped mouse samples without redistributin
   assert.deepEqual(mouseTickWindow(24, 1 / 128, 2, true), { until: 24, subTicks: 2 });
   assert.deepEqual(mouseTickWindow(24, 1 / 128, 2, true, 20), { until: 20, subTicks: 1 });
 });
+
+test('a mouse stamp ahead of its arrival does not hold later input back', () => {
+  const look = createMouseLook();
+  const pose = { yaw: 0, pitch: 0 };
+  // Stamped 5 s in the future but delivered at 1000 ms: the frame at 1010 ms must use it and the one after it.
+  look.add(10, 0, 6000, 1000);
+  look.add(10, 0, 1005, 1005);
+  look.apply(pose, 1, 1 / 128, false, 1010);
+  assert.ok(Math.abs(pose.yaw + 20 * 0.002) < 1e-12);
+});
+
+test('over a long session the queue never holds input past the tick that covers its arrival', () => {
+  // The frame loop as app.mjs runs it: 128 Hz ticks windowed by the real clock at frame start, at an uneven high FPS,
+  // with 1000 Hz input whose stamps run up to 40 ms ahead of or 30 ms behind the page clock.
+  const tick = 1000 / 128;
+  for (const smooth of [false, true]) {
+    const look = createMouseLook();
+    const pose = { yaw: 0, pitch: 0 };
+    let clock = 0;
+    let accumulator = 0;
+    let added = 0;
+    let nextInput = 0;
+    let applied = 0;
+    let worst = 0;
+    for (let frame = 0; frame < 20000; frame++) {
+      const frameMs = 1.5 + (frame % 7) * 0.9 + (frame % 97 === 0 ? 40 : 0);
+      for (; nextInput <= clock + frameMs; nextInput += 1) {
+        look.add(1, 0, nextInput + Math.sin(nextInput / 700) * 35 + 5, nextInput);
+        added += 1;
+      }
+      clock += frameMs;
+      accumulator = Math.min(accumulator + frameMs, tick * 8);
+      let ticks = 0;
+      while (accumulator >= tick && ticks < 8) {
+        const remaining = Math.min(8 - ticks, Math.floor((accumulator + 1e-9) / tick));
+        accumulator -= tick;
+        const { until, subTicks } = mouseTickWindow(clock, accumulator / 1000, remaining, smooth);
+        const before = pose.yaw;
+        look.apply(pose, 1, 1 / 128, smooth, until, 0, subTicks);
+        const turned = pose.yaw - before;
+        applied -= Math.atan2(Math.sin(turned), Math.cos(turned)) / 0.002;
+        ticks += 1;
+      }
+      // Turned so far, in counts (smoothing may hold back under one count).
+      const held = added - applied;
+      worst = Math.max(worst, held);
+    }
+    assert.ok(worst <= Math.ceil(tick) + 2, `at most one tick of input waits (worst ${worst.toFixed(1)} counts, smooth ${smooth})`);
+  }
+});

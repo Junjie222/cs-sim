@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { screenSize } from './screen-target.mjs';
 import { BOT_HEIGHT, MAX_PRACTICE_BOTS } from './match.mjs';
 
 const outline = new THREE.Color(0x111019);
@@ -41,7 +42,7 @@ export function createBotEsp() {
   }
 
   function draw(renderer, camera, pose) {
-    const { width, height } = renderer.domElement;
+    const { width, height } = screenSize(renderer);
     const dx = 2 / width;
     const dy = 2 / height;
     const rows = pose.bots;

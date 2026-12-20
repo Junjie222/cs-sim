@@ -94,6 +94,11 @@ for _n in ("body", "head", "crouch_body", "crouch_head"):
 LEGACY = [("death", "death_chest_b"), ("deathHead", "death_chest_a"), ("deathHeadAlt", "death_rshoulder"), ("deathLeg", "death_rknee_a")]
 for _name, _target in LEGACY:
     CLIPS.append((_name, f"{_target}", "legacy_death", False))
+# The knife stance (CS2 animation/anims/world/knife/_default_knife): the same clip set as the rifle stance, named knife_<clip>.
+# The view switches an actor to it while the actor holds a knife (src/actor-anim.mjs rig.stance). Taken from --knife-root.
+KNIFE_CLIPS = [("knife_idle", "idle_knife", "knife_existing", True), ("knife_crouch", "idle_crouch_knife", "knife_existing", True)]
+for _name, _stem, _group, _loop in [c for c in CLIPS if not c[0].startswith("death") and c[2] != "legacy_death"]:
+    KNIFE_CLIPS.append((f"knife_{_name}", _stem[:-len("_rifle")] + "_knife", f"knife_{_group}", _loop))
 # Third-person deploy clips (draw_<weapon>, draw_crouch_<weapon>): found by their .vnmclip documents under --draw-root, whose
 # m_sourceFilename names the DMX (several weapons share one, e.g. draw_m4a1s -> _default_rifle/draw_rifle.dmx: stored once).
 # They are upper-body layers: the pelvis and leg tracks are dropped, so the legs keep the locomotion pose under them.
@@ -113,6 +118,8 @@ def parse_args():
     ap.add_argument("--dmx-root", type=Path, default=REPO / "build" / "counter-strike-export" / "team-anim-dmx")
     ap.add_argument("--addon", type=Path, default=REPO / "build" / "counter-strike-export" / "addon")
     ap.add_argument("--contract", type=Path, default=None)
+    ap.add_argument("--knife-root", type=Path, default=REPO / "build" / "counter-strike-export" / "knife-stance-dmx",
+                    help="Source2Viewer export of animation/anims/world/knife/_default_knife/ (phase2 DMX); '' skips the knife stance")
     ap.add_argument("--draw-root", type=Path, default=REPO / "build" / "counter-strike-export" / "draw-anim-dmx",
                     help="Source2Viewer export of animation/anims/world/*/*/draw* (vnmclip + phase2 DMX); '' skips the draw clips")
     return ap.parse_args()
@@ -322,7 +329,7 @@ def append_clip(doc, binary, by_name, dmx_path, datamodel_v2, loop, upper_body=F
                 seam_deg=max(rot_seam or [0.0]), seam_cm=max(pos_seam or [0.0]), repaired=repaired)
 
 
-def build_team(team, source, dmx_root, index, out_path, datamodel_v2, draws=()):
+def build_team(team, source, dmx_root, index, out_path, datamodel_v2, draws=(), knife=None):
     doc, binary = read_glb(source)
     names = [a.get("name") for a in doc.get("animations", [])]
     if names != list(EXISTING):
@@ -338,6 +345,8 @@ def build_team(team, source, dmx_root, index, out_path, datamodel_v2, draws=()):
                              seamDeg=None, seamCm=None, seamRepairedTracks=[]))
     jobs = [(name, pick(index, dmx_root, stem), group, loop, dmx_root) for name, stem, group, loop in CLIPS]
     jobs += [(name, path, DRAW_GROUP, False, draws.root) for name, path in draws]
+    if knife:
+        jobs += [(name, pick(knife["index"], knife["root"], stem), group, loop, knife["root"]) for name, stem, group, loop in KNIFE_CLIPS]
     for name, path, group, loop, root in jobs:
         key = path.as_posix()
         if key not in cache:
@@ -378,12 +387,16 @@ def main():
     draws = DrawList(draw_clips(args.draw_root) if str(args.draw_root) not in ("", ".") and args.draw_root.exists() else [])
     draws.root = args.draw_root
     print(f"{len(draws)} draw clips ({len({p for _, p in draws})} DMX) from {args.draw_root}")
+    knife = None
+    if str(args.knife_root) not in ("", ".") and args.knife_root.exists():
+        knife = dict(root=args.knife_root, index=index_dmx(args.knife_root))
+        print(f"{len(KNIFE_CLIPS)} knife stance clips from {args.knife_root}")
     for team in args.team:
         source = args.source_dir / f"{team}.before-animations.glb"
         if not source.exists():
             source = args.source_dir / f"{team}.glb"
         out_path = out_dir / f"{team}.glb"
-        doc, contract = build_team(team, source, args.dmx_root, index, out_path, datamodel_v2, draws)
+        doc, contract = build_team(team, source, args.dmx_root, index, out_path, datamodel_v2, draws, knife)
         data = out_path.read_bytes()
         contracts[team] = contract
         elements = sum(a["count"] * {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}.get(a["type"], 1) for a in doc["accessors"])

@@ -30,6 +30,10 @@ export function createSoundEngine() {
   let mapAudioSource;
   let mapAudioLoad = Promise.resolve(0);
   let mapAudioGeneration = 0;
+  // Each map bank's decodes (bank entries array -> clip index -> Promise<AudioBuffer|null>), kept for as long as the
+  // map that holds the bank: playing the map again, or coming back to it while it is still loaded, reuses them. That
+  // lets every clip's bytes go to the decoder without a copy; a CS map has about 430 clips (57 MiB).
+  const mapBankDecodes = new WeakMap();
 
   function getContext(forPlayback = true) {
     if (forPlayback && (!enabled || volume <= 0.001)) return null;
@@ -123,12 +127,14 @@ export function createSoundEngine() {
     return banks;
   }
 
-  function playBank(banks) {
+  function playBank(banks, speed = 1) {
     for (const { bankKey, keys, gainScale, rate } of banks) {
-      if (playBufferList(bankKey, keys, { gainScale, rate })) return true;
+      if (playBufferList(bankKey, keys, { gainScale, rate: rate * clampSpeed(speed) })) return true;
     }
     return false;
   }
+
+  const clampSpeed = speed => Number.isFinite(speed) ? Math.min(4, Math.max(0.05, speed)) : 1;
 
   function playBufferList(bankKey, keys, { gainScale = 0.9, rate = 1 } = {}) {
     if (!keys?.length) return false;
@@ -158,6 +164,55 @@ export function createSoundEngine() {
     return true;
   }
 
+  // A clip's decode for its map bank. An ArrayBuffer of its own is handed to the decoder (detached, not copied); the
+  // bank keeps the result instead of the bytes.
+  function decodeBankClip(entries, index, bytes) {
+    let bank = mapBankDecodes.get(entries);
+    if (!bank) mapBankDecodes.set(entries, bank = new Map());
+    if (!bank.has(index)) {
+      const owned = bytes instanceof ArrayBuffer ? bytes : toArrayBufferCopy(bytes);
+      bank.set(index, owned ? ctx.decodeAudioData(owned).catch(() => null) : Promise.resolve(null));
+    }
+    return bank.get(index);
+  }
+
+  function setMapWeaponAudio(entries = []) {
+    if (entries === mapAudioSource) return mapAudioLoad;
+    mapAudioSource = entries;
+    const generation = ++mapAudioGeneration;
+    mapAudioSlots.clear();
+    for (const cache of [decodedClips, pendingClips, pendingRawBytes, lastVariation]) {
+      for (const key of cache.keys()) if (key.startsWith('map:')) cache.delete(key);
+    }
+    if (!Array.isArray(entries) || !entries.length) return mapAudioLoad = Promise.resolve(0);
+    const decoding = Boolean(getContext(false));
+    const tasks = [];
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      if (!entry || !Number.isInteger(entry.slot) || typeof entry.action !== 'string' || !entry.bytes) continue;
+      const key = `map:${generation}:${entry.slot}:${entry.action}:${entry.name ?? i}`;
+      let bucket = mapAudioSlots.get(entry.slot);
+      if (!bucket) {
+        bucket = {};
+        mapAudioSlots.set(entry.slot, bucket);
+      }
+      (bucket[entry.action] ??= []).push(key);
+      if (!decoding) {
+        tasks.push(decodeRawClip(key, entry.bytes));
+        continue;
+      }
+      const task = decodeBankClip(entries, i, entry.bytes).then(buffer => {
+        if (!buffer || generation !== mapAudioGeneration) return null;
+        decodedClips.set(key, buffer);
+        return buffer;
+      }).finally(() => pendingClips.delete(key));
+      pendingClips.set(key, task);
+      tasks.push(task);
+    }
+    mapAudioLoad = Promise.all(tasks).then(buffers => buffers.filter(Boolean).length);
+    return mapAudioLoad;
+  }
+
   return {
     setConfig({ enabled: nextEnabled, volume: nextVolume } = {}) {
       if (typeof nextEnabled === 'boolean') enabled = nextEnabled;
@@ -167,30 +222,10 @@ export function createSoundEngine() {
       catalogWeapons = catalog?.weapons && typeof catalog.weapons === 'object' ? { ...catalog.weapons } : {};
       clipLoader = typeof loader === 'function' ? loader : null;
     },
-    setMapWeaponAudio(entries = []) {
-      if (entries === mapAudioSource) return mapAudioLoad;
-      mapAudioSource = entries;
-      mapAudioGeneration++;
-      mapAudioSlots.clear();
-      for (const cache of [decodedClips, pendingClips, pendingRawBytes, lastVariation]) {
-        for (const key of cache.keys()) if (key.startsWith('map:')) cache.delete(key);
-      }
-      if (!Array.isArray(entries) || !entries.length) return mapAudioLoad = Promise.resolve(0);
-      const tasks = [];
-      for (let i = 0; i < entries.length; i++) {
-        const entry = entries[i];
-        if (!entry || !Number.isInteger(entry.slot) || typeof entry.action !== 'string' || !entry.bytes) continue;
-        const key = `map:${mapAudioGeneration}:${entry.slot}:${entry.action}:${entry.name ?? i}`;
-        let bucket = mapAudioSlots.get(entry.slot);
-        if (!bucket) {
-          bucket = {};
-          mapAudioSlots.set(entry.slot, bucket);
-        }
-        (bucket[entry.action] ??= []).push(key);
-        tasks.push(decodeRawClip(key, entry.bytes));
-      }
-      mapAudioLoad = Promise.all(tasks).then(buffers => buffers.filter(Boolean).length);
-      return mapAudioLoad;
+    setMapWeaponAudio,
+    /** Drops the decoded clips of a map bank that is going away (its map was unloaded), if it is the active one. */
+    releaseMapWeaponAudio(entries) {
+      if (entries && entries === mapAudioSource) void setMapWeaponAudio();
     },
     preloadWeapon,
     getLoadedAudioStats() {
@@ -226,8 +261,9 @@ export function createSoundEngine() {
       return playBank(banksFor(zoomIn ? 'zoomIn' : 'zoomOut', null, slot));
     },
     /** Plays a take sound cue ({ action, slot }) during review playback. */
-    playCue(cue, weapon) {
-      playBank(banksFor(cue.action, weapon, cue.slot));
+    /** Plays a take cue; `speed` is the replay's timescale, which slows and lowers the sound with it. */
+    playCue(cue, weapon, speed = 1) {
+      playBank(banksFor(cue.action, weapon, cue.slot), speed);
     },
     /** Loads every clip the cues can use, so clipForCue can answer synchronously. */
     async loadCueClips(cues, weaponForSlot) {

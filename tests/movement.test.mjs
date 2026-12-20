@@ -1,3 +1,4 @@
+import prepared from '../src/prepared-catalog.cjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
@@ -46,6 +47,19 @@ test('a CS2 throw uses the hull offset, throw pitch, inherited speed and 64 Hz p
 function tick(player, commands = {}, solids = [floor], options) {
   return stepPlayer(player, commands, solids, options);
 }
+
+test('a scoped AWP moves at CS:GO\'s 100 units/s, and 34 crouched', () => {
+  const slot = prepared.awpSlot;
+  const walk = (options, commands) => {
+    const player = createPlayer({ x: 0, y: 0, z: 0 });
+    for (let i = 0; i < TICK_RATE * 2; i++) tick(player, { forward: 1, ...commands }, [floor], options);
+    return speed(player) * SOURCE_UNITS_PER_METER;
+  };
+  assert.ok(Math.abs(walk(mirageMovement(slot), {}) - 200) < 0.5, 'unscoped runs at 200');
+  assert.ok(Math.abs(walk(mirageMovement(slot, false, null, true), {}) - 100) < 0.5, 'scoped runs at 100');
+  assert.ok(Math.abs(walk(mirageMovement(slot, false, null, true), { crouch: true }) - 34) < 0.5, 'scoped and crouched walks at 34');
+  assert.ok(Math.abs(walk(mirageMovement(0, false, null, true), {}) - 215) < 0.5, 'a weapon with no scope speed is unchanged');
+});
 
 test('Mirage uses weapon-limited run and walk speeds and 12 air acceleration', () => {
   const ak = mirageMovement(0);

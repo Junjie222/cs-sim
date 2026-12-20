@@ -79,5 +79,9 @@ test('ruler steps keep labels at least 40 px apart', () => {
   assert.equal(rulerStep(10).major, 5);
   assert.equal(rulerStep(5).major, 10);
   assert.equal(rulerStep(200).major, 0.5);
+  // A zoomed timeline labels finer steps, never closer than 80 px.
+  assert.equal(rulerStep(400).major, 0.25);
+  assert.equal(rulerStep(1000).major, 0.1);
+  assert.equal(rulerStep(5000).major, 0.05);
   for (const pps of [1, 3, 12, 25, 41, 80, 159]) assert.ok(rulerStep(pps).major * pps >= 40 || rulerStep(pps).major === 300);
 });

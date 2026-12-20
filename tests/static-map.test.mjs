@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { Bone, BoxGeometry, BufferAttribute, BufferGeometry, Frustum, Group, Matrix4, Mesh, MeshStandardMaterial, PerspectiveCamera, PlaneGeometry, ShaderLib, Skeleton, SkinnedMesh, Texture, Vector3, Vector4 } from 'three'
+import { Bone, Box3, BoxGeometry, BufferAttribute, BufferGeometry, Frustum, Group, Matrix4, Mesh, MeshStandardMaterial, PerspectiveCamera, PlaneGeometry, ShaderLib, Skeleton, SkinnedMesh, Texture, Vector3, Vector4 } from 'three'
 import { bakeStaticSkins, batchStaticMap, compactSharedGeometry, foldSingletonBuckets, releaseGeometryAfterUpload } from '../src/static-map.mjs'
 import { sortOpaqueDraws } from '../src/static-map-materials.mjs'
 
@@ -495,4 +495,71 @@ test('lone meshes join the nearest same-material bucket within range and distant
   assert.ok(folded.some(bucket => bucket.length === 3 && bucket.includes(loneNear) && bucket.includes(near[0])))
   assert.ok(folded.some(bucket => bucket.length === 1 && bucket[0] === loneFar))
   assert.ok(folded.some(bucket => bucket.length === 2 && bucket.includes(far[0])))
+})
+
+test('mergeStatic keeps a low-poly material in one map-wide draw and splits a dense one into cells', () => {
+  const root = new Group()
+  const small = new MeshStandardMaterial({ color: 0x808080 })
+  const dense = new MeshStandardMaterial({ color: 0x404040, roughness: 0.3 })
+  const smallGeometry = new BoxGeometry()
+  const denseGeometry = new BoxGeometry(1, 1, 1, 20, 20, 20)
+  for (const x of [0, 2, 100, 102, 200, 202]) {
+    place(root, smallGeometry, small, x, 0, -10)
+    place(root, denseGeometry, dense, x, 3, -10)
+  }
+  const visibility = batchStaticMap(root, { multiDraw: true, mergeStatic: true })
+  const merged = root.children.filter(mesh => mesh.userData.staticMerged)
+  assert.equal(merged.filter(mesh => mesh.material === small).length, 1, 'six low-poly boxes over three cells cost one draw')
+  assert.equal(merged.filter(mesh => mesh.material === dense).length, 3, 'dense geometry keeps its cells for culling')
+  assert.equal(visibility.debug.merged, 4)
+
+  // The map-wide draw is still skipped when none of its parts is in the shot.
+  const wide = merged.find(mesh => mesh.material === small)
+  const camera = new PerspectiveCamera(60, 1, 0.1, 60)
+  const seenFrom = x => {
+    camera.position.set(x, 0, 0)
+    camera.updateMatrixWorld()
+    visibility.cull(new Frustum().setFromProjectionMatrix(new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)))
+    const visible = wide.visible
+    visibility.restore()
+    return visible
+  }
+  assert.equal(seenFrom(100), true)
+  assert.equal(seenFrom(50), false)
+})
+
+test('the frustum pass hides exactly the draws none of whose source bounds are in the shot', () => {
+  const root = new Group()
+  let seed = 7
+  const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647
+  const meshes = []
+  for (let i = 0; i < 300; i += 1) {
+    const size = 0.5 + random() * (i % 10 === 0 ? 30 : 4)
+    const mesh = place(root, new BoxGeometry(size, 1 + random() * 3, size), new MeshStandardMaterial({ roughness: i / 300 }),
+      random() * 200 - 100, random() * 20, random() * 200 - 100)
+    meshes.push(mesh)
+  }
+  // One low-poly material scattered over the whole map: a single draw with 24 source boxes.
+  const shared = new MeshStandardMaterial({ color: 0x336699 })
+  const scattered = []
+  for (let i = 0; i < 24; i += 1) scattered.push(place(root, new BoxGeometry(), shared, random() * 200 - 100, random() * 20, random() * 200 - 100))
+  const visibility = batchStaticMap(root, { multiDraw: true, mergeStatic: true })
+  const wide = root.children.find(mesh => mesh.material === shared)
+  const inShot = mesh => box.copy(mesh.geometry.boundingBox).applyMatrix4(mesh.matrixWorld).expandByScalar(0.01) && frustum.intersectsBox(box)
+  const camera = new PerspectiveCamera(74, 1.5, 0.1, 50)
+  const frustum = new Frustum()
+  const box = new Box3()
+  const wideSeen = new Set()
+  for (let view = 0; view < 40; view += 1) {
+    camera.position.set(random() * 160 - 80, random() * 10, random() * 160 - 80)
+    camera.rotation.set(random() - 0.5, random() * Math.PI * 2, 0, 'YXZ')
+    camera.updateMatrixWorld()
+    frustum.setFromProjectionMatrix(new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse))
+    visibility.cull(frustum, camera.position)
+    for (const mesh of meshes) assert.equal(mesh.visible, inShot(mesh))
+    assert.equal(wide.visible, scattered.some(inShot))
+    wideSeen.add(wide.visible)
+    visibility.restore()
+  }
+  assert.equal(wideSeen.size, 2, 'the scattered draw was both in and out of some shots')
 })

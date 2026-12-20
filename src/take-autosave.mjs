@@ -41,14 +41,31 @@ export function parseAutosaveName(name) {
   return match ? { mapId: match[1], seconds: Number(match[2]), fingerprint: match[3] } : null;
 }
 
+// How often a save whose text is still being written checks again.
+export const AUTOSAVE_READY_POLL_MS = 100;
+
 /**
- * Debounces autosaves: `schedule(name, build)` writes `build()` under `name` once edits pause for `delay` ms,
- * `flush()` writes a pending save now (before the take is closed), and a save for another name flushes the
- * previous one first. `build` returning null skips the write. Write failures go to `onError`.
+ * Debounces autosaves: `schedule(name, build, { ready })` writes `build()` under `name` once edits pause for `delay`
+ * ms and `ready()` (when given) is true, `flush()` writes a pending save now whether or not it is ready (before the
+ * take is closed), and a save for another name flushes the previous one first. `build` returning null skips the
+ * write. Write failures go to `onError`.
  */
 export function createAutosaver(write, { delay = AUTOSAVE_DELAY_MS, onError = () => {}, setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
   let timer = null;
   let pending = null;
+  function arm(wait) {
+    if (timer !== null) clearTimer(timer);
+    timer = setTimer(fire, wait);
+  }
+  function fire() {
+    timer = null;
+    let waiting;
+    // A ready() that throws is left to build(), which reports the error through onError.
+    try { waiting = Boolean(pending?.ready) && !pending.ready(); } catch { waiting = false; }
+    // The take's text is still being written between frames: building it now would finish that in one long task.
+    if (waiting) arm(AUTOSAVE_READY_POLL_MS);
+    else void flush();
+  }
   function flush() {
     if (timer !== null) clearTimer(timer);
     timer = null;
@@ -61,11 +78,10 @@ export function createAutosaver(write, { delay = AUTOSAVE_DELAY_MS, onError = ()
     return Promise.resolve().then(() => write(job.name, text)).then(() => true, error => { onError(error); return false; });
   }
   return {
-    schedule(name, build) {
+    schedule(name, build, { ready } = {}) {
       if (pending && pending.name !== name) void flush();
-      pending = { name, build };
-      if (timer !== null) clearTimer(timer);
-      timer = setTimer(() => { void flush(); }, delay);
+      pending = { name, build, ready };
+      arm(delay);
     },
     flush,
     cancel() {
@@ -74,5 +90,91 @@ export function createAutosaver(write, { delay = AUTOSAVE_DELAY_MS, onError = ()
       pending = null;
     },
     get pending() { return pending !== null; },
+  };
+}
+
+/**
+ * The text of a take with an edit, as `JSON.stringify({ ...take, edit })` writes it (or of the take alone when `edit`
+ * is undefined), built from `body`, the JSON of the take without its edit. A loaded take's edit is its last key and a
+ * recording has none, so the result is the same text either way.
+ */
+export function takeTextWithEdit(body, edit) {
+  if (edit === undefined) return body;
+  return `${body.slice(0, -1)},"edit":${JSON.stringify(edit)}}`;
+}
+
+// The take without its edit, with its frames array written as `framesJson`.
+function takeBody(take, framesJson) {
+  const { edit: _edit, ...plain } = take;
+  // Only identifiers and numbers come before the frames, so the first `"frames":0` is the frames key.
+  const shell = JSON.stringify({ ...plain, frames: 0 });
+  const at = shell.indexOf('"frames":0');
+  return `${shell.slice(0, at + 9)}${framesJson}${shell.slice(at + 10)}`;
+}
+
+// Chromium stretches a setTimeout(0) that a timer callback sets, after a few in a row, to at least 4 ms, which would
+// add 4 ms of waiting to every slice. scheduler.postTask (in Electron's Chromium) queues a task without that delay, at
+// normal priority rather than background, so the slices keep running between frames even when frames are heavy.
+const nextTask = typeof globalThis.scheduler?.postTask === 'function'
+  ? fn => { void globalThis.scheduler.postTask(fn); }
+  : fn => setTimeout(fn, 0);
+
+/**
+ * Keeps each open take's JSON, without its edit, so an autosave after an edit writes only the edit's own JSON
+ * instead of stringifying every frame again (0.1-0.15 s per minute of take on the main thread).
+ * `prepare(take)` writes the frames in slices of about `budgetMs` between other work (a slice can run longer when
+ * garbage collection lands in it) and returns true once they are all written; `text(take, edit)` returns the full
+ * text at once, finishing any slices still to do. `framesJson(take)` may already know the frames' text (a recorder
+ * that kept it); it is asked once per take.
+ */
+export function createTakeTextCache({ framesJson = () => undefined, budgetMs = 4, sliceFrames = 32,
+  queueTask = nextTask, now = () => performance.now() } = {}) {
+  const states = new WeakMap();
+
+  function stateFor(take) {
+    let state = states.get(take);
+    if (!state) {
+      const known = framesJson(take);
+      state = known === undefined ? { parts: [], next: 0, queued: false, body: null } : { body: takeBody(take, known) };
+      states.set(take, state);
+    }
+    return state;
+  }
+
+  // Writes frames until the budget runs out (or all of them, without a budget). True once every frame is written.
+  function writeFrames(take, state, budget) {
+    const { frames } = take;
+    const start = now();
+    while (state.next < frames.length) {
+      const end = Math.min(frames.length, state.next + sliceFrames);
+      state.parts.push(JSON.stringify(frames.slice(state.next, end)).slice(1, -1));
+      state.next = end;
+      if (now() - start >= budget) break;
+    }
+    if (state.next < frames.length) return false;
+    state.body = takeBody(take, `[${state.parts.join(',')}]`);
+    state.parts = null;
+    return true;
+  }
+
+  function slice(take, state) {
+    state.queued = false;
+    if (state.body !== null || writeFrames(take, state, budgetMs)) return;
+    state.queued = true;
+    queueTask(() => slice(take, state));
+  }
+
+  return {
+    prepare(take) {
+      if (!take?.frames) return true;
+      const state = stateFor(take);
+      if (state.body === null && !state.queued) slice(take, state);
+      return state.body !== null;
+    },
+    text(take, edit) {
+      const state = stateFor(take);
+      if (state.body === null) writeFrames(take, state, Infinity);
+      return takeTextWithEdit(state.body, edit);
+    },
   };
 }

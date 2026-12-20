@@ -215,3 +215,44 @@ test('extra CS2 pistols inherit their shared rig map audio bank via fallbackSlot
     globalThis.AudioContext = prev;
   }
 });
+
+test('a map bank decodes its own clip buffers without copies, once, and keeps them while the map is loaded', async () => {
+  const prev = globalThis.AudioContext;
+  const { FakeAudioContext, played, getDecodeCalls } = makeFakeAudioContext();
+  const handed = [];
+  class TransferCheck extends FakeAudioContext {
+    decodeAudioData(arrayBuffer) {
+      handed.push(arrayBuffer);
+      return super.decodeAudioData(arrayBuffer);
+    }
+  }
+  globalThis.AudioContext = TransferCheck;
+  try {
+    const sfx = createSoundEngine();
+    const clip = tag => Uint8Array.of(tag, 1, 2, 3).buffer;
+    const mirage = [{ slot: 0, action: 'fire', name: 'ak.wav', bytes: clip(7) }, { slot: 0, action: 'equip', name: 'ak-equip.wav', bytes: clip(8) }];
+    const train = [{ slot: 0, action: 'fire', name: 'ak.wav', bytes: clip(9) }];
+    assert.equal(await sfx.setMapWeaponAudio(mirage), 2);
+    assert.deepEqual(handed, mirage.map(entry => entry.bytes), 'each clip\'s own buffer goes to the decoder');
+    // Another map, then back to the first while it is still loaded: its clips are not decoded again.
+    assert.equal(await sfx.setMapWeaponAudio(train), 1);
+    assert.equal(await sfx.setMapWeaponAudio(mirage), 2);
+    assert.equal(getDecodeCalls(), 3);
+    sfx.shot({ name: 'AK-47', category: 'Rifle' }, false, 0);
+    assert.equal(played.at(-1).buffer.decodedTag, 7);
+    // Releasing a bank that is not active changes nothing; releasing the active one clears it.
+    sfx.releaseMapWeaponAudio(train);
+    assert.equal(sfx.getLoadedAudioStats().decodedClipCount, 2);
+    sfx.releaseMapWeaponAudio(mirage);
+    assert.equal(sfx.getLoadedAudioStats().decodedClipCount, 0);
+    // A switch while a bank is still decoding keeps that decode for when the map comes back.
+    const nuke = [{ slot: 1, action: 'fire', name: 'glock.wav', bytes: clip(11) }];
+    const pending = sfx.setMapWeaponAudio(nuke);
+    sfx.setMapWeaponAudio(train);
+    assert.equal(await pending, 0);
+    assert.equal(await sfx.setMapWeaponAudio(nuke), 1);
+    assert.equal(getDecodeCalls(), 4);
+  } finally {
+    globalThis.AudioContext = prev;
+  }
+});

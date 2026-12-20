@@ -190,18 +190,17 @@ export function createNativeWeaponLighting() {
           // weapons out, so only materials that are mostly bare metal get it.
           if (material.userData.cs2MetalShare >= CS2_REFLECTIVE_METAL_SHARE) material.envMap = environment
         } else if (BRIGHT_NATIVE_METALS.test(material.name)) {
-          // Source 2 packs metalness into the blue channel of this map; the
-          // CS2 Deagle atlas leaves it at zero, which makes the silver slide
-          // render as flat paper. Drive metalness from the material instead
-          // and keep the map's green channel for roughness variation. The
-          // viewmodel pass has no baked environment for this material, so a
-          // tinted gunmetal finish plus the normal map gives it readable
-          // shading without adding an envMap that breaks the skinned mesh.
+          // Source 2 packs metalness into the blue channel of this map; the CS2 Deagle atlas leaves it at
+          // zero, which rendered the silver slide as flat paper. The gun is polished steel: drive metalness
+          // from the material, keep the map's green channel for roughness variation, and give it the
+          // studio reflection (the knives use the same one) so the slide, barrel and grip read as metal.
           material.metalnessMap = null
-          material.metalness = 0.22
-          material.roughness = 0.52
-          material.color?.setRGB(0.66, 0.69, 0.74)
-          material.normalScale?.set(1.25, 1.25)
+          material.metalness = 0.92
+          material.roughness = 0.62
+          material.envMap = environment
+          material.envMapIntensity = 1.15
+          material.color?.setRGB(0.86, 0.88, 0.92)
+          material.normalScale?.set(1.1, 1.1)
           material.needsUpdate = true
         } else if (DARK_NATIVE_METALS.test(material.name)) {
           material.envMap = environment

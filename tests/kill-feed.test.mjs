@@ -21,9 +21,19 @@ test('a kill is the tick a bot reaches zero health, with the weapon held and the
   ]);
   const kills = takeKills(replay);
   // The second bot was down before the take began, so only the first one counts.
-  assert.deepEqual(kills, [{ t: 1, bot: 0, weapon: 3, headshot: true, practice: false, scoped: false, inAir: false }]);
+  assert.deepEqual(kills, [{ t: 1, bot: 0, weapon: 3, headshot: true, wallbang: false, practice: false, scoped: false, inAir: false }]);
   assert.equal(takeKills(replay), kills, 'cached per take');
   assert.deepEqual(takeKills({ tickRate: 2, frames: [{ weapon: 0 }, { weapon: 0 }] }), []);
+});
+
+test('a kill through a wall carries the wallbang mark, and only that bot\'s kill', () => {
+  const frames = [
+    { weapon: 0, bots: [bot(100), bot(100)] },
+    { weapon: 0, bots: [bot(0), bot(0)], botDeathZones: ['body', 'body'], botDeathWall: [true, false] },
+  ];
+  const [first, second] = takeKills({ tickRate: 2, frames });
+  assert.equal(first.wallbang, true);
+  assert.equal(second.wallbang, false);
 });
 
 test('a kill remembers whether the scope was up just before it and whether the player was off the ground', () => {
