@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Texture, TextureLoader } from 'three';
-import { decodeFinish, disposeFinishTextures, loadFinishLibrary, releaseFinishTextures, SPARE_FINISH_TEXTURES } from '../src/finish-library.mjs';
+import { decodeFinish, disposeFinishTextures, loadFinishLibrary, releaseFinishTextures, SPARE_FINISH_BYTES, SPARE_FINISH_TEXTURES } from '../src/finish-library.mjs';
 
 test('finish textures nothing uses are released beyond a few recent spares, in least recently requested order', async t => {
   const loads = [];
@@ -29,4 +29,28 @@ test('finish textures nothing uses are released beyond a few recent spares, in l
   const again = (await decodeFinish(0, '2')).colorTexture;
   assert.notEqual(again, decoded[2]);
   assert.equal(loads.filter(url => url.endsWith('/2/color.png')).length, 2);
+});
+
+test('spare finishes also fit a byte limit, and an idle lobby keeps only the worn ones', async t => {
+  const loadAsync = TextureLoader.prototype.loadAsync;
+  TextureLoader.prototype.loadAsync = async () => new Texture({ width: 4096, height: 4096 });
+  t.after(() => {
+    TextureLoader.prototype.loadAsync = loadAsync;
+    disposeFinishTextures();
+  });
+  const kits = Array.from({ length: 6 }, (_, i) => ({ id: String(i), name: `Kit ${i}`, colorUrl: `textures/${i}/color.png` }));
+  await loadFinishLibrary({ weaponsDir: 'https://strafe.test/finishes/', manifest: { slots: { 0: kits } }, readText: async () => null });
+  const disposed = [];
+  const decoded = [];
+  for (const kit of kits) {
+    const { colorTexture } = await decodeFinish(0, kit.id);
+    colorTexture.addEventListener('dispose', () => disposed.push(kit.id));
+    decoded.push(colorTexture);
+  }
+  const kitBytes = 4096 * 4096 * 4 * 4 / 3;
+  assert.ok(kitBytes * SPARE_FINISH_TEXTURES > SPARE_FINISH_BYTES);
+  releaseFinishTextures([decoded[0]]);
+  assert.deepEqual(disposed, ['2', '1'], 'three fit beside the worn one; the least recently requested go');
+  releaseFinishTextures([decoded[0]], 0);
+  assert.deepEqual(new Set(disposed), new Set(['1', '2', '3', '4', '5']));
 });

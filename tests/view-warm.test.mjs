@@ -71,3 +71,18 @@ test('a glove change warms the hotbar again; the same hands do not', async () =>
   assert.equal(viewmodelCompiles(), 3);
   view.dispose();
 });
+
+test('a weapon released while its textures upload is not uploaded any further', async () => {
+  const rifle = worldWeapon('rifle');
+  const second = new THREE.Texture();
+  second.name = 'rifle-second';
+  rifle.scene.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial({ map: second })));
+  const course = { solids: [], weapons: new Map([[0, rifle]]) };
+  const view = createView(new THREE.Scene(), course);
+  const renderer = spyRenderer();
+  const upload = renderer.initTexture;
+  renderer.initTexture = texture => { upload(texture); course.weapons.delete(0); };
+  await view.warmHotbar(renderer, [0], 'ct');
+  assert.deepEqual(renderer.uploaded, ['rifle-texture'], 'its images are closed by then');
+  view.dispose();
+});

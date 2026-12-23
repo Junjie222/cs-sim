@@ -17,8 +17,10 @@ const restored = `document.getElementById('${mode}').getAttribute('aria-pressed'
 try {
   await app.waitForMenu();
   await app.setValue('render-scale', '1');
+  // STRAFE_WORLD_DETAIL=original|medium|high|ultra sets World detail, to compare the renderers of a CS2 map.
+  if (process.env.STRAFE_WORLD_DETAIL) await app.setValue('world-detail', process.env.STRAFE_WORLD_DETAIL);
   await click('lobby-game-cs2');
-  const tab = `[...document.querySelectorAll('.map-tab')].find(r => r.textContent === '${mapName}')`;
+  const tab = `[...document.querySelectorAll('.map-tab')].find(r => r.dataset.mapName === '${mapName}' || r.textContent === '${mapName}')`;
   await waitFor(`Boolean(${tab})`, 60000, 'map tab');
   await evaluate(`${tab}.click(), true`);
   const option = `[...document.querySelectorAll('#map-choice option')].find(o => o.value.includes('${mapName.toLowerCase()}'))`;
@@ -50,14 +52,19 @@ try {
   // STRAFE_BENCH_TRACE=1 keeps every frame (frame, render and simulation ms, draws) in trace.json, to tell slow
   // frames that spent their time in JS from those that waited on the GPU or the compositor.
   const tracing = process.env.STRAFE_BENCH_TRACE === '1';
+  // Programs that only appear while it runs were compiled in the middle of play: their keys say which.
+  const programKeys = "window.__strafePerf().renderer.info.programs.map(row => `${row.name}#${row.id} ${row.cacheKey}`)";
+  const loadedPrograms = tracing ? new Set(await evaluate(programKeys)) : null;
   if (tracing) await evaluate('window.__strafeTrace = [], true');
   await waitFor('!window.__strafeBenchmark.active()', 95000, 'benchmark finish');
   const summary = await evaluate('window.__strafeBenchmark.summary()');
   if (tracing) {
     const trace = await evaluate(`(() => { const t = window.__strafeTrace; window.__strafeTrace = null;
       return t.map(r => ({ now: Math.round(r.now), frameMs: +r.frameMs.toFixed(2), renderMs: +r.renderMs.toFixed(2),
-        simulationMs: +(r.simulationMs ?? 0).toFixed(2), calls: r.calls, programs: r.programs, textures: r.textures })); })()`);
+        simulationMs: +(r.simulationMs ?? 0).toFixed(2), callbackAge: +(r.callbackAge ?? 0).toFixed(2), queued: r.queued ?? 0, calls: r.calls, programs: r.programs, textures: r.textures })); })()`);
     await fs.writeFile(path.join(outDir, 'trace.json'), JSON.stringify(trace));
+    const later = (await evaluate(programKeys)).filter(key => !loadedPrograms.has(key));
+    await fs.writeFile(path.join(outDir, 'programs.json'), JSON.stringify({ loaded: [...loadedPrograms], later }, null, 1));
   }
   assert.ok(summary?.samples > 0 && summary.zones.length && summary.avgFps > 0);
   assert.equal(await evaluate(restored), true);
@@ -66,7 +73,7 @@ try {
   const meta = await evaluate(`(() => {
     const { renderer, frameLog, scene } = window.__strafePerf();
     return { frame: frameLog.latest(), visibility: scene?.userData.staticVisibility?.occlusionStats?.(),
-      glError: renderer.getContext().getError() };
+      world: globalThis.strafeWorldInfo ?? null, glError: renderer.getContext().getError() };
   })()`);
   console.log(JSON.stringify({ ...summary, ...meta }));
   await fs.writeFile(path.join(outDir, 'result.json'), JSON.stringify({ ...summary, ...meta }, null, 2));

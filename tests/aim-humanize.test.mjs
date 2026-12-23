@@ -52,3 +52,21 @@ test('cancel stops the follow-through', () => {
   follow.cancel();
   assert.equal(follow.step(TICK), null);
 });
+
+test('the flick travels over several ticks, arrives exactly and bows off the straight line', async () => {
+  const { createFlickTravel } = await import('../src/aim-humanize.mjs');
+  const travel = createFlickTravel(() => 1);
+  assert.equal(travel.start(0.2, 0.05), true);
+  let yaw = 0, pitch = 0, ticks = 0, step, last, offLine = 0;
+  while ((step = travel.step(TICK))) {
+    yaw += step.yaw; pitch += step.pitch; ticks++; last = step;
+    // Distance from the straight line (0.2, 0.05).
+    offLine = Math.max(offLine, Math.abs(yaw * 0.05 - pitch * 0.2) / Math.hypot(0.2, 0.05));
+  }
+  assert.ok(ticks >= 3 && ticks <= Math.ceil(0.14 / TICK), `ticks ${ticks}`);
+  assert.ok(last.finished);
+  assert.ok(Math.abs(yaw - 0.2) < 1e-9 && Math.abs(pitch - 0.05) < 1e-9);
+  assert.ok(offLine > 0.001, `bow ${offLine}`);
+  const tiny = createFlickTravel();
+  assert.equal(tiny.start(0.004, 0.002), false);
+});

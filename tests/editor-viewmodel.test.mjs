@@ -37,6 +37,16 @@ test('presets set the framing and keep the hand', () => {
   assert.ok(sameTakeViewmodel(applyTakeViewmodelPreset(start, 'nope'), start));
 });
 
+test('Low idle moves the rig closer and down while keeping the horizontal offset and FOV', () => {
+  const vm = normalizeTakeViewmodel({ fov: 68, offset: [2, 2, -1.7], leftHand: true });
+  const low = applyTakeViewmodelPreset(vm, 'low-idle');
+  assert.equal(low.fov, 68);
+  assert.equal(low.leftHand, true);
+  assert.deepEqual(low.offset, [2, 0, -2]);
+  assert.deepEqual(low.motion, [0.1, 0.1, 0.98, 0.15, 5]);
+  assert.deepEqual(takeViewmodelPose(vm).viewmodelOffset, csgoOffsetToMeters(2, 2, -1.7));
+});
+
 test('the take edit keeps a viewmodel only when one is set', () => {
   assert.equal('viewmodel' in normalizeTakeEdit({ cameraKeys: [] }), false);
   const edit = normalizeTakeEdit({ cameraKeys: [], viewmodel: { fov: 90, offset: [3, 0, -2], leftHand: true } });
@@ -49,4 +59,14 @@ test('the Close preset is the saved framing: FOV 64 at right 2.5, forward -1.6, 
   assert.equal(close.fov, 64);
   assert.deepEqual(close.offset, [2.5, -1.6, -0.4]);
   assert.equal(close.leftHand, false);
+});
+
+test('Custom 68 and Couch preserve the requested CS framing in takes', () => {
+  const custom = applyTakeViewmodelPreset({}, 'cs-custom-68');
+  assert.equal(custom.fov, 68);
+  assert.deepEqual(custom.offset, [2, 2, -1.7]);
+  assert.deepEqual(custom.motion, [0.1, 0.1, 0.98, 1, 5]);
+  const couch = applyTakeViewmodelPreset(custom, 'cs-couch');
+  assert.equal(couch.fov, 54);
+  assert.deepEqual(couch.offset, [0, 0, 0]);
 });

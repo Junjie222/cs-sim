@@ -17,7 +17,9 @@ import {
 const codecs = [
   { codec: 'avc', extension: 'mp4' },
 ];
-export const VIDEO_FPS_OPTIONS = Object.freeze([24, 30, 60, 120, 240]);
+// The rates in the list; any other from 1 to 1000 can be typed.
+export const VIDEO_FPS_OPTIONS = Object.freeze([24, 25, 30, 48, 50, 60, 120, 240, 480]);
+export const VIDEO_FPS_LIMITS = Object.freeze([1, 1000]);
 export const VIDEO_RESOLUTIONS = Object.freeze({ 720: 720, 1080: 1080, 1440: 1440, 2160: 2160 });
 // Width : height. Vertical and square outputs are for short-form clips.
 export const VIDEO_ASPECTS = Object.freeze({ '16:9': [16, 9], '21:9': [64, 27], '4:3': [4, 3], '1:1': [1, 1], '4:5': [4, 5], '9:16': [9, 16] });
@@ -139,7 +141,7 @@ export async function renderVideo({ canvas, duration, fps, draw, onProgress, sig
   if (!Number.isFinite(duration) || duration <= 0 || duration > maxDuration) {
     throw new RangeError(`Select a positive video duration of at most ${maxDuration} seconds.`);
   }
-  if (!VIDEO_FPS_OPTIONS.includes(fps)) throw new RangeError(`Choose ${VIDEO_FPS_OPTIONS.join(', ')} frames per second.`);
+  if (!(fps >= VIDEO_FPS_LIMITS[0] && fps <= VIDEO_FPS_LIMITS[1])) throw new RangeError('Choose 1 to 1000 frames per second.');
   if (!globalThis.VideoEncoder || !globalThis.OffscreenCanvas) {
     throw new Error('Video export requires a desktop runtime with WebCodecs support.');
   }

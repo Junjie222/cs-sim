@@ -27,14 +27,33 @@ import sys
 from pathlib import Path
 
 
+# Bomb, hostage, arms-race and KZ packs all carry the CS2 armory, and so do the CS:GO maps (csgo_de_cache).
+PACK_PREFIXES = ("de_", "cs_", "ar_", "kz_", "csgo_")
+
+
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def place(source, target, shared):
+    """Puts `source` at `target` by rename: the first pack gets a copy, the others a hard link to it. Writing over the
+    old file instead would edit every pack that shares it (tools/cs2/dedupe-packs.py)."""
+    staging = target.with_name(target.name + ".staging")
+    staging.unlink(missing_ok=True)
+    try:
+        if source not in shared:
+            raise OSError("first copy")
+        os.link(shared[source], staging)
+    except OSError:
+        shutil.copyfile(source, staging)
+    os.replace(staging, target)
+    shared.setdefault(source, target)
 
 
 def counter_strike_packs(maps_dir, only):
     packs = []
     for entry in sorted(maps_dir.iterdir()):
-        if not entry.is_dir() or not entry.name.startswith("de_"):
+        if not entry.is_dir() or not entry.name.startswith(PACK_PREFIXES):
             continue
         if only and entry.name not in only:
             continue
@@ -67,6 +86,7 @@ def main():
     held_relative = f"source-armory/slot-{args.slot}.glb"
     pov_relative = f"source-armory/slot-{args.slot}-pov.glb"
 
+    shared = {}
     for pack in packs:
         manifest_path = pack / "map-manifest.json"
         backup = pack / f"map-manifest.before-armory-{args.slot}.json"
@@ -75,7 +95,7 @@ def main():
 
         target = pack / held_relative
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(args.model, target)
+        place(args.model, target, shared)
         entry = {
             "slot": args.slot,
             "name": args.name,
@@ -84,7 +104,7 @@ def main():
         }
         if args.pov:
             pov_target = pack / pov_relative
-            shutil.copyfile(args.pov, pov_target)
+            place(args.pov, pov_target, shared)
             entry["firstPerson"] = {"file": pov_relative, "sha256": digest(pov_target)}
         if args.first_person_offset:
             offset = [float(value) for value in args.first_person_offset.split(",")]

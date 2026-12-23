@@ -1,0 +1,307 @@
+{
+  "weapon_rif_ak47.body_legacy": [
+    {
+      "map": "ak47/ak47_color_psd_1f318532.png",
+      "normalMap": "ak47/ak47_normal_psd_57f37ac9.png",
+      "aoMap": "ak47/ak47_ao_psd_286fb1af.png",
+      "roughnessMap": "ak47/ak47_rough_psd_73589151.png"
+    },
+    {
+      "map": "ak47/sticker_gaps_vmat_g_tcolor_44181499.png",
+      "aoMap": "ak47/default_ao_tga_559f1ac6.png",
+      "roughnessMap": "ak47/default_rough_tga_30b0ca31.png"
+    }
+  ],
+  "weapon_rif_aug.body_legacy": [
+    {
+      "map": "aug/rif_aug_substrate_color_psd_b16716a5.png",
+      "aoMap": "aug/rif_aug_substrate_ao_psd_bcb72531.png",
+      "roughnessMap": "aug/rif_aug_rough_psd_daefb2.png"
+    },
+    {
+      "map": "aug/rif_aug_scope_color_psd_67222c98.png",
+      "aoMap": "aug/rif_aug_scope_ao_psd_f1dc293a.png",
+      "roughnessMap": "aug/rif_aug_scope_rough_tga_6f92375d.png"
+    },
+    {
+      "map": "aug/shared_scope_lens_mask_psd_93b45a68.png",
+      "normalMap": "aug/shared_scope_lens_vmat_g_tnormal_f8264e14.png",
+      "aoMap": "aug/shared_scope_lens_mask_psd_b968845b.png"
+    },
+    {
+      "map": "aug/shared_scope_vmat_g_tcolor_b1605615.png",
+      "normalMap": "aug/shared_scope_normal_psd_85f00f27.png",
+      "aoMap": "aug/shared_scope_ao_psd_60406729.png"
+    }
+  ],
+  "weapon_smg_bizon.body_legacy": [
+    {
+      "map": "bizon/bizon_color_psd_b050db0f.png",
+      "aoMap": "bizon/bizon_ao_psd_5e7702b.png",
+      "roughnessMap": "bizon/bizon_rough_psd_b4a2d208.png"
+    }
+  ],
+  "weapon_pist_cz75a.body_legacy": [
+    {
+      "map": "cz75a/pist_cz_75_color_psd_f72edf81.png",
+      "aoMap": "cz75a/pist_cz_75_ao_psd_71c2530b.png",
+      "roughnessMap": "cz75a/pist_cz_75_rough_psd_37237ae9.png"
+    }
+  ],
+  "weapon_pist_deagle.body_legacy": [
+    {
+      "map": "deagle/pist_deagle_color_psd_60f3fc45.png",
+      "normalMap": "deagle/pist_deagle_normal_psd_d87054ec.png",
+      "aoMap": "deagle/pist_deagle_ao_psd_c242a300.png",
+      "roughnessMap": "deagle/pist_deagle_rough_psd_8bc08aa2.png"
+    }
+  ],
+  "weapon_pist_elite.body_legacy": [
+    {
+      "map": "elite/m9a1_color_psd_a6764f5d.png",
+      "aoMap": "elite/m9a1_ao_psd_bc27cf9d.png"
+    }
+  ],
+  "weapon_rif_famas.body_legacy": [
+    {
+      "map": "famas/rif_famas_color_psd_442edc53.png",
+      "aoMap": "famas/rif_famas_ao_psd_19643bca.png",
+      "roughnessMap": "famas/rif_famas_rough_psd_9470e748.png"
+    }
+  ],
+  "weapon_pist_fiveseven.body_legacy": [
+    {
+      "map": "fiveseven/fiveseven_color_psd_c1ac096a.png",
+      "aoMap": "fiveseven/fiveseven_ao_psd_cbf3959c.png",
+      "roughnessMap": "fiveseven/fiveseven_rough_psd_d50a3d7a.png"
+    }
+  ],
+  "weapon_snip_awp.body_legacy": [
+    {
+      "map": "awp/awp_stock_color.png",
+      "aoMap": "awp/awp_ao_psd_66d40823.png",
+      "roughnessMap": "awp/awp_rough_psd_f317ee9.png"
+    },
+    {
+      "map": "awp/shared_scope_vmat_g_tcolor_b1605615.png",
+      "normalMap": "awp/shared_scope_normal_psd_85f00f27.png",
+      "aoMap": "awp/shared_scope_ao_psd_60406729.png"
+    }
+  ],
+  "weapon_snip_g3sg1.body_legacy": [
+    {
+      "map": "g3sg1/snip_g3sg1_substrate_color_psd_2ef5cffa.png",
+      "aoMap": "g3sg1/snip_g3sg1_substrate_ao_psd_5582f27.png",
+      "roughnessMap": "g3sg1/snip_g3sg1_exponent_rough_psd_562f1d85.png"
+    },
+    {
+      "map": "g3sg1/shared_scope_vmat_g_tcolor_b1605615.png",
+      "normalMap": "g3sg1/shared_scope_normal_psd_85f00f27.png",
+      "aoMap": "g3sg1/shared_scope_ao_psd_60406729.png"
+    }
+  ],
+  "weapon_rif_galilar.body_legacy": [
+    {
+      "map": "galilar/rif_galilar_color_psd_692fa040.png",
+      "normalMap": "galilar/rif_famas_normal_psd_efc807d4.png",
+      "aoMap": "galilar/rif_galilar_ao_psd_3e520df4.png",
+      "roughnessMap": "galilar/rif_galilar_rough_psd_1722759c.png"
+    }
+  ],
+  "weapon_pist_glock18.body_legacy": [
+    {
+      "map": "glock18/pist_glock18_color_psd_986ebde6.png",
+      "normalMap": "glock18/pist_glock18_normal_psd_80ae7702.png",
+      "aoMap": "glock18/pist_glock18_ao_psd_f1523e88.png",
+      "roughnessMap": "glock18/pist_glock18_rough_psd_4fc99b64.png"
+    }
+  ],
+  "weapon_pist_hkp2000.body_legacy": [
+    {
+      "map": "hkp2000/pist_hkp2000_color_psd_269d1519.png",
+      "aoMap": "hkp2000/pist_hkp2000_ao_psd_6f1de850.png",
+      "roughnessMap": "hkp2000/pist_hkp2000_rough_psd_ffce3f3.png"
+    }
+  ],
+  "weapon_mach_m249.body_legacy": [
+    {
+      "map": "m249/m249_default_color_psd_8ab04656.png",
+      "aoMap": "m249/m249_default_ao_tga_89e61e1b.png",
+      "roughnessMap": "m249/m249_default_rough_psd_aca41f58.png"
+    },
+    {
+      "map": "m249/m249_color_psd_1ff698c2.png",
+      "aoMap": "m249/m249_ao_psd_78417bd5.png",
+      "roughnessMap": "m249/m249_rough_psd_597c37b1.png"
+    }
+  ],
+  "weapon_rif_m4a1_silencer.body_legacy": [
+    {
+      "map": "m4a1_silencer/rif_m4a1_s_color_psd_ebbb222d.png",
+      "aoMap": "m4a1_silencer/rif_m4a1_s_ao_psd_a4b42063.png",
+      "roughnessMap": "m4a1_silencer/rif_m4a1_s_rough_psd_856b2953.png"
+    }
+  ],
+  "weapon_rif_m4a4.body_legacy": [
+    {
+      "map": "m4a4/rif_m4a1_color_psd_7dce95eb.png",
+      "aoMap": "m4a4/rif_m4a1_ao_psd_383c0b56.png",
+      "roughnessMap": "m4a4/rif_m4a1_rough_psd_705293b.png"
+    }
+  ],
+  "weapon_smg_mac10.body_legacy": [
+    {
+      "map": "mac10/smg_mac10_1_color_psd_e719b056.png",
+      "normalMap": "mac10/smg_mac10_1_normal_tga_c8dae196.png",
+      "aoMap": "mac10/smg_mac10_1_ao_psd_b1f920c9.png",
+      "roughnessMap": "mac10/smg_mac10_1_rough_psd_f0de760f.png"
+    }
+  ],
+  "weapon_shot_mag7.body_legacy": [
+    {
+      "map": "mag7/shot_mag7_color_psd_c6083999.png",
+      "aoMap": "mag7/shot_mag7_ao_psd_91e9fe6.png",
+      "roughnessMap": "mag7/shot_mag7_rough_psd_30a14024.png"
+    }
+  ],
+  "weapon_smg_mp5sd.body_legacy": [
+    {
+      "map": "mp5sd/smg_mp5sd_color_psd_10b56e34.png",
+      "aoMap": "mp5sd/smg_mp5sd_ao_psd_570adbbd.png",
+      "roughnessMap": "mp5sd/smg_mp5sd_rough_psd_1e43cac6.png"
+    }
+  ],
+  "weapon_smg_mp7.body_legacy": [
+    {
+      "map": "mp7/smg_mp7_color_psd_24b99dba.png",
+      "aoMap": "mp7/smg_mp7_ao_psd_185ecb38.png",
+      "roughnessMap": "mp7/smg_mp7_rough_psd_e15dc9e8.png"
+    }
+  ],
+  "weapon_smg_mp9.body_legacy": [
+    {
+      "map": "mp9/smg_mp9_color_psd_7c84459f.png",
+      "aoMap": "mp9/smg_mp9_ao_psd_c310ba86.png",
+      "roughnessMap": "mp9/smg_mp9_rough_psd_18ebb9e.png"
+    }
+  ],
+  "weapon_mach_negev.body_legacy": [
+    {
+      "map": "negev/mach_negev_color_psd_8cbadaca.png",
+      "aoMap": "negev/mach_negev_ao_psd_a172662b.png",
+      "roughnessMap": "negev/mach_negev_rough_psd_6cf8eff4.png"
+    },
+    {
+      "map": "negev/negev_default_color_psd_61eb2634.png",
+      "aoMap": "negev/negev_default_ao_tga_44f4fb11.png",
+      "roughnessMap": "negev/negev_default_rough_psd_81bea48d.png"
+    }
+  ],
+  "weapon_pist_p250.body_legacy": [
+    {
+      "map": "p250/p250_color_psd_a81356b2.png",
+      "aoMap": "p250/p250_ao_psd_d1aba652.png",
+      "roughnessMap": "p250/p250_rough_psd_b6a5db65.png"
+    }
+  ],
+  "weapon_smg_p90.body_legacy": [
+    {
+      "map": "p90/smg_p90_color_psd_6d343015.png",
+      "aoMap": "p90/smg_p90_ao_psd_887ee148.png",
+      "roughnessMap": "p90/smg_p90_rough_psd_ec246e9.png"
+    }
+  ],
+  "weapon_pist_revolver.body_legacy": [
+    {
+      "map": "revolver/pist_revolver_color_psd_8ca51642.png",
+      "normalMap": "revolver/pist_revolver_normal_psd_1e72ebc8.png",
+      "aoMap": "revolver/pist_revolver_ao_psd_cb85fdca.png",
+      "roughnessMap": "revolver/pist_revolver_rough_psd_6cc61eee.png"
+    },
+    {
+      "map": "revolver/revolver_default_color_psd_78d0a6cf.png",
+      "aoMap": "revolver/revolver_default_ao_tga_e0095109.png",
+      "roughnessMap": "revolver/revolver_default_rough_tga_d4c668b8.png"
+    }
+  ],
+  "weapon_shot_sawedoff.body_legacy": [
+    {
+      "map": "sawedoff/shot_sawedoff_01_color_psd_946f86d6.png",
+      "normalMap": "sawedoff/shot_sawedoff_01_normal_psd_356e10a2.png"
+    },
+    {
+      "map": "sawedoff/xm1014_bullet_color_psd_b585f5ba.png",
+      "normalMap": "sawedoff/xm1014_bullet_normal_tga_7889dcd2.png",
+      "aoMap": "sawedoff/xm1014_bullet_ao_tga_43327b54.png"
+    }
+  ],
+  "weapon_snip_scar20.body_legacy": [
+    {
+      "map": "scar20/snip_scar20_substrate_color_psd_e9850a95.png",
+      "normalMap": "scar20/snip_scar20_substrate_normal_psd_a329b745.png",
+      "aoMap": "scar20/snip_scar20_substrate_ao_psd_b46a1f41.png",
+      "roughnessMap": "scar20/snip_scar20_rough_psd_b5c7538c.png"
+    },
+    {
+      "map": "scar20/shared_scope_vmat_g_tcolor_b1605615.png",
+      "normalMap": "scar20/shared_scope_normal_psd_85f00f27.png",
+      "aoMap": "scar20/shared_scope_ao_psd_60406729.png"
+    }
+  ],
+  "weapon_rif_sg556.body_legacy": [
+    {
+      "map": "sg556/rif_sg556_color_psd_593a69db.png",
+      "normalMap": "sg556/rif_sg556_normal_psd_e12f9f40.png",
+      "aoMap": "sg556/rif_sg556_ao_psd_4006d8f.png",
+      "roughnessMap": "sg556/rif_sg556_rough_psd_bf0df626.png"
+    },
+    {
+      "map": "sg556/shared_scope_lens_mask_psd_93b45a68.png",
+      "normalMap": "sg556/shared_scope_lens_vmat_g_tnormal_f8264e14.png",
+      "aoMap": "sg556/shared_scope_lens_mask_psd_b968845b.png"
+    }
+  ],
+  "weapon_snip_ssg08.body_legacy": [
+    {
+      "map": "ssg08/snip_ssg08_substrate_color_psd_196a7f4.png",
+      "aoMap": "ssg08/snip_ssg08_substrate_ao_psd_95b4ceb7.png",
+      "roughnessMap": "ssg08/snip_ssg08_rough_psd_5b9d50c2.png"
+    },
+    {
+      "map": "ssg08/snip_ssg08_scope_color_psd_4015f8fd.png",
+      "aoMap": "ssg08/snip_ssg08_scope_ao_psd_697ba5e0.png",
+      "roughnessMap": "ssg08/snip_ssg08_scope_rough_tga_582e2d98.png"
+    },
+    {
+      "map": "ssg08/shared_scope_vmat_g_tcolor_b1605615.png",
+      "normalMap": "ssg08/shared_scope_normal_psd_85f00f27.png",
+      "aoMap": "ssg08/shared_scope_ao_psd_60406729.png"
+    }
+  ],
+  "weapon_pist_tec9.body_legacy": [
+    {
+      "map": "tec9/pist_tec9_color_psd_e6ffcf66.png",
+      "aoMap": "tec9/pist_tec9_ao_psd_9b21597c.png",
+      "roughnessMap": "tec9/pist_tec9_rough_psd_7055a363.png"
+    }
+  ],
+  "weapon_smg_ump45.body_legacy": [
+    {
+      "map": "ump45/smg_ump45_color_psd_642f6078.png",
+      "aoMap": "ump45/smg_ump45_ao_psd_f4461206.png",
+      "roughnessMap": "ump45/smg_ump45_rough_psd_20a2682b.png"
+    }
+  ],
+  "weapon_shot_xm1014.body_legacy": [
+    {
+      "map": "xm1014/shot_xm1014_color_psd_b4ba2b3d.png",
+      "aoMap": "xm1014/shot_xm1014_ao_psd_e0110dc0.png",
+      "roughnessMap": "xm1014/shot_xm1014_rough_psd_68f25282.png"
+    },
+    {
+      "map": "xm1014/xm1014_default_color_psd_9f802d5c.png",
+      "aoMap": "xm1014/xm1014_default_ao_tga_35f22dd8.png",
+      "roughnessMap": "xm1014/xm1014_default_rough_psd_1b824282.png"
+    }
+  ]
+}

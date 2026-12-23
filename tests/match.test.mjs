@@ -1,7 +1,9 @@
+import { scoreboardAllies } from '../src/tactical-hud.mjs';
+import { hitboxAimPoint, stanceHitboxes } from '../src/cs2-hitboxes.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  AIM_ASSIST_PRESETS, aimAssistSlowdown, applyAimAssist, AWP_SLOT, BOT_FALL_SECONDS, createMatch, createPracticeLoadout, createPracticeRange, DEAGLE_SLOT, ENEMY_ARMOR_MODES, equipWeapon, findAimAssistTarget, FIREFLY_SLOT, infiniteAmmoEnabled, MAP_SITES, matchSnapshot, OPERATOR_SLOT,
+  alliedBotCount, AIM_ASSIST_PRESETS, aimAssistSlowdown, applyAimAssist, AWP_SLOT, BOT_FALL_SECONDS, createMatch, createPracticeLoadout, createPracticeRange, DEAGLE_SLOT, ENEMY_ARMOR_MODES, equipWeapon, findAimAssistTarget, FIREFLY_SLOT, infiniteAmmoEnabled, MAP_SITES, matchSnapshot, OPERATOR_SLOT,
   P250_SLOT, USP_SLOT, cycleGrenade, placePracticeBot, refreshEnemyArmor, resetRound, respawnAllPracticeTargets, respawnPracticeTarget, respawnPracticeTargets, selectCourseTeam, setEnemyArmor, setInfiniteAmmo, setMatchSite, shotAim, stepMatch, stepPracticeLoadout, stepPracticeRange, traceBulletSurface, tracePracticeShot, botAimPenalty as botAimPenaltyFor, visibleAgentCodes, weaponFor, weaponReadySeconds, weaponSupportsAimAssist, worldCast, WEAPONS,
 } from '../src/match.mjs';
 import { TICK_RATE } from '../src/movement.mjs';
@@ -99,7 +101,7 @@ test('Counter-Terrorist practice starts with the USP-S and Terrorists keep the G
   assert.equal(createPracticeLoadout({ id: 'local-mirage', team: 't', weapons }).sidearmWeapon, 1);
 });
 
-test('Mirage uses authentic CS2 AK-47 (30/90) and Glock-18 (20/120) weapon specs without affecting Valorant maps', () => {
+test('Mirage uses authentic CS2 AK-47 (30/90) and Glock-18 (20/60) weapon specs without affecting Valorant maps', () => {
   const mirage = { id: 'local-mirage', spawn: player, solids: [ground] };
   const range = createPracticeRange(mirage);
   assert.equal(weaponFor(range, 0).name, 'AK-47');
@@ -108,7 +110,7 @@ test('Mirage uses authentic CS2 AK-47 (30/90) and Glock-18 (20/120) weapon specs
   equipWeapon(range, 1);
   assert.equal(weaponFor(range, 1).name, 'Glock-18');
   assert.equal(range.ammo, 20);
-  assert.equal(range.reserve, 120);
+  assert.equal(range.reserve, 60, 'three spare magazines, as in the game table of December 2026');
   assert.equal(weaponFor(range, 1).damage, 30);
   assert.equal(weaponFor(range, 1).headDamage, 120);
   assert.equal(weaponFor(range, 1).legDamage, 22);
@@ -154,7 +156,7 @@ test('Mirage uses authentic CS2 AK-47 (30/90) and Glock-18 (20/120) weapon specs
   assert.deepEqual(awp.zoomFov, [40, 10]);
   assert.equal(awp.unzoomOnShot, true);
   assert.equal(awp.equip, 0.9);
-  assert.equal(awp.ready, 0.9);
+  assert.ok(Math.abs(awp.ready - 1.266667) < 1e-6, 'the AWP takes its real 1.27 s to come up');
   assert.equal(equipWeapon(range, DEAGLE_SLOT), false);
   mirage.weapons.set(DEAGLE_SLOT, {});
   assert.equal(equipWeapon(range, DEAGLE_SLOT), true);
@@ -200,6 +202,28 @@ function arena(wall) {
     ],
   };
 }
+
+test('scoreboard allies vary by round while both sides play solo against five enemies', () => {
+  for (const team of ['ct', 't']) {
+    const map = { ...arena(), team };
+    const match = createMatch(map, { includeAllies: false, seed: 123 });
+    const seen = new Set();
+    for (let round = 0; round < 40; round++) {
+      assert.equal(alliedBotCount(match), 0);
+      assert.equal(match.bots.length, 5);
+      assert.ok(match.bots.every(bot => bot.team === 1 && bot.alive));
+      const display = scoreboardAllies(match);
+      seen.add(display.length);
+      stepMatch(match, player);
+      assert.deepEqual(scoreboardAllies(match), display);
+      match.health = 0;
+      assert.ok(scoreboardAllies(match).every(alive => !alive));
+      resetRound(match);
+    }
+    assert.deepEqual(seen, new Set([1, 2, 3, 4, 5]));
+  }
+  assert.equal(alliedBotCount({ practiceBots: true, bots: Array(9) }), 0);
+});
 
 test('starts with exactly four allied bots and five enemy bots, with replay-ready poses', () => {
   const match = createMatch(arena());
@@ -758,6 +782,55 @@ test('a walking bot steps over the unstandable strip at a ledge lip onto the flo
   assert.ok(walled === null || walled.z < 4.2, 'a wall is not stepped through');
 });
 
+// Counter-Strike maps are walked in fine steps; the fixtures below use one of their ids for that.
+const queried = solids => (x, z, radius, low = -Infinity, high = Infinity) => solids.filter(box =>
+  Math.abs(x - box.x) <= radius + box.w / 2 && Math.abs(z - box.z) <= radius + box.d / 2 &&
+  box.y - box.h / 2 <= high && box.y + box.h / 2 >= low);
+const twoRows = (a, b, y = 0) => [[-3, -1, 1, 3].map(z => ({ x: a, y, z })), [-4, -2, 0, 2, 4].map(z => ({ x: b, y, z }))];
+
+test('a bot takes a gap in the floor that is narrower than a link sample in one stride', () => {
+  const solids = [{ x: -3, y: -0.5, z: 0, w: 14, h: 1, d: 12 }, { x: 9.21, y: -0.5, z: 0, w: 9.58, h: 1, d: 12 }];
+  const { nav } = createMatch({ id: 'local-mirage', spawn: { x: -4, y: 0, z: 0 }, solids, nearbySolids: queried(solids), matchSpawns: twoRows(-6, 10) });
+  assert.equal(nav.canStand(4.2, 0, 0), null, 'the fixture has the gap');
+  let at = { x: 4, y: 0, z: 0 };
+  for (let i = 0; i < 12; i++) at = nav.tryStep(at, 0.04, 0, false) ?? at;
+  assert.ok(at.x > 4.3 && at.y === 0, `x ${at.x}`);
+});
+
+test('routes and steps stay out of a hollow bots cannot walk out of, but still drop to a floor with a way back', () => {
+  const rim = (x, z, w, d) => ({ x, y: -1, z, w, h: 2, d });
+  const basin = { x: 0, y: -1.7, z: 0, w: 4, h: 1, d: 4 };
+  const solids = [rim(-6, 0, 8, 16), rim(6, 0, 8, 16), rim(0, -5, 4, 6), rim(0, 5, 4, 6), basin];
+  const build = extra => {
+    const all = [...solids, ...extra];
+    return createMatch({ id: 'local-inferno', spawn: { x: -8, y: 0, z: 0 }, solids: all, nearbySolids: queried(all), matchSpawns: twoRows(-6, 6) }).nav;
+  };
+  const linked = nav => nav.nodes.some(node => node.y > -0.5 && node.edges.some(edge => edge.y < -1));
+  const fall = nav => { let at = { x: -2, y: 0, z: 0 }; for (let i = 0; i < 20; i++) at = nav.tryStep(at, 0.07, 0, false) ?? at; return at.y; };
+  const closed = build([]);
+  assert.ok(!linked(closed));
+  assert.equal(fall(closed), 0);
+  // Three stairs lead out again.
+  const stairs = build([0, 1, 2].map(step => ({ x: -0.5 + step * 0.7, y: -1.7 + (step + 1) * 0.15, z: 1.5, w: 0.7, h: 1 + (step + 1) * 0.3, d: 1 })));
+  assert.ok(linked(stairs));
+  assert.ok(fall(stairs) < -1);
+});
+
+test('a bot held up on a narrow way by a squadmate on its spot trades spots with it', () => {
+  const solids = [{ x: 0, y: -0.5, z: 0, w: 30, h: 1, d: 10 }, ...[-1, 1].map(side => ({ x: 0, y: 1, z: side * 1.05, w: 30, h: 2, d: 1 }))];
+  const match = createMatch({ id: 'local-mirage', spawn: { x: -12, y: 0, z: 0 }, solids, nearbySolids: queried(solids),
+    matchSpawns: [[-11, -10, -9, -8].map(x => ({ x, y: 0, z: 0 })), [-6, -4, 8, 10, 12].map(x => ({ x, y: 0, z: 0 }))] }, { includeAllies: false });
+  const [behind, holding, ...rest] = match.bots;
+  for (const bot of rest) Object.assign(bot, { alive: false, health: 0, y: -50 });
+  for (const bot of match.bots) bot.startDelayTicks = 0;
+  Object.assign(holding, { x: 0, y: 0, z: 0, siteSpot: { x: 0, y: 0, z: 0 }, siteArrived: true, siteShiftAt: Infinity });
+  Object.assign(behind, { x: -3, y: 0, z: 0, siteSpot: { x: 5, y: 0, z: 0 } });
+  const away = { x: 900, y: 0, z: 0, yaw: 0, pitch: 0, crouched: false };
+  for (let tick = 0; tick < TICK_RATE * 5; tick++) stepMatch(match, away, {}, { playerInvulnerable: true });
+  assert.ok(behind.siteArrived && Math.abs(behind.x) < 1.3, `behind at ${behind.x}`);
+  assert.ok(holding.siteArrived && holding.x > 3.7, `the one in front went on to ${holding.x}`);
+});
+
 test('bots navigate multi-elevation ramps via spatial navgraph and emit combat tracers', () => {
   const lower = { x: 0, y: -0.5, z: 6, w: 18, h: 1, d: 14 };
   const step1 = { x: 0, y: -0.3, z: -1.5, w: 10, h: 1, d: 3 };
@@ -1085,15 +1158,18 @@ test('enemy armour stops a USP-S headshot until it is turned off, and the AWP st
     weapons: new Map([[USP_SLOT, {}], [AWP_SLOT, {}]]) };
   const range = createPracticeRange(map);
   placePracticeBot(range, { x: 0, y: 0, z: -9, yaw: Math.PI });
-  const headAim = { ...player, pitch: Math.atan2(1.85 - 1.62, 18), grounded: true, vx: 0, vz: 0 };
-  const legAim = { ...player, pitch: Math.atan2(0.3 - 1.62, 18), grounded: true, vx: 0, vz: 0,
-    scoped: true, scopeLevel: 1 };
+  const still = { ...player, grounded: true, vx: 0, vz: 0 };
+  const aimAt = ([x, y, z]) => ({ yaw: Math.atan2(player.x - x, player.z - z), pitch: Math.atan2(y - 1.62, Math.hypot(player.x - x, player.z - z)) });
+  const headAim = { ...still, ...aimAt(hitboxAimPoint(range.bots[0], stanceHitboxes(0), 'head')) };
+  // The bot faces the player, so its left shin is a little to the right of its middle.
+  const legAim = { ...still, ...aimAt([0.22, 0.32, -9.3]), scoped: true, scopeLevel: 1 };
+  const exact = { accuracy: 'pinpoint' };
 
   // Off: USP-S one-taps the head.
   setEnemyArmor('off');
   refreshEnemyArmor(range.bots);
   equipWeapon(range, USP_SLOT);
-  stepPracticeRange(range, headAim, { fire: true, firePressed: true }, false);
+  stepPracticeRange(range, headAim, { fire: true, firePressed: true }, false, exact);
   assert.equal(range.bots[0].health, 0, 'USP-S headshot kills an unarmoured target');
 
   // Kevlar + helmet: the same headshot is no longer lethal.
@@ -1102,7 +1178,7 @@ test('enemy armour stops a USP-S headshot until it is turned off, and the AWP st
   refreshEnemyArmor(range.bots);
   equipWeapon(range, USP_SLOT);
   range.tick += Math.ceil(0.5 * TICK_RATE);
-  stepPracticeRange(range, headAim, { fire: true, firePressed: true }, false);
+  stepPracticeRange(range, headAim, { fire: true, firePressed: true }, false, exact);
   assert.ok(range.bots[0].health > 0 && range.bots[0].health < 100, 'helmet reduces a USP-S headshot');
 
   // AWP legs are not armoured and the oneShot rule makes any hit lethal.
@@ -1110,7 +1186,7 @@ test('enemy armour stops a USP-S headshot until it is turned off, and the AWP st
   refreshEnemyArmor(range.bots);
   equipWeapon(range, AWP_SLOT);
   range.tick += Math.ceil(1.6 * TICK_RATE);
-  stepPracticeRange(range, legAim, { fire: true, firePressed: true }, false);
+  stepPracticeRange(range, legAim, { fire: true, firePressed: true }, false, exact);
   assert.equal(range.shotTrace?.hitZone, 'leg');
   assert.equal(range.bots[0].health, 0, 'AWP one-shots a leg even through a helmet');
   setEnemyArmor('off');
@@ -1275,6 +1351,46 @@ test('1v5 bots walk to one chosen site, spread across distinct defensive angles,
   assert.equal(autoMatch.activeSite, null);
   assert.ok(autoMatch.bots.every(bot => bot.siteSpot === null));
   assert.equal(MAP_SITES['local-haven'].length, 3);
+});
+
+test('enemy bots work with one bomb site, with hostage areas and with no site at all', () => {
+  const map = {
+    spawn: { x: 0, y: 0, z: 14, yaw: 0, pitch: 0 },
+    // The wall keeps the player out of sight, so bots go to their places undisturbed.
+    solids: [{ x: 0, y: -0.5, z: 0, w: 48, h: 1, d: 36 }, { x: 0, y: 2, z: 4, w: 44, h: 4, d: 1 }],
+    matchSpawns: [
+      [-6, -2, 2, 6].map(x => ({ x, y: 0, z: 13 })),
+      [-4, -2, 0, 2, 4].map(x => ({ x, y: 0, z: -15, yaw: Math.PI })),
+    ],
+  };
+  const play = (course, options) => {
+    const match = createMatch(course, { includeAllies: false, ...options });
+    const starts = match.bots.map(bot => ({ x: bot.x, z: bot.z }));
+    for (let tick = 0; tick < TICK_RATE * 12; tick += 1) stepMatch(match, map.spawn, {}, { playerInvulnerable: true });
+    return { match, moved: match.bots.map((bot, i) => Math.hypot(bot.x - starts[i].x, bot.z - starts[i].z)) };
+  };
+
+  // Wingman: one site, in every round and whatever site was picked on the last map.
+  const single = { ...map, sites: [{ id: 'a', name: 'A Site', x: -14, y: 0, z: -6 }] };
+  const wingman = play(single, { targetSite: 'b' }).match;
+  assert.deepEqual(wingman.sites.map(site => site.id), ['a']);
+  assert.equal(wingman.activeSite.id, 'a');
+  assert.ok(wingman.bots.every(bot => bot.siteArrived));
+  resetRound(wingman);
+  assert.equal(wingman.activeSite.id, 'a');
+
+  // Hostage and arms race maps bring areas to hold instead. They keep their own names.
+  const areas = { ...map, objectives: [{ id: 'a', name: 'Hostages (Garage)', kind: 'hostage', x: 14, y: 0, z: -6 },
+    { id: 'b', name: 'Middle', kind: 'area', x: -14, y: 0, z: -6 }] };
+  const hostage = play(areas, { targetSite: 'auto' }).match;
+  assert.deepEqual(hostage.sites.map(site => site.name), ['Hostages (Garage)', 'Middle']);
+  assert.ok(hostage.bots.every(bot => bot.siteArrived && bot.x > 0));
+
+  // Bomb sites win over areas, and a map with neither still gets bots that move.
+  assert.deepEqual(createMatch({ ...areas, sites: single.sites }, { includeAllies: false }).sites.map(site => site.name), ['A Site']);
+  const roam = play(map, { targetSite: 'roam' });
+  assert.equal(roam.match.activeSite, null);
+  assert.ok(roam.moved.some(distance => distance > 3));
 });
 
 test('firearms pierce lined-up bots for double and triple collateral kills (including through walls)', () => {
@@ -1606,6 +1722,8 @@ test('a practice bot traces its sight line at 16 Hz but never fires on a stale s
     shots.push(...range.botTracers);
   }
   assert.ok(shots.length > 0, 'the bot sees and fires at the runner in the open');
+  const struck = shots.flatMap(shot => shot.impacts).filter(hit => hit.kind === 'flesh' || hit.kind === 'headshot');
+  assert.ok(struck.length > 0 && struck.every(hit => hit.player), 'a hit on the player says so');
   // Step behind the wall: every later shot needs a fresh clear sight line, so the bot holds fire.
   const hidden = { ...open, x: 3, z: 3 };
   const fired = [];

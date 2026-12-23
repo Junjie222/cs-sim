@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, net, protocol, session, shell } = require('electron');
+const { app, BrowserWindow, clipboard, dialog, nativeImage, net, Notification, protocol, session, shell } = require('electron');
 // Ask Windows to render the game with the discrete GPU instead of the iGPU on hybrid laptops/desktops.
 app.commandLine.appendSwitch('force_high_performance_gpu');
 // Unlock the compositor's refresh-rate cap; the in-app FPS overlay should show the real frame rate rather than the
@@ -14,20 +14,26 @@ const { pathToFileURL } = require('node:url');
 const {
   fileStillMatches, flushHashCache, locateDirectorMapArmory, useHashCache,
   listDirectorCosmetics, listDirectorMaps, listDirectorPlayers, listWeaponAudio,
-  readDirectorAgentHands, readDirectorCosmetic, readDirectorMap, readDirectorMapArmory, readDirectorPack,
+  readDirectorAgentHands, readDirectorCosmetic, readDirectorMap, readDirectorMapArmory, readDirectorMapModels, readDirectorPack,
   readDirectorPlayerAgent, readDirectorPlayerShared, readWeaponAudioClip,
 } = require('./located-pack.cjs');
 const { createCursorGuard } = require('./cursor-guard.cjs');
 const { listTakeFiles, validRecentName, writeRecentTake } = require('./recent-takes.cjs');
 const { takeDetails, validTakeName } = require('./take-files.cjs');
+const { outputFolder, registerExportFiles } = require('./export-files.cjs');
+const { validExportName } = require('./export-name.cjs');
+const { registerFfmpegExport } = require('./ffmpeg-export.cjs');
+const { registerRenderStatus } = require('./render-status.cjs');
 
 const origin = 'sandbox://studio';
 const entry = `${origin}/index.html`;
 const files = new Set(['/index.html', '/src/styles.css', '/build/renderer.js', '/assets/icon.svg']);
-// Read-only data assets live under their own folders rather than an arbitrary file route.
-// Weapon silhouettes feed the armory panel and finish swatches feed the skin picker; both are
-// shipped by electron-builder (`build.files`) and copied by tools/build-tauri-web.cjs.
-const assetFolders = ['/assets/glove-skins/', '/assets/weapon-icons/', '/assets/finishes/', '/assets/blood-decals/'];
+// The stock weapon sheets are served by name (legacy-pov-maps.json); their folder is not an open route.
+const legacySheetFolder = '/assets/legacy-pov/';
+for (const file of Object.values(require('./legacy-pov-maps.json')).flat().flatMap(Object.values)) files.add(legacySheetFolder + file);
+// Read-only data assets live under their own folders rather than an arbitrary file route. asset-folders.json is the one
+// list of them: this route, electron-builder (`build.files`), the Tauri build and tests/packaged-assets.test.mjs share it.
+const assetFolders = require('./asset-folders.json').map(({ folder }) => `/${folder}/`).filter(folder => folder !== legacySheetFolder);
 // Resolve a sandbox:// URL to a file inside the app directory, or null when the route is not allowlisted.
 // The resolved path must stay inside a listed asset folder, so dot segments, backslashes and encoded
 // separators cannot escape the packaged assets even on Windows.
@@ -50,20 +56,23 @@ function resolveSandboxAsset(appPath, rawUrl) {
   return target.startsWith(base + path.sep) ? target : null;
 }
 // Automated smoke runs save into a folder instead of opening a dialog on the user's screen.
-function showSaveDialog(window, options) {
+async function showSaveDialog(window, options) {
   const folder = !app.isPackaged && process.env.STRAFE_SMOKE === '1' && process.env.STRAFE_SMOKE_SAVE_DIR;
-  if (folder) return Promise.resolve({ canceled: false, filePath: path.join(folder, path.basename(options.defaultPath)) });
+  if (folder) { const { name, ext } = path.parse(options.defaultPath); return { canceled: false, filePath: await freePath(folder, name, ext.slice(1)) }; }
   return dialog.showSaveDialog(window, options);
 }
 
-// Renders and frames saved without asking go to Videos\cs-sim (the smoke folder in automated checks),
-// never replacing an earlier file.
+// Renders and frames saved without asking go to the output folder (export-files.cjs: Videos\cs-sim until another is
+// chosen, the smoke folder in automated checks), never replacing an earlier file.
 async function quickSavePath(name, extension) {
-  const smokeFolder = !app.isPackaged && process.env.STRAFE_SMOKE === '1' && process.env.STRAFE_SMOKE_SAVE_DIR;
-  const folder = smokeFolder || path.join(app.getPath('videos'), 'cs-sim');
+  const folder = await outputFolder(app);
   await mkdir(folder, { recursive: true });
+  return freePath(folder, name, extension);
+}
+// The name, with a number when the folder already has a file of that name.
+async function freePath(folder, name, extension) {
   for (let copy = 1; copy < 1000; copy++) {
-    const candidate = path.join(folder, `${name}${copy > 1 ? `-${copy}` : ''}.${extension}`);
+    const candidate = path.join(folder, `${name}${copy > 1 ? ` (${copy})` : ''}.${extension}`);
     try { await access(candidate); } catch { return candidate; }
   }
   throw new Error('Too many saved files share this name.');
@@ -101,7 +110,7 @@ function packFileFor(rawUrl) {
 }
 const formats = new Map([
   ['json', 'Movement replay'], ['mp4', 'MPEG-4 video'], ['webm', 'WebM video'],
-  ['csv', 'FPS log'],
+  ['csv', 'FPS log'], ['py', 'Blender script'], ['jsx', 'After Effects script'],
   ['png', 'PNG image'],
 ]);
 // Takes saved beside VALORANT Movie Maker projects by earlier versions stay listed in the take library.
@@ -366,6 +375,16 @@ app.whenReady().then(() => {
     if (!fromStudio(event)) throw new Error('Prepared maps are unavailable.');
     return listDirectorMaps(app.getPath('documents'));
   });
+  // Where map packs are installed, for the lobby's "not installed" message. Automated checks never open Explorer.
+  ipcMain.handle('open-maps-folder', async event => {
+    if (!fromStudio(event)) throw new Error('Prepared maps are unavailable.');
+    const folder = path.join(app.getPath('documents'), 'cs-sim', 'maps');
+    await mkdir(folder, { recursive: true });
+    if (!app.isPackaged && process.env.STRAFE_SMOKE === '1') return folder;
+    const failure = await shell.openPath(folder);
+    if (failure) throw new Error(failure);
+    return folder;
+  });
   useHashCache(path.join(app.getPath('userData'), 'pack-hashes.json'));
   void trimCrashLog().catch(() => {});
   void removeOrphanTakeWrites();
@@ -382,6 +401,8 @@ app.whenReady().then(() => {
       .finally(() => app.quit());
   });
   const slotList = slots => Array.isArray(slots) && slots.length <= 64 && slots.every(Number.isInteger) ? slots : null;
+  // Agents, hands and glove layers by name; the page asks only for those it does not hold yet.
+  const modelList = names => Array.isArray(names) && names.length <= 16 && names.every(name => typeof name === 'string') ? names : null;
   ipcMain.handle('read-director-map', async (event, id, options) => {
     if (!fromStudio(event)) throw new Error('Prepared maps are unavailable.');
     const armorySlots = slotList(options?.armorySlots);
@@ -395,6 +416,9 @@ app.whenReady().then(() => {
       }
       return readDirectorMap(app.getPath('documents'), id, {
         armorySlots, lightmap: options?.lightmap === 'atlas' ? 'atlas' : options?.lightmap !== false,
+        armoryAudio: options?.armoryAudio !== false,
+        teamModels: modelList(options?.teamModels) ?? options?.teamModels !== false,
+        worldDetail: [512, 1024, 2048].includes(options?.worldDetail) ? options.worldDetail : 0,
         locateFile: files ? record => registerPackFile(record, files) : undefined,
       });
     });
@@ -403,6 +427,10 @@ app.whenReady().then(() => {
     if (!fromStudio(event) || !slotList(slots)) throw new Error('Prepared weapons are unavailable.');
     const records = await locateDirectorMapArmory(app.getPath('documents'), id, slots);
     return records.map(({ filename, info, ...record }) => ({ ...record, size: Number(info.size), url: registerPackFile({ filename, info }) }));
+  });
+  ipcMain.handle('read-director-map-models', async (event, id, names) => {
+    if (!fromStudio(event) || !modelList(names)) throw new Error('Prepared models are unavailable.');
+    return readDirectorMapModels(app.getPath('documents'), id, names, { locateFile: record => registerPackFile(record) });
   });
   ipcMain.handle('read-director-map-armory', async (event, id, slots) => {
     if (!fromStudio(event) || !slotList(slots)) throw new Error('Prepared weapons are unavailable.');
@@ -448,15 +476,20 @@ app.whenReady().then(() => {
     shell.showItemInFolder(lastSavedPath);
     return true;
   });
+  const exportFiles = registerExportFiles({ app, ipcMain, dialog, clipboard, nativeImage, fromStudio,
+    windowOf: event => BrowserWindow.fromWebContents(event.sender), saved: file => { lastSavedPath = file; } });
+  registerRenderStatus({ ipcMain, shell, Notification, fromStudio, windowOf: event => BrowserWindow.fromWebContents(event.sender), lastSaved: () => lastSavedPath,
+    quiet: !app.isPackaged && process.env.STRAFE_SMOKE === '1' });
   ipcMain.handle('save-export', async (event, exportFile) => {
     if (event.senderFrame !== event.sender.mainFrame || event.senderFrame.url !== entry || saving) {
       throw new Error('Save is unavailable.');
     }
     const { extension, name, data } = exportFile;
-    const label = extension === 'json' && exportFile.kind === 'look' ? 'Look preset' : formats.get(extension);
-    const bytes = (extension === 'json' || extension === 'csv') && typeof data === 'string' ? Buffer.from(data)
+    const label = exportFile.kind === 'camera' ? 'Camera motion' : extension === 'json' && exportFile.kind === 'look' ? 'Look preset' : formats.get(extension);
+    const textFile = ['json', 'csv', 'py', 'jsx'].includes(extension);
+    const bytes = textFile && typeof data === 'string' ? Buffer.from(data)
       : (extension === 'mp4' || extension === 'webm' || extension === 'png') && data instanceof ArrayBuffer ? Buffer.from(data) : null;
-    const validName = typeof name === 'string' && /^[a-z0-9-]{1,115}$/.test(name);
+    const validName = validExportName(name);
     if (!label || !validName || !bytes?.length || bytes.length > 550 * 1024 ** 2) {
       throw new Error('Invalid export data.');
     }
@@ -468,11 +501,11 @@ app.whenReady().then(() => {
       if (extension === 'png' && exportFile.quick === true) {
         filePath = await quickSavePath(name, extension);
       } else {
-        const take = extension === 'json' && exportFile.kind !== 'look';
+        const take = extension === 'json' && !['look', 'camera'].includes(exportFile.kind);
         if (take) await mkdir(takeFolder(), { recursive: true });
         const result = await showSaveDialog(BrowserWindow.fromWebContents(event.sender), {
           title: `Save ${label.toLowerCase()}`,
-          defaultPath: take ? path.join(takeFolder(), `${name}.${extension}`) : `${name}.${extension}`,
+          defaultPath: take ? await freePath(takeFolder(), name, extension) : `${name}.${extension}`,
           filters: [{ name: label, extensions: [extension] }],
           properties: ['showOverwriteConfirmation'],
         });
@@ -486,7 +519,7 @@ app.whenReady().then(() => {
       await writeFile(temporary, bytes, { flag: 'wx' });
       await rename(temporary, filePath);
       lastSavedPath = filePath;
-      if (extension !== 'json' && extension !== 'csv') await writeLookSidecar(filePath, exportFile.sidecar);
+      if (!textFile) await writeLookSidecar(filePath, exportFile.sidecar);
       return path.basename(filePath);
     } finally {
       saving = false;
@@ -500,8 +533,9 @@ app.whenReady().then(() => {
   const maxStreamedVideoBytes = 16 * 1024 ** 3;
   const orphanRendersRemoved = removeOrphanRenders();
   let renderListWrites = Promise.resolve();
+  const ffmpegFiles = new Set();
   function listOpenRenders() {
-    const open = [...videoStreams.values()].map(stream => stream.temporary);
+    const open = [...[...videoStreams.values()].map(stream => stream.temporary), ...ffmpegFiles];
     renderListWrites = renderListWrites.then(() => orphanRendersRemoved)
       .then(left => [...left, ...open])
       .then(temporaries => temporaries.length ? writeFile(openRenderFile(), JSON.stringify(temporaries)) : rm(openRenderFile(), { force: true }))
@@ -509,6 +543,8 @@ app.whenReady().then(() => {
   }
   // A page that reloads or crashes mid-render never closes its stream: close it here and drop the half-written file.
   function abandonRenders(senderId) {
+    exportFiles.abandon(senderId);
+    ffmpegExport.abandon(senderId);
     let abandoned = false;
     for (const [token, stream] of videoStreams) {
       if (stream.sender !== senderId) continue;
@@ -518,12 +554,19 @@ app.whenReady().then(() => {
     }
     if (abandoned) listOpenRenders();
   }
-  ipcMain.handle('video-stream-open', async (event, { name, extension, quick } = {}) => {
-    if (!fromStudio(event) || (extension !== 'mp4' && extension !== 'webm') ||
-        typeof name !== 'string' || !/^[a-z0-9-]{1,115}$/.test(name)) throw new Error('Save is unavailable.');
-    const label = formats.get(extension);
+  // `beside` names a layer (depth, matte, plate) of the video that was just saved: it goes next to it as <video>-<layer>.
+  async function renderDestination(event, { name, extension, label, quick, beside }) {
+    if (!validExportName(name)) throw new Error('Save is unavailable.');
     let filePath;
-    if (quick === true) filePath = await quickSavePath(name, extension);
+    if (beside !== undefined) {
+      if (typeof beside !== 'string' || !/^[a-z]{3,12}$/.test(beside) || path.extname(lastSavedPath ?? '').toLowerCase() !== `.${extension}`) throw new Error('Save is unavailable.');
+      const base = lastSavedPath.slice(0, -extension.length - 1);
+      for (let copy = 1; !filePath && copy < 1000; copy++) {
+        const candidate = `${base}-${beside}${copy > 1 ? `-${copy}` : ''}.${extension}`;
+        try { await access(candidate); } catch { filePath = candidate; }
+      }
+      if (!filePath) throw new Error('Too many saved files share this name.');
+    } else if (quick === true) filePath = await quickSavePath(name, extension);
     else {
       const result = await showSaveDialog(BrowserWindow.fromWebContents(event.sender), {
         title: `Save ${label.toLowerCase()}`, defaultPath: `${name}.${extension}`,
@@ -533,10 +576,20 @@ app.whenReady().then(() => {
       filePath = result.filePath;
     }
     if (path.extname(filePath).toLowerCase() !== `.${extension}`) throw new Error(`Use the .${extension} extension for this export.`);
+    return { filePath, layer: beside !== undefined };
+  }
+  const ffmpegExport = registerFfmpegExport({ app, ipcMain, dialog, fromStudio, destination: renderDestination, sidecar: writeLookSidecar,
+    windowOf: event => BrowserWindow.fromWebContents(event.sender), saved: file => { lastSavedPath = file; },
+    opened(file, on) { ffmpegFiles[on ? 'add' : 'delete'](file); listOpenRenders(); } });
+  ipcMain.handle('video-stream-open', async (event, { name, extension, quick, beside } = {}) => {
+    if (!fromStudio(event) || (extension !== 'mp4' && extension !== 'webm')) throw new Error('Save is unavailable.');
+    const goal = await renderDestination(event, { name, extension, label: formats.get(extension), quick, beside });
+    if (!goal) return null;
+    const { filePath, layer } = goal;
     const temporary = path.join(path.dirname(filePath), `.strafe-render-${randomUUID()}.tmp`);
     const handle = await open(temporary, 'wx');
     const token = randomUUID();
-    videoStreams.set(token, { handle, temporary, filePath, sender: event.sender.id, size: 0 });
+    videoStreams.set(token, { handle, temporary, filePath, sender: event.sender.id, size: 0, layer });
     listOpenRenders();
     return { token, filename: path.basename(filePath) };
   });
@@ -552,6 +605,13 @@ app.whenReady().then(() => {
     await stream.handle.write(data, 0, data.byteLength, position);
     stream.size = Math.max(stream.size, position + data.byteLength);
   });
+  // Clean playback fills the screen. Only the window the user is in goes full screen, never an automated check's.
+  ipcMain.handle('window-fullscreen', (event, on) => {
+    const target = fromStudio(event) ? BrowserWindow.fromWebContents(event.sender) : null;
+    if (!target || (on === true && (!target.isFocused() || (process.env.STRAFE_SMOKE === '1' && !app.isPackaged)))) return false;
+    target.setFullScreen(on === true);
+    return true;
+  });
   ipcMain.handle('video-stream-close', async (event, token, commit, sidecar) => {
     const stream = streamFor(event, token);
     videoStreams.delete(token);
@@ -559,7 +619,7 @@ app.whenReady().then(() => {
     await stream.handle.close();
     if (commit === true && stream.size > 0) {
       await rename(stream.temporary, stream.filePath);
-      lastSavedPath = stream.filePath;
+      if (!stream.layer) lastSavedPath = stream.filePath;
       await writeLookSidecar(stream.filePath, sidecar);
       return path.basename(stream.filePath);
     }
@@ -612,6 +672,7 @@ app.whenReady().then(() => {
   window.webContents.on('render-process-gone', (_event, details) => {
     logCrash('render-process-gone', details);
     abandonRenders(pageId);
+    if (!window.isDestroyed()) window.setProgressBar(-1);
     if (smoke || details.reason === 'clean-exit' || window.isDestroyed()) return;
     const now = Date.now();
     crashReloads = crashReloads.filter(at => now - at < 60_000);
@@ -619,7 +680,7 @@ app.whenReady().then(() => {
     crashReloads.push(now);
     window.webContents.reload();
   });
-  window.webContents.on('did-start-loading', () => abandonRenders(pageId));
+  window.webContents.on('did-start-loading', () => { abandonRenders(pageId); window.setProgressBar(-1); });
   window.on('unresponsive', () => logCrash('unresponsive', { url: window.webContents.getURL() }));
   window.on('responsive', () => logCrash('responsive', {}));
   window.removeMenu();

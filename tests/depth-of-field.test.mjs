@@ -17,6 +17,7 @@ test('depth of field is off by default, clamped, and focus 0 means autofocus', (
   const look = normalizeLook({ dof: 3, focus: -2 });
   assert.equal(look.dof, 1);
   assert.equal(look.focus, 0);
-  assert.equal(normalizeLook({ focus: 80 }).focus, 50);
+  assert.equal(normalizeLook({ focus: 80 }).focus, 80);
+  assert.equal(normalizeLook({ focus: 900 }).focus, 200);
   assert.ok(lookForPreset('cinematic').dof > 0);
 });

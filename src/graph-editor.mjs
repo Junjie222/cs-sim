@@ -1,5 +1,6 @@
 import { LOOK_FIELDS } from './editor-look.mjs';
 import { SKY_PRESETS } from './custom-sky.mjs';
+import { LOOK_CHOICES } from './look-extra.mjs';
 import {
   LOOK_TRACK_PROPS, applyKeyPreset, editKeys, isColorProp, isNumericProp, keySides, removeTrackKey, sampleTrack, setTrackKey, trackKeyAt,
 } from './look-tracks.mjs';
@@ -39,11 +40,14 @@ const colourOf = prop => PALETTE[LOOK_TRACK_PROPS.indexOf(prop) % PALETTE.length
 export function formatValue(prop, value) {
   if (isNumericProp(prop)) {
     const field = LOOK_FIELDS[prop];
+    if (field.text) return field.text(value);
     if (field.unit === 'm') return value ? `${Math.round(value * 100) / 100} m` : 'Auto';
     return field.min < 0 ? `${value > 0 ? '+' : ''}${Math.round(value * 100)}` : `${Math.round(value * 100)}%`;
   }
   if (prop === 'skybox') return SKY_PRESETS[value]?.name ?? String(value);
   if (prop === 'letterbox') return value ? `${value}:1` : 'Off';
+  if (prop === 'shader') return value ? 'Shader' : 'None';
+  if (LOOK_CHOICES[prop]?.options) return LOOK_CHOICES[prop].options.find(([id]) => id === value)?.[1] ?? String(value).replace(/^bot:(\d)$/, (_, index) => `Bot ${Number(index) + 1}`);
   return String(value);
 }
 
@@ -58,9 +62,10 @@ function niceStep(span, count) {
  * @param host      the panel element (empty; the editor fills it)
  * @param labelFor  setting -> display name
  * @param tracks    () => the current { setting: keys }
+ * @param tabs      what is over the list
  * @param edit      (nextTracks, { commit }) => void; `commit` is true on the first change of a gesture, when undo is saved
  */
-export function createGraphEditor({ host, labelFor, tracks, edit, time, duration, seek, enabled, format = formatTime }) {
+export function createGraphEditor({ host, labelFor, tracks, edit, time, duration, seek, enabled, format = formatTime, tabs = 'Graph Editor' }) {
   let shown = new Set();      // settings whose curves are drawn
   let known = new Set();      // settings the list has already seen (so one you hid stays hidden)
   let sel = [];               // selected keys: { prop, t }
@@ -72,7 +77,7 @@ export function createGraphEditor({ host, labelFor, tracks, edit, time, duration
   const side = html('div', { className: 'ge-side' });
   const list = html('ul', { className: 'ge-props' });
   const empty = html('p', { className: 'ge-empty', textContent: 'Click the ◆ beside an effect to key it. Its curve appears here.' });
-  side.append(html('div', { className: 'ge-side-head', textContent: 'Graph Editor' }), list, empty);
+  side.append(html('div', { className: 'ge-side-head' }, tabs), list, empty);
   const toolButtons = new Map(TOOLS.map(([preset, label, title]) => [preset, html('button', { type: 'button', textContent: label, title })]));
   const fitButton = html('button', { type: 'button', textContent: 'Fit', title: 'Fit the value axis to the keys on show' });
   const deleteButton = html('button', { type: 'button', className: 'ed-remove', textContent: 'Delete', title: 'Delete the selected keys (Delete)' });

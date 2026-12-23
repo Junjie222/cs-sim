@@ -1,6 +1,7 @@
 // The editor's Settings window (Settings > General and Settings > Keys), the shortcut hints beside the controls and the
 // Help menu's key list. Everything here is the player's own choice, kept in localStorage.
-import { captureAction, KEY_ACTIONS, KEY_GROUPS, keyName } from './editor-keys.mjs';
+import { captureAction, keyName, RESERVED } from './editor-keys.mjs';
+import { fuzzySearch } from './fuzzy-search.mjs';
 
 export const ACCENTS = [
   ['Amber', '#ffb224'], ['Orange', '#ff7a3d'], ['Rose', '#ff6fb5'], ['Violet', '#a98bff'], ['Blue', '#5b9bff'], ['Cyan', '#3cc8e0'],
@@ -62,6 +63,7 @@ export function normalizeEditorSettings(stored) {
 // Which control shows which action's key beside it.
 const HINTS = [
   ['[data-proxy="play"]', 'play'], ['#play-cine', 'playCine'], ['[data-proxy="play-cine"]', 'playCine'],
+  ['[data-action="cine-here"]', 'playCineHere'],
   ['#cam-toggle', 'filmCamera'], ['[data-proxy="cam-toggle"]', 'filmCamera'],
   ['#cam-key-add', 'addKey'], ['[data-proxy="cam-key-add"]', 'addKey'], ['#cam-key-delete', 'deleteKey'], ['[data-proxy="cam-key-delete"]', 'deleteKey'],
   ['#mark-in', 'markIn'], ['[data-proxy="mark-in"]', 'markIn'], ['#mark-out', 'markOut'], ['[data-proxy="mark-out"]', 'markOut'],
@@ -81,8 +83,8 @@ const write = value => {
   try { localStorage.setItem('ed-settings', JSON.stringify(value)); } catch { /* storage may be unavailable */ }
 };
 
-/** Wires the Settings window and applies the saved editor settings. `keymap` is editor-keys.mjs's. */
-export function createEditorSettings({ $, keymap, zoom = factor => window.studio?.setEditorZoom?.(factor) }) {
+/** Wires the Settings window and applies the saved editor settings. `keymap` is editor-keys.mjs's, `registry` the editor's. */
+export function createEditorSettings({ $, keymap, registry, zoom = factor => window.studio?.setEditorZoom?.(factor) }) {
   const body = document.body;
   const dialog = $('ed-settings');
   let settings = normalizeEditorSettings(read());
@@ -151,13 +153,38 @@ export function createEditorSettings({ $, keymap, zoom = factor => window.studio
 
   // ── Keys ──
   const keyList = $('ed-set-keys');
+  const keyFind = Object.assign(document.createElement('input'), { type: 'search', className: 'ed-set-keys-find', placeholder: 'Find an action or a key', spellcheck: false });
+  keyFind.setAttribute('aria-label', 'Find an action or a key');
+  const keyNote = Object.assign(document.createElement('p'), { className: 'fine-print ed-set-keys-note' });
+  keyNote.setAttribute('role', 'status');
+  keyList.before(keyFind, keyNote);
+  keyFind.addEventListener('input', () => { capturing = null; renderKeys(); });
+  /** Gives an action a key and says what had it, or why it cannot be taken. */
+  function bind(id, slot, spec) {
+    const label = action => keymap.actions.find(row => row.id === action)?.label ?? '';
+    const before = spec && keymap.owner(spec);
+    keyNote.textContent = '';
+    if (!keymap.set(id, slot, spec)) keyNote.textContent = spec && RESERVED.has(spec) ? `${keyName(spec)} belongs to the editor and cannot be changed.` : '';
+    else if (before && before !== id) keyNote.textContent = `${keyName(spec)} was "${label(before)}", which ${keymap.keys(before).some(Boolean) ? 'keeps its other key' : 'has no key now'}.`;
+    renderKeys();
+  }
+  /** The actions the search leaves: by name, group or key. */
+  function foundActions() {
+    const query = keyFind.value.trim();
+    if (!query) return null;
+    const byKey = keymap.actions.filter(action => keymap.keys(action.id).some(spec => spec && keyName(spec).toLowerCase() === query.toLowerCase()));
+    return new Set([...byKey, ...fuzzySearch(query, keymap.actions, action => ({ label: action.label, extra: action.group }))].map(action => action.id));
+  }
   function renderKeys() {
     const rows = [];
-    for (const group of KEY_GROUPS) {
+    const found = foundActions();
+    for (const group of keymap.groups) {
+      const actions = keymap.actions.filter(item => item.group === group && (!found || found.has(item.id)));
+      if (!actions.length) continue;
       const head = Object.assign(document.createElement('div'), { className: 'ed-sec-head' });
       head.append(Object.assign(document.createElement('span'), { textContent: group }));
       rows.push(head);
-      for (const action of KEY_ACTIONS.filter(item => item.group === group)) {
+      for (const action of actions) {
         const row = Object.assign(document.createElement('div'), { className: 'ed-set-key-row' });
         row.append(Object.assign(document.createElement('span'), { className: 'ed-set-key-label', textContent: action.label }));
         const slots = Object.assign(document.createElement('div'), { className: 'ed-set-key-slots' });
@@ -179,10 +206,16 @@ export function createEditorSettings({ $, keymap, zoom = factor => window.studio
           }
           slots.append(cell);
         }
+        const reset = Object.assign(document.createElement('button'), { type: 'button', className: 'ed-set-key-reset', textContent: 'Reset', title: 'Back to its own keys' });
+        reset.style.visibility = keymap.isChanged(action.id) ? '' : 'hidden';
+        reset.setAttribute('aria-label', `Reset the keys of ${action.label}`);
+        reset.onclick = () => { capturing = null; keyNote.textContent = ''; keymap.reset(action.id); };
+        slots.append(reset);
         row.append(slots);
         rows.push(row);
       }
     }
+    if (!rows.length) rows.push(Object.assign(document.createElement('p'), { className: 'fine-print', textContent: 'No action or key like that.' }));
     keyList.replaceChildren(...rows);
   }
   // A key pressed while a slot waits becomes its binding. This runs first on the window, before anything else can use the key.
@@ -196,7 +229,7 @@ export function createEditorSettings({ $, keymap, zoom = factor => window.studio
     const { id, slot } = capturing;
     capturing = null;
     if (action.type === 'cancel') renderKeys();
-    else if (!keymap.set(id, slot, action.type === 'clear' ? null : action.spec)) renderKeys();
+    else bind(id, slot, action.type === 'clear' ? null : action.spec);
   }, true);
   // The middle and side mouse buttons bind too (left and right click stay clicks).
   window.addEventListener('mousedown', event => {
@@ -207,13 +240,13 @@ export function createEditorSettings({ $, keymap, zoom = factor => window.studio
     event.stopImmediatePropagation();
     const { id, slot } = capturing;
     capturing = null;
-    if (!keymap.set(id, slot, action.spec)) renderKeys();
+    bind(id, slot, action.spec);
   }, true);
   // Clicking anywhere but a key, the window closing or the window losing the keyboard gives up the wait too.
   dialog.addEventListener('click', event => { if (!event.target.closest?.('.ed-set-key')) stopWaiting(); });
   window.addEventListener('blur', stopWaiting);
   dialog.addEventListener('cancel', event => { if (capturing) { event.preventDefault(); stopWaiting(); } });
-  $('ed-set-keys-reset').onclick = () => { capturing = null; keymap.reset(); };
+  $('ed-set-keys-reset').onclick = () => { capturing = null; keyNote.textContent = ''; keymap.reset(); };
 
   // ── The window ──
   function showPage(name) {
@@ -224,6 +257,7 @@ export function createEditorSettings({ $, keymap, zoom = factor => window.studio
   document.addEventListener('click', event => {
     const item = event.target.closest?.('[data-settings]');
     if (!item) return;
+    keyFind.value = keyNote.textContent = '';
     renderEditor();
     renderKeys();
     showPage(item.dataset.settings);
@@ -241,6 +275,11 @@ export function createEditorSettings({ $, keymap, zoom = factor => window.studio
         if (hint.textContent !== text) hint.textContent = text;
       }
     }
+    // Menu items and buttons of registered commands name theirs.
+    for (const hint of document.querySelectorAll('[data-command] > kbd')) {
+      const text = keyName(keymap.keys(hint.parentElement.dataset.command).find(Boolean));
+      if (hint.textContent !== text) hint.textContent = text;
+    }
     // The camera rows in the outliner show their number.
     for (const row of document.querySelectorAll('.ed-cam-row[data-camera]')) {
       const id = { pov: 'cameraPov', free: 'cameraFree', follow: 'cameraFollow', wide: 'cameraWide', path: 'cameraPath' }[row.dataset.camera];
@@ -249,7 +288,7 @@ export function createEditorSettings({ $, keymap, zoom = factor => window.studio
     }
     const list = $('ed-help-keys');
     const rows = [];
-    for (const action of KEY_ACTIONS) {
+    for (const action of keymap.actions) {
       const keys = keymap.keys(action.id).filter(Boolean);
       if (!keys.length) continue;
       const term = document.createElement('dt');
@@ -260,12 +299,14 @@ export function createEditorSettings({ $, keymap, zoom = factor => window.studio
       rows.push(term, Object.assign(document.createElement('dd'), { textContent: action.label }));
     }
     for (const [chord, text] of [['Ctrl+Z', 'Undo (Ctrl+Shift+Z redoes)'], ['Ctrl+S', 'Save the take with its edit'], ['Ctrl+K', 'Search actions'],
+      ['Ctrl+Space', 'Preview the selected camera keys'],
       ['F1', 'This list'], ['Shift / Alt', 'Fly fast / slow'], ['Space / Ctrl', 'Fly up / down']]) {
       rows.push(Object.assign(document.createElement('dt'), { innerHTML: `<kbd>${chord}</kbd>` }), Object.assign(document.createElement('dd'), { textContent: text }));
     }
     list.replaceChildren(...rows);
   }
   keymap.onChange(() => { syncHints(); if (dialog.open) renderKeys(); });
+  registry?.onAdd(() => queueMicrotask(syncHints));
 
   apply();
   renderEditor();

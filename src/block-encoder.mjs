@@ -21,6 +21,7 @@ uniform highp sampler2D source;
 uniform int level;
 uniform ivec2 levelSize;
 uniform int rowOffset;
+uniform bool plain;
 out uvec4 block;
 
 vec3 colors[16];
@@ -141,7 +142,8 @@ void main() {
     // Texels past the edge of a 1 or 2 texel level repeat the last row and column.
     ivec2 at = min(blockAt * 4 + ivec2(i & 3, i >> 2), levelSize - 1);
     vec4 texel = texelFetch(source, at, level);
-    colors[i] = round(clamp(toSrgb(texel.rgb), 0.0, 1.0) * 255.0);
+    // Data (a normal map) is stored as it is; only a colour was made linear by the read.
+    colors[i] = round(clamp(plain ? texel.rgb : toSrgb(texel.rgb), 0.0, 1.0) * 255.0);
     alphas[i] = round(clamp(texel.a, 0.0, 1.0) * 255.0);
   }
   block = uvec4(alphaBlock(), colorBlock());
@@ -182,11 +184,27 @@ export function blockLevelData(words, levels, rowWidth) {
   const out = levels.map(([width, height]) => {
     const bw = Math.ceil(width / 4), bh = Math.ceil(height / 4);
     const data = new Uint32Array(bw * bh * (opaque ? 2 : 4));
-    for (let y = 0; y < bh; y++) {
-      for (let x = 0; x < bw; x++) {
-        const from = ((row + y) * rowWidth + x) * 4, to = (y * bw + x) * (opaque ? 2 : 4);
-        if (opaque) { data[to] = words[from + 2]; data[to + 1] = words[from + 3]; }
-        else data.set(words.subarray(from, from + 4), to);
+    if (opaque) {
+      for (let y = 0; y < bh; y++) {
+        const srcRow = (row + y) * rowWidth * 4;
+        const dstRow = y * bw * 2;
+        for (let x = 0; x < bw; x++) {
+          const from = srcRow + x * 4, to = dstRow + x * 2;
+          data[to] = words[from + 2];
+          data[to + 1] = words[from + 3];
+        }
+      }
+    } else {
+      for (let y = 0; y < bh; y++) {
+        const srcRow = (row + y) * rowWidth * 4;
+        const dstRow = y * bw * 4;
+        for (let x = 0; x < bw; x++) {
+          const from = srcRow + x * 4, to = dstRow + x * 4;
+          data[to] = words[from];
+          data[to + 1] = words[from + 1];
+          data[to + 2] = words[from + 2];
+          data[to + 3] = words[from + 3];
+        }
       }
     }
     row += bh;
@@ -217,45 +235,50 @@ export function createBlockEncoder(renderer) {
   }
   gl.deleteShader(vertex);
   gl.deleteShader(fragment);
-  const uniforms = Object.fromEntries(['source', 'level', 'levelSize', 'rowOffset'].map(name => [name, gl.getUniformLocation(program, name)]));
+  const uniforms = Object.fromEntries(['source', 'level', 'levelSize', 'rowOffset', 'plain'].map(name => [name, gl.getUniformLocation(program, name)]));
   const vao = gl.createVertexArray();
+  const framebuffer = gl.createFramebuffer();
+  let fboChecked = false;
   let disposed = false;
 
-  const waitFor = sync => new Promise((resolve, reject) => {
-    const poll = () => {
-      if (disposed || gl.isContextLost()) { gl.deleteSync(sync); reject(new Error('The block texture encoder was released.')); return; }
-      const status = gl.clientWaitSync(sync, 0, 0);
-      if (status === gl.WAIT_FAILED) { gl.deleteSync(sync); reject(new Error('The GPU could not finish a block texture.')); return; }
-      if (status === gl.TIMEOUT_EXPIRED) { setTimeout(poll, 4); return; }
-      gl.deleteSync(sync);
-      resolve();
-    };
-    poll();
-  });
+  // Pipeline up to 6 PBO readbacks in flight at once: source & target textures are freed immediately
+  // after readPixels, so only the small compressed PBOs stay in flight while the GPU stays saturated
+  // and multiple fences complete per poll tick instead of serializing 15 ms timer waits per texture.
+  const MAX_IN_FLIGHT = 6;
+  const pending = [];
+  const inFlight = [];
+  let pollTimer = null;
+  let resetScheduled = false;
 
-  /**
-   * Compresses an image (width and height powers of two, at least 4) into block compressed levels.
-   * @returns {Promise<{ alpha: boolean, levels: { width: number, height: number, data: Uint8Array }[] }>}
-   */
-  // One texture at a time: the GPU finishes each in well under a frame, and the driver never has to hold the
-  // uncompressed copies of several at once.
-  let queue = Promise.resolve();
-  function encode(image, options) {
-    const run = queue.then(() => encodeNow(image, options));
-    queue = run.catch(() => {});
-    return run;
+  function scheduleStateReset() {
+    if (resetScheduled) return;
+    resetScheduled = true;
+    queueMicrotask(() => {
+      resetScheduled = false;
+      if (!disposed && !gl.isContextLost()) renderer.resetState();
+    });
   }
 
-  async function encodeNow(image, { srgb = true } = {}) {
-    if (disposed) throw new Error('The block texture encoder was released.');
+  function submitJob(job) {
+    const { image, srgb, resolve, reject } = job;
+    if (disposed || gl.isContextLost()) {
+      reject(new Error('The block texture encoder was released.'));
+      return;
+    }
     const { width, height } = image;
     const levels = blockLevels(width, height);
-    if (!levels.length) throw new Error('Block compressed textures need sizes in multiples of four.');
+    if (!levels.length) {
+      reject(new Error('Block compressed textures need sizes in multiples of four.'));
+      return;
+    }
     const rowWidth = Math.ceil(width / 4);
     const rows = levels.reduce((sum, [, h]) => sum + Math.ceil(h / 4), 0);
     const fullLevels = Math.floor(Math.log2(Math.max(width, height))) + 1;
-    const source = gl.createTexture(), target = gl.createTexture(), framebuffer = gl.createFramebuffer(), buffer = gl.createBuffer();
     const bytes = rowWidth * rows * 16;
+    const source = gl.createTexture();
+    const target = gl.createTexture();
+    const buffer = gl.createBuffer();
+    let srcAlive = true, tgtAlive = true, bufAlive = true;
     try {
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, source);
@@ -278,7 +301,12 @@ export function createBlockEncoder(renderer) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, target, 0);
       gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
-      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('The block texture target is not renderable.');
+      if (!fboChecked) {
+        if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+          throw new Error('The block texture target is not renderable.');
+        }
+        fboChecked = true;
+      }
 
       gl.useProgram(program);
       gl.bindVertexArray(vao);
@@ -290,8 +318,10 @@ export function createBlockEncoder(renderer) {
       gl.bindTexture(gl.TEXTURE_2D, source);
       gl.bindSampler(0, null);
       gl.uniform1i(uniforms.source, 0);
+      gl.uniform1i(uniforms.plain, srgb ? 0 : 1);
       let row = 0;
-      for (const [index, [w, h]] of levels.entries()) {
+      for (let index = 0; index < levels.length; index++) {
+        const [w, h] = levels[index];
         const bw = Math.ceil(w / 4), bh = Math.ceil(h / 4);
         gl.viewport(0, row, bw, bh);
         gl.uniform1i(uniforms.level, index);
@@ -309,35 +339,106 @@ export function createBlockEncoder(renderer) {
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
       const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
       gl.flush();
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      gl.deleteFramebuffer(framebuffer);
-      gl.deleteTexture(source);
-      gl.deleteTexture(target);
-      renderer.resetState();
-      await waitFor(sync);
-      const words = new Uint32Array(bytes / 4);
-      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buffer);
-      gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, words);
-      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-      return blockLevelData(words, levels, rowWidth);
-    } finally {
+      gl.deleteTexture(source); srcAlive = false;
+      gl.deleteTexture(target); tgtAlive = false;
+      bufAlive = false; // ownership moves to inFlight
+      scheduleStateReset();
+      inFlight.push({ sync, buffer, bytes, levels, rowWidth, resolve, reject });
+    } catch (error) {
       if (!gl.isContextLost()) {
         gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-        gl.deleteBuffer(buffer);
-        if (gl.isFramebuffer(framebuffer)) { gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.deleteFramebuffer(framebuffer); }
-        if (gl.isTexture(source)) gl.deleteTexture(source);
-        if (gl.isTexture(target)) gl.deleteTexture(target);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        if (srcAlive) gl.deleteTexture(source);
+        if (tgtAlive) gl.deleteTexture(target);
+        if (bufAlive) gl.deleteBuffer(buffer);
       }
-      renderer.resetState();
+      scheduleStateReset();
+      reject(error);
     }
+  }
+
+  function pump() {
+    while (inFlight.length < MAX_IN_FLIGHT && pending.length > 0 && !disposed) {
+      submitJob(pending.shift());
+    }
+    if (inFlight.length > 0 && pollTimer === null) {
+      pollTimer = setTimeout(pollInFlight, 1);
+    }
+  }
+
+  function pollInFlight() {
+    pollTimer = null;
+    if (disposed || gl.isContextLost()) {
+      const err = new Error('The block texture encoder was released.');
+      while (inFlight.length) {
+        const item = inFlight.shift();
+        if (!gl.isContextLost()) { gl.deleteSync(item.sync); gl.deleteBuffer(item.buffer); }
+        item.reject(err);
+      }
+      while (pending.length) pending.shift().reject(err);
+      return;
+    }
+    let drained = 0;
+    while (inFlight.length > 0) {
+      const item = inFlight[0];
+      const status = gl.clientWaitSync(item.sync, 0, 0);
+      if (status === gl.TIMEOUT_EXPIRED) break;
+      inFlight.shift();
+      gl.deleteSync(item.sync);
+      if (status === gl.WAIT_FAILED) {
+        gl.deleteBuffer(item.buffer);
+        item.reject(new Error('The GPU could not finish a block texture.'));
+      } else {
+        try {
+          const words = new Uint32Array(item.bytes / 4);
+          gl.bindBuffer(gl.PIXEL_PACK_BUFFER, item.buffer);
+          gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, words);
+          gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+          gl.deleteBuffer(item.buffer);
+          item.resolve(blockLevelData(words, item.levels, item.rowWidth));
+        } catch (error) {
+          gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+          gl.deleteBuffer(item.buffer);
+          item.reject(error);
+        }
+      }
+      drained++;
+    }
+    if (drained > 0) scheduleStateReset();
+    pump();
+  }
+
+  /**
+   * Compresses an image (width and height powers of two, at least 4) into block compressed levels.
+   * @returns {Promise<{ alpha: boolean, levels: { width: number, height: number, data: Uint8Array }[] }>}
+   */
+  function encode(image, { srgb = true } = {}) {
+    if (disposed) return Promise.reject(new Error('The block texture encoder was released.'));
+    return new Promise((resolve, reject) => {
+      pending.push({ image, srgb, resolve, reject });
+      pump();
+    });
   }
 
   return {
     encode,
     dispose() {
       disposed = true;
-      gl.deleteProgram(program);
-      gl.deleteVertexArray(vao);
+      if (pollTimer !== null) { clearTimeout(pollTimer); pollTimer = null; }
+      const err = new Error('The block texture encoder was released.');
+      while (inFlight.length) {
+        const item = inFlight.shift();
+        if (!gl.isContextLost()) { gl.deleteSync(item.sync); gl.deleteBuffer(item.buffer); }
+        item.reject(err);
+      }
+      while (pending.length) pending.shift().reject(err);
+      if (!gl.isContextLost()) {
+        gl.deleteFramebuffer(framebuffer);
+        gl.deleteProgram(program);
+        gl.deleteVertexArray(vao);
+      }
     },
   };
 }

@@ -72,7 +72,9 @@ test('Ctrl+A never selects the page, and Ctrl with a fly key flies', () => {
   assert.equal(ctrlChord('KeyA', { flying: true, ctrlHeldMs: 500, moveKeys }), 'fly');
   assert.equal(ctrlChord('KeyA', { flying: true, ctrlHeldMs: 40, moveKeys }), 'swallow');
   assert.equal(ctrlChord('KeyW', { flying: true, ctrlHeldMs: 10, moveKeys }), 'fly');
-  assert.equal(ctrlChord('Space', { flying: true, moveKeys }), 'fly');
+  // Ctrl+Space previews a segment; Space only rises with Ctrl down once a fly key or the look button already flies the camera.
+  assert.equal(ctrlChord('Space', { flying: true, moveKeys }), null);
+  assert.equal(ctrlChord('Space', { flying: true, held: true, moveKeys }), 'fly');
   assert.equal(ctrlChord('KeyW', { flying: false, moveKeys }), null);
   assert.equal(ctrlChord('KeyK', { flying: true, moveKeys }), null);
 });

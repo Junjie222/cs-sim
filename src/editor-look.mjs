@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { SKY_PRESETS } from './custom-sky.mjs';
+import { EXTRA_COLORS, EXTRA_FIELDS, EXTRA_PRESETS, LOOK_CHOICES, pictureStyleIsNeutral } from './look-extra.mjs';
+import { lensFocus } from './look-focus.mjs';
 
 // Scene and grade settings for the replay editor. Every field is a plain number or hex color so a
 // look can be saved with a take, in settings, and copied between maps.
@@ -43,16 +45,17 @@ export const LOOK_FIELDS = Object.freeze({
   bloomSize: { min: 0, max: 1, step: 0.01, value: 0.5, label: 'Glow size' },
   halation: { min: 0, max: 1, step: 0.01, value: 0, label: 'Halation' },
   flare: { min: 0, max: 1, step: 0.01, value: 0, label: 'Lens flare' },
-  streak: { min: 0, max: 1, step: 0.01, value: 0, label: 'Anamorphic streak' },
+  streak: { min: 0, max: 1, step: 0.01, value: 0, label: 'Light streak' },
   chromatic: { min: 0, max: 1, step: 0.01, value: 0, label: 'Lens fringe' },
   distortion: { min: -1, max: 1, step: 0.01, value: 0, label: 'Lens distortion' },
   grainSize: { min: 0.5, max: 3, step: 0.05, value: 1, label: 'Grain size' },
   grainColor: { min: 0, max: 1, step: 0.01, value: 0, label: 'Grain colour' },
-  dof: { min: 0, max: 1, step: 0.01, value: 0, label: 'Depth of field' },
-  // Meters to the focus plane; 0 focuses on the centre of the frame.
-  focus: { min: 0, max: 50, step: 0.25, value: 0, label: 'Focus', unit: 'm' },
+  dof: { min: 0, max: 1, step: 0.01, value: 0, own: true, label: 'Depth of field' },
+  // Meters to the focus plane; 0 focuses on the centre of the frame. `own` fields have their control in a panel (look-tools.mjs).
+  focus: { min: 0, max: 200, step: 0.25, value: 0, own: true, label: 'Focus', unit: 'm' },
+  ...EXTRA_FIELDS,
 });
-export const LOOK_COLORS = Object.freeze({ fogColor: '#9ba8b5', sunColor: '#ffffff', ambientColor: '#ffffff' });
+export const LOOK_COLORS = Object.freeze({ fogColor: '#9ba8b5', sunColor: '#ffffff', ambientColor: '#ffffff', ...EXTRA_COLORS });
 export const LETTERBOX_RATIOS = Object.freeze([0, 1.85, 2, 2.39]);
 
 export const DEFAULT_LOOK = Object.freeze({
@@ -64,6 +67,7 @@ export const DEFAULT_LOOK = Object.freeze({
   skybox: 'map',
   // 'map' lights the map with its own sun; 'placed' moves it to sunAzimuth / sunElevation (sun-placement.mjs).
   sunPlace: 'map',
+  ...Object.fromEntries(Object.entries(LOOK_CHOICES).map(([name, field]) => [name, field.value])),
 });
 export const SUN_PLACES = Object.freeze(['map', 'placed']);
 
@@ -96,6 +100,7 @@ export const LOOK_PRESETS = Object.freeze({
     saturation: 1.05, contrast: 1.08, tint: -0.2, skybox: 'toxic' },
   neon: { name: 'Neon dusk', sun: 0.55, ambient: 0.75, sunColor: '#ffb06a', ambientColor: '#e0b6e8', fogColor: '#8a3a8c', fog: 0.2,
     saturation: 1.2, contrast: 1.1, temperature: 0.1, tint: 0.25, bloom: 0.35, vignette: 0.3, skybox: 'neon' },
+  ...EXTRA_PRESETS,
 });
 
 const HEX = /^#[0-9a-f]{6}$/i;
@@ -118,6 +123,7 @@ export function normalizeLook(look) {
   if (LETTERBOX_RATIOS.includes(look.letterbox)) result.letterbox = look.letterbox;
   if (typeof look.skybox === 'string' && Object.hasOwn(SKY_PRESETS, look.skybox)) result.skybox = look.skybox;
   if (SUN_PLACES.includes(look.sunPlace)) result.sunPlace = look.sunPlace;
+  for (const [name, field] of Object.entries(LOOK_CHOICES)) if (look[name] !== undefined) result[name] = field.clean(look[name]) ?? field.value;
   if (typeof look.preset === 'string' && (Object.hasOwn(LOOK_PRESETS, look.preset) || look.preset === 'custom' || /^user:[a-z0-9-]{1,40}$/.test(look.preset))) {
     result.preset = look.preset;
   }
@@ -141,7 +147,7 @@ export function sceneLookIsNeutral(look) {
 export function gradeIsNeutral(look) {
   return look.saturation === 1 && look.contrast === 1 && look.temperature === 0 && look.tint === 0 &&
     look.vignette === 0 && look.grain === 0 && look.sharpen === 0 && look.bloom === 0 && look.chromatic === 0 && !look.letterbox &&
-    look.halation === 0 && look.flare === 0 && look.streak === 0 && look.distortion === 0 && !(look.lightning > 0);
+    look.halation === 0 && look.flare === 0 && look.streak === 0 && look.distortion === 0 && !(look.lightning > 0) && pictureStyleIsNeutral(look);
 }
 
 /** True when the world needs no screen-space pass: no atmosphere (world-fx.mjs) and no reflections (ssr.mjs). */
@@ -171,6 +177,9 @@ function baseFor(scene) {
     } else if (node.isHemisphereLight || node.isAmbientLight) {
       base.lights.push({ light: node, kind: 'ambient', intensity: node.intensity, color: node.color.clone(),
         groundColor: node.groundColor?.clone() });
+    } else if (node.userData.worldLight) {
+      // The probe light of a batched map's props (map-native-light.mjs).
+      base.probeLight = node.userData.worldLight.ambient;
     }
     if (!node.material) return;
     const sky = node.renderOrder <= -1000 || /sky/i.test(node.name) || /sky/i.test(node.parent?.name ?? '');
@@ -216,6 +225,7 @@ export function applySceneLook(scene, look) {
       row.light.groundColor?.copy(row.groundColor).multiply(ambientColor);
     }
   }
+  base.probeLight?.value.copy(ambientColor).multiplyScalar(look.ambient);
   // Baked lightmaps hold both sun and bounce light.
   const baked = look.sun * 0.55 + look.ambient * 0.45;
   for (const row of base.lightmaps) {
@@ -383,7 +393,8 @@ const blurLooks = new WeakMap();
  * back for the same input, so callers can compare them by identity.
  */
 export function lookForMotionBlur(look, blur) {
-  if (!(blur > 0) || !(look.dof > 0)) return look;
+  // Focus of the newer kind is drawn before the blur gathers (view.mjs), so the two go together.
+  if (!(blur > 0) || !(look.dof > 0) || lensFocus(look)) return look;
   let derived = blurLooks.get(look);
   if (!derived) blurLooks.set(look, derived = { ...look, dof: 0 });
   return derived;

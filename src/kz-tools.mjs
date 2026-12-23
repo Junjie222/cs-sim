@@ -1,4 +1,4 @@
-import { SOURCE_UNITS_PER_METER, STAND_HEIGHT, standingPosition } from './movement.mjs';
+import { STAND_HEIGHT, standingPosition } from './movement.mjs';
 import { tracePracticeShot } from './match.mjs';
 import { parseReplay, replayDuration, sampleReplay } from './replay.mjs';
 
@@ -119,76 +119,6 @@ export function resolveCrosshairTeleport(map, aimPose, maxDistance = 42) {
     if (spot) return spot;
   }
   return null;
-}
-
-/** Tracks live CS:GO / KZ strafe telemetry: Source units/s, gain/loss, sync %, pre-speed, jump distance. */
-export function createStrafeTracker() {
-  return {
-    unitsSpeed: 0,
-    prevSpeed: 0,
-    trend: 0,
-    airborne: false,
-    airTicks: 0,
-    syncTicks: 0,
-    strafeCount: 0,
-    lastStrafeSign: 0,
-    takeoffPos: null,
-    preSpeed: 0,
-    peakSpeed: 0,
-    lastJump: null,
-  };
-}
-
-export function resetStrafeTracker(tracker) {
-  Object.assign(tracker, createStrafeTracker());
-}
-
-export function stepStrafeTracker(tracker, player, input, yawDelta, events = []) {
-  const speedMs = Math.hypot(player.vx, player.vz);
-  const units = speedMs * SOURCE_UNITS_PER_METER;
-  const deltaSpeed = units - tracker.prevSpeed;
-  tracker.trend = deltaSpeed > 0.35 ? 1 : deltaSpeed < -0.35 ? -1 : 0;
-  tracker.unitsSpeed = units;
-
-  const tookOff = !player.grounded && (!tracker.airborne || events.some(e => e === 'jump' || e === 'bhop' || e === 'jumpbug'));
-  if (tookOff) {
-    tracker.airborne = true;
-    tracker.airTicks = 0;
-    tracker.syncTicks = 0;
-    tracker.strafeCount = 0;
-    tracker.lastStrafeSign = 0;
-    tracker.takeoffPos = { x: player.x, y: player.y, z: player.z };
-    tracker.preSpeed = units;
-    tracker.peakSpeed = units;
-  } else if (!player.grounded && tracker.airborne) {
-    tracker.airTicks += 1;
-    tracker.peakSpeed = Math.max(tracker.peakSpeed, units);
-    const strafe = input?.strafe ?? 0;
-    const strafeSign = strafe > 0 ? 1 : strafe < 0 ? -1 : 0;
-    if (strafeSign !== 0 && strafeSign !== tracker.lastStrafeSign) {
-      tracker.strafeCount += 1;
-      tracker.lastStrafeSign = strafeSign;
-    }
-    const synced = (strafe < 0 && yawDelta > 1e-4) || (strafe > 0 && yawDelta < -1e-4) || deltaSpeed > 0.12;
-    if (synced) tracker.syncTicks += 1;
-  } else if (player.grounded && tracker.airborne) {
-    if (tracker.airTicks >= 16 && tracker.takeoffPos) {
-      const distanceM = Math.hypot(player.x - tracker.takeoffPos.x, player.z - tracker.takeoffPos.z);
-      const distanceUnits = distanceM * SOURCE_UNITS_PER_METER;
-      const syncPct = Math.round(100 * tracker.syncTicks / Math.max(1, tracker.airTicks));
-      tracker.lastJump = {
-        distanceUnits: Math.round(distanceUnits),
-        preSpeed: Math.round(tracker.preSpeed),
-        peakSpeed: Math.round(tracker.peakSpeed),
-        syncPct,
-        strafes: tracker.strafeCount,
-        kind: events.includes('jumpbug') ? 'JB' : events.includes('edgebug') ? 'EB' : tracker.preSpeed >= 255 ? 'BHOP' : 'LJ',
-      };
-    }
-    tracker.airborne = false;
-  }
-  tracker.prevSpeed = units;
-  return tracker;
 }
 
 /**

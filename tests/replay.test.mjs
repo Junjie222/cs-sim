@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { BOT_FALL_SECONDS, OPERATOR_SLOT, P250_SLOT } from '../src/match.mjs';
+import { AWP_SLOT, BOT_FALL_SECONDS, OPERATOR_SLOT, P250_SLOT, USP_SLOT } from '../src/match.mjs';
 import { createReplayKnifeCache } from '../src/replay-knife.mjs';
 import { createViewmodelState, stepViewmodelState, viewmodelMotion } from '../src/viewmodel-motion.mjs';
 import {
@@ -192,14 +192,33 @@ test('keeps both Operator zoom stages when saving and scrubbing a take', () => {
   assert.throws(() => parseReplay(JSON.stringify(replay), ['harbor']), /combat state|replay frame/i);
 });
 
+test('a take keeps the CS2 scope it saw: its field of view, the error behind the blur and a silencer taken off', () => {
+  const take = recorder();
+  take.capture(pose, [], { weapon: AWP_SLOT, scoped: true, scopeLevel: 1, zoomFov: 40, inaccuracy: 0.0125 });
+  take.capture(pose, [], { weapon: USP_SLOT, unsilenced: true });
+  take.capture(pose, [], { weapon: USP_SLOT });
+  const replay = parseReplay(JSON.stringify(take.finish()), ['harbor']);
+  assert.deepEqual([sampleReplay(replay, 0).zoomFov, sampleReplay(replay, 0).inaccuracy], [40, 0.0125]);
+  assert.equal(sampleReplay(replay, 1 / 128).unsilenced, true);
+  assert.deepEqual([sampleReplay(replay, 2 / 128).unsilenced, sampleReplay(replay, 2 / 128).zoomFov], [undefined, undefined]);
+  // Takes from before these fields read as they did.
+  assert.equal('zoomFov' in parseReplay(jsonReplay(), ['harbor']).frames[0], false);
+  for (const change of [{ zoomFov: 120 }, { inaccuracy: -1 }, { scoped: undefined, scopeLevel: undefined }]) {
+    const broken = structuredClone(replay);
+    Object.assign(broken.frames[0], change);
+    assert.throws(() => parseReplay(JSON.stringify(broken), ['harbor']), /combat state|replay frame/i, JSON.stringify(change));
+  }
+});
+
 test('keeps placed enemy fire and interpolates sway while the death camera starts on the hit tick', () => {
   const take = recorder();
   const alive = { weapon: 0, health: 22, practiceBots: true, bots: [[0, 0, 1, 0, 0, 100, false]] };
   take.capture(pose, [], alive);
-  take.capture(pose, [], { ...alive, health: 0, sway: [0.1, -0.05], bots: [[0, 0, 1, 0, 0, 100, true]] });
+  take.capture(pose, [], { ...alive, health: 0, csTurn: [0.6, -0.2], sway: [0.1, -0.05], bots: [[0, 0, 1, 0, 0, 100, true]] });
   take.capture(pose, [], { ...alive, health: 0 });
   const loaded = parseReplay(JSON.stringify(take.finish()), ['harbor']);
   assert.equal(sampleReplay(loaded, 0.5 / 128).deathAge, undefined);
+  assert.ok(Math.abs(sampleReplay(loaded, 0.5 / 128).csTurn[0] - 0.3) < 1e-8);
   assert.deepEqual(sampleReplay(loaded, 0.5 / 128).sway, [0.05, -0.025]);
   const dead = sampleReplay(loaded, 1.5 / 128);
   assert.equal(dead.deathAge, 0.5 / 128);
@@ -329,6 +348,17 @@ test('samples positions and velocities between ticks and takes the shorter yaw p
   });
 });
 
+test('new Counter-Strike takes keep the viewmodel level through jumps; takes from before keep the dip they were made with', () => {
+  const recorder = createRecorder({ mapId: 'harbor', tickRate: 128 });
+  for (let i = 0; i < 40; i++) recorder.capture({ ...pose, vy: i < 20 ? -4 : 0, grounded: i >= 20 }, [], { weapon: 0, csTurn: [0, 0] });
+  const saved = JSON.parse(JSON.stringify(recorder.finish()));
+  const now = parseReplay(JSON.stringify(saved), ['harbor']);
+  assert.equal(now.steadyAir, true);
+  assert.equal(sampleReplay(now, 24 / 128).airY, 0);
+  delete saved.steadyAir;
+  assert.ok(sampleReplay(parseReplay(JSON.stringify(saved), ['harbor']), 24 / 128).airY < -0.0005);
+});
+
 test('legacy POV playback reconstructs live landing motion through repeated jumps, scrubs and export subframes', () => {
   const recorder = createRecorder({ mapId: 'harbor', tickRate: 128 });
   const state = createViewmodelState();
@@ -448,7 +478,8 @@ test('retains a shot path across a switch and samples the exact secondary knife 
   assert.equal(replay.frames[1].tracer, undefined);
   const switched = sampleReplay(replay, 1.5 / 128);
   assert.equal(switched.fireAge, Infinity);
-  assert.deepEqual(switched.tracers, [{ ...tracer, age: 1.5 / 128 }]);
+  // It still says which gun fired it, for the tracer that gun has.
+  assert.deepEqual(switched.tracers, [{ ...tracer, own: true, weapon: 0, age: 1.5 / 128 }]);
   assert.equal(sampleReplay(replay, 5 / 128).secondaryShot, true);
   assert.equal(sampleReplay(replay, 7 / 128).secondaryShot, undefined);
   assert.equal(sampleReplay(replay, 9 / 128).secondaryShot, undefined);
@@ -586,4 +617,12 @@ test('rejects malformed optional combat fields during import', () => {
       /combat data at replay frame 1/,
     );
   }
+});
+
+test('CS turn lag interpolates across the yaw seam without snapping through zero', () => {
+  const take = recorder();
+  for (const yaw of [3.1, -3.1]) take.capture(pose, [], { weapon: 0, csTurn: [yaw, 0] });
+  const loaded = parseReplay(JSON.stringify(take.finish()), ['harbor']);
+  const turn = sampleReplay(loaded, 0.5 / 128).csTurn;
+  assert.ok(Math.abs(Math.abs(turn[0]) - Math.PI) < 1e-8);
 });

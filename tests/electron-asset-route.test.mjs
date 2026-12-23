@@ -21,6 +21,7 @@ function loadResolver() {
   }
   const fakeRequire = id => {
     if (id === 'electron') return electron
+    if (id === './legacy-pov-maps.json' || id === './asset-folders.json') return require(`../src/${id.slice(2)}`)
     if (id.startsWith('node:')) return require(id)
     return {}
   }
@@ -35,8 +36,16 @@ function loadResolver() {
 const { resolveSandboxAsset, files, assetFolders, registerPackFile, packFileFor, mapLoadFiles } = loadResolver()
 const appRoot = path.resolve(root, 'test-app-root')
 
+test('armory only exposes the listed local material sheets', () => {
+  const base = 'sandbox://studio/assets/legacy-pov/ak47/'
+  assert.equal(resolveSandboxAsset(appRoot, base + 'ak47_color_psd_1f318532.png'),
+    path.join(appRoot, 'assets', 'legacy-pov', 'ak47', 'ak47_color_psd_1f318532.png'))
+  assert.equal(resolveSandboxAsset(appRoot, base + 'weapon_rif_ak47.glb'), null)
+  assert.equal(resolveSandboxAsset(appRoot, base + 'unknown.png'), null)
+})
+
 test('sandbox asset folders allow glove skins, weapon icons, finish swatches and blood decals', () => {
-  assert.deepEqual([...assetFolders].sort(), ['/assets/blood-decals/', '/assets/finishes/', '/assets/glove-skins/', '/assets/weapon-icons/'])
+  assert.deepEqual([...assetFolders].sort(), ['/assets/audio/gokz/', '/assets/audio/steps/', '/assets/audio/world/', '/assets/blood-decals/', '/assets/finishes/', '/assets/glove-skins/', '/assets/impact-fx/', '/assets/map-thumbs/', '/assets/scaleform/', '/assets/utility/', '/assets/weapon-icons/'])
   assert.equal(resolveSandboxAsset(appRoot, 'sandbox://studio/assets/glove-skins/sport-frosty/sport_frosty_color.png'),
     path.join(appRoot, 'assets', 'glove-skins', 'sport-frosty', 'sport_frosty_color.png'))
   assert.equal(resolveSandboxAsset(appRoot, 'sandbox://studio/assets/weapon-icons/0.svg'),
@@ -82,10 +91,7 @@ test('sandbox protocol handler uses the shared resolver and packaged builds incl
   for (const glob of ['assets/glove-skins/**/*.png', 'assets/finishes/**/*.png', 'assets/weapon-icons/**/*.svg']) {
     assert.ok(pkg.build.files.includes(glob), `package.json build.files includes ${glob}`)
   }
-  const tauriWeb = readFileSync(path.join(root, 'tools', 'build-tauri-web.cjs'), 'utf8')
-  for (const folder of ['glove-skins', 'finishes', 'weapon-icons']) {
-    assert.match(tauriWeb, new RegExp(`fs\\.cp\\(path\\.join\\(root, 'assets', '${folder}'\\)`))
-  }
+  // tests/packaged-assets.test.mjs runs the shared folder list against every asset path the renderer asks for.
 })
 
 test('a map read keeps its own pack tokens, so armory files never push a loading map\'s layers out', () => {

@@ -7,12 +7,15 @@ export const isScreenTarget = target => !target || target.userData?.screen === t
 /** True when what is being drawn now ends up on screen: passes that skip offscreen targets check this. */
 export const onScreen = renderer => isScreenTarget(renderer.getRenderTarget?.() ?? null);
 
-/** The size of the screen being drawn: a pipeline target's, else the canvas's drawing buffer. */
+/**
+ * The size of the screen being drawn, in pixels: what a pipeline target's viewport covers (dynamic resolution draws into
+ * part of a target that keeps its size), else the canvas's drawing buffer.
+ */
 export function screenSize(renderer, out = { width: 0, height: 0 }) {
   const target = renderer.getRenderTarget?.() ?? null;
   if (target?.userData?.screen) {
-    out.width = target.width;
-    out.height = target.height;
+    out.width = target.viewport?.z || target.width;
+    out.height = target.viewport?.w || target.height;
   } else {
     out.width = renderer.domElement?.width ?? 1;
     out.height = renderer.domElement?.height ?? 1;

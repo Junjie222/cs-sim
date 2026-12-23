@@ -94,9 +94,14 @@ let hashCacheFile = null;
 let hashCacheSave = null;
 let hashCacheDirty = false;
 let hashCacheWrite = Promise.resolve();
+// Map packs share their armory, audio and team rigs through hard links, so the key names the file on disk and not the
+// path: a map opened for the first time only hashes its own scene and layers. A filesystem without file ids (ino 0)
+// keeps the path in the key.
 function fileHashKey(record) {
   const info = record?.info;
-  return info && record.filename ? `${record.filename}|${info.dev}|${info.ino}|${info.size}|${info.mtimeNs}` : null;
+  if (!info || !record.filename) return null;
+  const identity = Number(info.ino) ? '' : record.filename;
+  return `${identity}|${info.dev}|${info.ino}|${info.size}|${info.mtimeNs}`;
 }
 
 // A hit moves the entry to the newest end of the Map's insertion order, so eviction drops the least recently used.
@@ -361,10 +366,10 @@ function locatedRecords(records, locateFile) {
   });
 }
 
-async function readDirectorMap(documents, id, { armorySlots = null, lightmap = true, locateFile } = {}) {
+async function readDirectorMap(documents, id, { armorySlots = null, lightmap = true, armoryAudio = true, teamModels = true, worldDetail = 0, locateFile } = {}) {
   const map = supportedMap(id);
   const locate = map.external && typeof locateFile === 'function';
-  const { records, sceneLocated } = await readPreparedMap(documents, map, armorySlots, lightmap, locate);
+  const { records, sceneLocated } = await readPreparedMap(documents, map, armorySlots, lightmap, locate, { armoryAudio, teamModels, worldDetail });
   const reply = rest => locate ? locatedRecords(rest, locateFile) : transferable(rest);
   if (!sceneLocated) return reply(records);
   // The verified scene goes to the page as a pack URL too, whatever its size: one stream the page fetches alongside
@@ -393,7 +398,29 @@ async function readDirectorMapArmory(documents, id, slots) {
   throw lastError ?? new Error(`No prepared ${map.name} pack was found.`);
 }
 
-async function readPreparedMap(documents, map, armorySlots = null, lightmap = true, locate = false) {
+// Reads named agents, first-person hands and glove layers ("t", "ct", "ct-hands", "glove-<layer>") of a map pack: the
+// gloves a player picks after the map has loaded, and whatever a session is still missing.
+async function readDirectorMapModels(documents, id, names, { locateFile } = {}) {
+  const map = supportedMap(id);
+  if (!Array.isArray(names)) throw new Error('Choose the models to read.');
+  if (!map.external) return [];
+  const locations = await mapLocations(documents);
+  let lastError;
+  for (const { root, directory } of locations.get(map.code)) {
+    try {
+      const located = await inspectMapLocation(root, directory, map);
+      if (located.legacy) return [];
+      const { manifest, read } = await readMapManifest(root, located.scene.relativePath, map, located.manifest, Boolean(locateFile));
+      const records = await readMapTeamModels(read, manifest.teamModels, names);
+      return locateFile ? locatedRecords(records, locateFile) : transferable(records);
+    } catch (error) {
+      if (error.code !== 'ENOENT') lastError = error;
+    }
+  }
+  throw lastError ?? new Error(`No prepared ${map.name} pack was found.`);
+}
+
+async function readPreparedMap(documents, map, armorySlots = null, lightmap = true, locate = false, { armoryAudio = true, teamModels = true, worldDetail = 0 } = {}) {
   const locations = await mapLocations(documents);
   let lastError;
   for (const { root, directory } of locations.get(map.code)) {
@@ -416,7 +443,7 @@ async function readPreparedMap(documents, map, armorySlots = null, lightmap = tr
       const expectedHash = located.manifest.scene.sha256;
       const [scene, mapLayers, mapExtras] = await Promise.all([
         scenePromise,
-        readPreparedMapLayers(root, { relativePath: located.scene.relativePath }, map, located.manifest, documents, expectedHash, armorySlots, lightmap, locate),
+        readPreparedMapLayers(root, { relativePath: located.scene.relativePath }, map, located.manifest, documents, expectedHash, armorySlots, lightmap, locate, { armoryAudio, teamModels, worldDetail }),
         extrasPromise,
       ]);
       const actualHash = sceneLocated ? scene.sceneSha256 : verifiedSha256(scene);
@@ -544,7 +571,7 @@ async function readMapManifest(root, scenePath, map, suppliedManifest, locate = 
   return { manifest, read, inspect };
 }
 
-async function readPreparedMapLayers(root, scene, map = maps[0], suppliedManifest, documents, expectedSceneHash = null, armorySlots = null, loadLightmap = true, locate = false) {
+async function readPreparedMapLayers(root, scene, map = maps[0], suppliedManifest, documents, expectedSceneHash = null, armorySlots = null, loadLightmap = true, locate = false, { armoryAudio: loadArmoryAudio = true, teamModels: loadTeamModels = true, worldDetail = 0 } = {}) {
   const { manifest, read } = await readMapManifest(root, scene.relativePath, map, suppliedManifest, locate);
   const sceneHash = expectedSceneHash ?? verifiedSha256(scene);
   if (manifest.scene.sha256 !== sceneHash) throw new Error(`The prepared ${map.name} scene does not match its manifest.`);
@@ -554,31 +581,36 @@ async function readPreparedMapLayers(root, scene, map = maps[0], suppliedManifes
   const sun = manifest.layers?.sun?.sun;
   const sky = manifest.layers?.sky_dome;
   const environmentLayer = map.external ? readEnvironmentLayer(read, manifest.layers).catch(() => []) : [];
-  const [colors, skyAssets, fogAsset, emissive, sunAsset, siteAssets, traversal, props, armory, armoryAudio, teams, lightmap, panorama, environment] = await Promise.all([
+  const [colors, skyAssets, fogAsset, emissive, sunAsset, siteAssets, traversal, props, armory, armoryAudio, teams, lightmap, panorama, environment, world] = await Promise.all([
     readColourLayer(read, manifest.layers?.colour, sceneHash).catch(() => []),
     readSkyLayer(read, sky, isHaven).catch(() => []),
     readPinnedLayer(read, fog, isHaven ? fogFile : /^source-fog\/[A-Za-z0-9_.-]+\.json$/).catch(() => []),
     readEmissiveLayer(read, manifest.layers?.emissive).catch(() => []),
     readPinnedLayer(read, sun, isHaven ? sunFile : /^source-lighting\/[A-Za-z0-9_.-]+\.json$/).catch(() => []),
-    readPinnedLayer(read, manifest.layers?.source_sites, 'source-sites/sites.json').catch(() => []),
+    readPinnedLayer(read, manifest.layers?.source_sites, 'source-sites/sites.json', 256 * 1024).catch(() => []),
     (manifest.layers?.source_traversal
       ? readPinnedLayer(read, manifest.layers.source_traversal, 'source-traversal/traversal.json')
       : readSourceTraversal(documents, map, scene.relativePath, sceneHash)).catch(() => []),
     readMapProps(read, manifest.layers?.source_props, documents, map, scene.relativePath, sceneHash).catch(() => []),
     readMapArmory(read, manifest.armory, armorySlots),
-    map.external ? readMapArmoryAudio(read, manifest.armoryAudio) : [],
-    map.external ? readMapTeamModels(read, manifest.teamModels) : [],
+    map.external && loadArmoryAudio ? readMapArmoryAudio(read, manifest.armoryAudio) : [],
+    map.external && loadTeamModels ? readMapTeamModels(read, manifest.teamModels, loadTeamModels) : [],
     map.external && loadLightmap ? readLightmapLayers(read, manifest.layers, map, sceneHash, environmentLayer, loadLightmap === 'atlas') : [],
     map.external ? readSkyPanoramaLayer(read, manifest.layers).catch(() => []) : [],
     environmentLayer,
+    map.external && locate && worldDetail > 0 ? readCsWorldLayers(read, map, sceneHash, worldDetail).catch(() => []) : [],
   ]);
   const siteFile = siteAssets[0];
+  if (map.external) {
+    const clips = await read('source-clips/player.json', 4 * megabyte).catch(() => null);
+    if (clips) traversal.push(clips);
+  }
   if (siteFile) {
     try {
       if (parseLocalJson(siteFile).scene !== sceneHash) siteAssets.length = 0;
     } catch { siteAssets.length = 0; }
   }
-  return [...colors, ...skyAssets, ...fogAsset, ...emissive, ...sunAsset, ...siteAssets, ...traversal, ...props, ...armory, ...armoryAudio, ...teams, ...lightmap, ...panorama, ...environment];
+  return [...colors, ...skyAssets, ...fogAsset, ...emissive, ...sunAsset, ...siteAssets, ...traversal, ...props, ...armory, ...armoryAudio, ...teams, ...lightmap, ...panorama, ...environment, ...world];
 }
 
 const mapAudioActions = ['fire', 'secondary', 'equip', 'reload', 'hit', 'zoomIn', 'zoomOut'];
@@ -632,8 +664,8 @@ async function readMapArmoryAudio(read, armoryAudio) {
 // source-teams/glove-<layer>.glb plus a { file, sha256 } sidecar. Each sidecar
 // names only its own file under source-teams/ and is verified like ct-hands.
 const gloveLayerIds = ['slick', 'specialist', 'handwrap', 'motorcycle', 'bloodhound', 'brokenfang', 'sporty'];
-async function readMapGloveLayers(read) {
-  const records = await Promise.all(gloveLayerIds.map(async layer => {
+async function readMapGloveLayers(read, wants = () => true) {
+  const records = await Promise.all(gloveLayerIds.filter(layer => wants(`glove-${layer}`)).map(async layer => {
     const file = `source-teams/glove-${layer}.glb`;
     const descriptor = await read(`source-teams/glove-${layer}.json`, 1024).then(parseLocalJson).catch(() => null);
     if (descriptor?.file !== file || !/^[a-f0-9]{64}$/.test(descriptor.sha256 ?? '')) return null;
@@ -643,17 +675,19 @@ async function readMapGloveLayers(read) {
   return records.filter(Boolean);
 }
 
-async function readMapTeamModels(read, teams) {
-  const assets = await Promise.all(['t', 'ct'].map(async team => {
+// `wanted` limits the read to the named models, so a map change reads only what the session does not hold yet.
+async function readMapTeamModels(read, teams, wanted = true) {
+  const wants = name => !Array.isArray(wanted) || wanted.includes(name);
+  const assets = await Promise.all(['t', 'ct'].filter(wants).map(async team => {
     const [record] = await readPinnedLayer(read, teams?.[team], `source-teams/${team}.glb`, 64 * megabyte).catch(() => []);
     return record && { ...record, teamModel: team };
   }));
   // First-person hardknuckles have different geometry and UVs from the
   // fingerless hands embedded in older packs. Keep the layer optional.
-  const descriptor = await read('source-teams/ct-hands.json', 1024).then(parseLocalJson).catch(() => null);
+  const descriptor = wants('ct-hands') && await read('source-teams/ct-hands.json', 1024).then(parseLocalJson).catch(() => null);
   const [hands] = await readPinnedLayer(read, descriptor, 'source-teams/ct-hands.glb', 32 * megabyte).catch(() => []);
   if (hands) assets.push({ ...hands, teamModel: 'ct-hands' });
-  assets.push(...await readMapGloveLayers(read));
+  assets.push(...await readMapGloveLayers(read, wants));
   return assets.filter(Boolean);
 }
 
@@ -694,7 +728,7 @@ async function readMapProps(read, layer, documents, map, scenePath, sceneHash) {
       return { ...file, relativePath: `${path.posix.dirname(scenePath)}/source-props/${name}` };
     };
   }
-  const descriptor = await get('props.json', 32 * 1024);
+  const descriptor = await get('props.json', megabyte);
   if (layer && verifiedSha256(descriptor) !== layer.sha256) return [];
   const doc = parseLocalJson(descriptor);
   if (doc.schema !== 'valorant-source-map-props-1' || doc.codename !== map.code || doc.scene !== sceneHash ||
@@ -782,6 +816,53 @@ async function readCsStationaryLights(read, map, sceneHash) {
     files.push(layer.file);
   }
   return files;
+}
+
+// CS2's source textures (tools/cs2/pack-source-textures.py) and native light (source-light/): descriptors pinned to the
+// scene hash and the files they pin by sha256. The texture files are hundreds of MiB, so they only ever go to the page as
+// URLs that it reads as streams, and only the sizes up to `detail` pixels are checked and sent.
+const worldTextureDir = 'source-textures', worldLightDir = 'source-light';
+const worldTiers = [[512, 512 * megabyte], [1024, 1024 * megabyte], [2048, 3072 * megabyte]];
+const worldLightNames = ['irradiance', 'directional', 'shadows', 'probes', 'probe-shadows', 'cubemaps'];
+async function readCsWorldLayers(read, map, sceneHash, detail, base = '') {
+  const descriptor = await read(`${base}${worldTextureDir}/materials.json`, 8 * megabyte);
+  const data = parseLocalJson(descriptor);
+  if (data?.schema !== 'strafe-cs-source-textures-1' || data.map !== map.code || data.scene !== sceneHash) return [];
+  const pinned = (directory, entry, name, limit) => entry?.file === name && /^[a-f0-9]{64}$/.test(entry.sha256 ?? '')
+    ? read(`${base}${directory}/${name}`, limit, entry.sha256).catch(() => null) : null;
+  const vertices = await pinned(worldTextureDir, data.files?.vertices, 'vertices.bin', 64 * megabyte);
+  const tiers = await Promise.all(worldTiers.filter(([size]) => size <= detail)
+    .map(([size, limit]) => pinned(worldTextureDir, data.files?.[size], `textures-${size}.bin`, limit)));
+  // Every map has the small file; without it, or with a broken vertex file, there is nothing to draw with.
+  if (!tiers[0] || data.files?.vertices && !vertices) return [];
+  // The mips continue from file to file, so a size that is deleted or damaged takes the larger ones with it.
+  const broken = tiers.findIndex(file => !file);
+  const usable = broken < 0 ? tiers : tiers.slice(0, broken);
+  const files = [descriptor, ...vertices ? [vertices] : [], ...usable.map(file => ({ ...file, stream: true }))];
+  const [light, sky] = await Promise.all([readCsWorldLight(read, pinned, map, sceneHash, base).catch(() => []),
+    base ? [] : readCsWorldSkybox(read, map, sceneHash, detail).catch(() => [])]);
+  return [...files, ...light, ...sky];
+}
+
+// The scenery behind the map (tools/cs2/pack-source-skybox.py): a small scene with the same two layers of its own.
+const worldSkyDir = 'source-skybox';
+async function readCsWorldSkybox(read, map, sceneHash, detail) {
+  const descriptor = await read(`${worldSkyDir}/skybox.json`, 64 * 1024);
+  const data = parseLocalJson(descriptor), scene = data?.glb;
+  if (data?.schema !== 'strafe-cs-source-skybox-1' || data.map !== map.code || data.scene !== sceneHash || typeof data.prefab !== 'string' ||
+    scene?.file !== 'skybox.glb' || !/^[a-f0-9]{64}$/.test(scene.sha256 ?? '')) return [];
+  const [glb, layers] = await Promise.all([read(`${worldSkyDir}/skybox.glb`, 64 * megabyte, scene.sha256),
+    readCsWorldLayers(read, { code: data.prefab }, scene.sha256, detail, `${worldSkyDir}/`)]);
+  return layers.length ? [descriptor, glb, ...layers] : [];
+}
+
+async function readCsWorldLight(read, pinned, map, sceneHash, base = '') {
+  const descriptor = await read(`${base}${worldLightDir}/light.json`, megabyte);
+  const data = parseLocalJson(descriptor);
+  if (data?.schema !== 'strafe-cs-native-light-1' || data.map !== map.code || data.scene !== sceneHash) return [];
+  const entries = Object.values(data.files ?? {}).filter(entry => worldLightNames.some(name => entry?.file === `${name}.bin`));
+  const files = await Promise.all(entries.map(entry => pinned(worldLightDir, entry, entry.file, 128 * megabyte)));
+  return files.every(Boolean) ? [descriptor, ...files.map(file => ({ ...file, stream: true }))] : [];
 }
 
 async function readLightmapLayers(read, layers, map, sceneHash, environmentLayer, wantAtlas = false) {
@@ -1599,6 +1680,6 @@ async function readWeaponAudioClip(documents, relativePath) {
 module.exports = {
   fileStillMatches, flushHashCache, locateDirectorMapArmory, useHashCache, findDirectorPack,
   listDirectorCosmetics, listDirectorMaps, listDirectorPlayers, listWeaponAudio,
-  readDirectorAgentHands, readDirectorCosmetic, readDirectorMap, readDirectorMapArmory, readDirectorPack,
+  readDirectorAgentHands, readDirectorCosmetic, readDirectorMap, readDirectorMapArmory, readDirectorMapModels, readDirectorPack,
   readDirectorPlayerAgent, readDirectorPlayerShared, readWeaponAudioClip,
 };

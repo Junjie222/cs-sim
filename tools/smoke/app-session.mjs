@@ -1,7 +1,7 @@
 // Starts cs-sim in an off-screen, unfocusable Electron window (STRAFE_SMOKE=1) and drives it over the
 // Chrome DevTools Protocol. It never takes pointer lock, starts the cursor guard or shows a window: every input
 // is dispatched inside the page.
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
@@ -114,7 +114,12 @@ export async function launchApp(outDir, { perf = false, benchmark = false, size 
   const close = async () => {
     await fs.writeFile(path.join(outDir, 'app.log'), log.join(''));
     ws.close();
+    // The GPU process can outlive the window by minutes, and the next run would then share the machine with it: end the
+    // whole tree and wait for it.
+    const gone = child.exitCode !== null || new Promise(resolve => child.once('exit', resolve));
+    if (process.platform === 'win32') await new Promise(resolve => execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], () => resolve()));
     child.kill();
+    await Promise.race([gone, sleep(15_000)]);
   };
   // `onEvent(method, params)` may be set to receive every CDP event (tracing, for example).
   return Object.assign(session, { pid: child.pid, port, saveDir, send, evaluate, waitFor, shot, key, tap, setValue, drag, waitForMenu, openTake, statuses, consoleErrors, close });

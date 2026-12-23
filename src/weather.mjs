@@ -47,6 +47,14 @@ const LIGHTNING_GLOW = 0.35;
 // At lightning 1 about one second in four has a strike.
 const LIGHTNING_RATE = 0.25;
 
+/** How bright one strike is `since` seconds after it began, about 1 at its peak. */
+export function strikeAt(since) {
+  if (!(since >= 0) || since > 3) return 0;
+  let strike = 0.12 * Math.exp(-since / LIGHTNING_GLOW);
+  for (const [delay, pulse] of LIGHTNING_PULSES) if (since >= delay) strike += pulse * Math.exp(-(since - delay) / LIGHTNING_DECAY);
+  return strike;
+}
+
 /**
  * Lightning brightness at `time` seconds for a 0-1 `amount`: 0 between strikes, about 1 at a strike's peak. The strikes
  * come from the take's clock alone, so scrubbing and every render of a take flash at the same moments.
@@ -61,12 +69,7 @@ export function lightningFlash(amount, time) {
     if (slotHash(index, 1) >= rate) continue;
     const since = time - (index + slotHash(index, 2) * 0.7);
     if (since < 0) continue;
-    const strength = 0.45 + 0.55 * slotHash(index, 3);
-    let strike = 0.12 * Math.exp(-since / LIGHTNING_GLOW);
-    for (const [delay, pulse] of LIGHTNING_PULSES) {
-      if (since >= delay) strike += pulse * Math.exp(-(since - delay) / LIGHTNING_DECAY);
-    }
-    flash = Math.max(flash, strike * strength);
+    flash = Math.max(flash, strikeAt(since) * (0.45 + 0.55 * slotHash(index, 3)));
   }
   return Math.min(1.2, flash);
 }

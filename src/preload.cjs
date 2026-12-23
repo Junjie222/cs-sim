@@ -14,11 +14,34 @@ contextBridge.exposeInMainWorld('studio', {
   writeVideoStream: (token, position, data) => ipcRenderer.invoke('video-stream-write', token, position, data),
   closeVideoStream: (token, commit, sidecar) => ipcRenderer.invoke('video-stream-close', token, commit, sidecar),
   revealLastSave: () => ipcRenderer.invoke('reveal-last-save'),
+  // How far a render is ({ progress } 0 to 1 on the taskbar, nothing to end it, { done } what it saved), and the last video (render-status.cjs).
+  renderStatus: state => ipcRenderer.invoke('render-status', state),
+  openLastVideo: () => ipcRenderer.invoke('open-last-video'),
+  // A folder of numbered frames, the folder renders go to, a frame on the clipboard (export-files.cjs).
+  exportFolder: {
+    open: details => ipcRenderer.invoke('export-folder-open', details),
+    write: (token, file, data) => ipcRenderer.invoke('export-folder-write', token, file, data),
+    close: (token, commit) => ipcRenderer.invoke('export-folder-close', token, commit),
+  },
+  // Videos made by an ffmpeg that is installed (ffmpeg-export.cjs): get, choose or reset where it is; then frames as RGBA, top row first.
+  ffmpeg: {
+    info: action => ipcRenderer.invoke('ffmpeg-info', action),
+    open: details => ipcRenderer.invoke('ffmpeg-open', details),
+    write: (token, frame) => ipcRenderer.invoke('ffmpeg-write', token, frame),
+    close: (token, commit, sidecar) => ipcRenderer.invoke('ffmpeg-close', token, commit, sidecar),
+  },
+  outputFolder: action => ipcRenderer.invoke('export-output-folder', action),
+  copyImage: data => ipcRenderer.invoke('export-copy-image', data),
+  setFullScreen: on => ipcRenderer.invoke('window-fullscreen', on),
   readDirectorPack: (includeHaven, slots) => ipcRenderer.invoke('read-director-pack', includeHaven, slots),
   listDirectorMaps: () => ipcRenderer.invoke('list-director-maps'),
+  openMapsFolder: () => ipcRenderer.invoke('open-maps-folder'),
   readDirectorMap: (id, options) => ipcRenderer.invoke('read-director-map', id, options),
   readDirectorMapArmory: (id, slots) => ipcRenderer.invoke('read-director-map-armory', id, slots),
   locateDirectorMapArmory: (id, slots) => ipcRenderer.invoke('locate-director-map-armory', id, slots),
+  readDirectorMapModels: (id, names) => ipcRenderer.invoke('read-director-map-models', id, names),
+  // Bytes of RAM the whole computer has free: the lobby gives models back when other programs are short of it.
+  freeMemory: () => process.getSystemMemoryInfo().free * 1024,
   listDirectorCosmetics: previousSignature => ipcRenderer.invoke('list-director-cosmetics', previousSignature),
   readDirectorCosmetic: key => ipcRenderer.invoke('read-director-cosmetic', key),
   readDirectorAgentHands: code => ipcRenderer.invoke('read-director-agent-hands', code),

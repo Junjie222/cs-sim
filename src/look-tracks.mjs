@@ -1,5 +1,7 @@
 import { LETTERBOX_RATIOS, LOOK_COLORS, LOOK_FIELDS, wrapField } from './editor-look.mjs';
 import { SKY_PRESETS } from './custom-sky.mjs';
+import { LOOK_CHOICES } from './look-extra.mjs';
+import { mixOklab } from './oklab.mjs';
 
 // Effect keyframes for the replay editor. Every Look and World setting is its own track: a list of keys that blend like
 // After Effects keyframes. A key holds a value `v` at time `t` and, on each side, an interpolation type and a bezier handle:
@@ -11,7 +13,7 @@ import { SKY_PRESETS } from './custom-sky.mjs';
 // their bezier is an Easy Ease and only the timing and type are editable.
 export const TRACK_KEY_LIMIT = 64;
 export const LOOK_TRACK_PROPS = Object.freeze([
-  ...Object.keys(LOOK_FIELDS), ...Object.keys(LOOK_COLORS), 'letterbox', 'skybox',
+  ...Object.keys(LOOK_FIELDS), ...Object.keys(LOOK_COLORS), 'letterbox', 'skybox', ...Object.keys(LOOK_CHOICES),
 ]);
 export const KEY_TYPE_PRESETS = Object.freeze(['easy', 'easyIn', 'easyOut', 'linear', 'hold', 'auto']);
 
@@ -51,6 +53,7 @@ export function cleanTrackValue(prop, value) {
   if (isColorProp(prop)) return typeof value === 'string' && HEX.test(value) ? value.toLowerCase() : undefined;
   if (prop === 'letterbox') return LETTERBOX_RATIOS.includes(value) ? value : undefined;
   if (prop === 'skybox') return typeof value === 'string' && Object.hasOwn(SKY_PRESETS, value) ? value : undefined;
+  if (Object.hasOwn(LOOK_CHOICES, prop)) return LOOK_CHOICES[prop].clean(value);
   return undefined;
 }
 
@@ -86,7 +89,8 @@ function cleanKey(prop, key) {
   fields.inSpd = finite(key.inSpd, fields.inSpd);
   fields.outSpd = finite(key.outSpd, fields.outSpd);
   if (!isNumericProp(prop)) { fields.inSpd = fields.outSpd = 0; }
-  return { t: round(key.t), v, ...fields, inInf: round6(fields.inInf), outInf: round6(fields.outInf), inSpd: round6(fields.inSpd), outSpd: round6(fields.outSpd) };
+  return { t: round(key.t), v, ...fields, inInf: round6(fields.inInf), outInf: round6(fields.outInf), inSpd: round6(fields.inSpd), outSpd: round6(fields.outSpd),
+    ...(key.lab === true && isColorProp(prop) && { lab: true }) };
 }
 
 function cleanTrack(prop, keys) {
@@ -122,7 +126,8 @@ export const trackKeyAt = (keys, t, snap = 1 / 128) => keys?.find(key => Math.ab
 export function setTrackKey(tracks, prop, t, value, fields, snap = 1 / 128) {
   const current = tracks?.[prop] ?? [];
   const existing = trackKeyAt(current, t, snap);
-  const key = { ...existing, ...fields, t: existing?.t ?? t, v: value };
+  // A colour key made from now on blends by eye (oklab.mjs); keys from before keep the blend they were made with.
+  const key = { ...(!existing && isColorProp(prop) && { lab: true }), ...existing, ...fields, t: existing?.t ?? t, v: value };
   return normalizeLookTracks({ ...tracks, [prop]: [...current.filter(row => row !== existing), key] });
 }
 
@@ -247,7 +252,7 @@ export function sampleTrack(prop, keys, t) {
   if (wrap) return wrapField(amount, LOOK_FIELDS[prop]);
   if (isNumericProp(prop)) return clamp(amount, LOOK_FIELDS[prop].min, LOOK_FIELDS[prop].max);
   // Colours blend; the sky and letterbox switch when the next key is reached.
-  if (isColorProp(prop)) return mixColor(a.v, b.v, clamp(amount, 0, 1));
+  if (isColorProp(prop)) return (a.lab || b.lab ? mixOklab : mixColor)(a.v, b.v, clamp(amount, 0, 1));
   return t >= b.t ? b.v : a.v;
 }
 
@@ -256,8 +261,18 @@ export function sampleLookTracks(look, tracks, t) {
   const props = Object.keys(tracks ?? {});
   if (!props.length) return look;
   const result = { ...look, preset: 'custom' };
+  if (look.focusTo !== undefined) { delete result.focusTo; delete result.focusMix; }
   for (const prop of props) result[prop] = sampleTrack(prop, tracks[prop], t);
+  if (tracks.focusOn) rackFocus(result, tracks.focusOn, t);
   return result;
+}
+
+/** Between two focus keys the focus is on its way from one subject to the other: `focusTo` is the next one and `focusMix` how far along. */
+function rackFocus(look, keys, t) {
+  const index = keys.findIndex((key, at) => key.t <= t && keys[at + 1]?.t > t);
+  if (index < 0 || keys[index].v === keys[index + 1].v) return;
+  const share = clamp(segmentAt('focusOn', keys, index, t), 0, 1);
+  if (share > 0) { look.focusTo = keys[index + 1].v; look.focusMix = share; }
 }
 
 /** True when two looks would draw the same frame. */
@@ -266,5 +281,7 @@ export function sameLook(a, b) {
   if (!a || !b) return false;
   for (const name of Object.keys(LOOK_FIELDS)) if (Math.abs(a[name] - b[name]) > 1e-6) return false;
   for (const name of Object.keys(LOOK_COLORS)) if (a[name] !== b[name]) return false;
+  for (const name of Object.keys(LOOK_CHOICES)) if (a[name] !== b[name]) return false;
+  if (a.focusTo !== b.focusTo || Math.abs((a.focusMix ?? 0) - (b.focusMix ?? 0)) > 1e-6) return false;
   return a.letterbox === b.letterbox && a.skybox === b.skybox && a.sunPlace === b.sunPlace;
 }

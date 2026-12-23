@@ -1,4 +1,5 @@
 import { Quaternion } from 'three';
+import { MAX_MAP_PROPS } from './map-breakables.mjs';
 
 const digest = /^[a-f0-9]{64}$/;
 const propId = /^[a-zA-Z0-9_-]{1,80}$/;
@@ -8,7 +9,7 @@ const equal = (a, b) => a.every((n, i) => n === b[i]);
 
 export function checkedMapProps(tracks, frameCount) {
   if (tracks === undefined) return undefined;
-  if (!Array.isArray(tracks) || tracks.length > 40) throw new Error('Invalid recorded map prop count.');
+  if (!Array.isArray(tracks) || tracks.length > MAX_MAP_PROPS) throw new Error('Invalid recorded map prop count.');
   const seen = new Set();
   return tracks.map(track => {
     if (!track || typeof track.id !== 'string' || !propId.test(track.id) || seen.has(track.id) || !digest.test(track.meshSha256) ||
@@ -83,6 +84,7 @@ export function createMapPropRecorder(snapshot) {
   // The JSON length of every track and key captured so far: an upper bound on what finish() writes, since simplify
   // only drops keys. A long recording counts it against its take size limit.
   let textLength = 0;
+  let firstTick;
   const push = (track, key) => {
     track.keys.push(key);
     textLength += JSON.stringify(key).length + 1;
@@ -92,11 +94,14 @@ export function createMapPropRecorder(snapshot) {
       return textLength;
     },
     capture(tick) {
+      firstTick ??= tick;
       for (const { id, meshSha256, p, q, s, visible } of snapshot()) {
         let track = tracks.get(id);
         if (!track) {
           track = { id, meshSha256, keys: [] };
           textLength += JSON.stringify({ ...track, keys: 0 }).length + 1;
+          // A map tells of its breakables only once they broke (map-props.mjs snapshot): until now this one was whole.
+          if (tick > firstTick) push(track, { tick: firstTick, p: [...p], q: [...q], s: [...s], visible: true });
         }
         const previous = track.keys.at(-1);
         if (previous && previous.visible === visible && equal(previous.p, p) && equal(previous.q, q) && equal(previous.s, s)) continue;

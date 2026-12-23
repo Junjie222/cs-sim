@@ -17,6 +17,12 @@ export const EXPORT_PRESETS = {
     'video-quality': 'size-10', ...plain } },
   uhd: { name: '4K60 max', values: { 'video-resolution': '2160', 'video-aspect': '16:9', 'video-fps': '60',
     'video-quality': 'max', ...plain } },
+  bhop60: { name: 'Bhop clip 1080p60 (8× blend)', values: { 'video-resolution': '1080', 'video-aspect': '16:9', 'video-fps': '60',
+    'video-quality': 'max', 'video-blend': '8', 'video-shutter': '1', 'video-fade-in': '0', 'video-fade-out': '0' } },
+  kz4k: { name: '4K60 clean movement (8× blend)', values: { 'video-resolution': '2160', 'video-aspect': '16:9', 'video-fps': '60',
+    'video-quality': 'max', 'video-blend': '8', 'video-shutter': '0.85', 'video-fade-in': '0', 'video-fade-out': '0' } },
+  velocityShort: { name: 'Velocity short 9:16 (8× blend)', values: { 'video-resolution': '1080', 'video-aspect': '9:16', 'video-fps': '60',
+    'video-quality': 'max', 'video-blend': '8', 'video-shutter': '0.75', 'video-fade-in': '0', 'video-fade-out': '0' } },
 };
 
 // The preset whose every value matches the controls, or 'custom'.

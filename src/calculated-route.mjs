@@ -1,4 +1,4 @@
-import { STAND_HEIGHT, TICK, resolvePhysics, stepPlayer } from './movement.mjs';
+import { STAND_HEIGHT, SURF_SNAP_RISE, TICK, resolvePhysics, stepPlayer } from './movement.mjs';
 import { isOnRunboostTeammate } from './runboost.mjs';
 
 export const MAX_ROUTE_POINTS = 4;
@@ -24,7 +24,7 @@ export function routeSolids(player, nearbySolids) {
   const travel = Math.hypot(player.vx, player.vz) * TICK;
   const verticalTravel = Math.abs(player.vy) * TICK;
   return nearbySolids(player.x, player.z, 0.8 + travel,
-    player.y - 2.5 - verticalTravel, player.y + STAND_HEIGHT + 1.3 + verticalTravel);
+    player.y - 2.5 - verticalTravel, player.y + STAND_HEIGHT + (player.pixelSurfing ? SURF_SNAP_RISE : 1.3) + verticalTravel);
 }
 
 function nextPointIndex(player, points, index) {

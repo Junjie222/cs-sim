@@ -1,6 +1,7 @@
 // The clip HUD drawn over review playback and burned into rendered video: the speed counter, a
 // movement key overlay, the player's crosshair, a kill feed and a caption. All draw on a 2D canvas so the preview and the export match exactly.
 
+import { drawCrosshair } from './crosshair.mjs';
 import { KILL_FEED_ICONS } from './kill-feed-icons.mjs';
 import { labelFont, NOTICE, NOTICE_FONT, noticeIconUrl, noticeIconWidth, noticeParts } from './kill-notice.mjs';
 
@@ -56,32 +57,70 @@ const KEY_LAYOUT = Object.freeze([
   ['DUCK', KEY_BITS.crouch, 1.65, 2.2, 1.55],
 ]);
 
+export const HUD_PLACES = Object.freeze({ middle: 'Under the middle', lower: 'Bottom', corner: 'Lower left corner' });
+export const HUD_SIZES = Object.freeze([0.75, 1, 1.25, 1.5, 2]);
+const SPEED_SIZE = 0.042, JUMP_SIZE = 0.022, KEY_SIZE = 0.034, KEY_COLUMNS = 3.2;
+
+/**
+ * Where the speed number, the jump line and the keys go in a frame: the middles of the two lines of text and the top left of the keys, all
+ * `unit`s of `scale` large. In the middle everything hangs from a fixed height; at the bottom it stands on the margin, without gaps for
+ * what is not shown.
+ */
+export function movementLayout({ place = 'middle', size = 1, speed, jump, keys }, scale, width, height) {
+  const k = scale * size, unit = k * KEY_SIZE, extra = jump ? k * 0.018 : 0;
+  if (place === 'middle') {
+    const y = height * 0.62;
+    return { unit, x: width / 2, align: 'center', speedY: y, jumpY: speed ? y + k * 0.039 : y, keysX: width / 2 - KEY_COLUMNS / 2 * unit,
+      keysY: size === 1 && !extra ? height * 0.68 : y + (height * 0.06) * size + extra };
+  }
+  const margin = scale * 0.05, corner = place === 'corner';
+  let bottom = height - margin;
+  const at = { unit, x: corner ? margin : width / 2, align: corner ? 'left' : 'center', keysX: corner ? margin : width / 2 - KEY_COLUMNS / 2 * unit };
+  if (keys) { at.keysY = bottom - KEY_COLUMNS * unit; bottom = at.keysY - k * 0.012; }
+  if (jump) { at.jumpY = bottom - k * JUMP_SIZE / 2; bottom -= k * (JUMP_SIZE + 0.01); }
+  at.speedY = bottom - k * SPEED_SIZE / 2;
+  return at;
+}
+
 /**
  * Draws the HUD into a width × height frame. `speed` is in units per second (or null to hide it),
  * `keys` a key bitmask (or null to hide the overlay), `crosshair` the crosshair settings (or null),
+ * `jump` a line about the last jump (or null), `hud` { place, size, plain } how the three movement ones are drawn,
  * `killFeed` [kill notices (kill-notice.mjs) with an `alpha`] (or null) and `caption` { text, place, alpha } or null.
  */
-export function drawClipHud(context, { speed = null, keys = null, crosshair = null, killFeed = null, caption = null, font = 'Verdana' }, width, height) {
+export function drawClipHud(context, { speed = null, keys = null, crosshair = null, killFeed = null, caption = null, jump = null, hud = {}, font = 'Verdana' }, width, height) {
   // The height of a 16:9 frame with the same area, so vertical and square clips get a readable HUD.
   const scale = Math.sqrt(width * height * 9 / 16);
   context.save();
   context.textAlign = 'center';
   context.textBaseline = 'middle';
+  const k = scale * (hud.size ?? 1);
+  const at = speed !== null || keys !== null || jump ? movementLayout({ ...hud, speed: speed !== null, jump: Boolean(jump), keys: keys !== null }, scale, width, height) : null;
   if (speed !== null) {
-    const size = Math.round(scale * 0.042);
+    const size = Math.round(k * SPEED_SIZE);
     context.font = `700 ${size}px ${font}, sans-serif`;
     context.lineWidth = Math.max(2, size * 0.12);
     context.lineJoin = 'round';
     context.strokeStyle = 'rgba(0, 0, 0, 0.75)';
-    context.fillStyle = speedColor(speed);
-    const y = height * 0.62;
-    context.strokeText(String(speed), width / 2, y);
-    context.fillText(String(speed), width / 2, y);
+    context.fillStyle = hud.plain ? '#ffffff' : speedColor(speed);
+    context.textAlign = at.align;
+    context.strokeText(String(speed), at.x, at.speedY);
+    context.fillText(String(speed), at.x, at.speedY);
   }
+  if (jump) {
+    const size = Math.max(8, Math.round(k * JUMP_SIZE));
+    context.font = `700 ${size}px ${font}, sans-serif`;
+    context.lineWidth = Math.max(2, size * 0.16);
+    context.lineJoin = 'round';
+    context.strokeStyle = 'rgba(0, 0, 0, 0.75)';
+    context.fillStyle = '#ffffff';
+    context.textAlign = at.align;
+    context.strokeText(jump, at.x, at.jumpY);
+    context.fillText(jump, at.x, at.jumpY);
+  }
+  context.textAlign = 'center';
   if (keys !== null) {
-    const unit = scale * 0.034;
-    const left = width / 2 - 1.6 * unit;
-    const top = height * 0.68;
+    const { unit, keysX: left, keysY: top } = at;
     context.font = `700 ${Math.round(unit * 0.42)}px ${font}, sans-serif`;
     context.lineWidth = Math.max(1, unit * 0.05);
     for (const [label, bit, column, row, span] of KEY_LAYOUT) {
@@ -103,41 +142,6 @@ export function drawClipHud(context, { speed = null, keys = null, crosshair = nu
   if (crosshair) drawCrosshair(context, crosshair, width, height);
   if (killFeed?.length) drawKillFeed(context, killFeed, scale / 1080, width);
   if (caption?.text && caption.alpha > 0) drawCaption(context, caption, font, scale, width, height);
-  context.restore();
-}
-
-/**
- * The crosshair from the HUD settings ({ color, length, thickness, gap, outline, dot } in pixels at 1080p),
- * scaled to the frame height and snapped to whole pixels like the in-game one.
- */
-export function crosshairRects({ length = 0, thickness = 1, gap = 0, dot = false }, width, height) {
-  const scale = height / 1080;
-  const px = value => Math.max(0, Math.round(value * scale));
-  const t = Math.max(1, px(thickness));
-  const l = length > 0 ? Math.max(1, px(length)) : 0;
-  const g = px(gap);
-  const cx = Math.round(width / 2);
-  const cy = Math.round(height / 2);
-  const half = Math.floor(t / 2);
-  const rects = [];
-  if (l > 0) {
-    rects.push([cx - half, cy - g - l, t, l], [cx - half, cy + g, t, l], [cx - g - l, cy - half, l, t], [cx + g, cy - half, l, t]);
-  }
-  if (dot) rects.push([cx - half, cy - half, t, t]);
-  return rects;
-}
-
-function drawCrosshair(context, crosshair, width, height) {
-  const rects = crosshairRects(crosshair, width, height);
-  if (!rects.length) return;
-  context.save();
-  if (crosshair.outline) {
-    const o = Math.max(1, Math.round(height / 1080));
-    context.fillStyle = 'rgba(0, 0, 0, 0.85)';
-    for (const [x, y, w, h] of rects) context.fillRect(x - o, y - o, w + o * 2, h + o * 2);
-  }
-  context.fillStyle = crosshair.color ?? '#00f5d4';
-  for (const [x, y, w, h] of rects) context.fillRect(x, y, w, h);
   context.restore();
 }
 

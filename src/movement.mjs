@@ -1,6 +1,7 @@
 import prepared from './prepared-catalog.cjs';
-import { flyGrenade, launchGrenade } from './grenade-flight.mjs';
+import { flyGrenade, launchGrenade, traceThroughPanes } from './grenade-flight.mjs';
 import { runningPush, slowOnGround } from './ground-push.mjs';
+import { CS2_WEAPON_DATA } from './cs2-weapon-data.mjs';
 
 export const TICK_RATE = 128;
 // One Source unit is one inch (2.54 cm). CS map packs are exported at this scale, so the
@@ -12,6 +13,7 @@ export const PLAYER_RADIUS = 0.32; // CS:GO is 32 units wide (0.41 m); see READM
 // CS:GO hull: 72 units standing, 54 crouched (VDC CS:GO Mapper's Reference). Ducking in the air
 // raises the feet 9 units: 128-tick blocks of 55 (standing) and 64 (jump, then crouch) are reachable.
 export const STAND_HEIGHT = 72 / U;
+export const SURF_SNAP_RISE = 72 / U;
 export const CROUCH_HEIGHT = 54 / U;
 export const AIR_DUCK_LIFT = 9 / U;
 
@@ -54,13 +56,15 @@ const loadoutAt = units => {
   }) });
 };
 
-// CS:GO's scoped max player speed (units/s): the AWP drops to 100 and a crouched scope then walks at 0.34 of that.
-const SCOPED_SPEEDS = Object.freeze({ 'SCAR-20': 120, G3SG1: 120, 'SG 553': 150, AUG: 150 });
-const scopedLoadouts = new Map([[prepared.awpSlot, 100],
-  ...prepared.cs2Roster.filter(({ name }) => SCOPED_SPEEDS[name]).map(({ slot, name }) => [slot, SCOPED_SPEEDS[name]])]
-  .map(([slot, units]) => [slot, loadoutAt(units)]));
-
-const standardLoadouts = new Map([[0, 215], [1, 240], [12, 250], [prepared.p250Slot, 240], [prepared.awpSlot, 200], [prepared.deagleSlot, 230], [prepared.uspSlot, 240], ...prepared.extraPistols.map(({ slot, runSpeed = 240 }) => [slot, runSpeed]), ...prepared.cs2Roster.map(({ slot, runSpeed }) => [slot, runSpeed])].map(([slot, units]) => [slot, loadoutAt(units)]));
+// The run speeds of the CS2 weapons come from the weapon table. A scoped one uses its second speed (the AWP drops to 100, and a
+// crouched scope then walks at 0.34 of that); the R8's first speed is only for a cocked hammer, so it runs at its second.
+const cs2Guns = [[0, 'AK-47'], [1, 'Glock-18'], [prepared.p250Slot, 'P250'], [prepared.awpSlot, 'AWP'], [prepared.deagleSlot, 'Desert Eagle'],
+  [prepared.uspSlot, 'USP-S'], ...[...prepared.extraPistols, ...prepared.cs2Roster].map(({ slot, name }) => [slot, name])]
+  .filter(([, name]) => CS2_WEAPON_DATA[name]).map(([slot, name]) => [slot, CS2_WEAPON_DATA[name]]);
+const scopedLoadouts = new Map(cs2Guns.filter(([, data]) => data.zoomFov.length).map(([slot, { speed }]) => [slot, loadoutAt(speed[1])]));
+const knifeLoadout = loadoutAt(CS2_WEAPON_DATA.Knife.speed[0]);
+const standardLoadouts = new Map([[12, knifeLoadout],
+  ...cs2Guns.map(([slot, data]) => [slot, loadoutAt(data.speed[data === CS2_WEAPON_DATA['R8 Revolver'] ? 1 : 0])])]);
 
 export function mirageMovement(slot, autoHop = false, overrides = null, scoped = false) {
   const settings = (scoped && scopedLoadouts.get(slot)) || standardLoadouts.get(slot) || standardLoadouts.get(12);
@@ -171,6 +175,8 @@ export function createPlayer({ x, y, z, yaw = 0, pitch = 0 }) {
     ticksSinceLanding: Infinity,
     edgebugSkid: false,
     pixelSurfing: false,
+    surfBoost: false,
+    surfSnapHeld: false,
     stepOffset: 0,
     airTicks: 0,
     noclipOrigin: null,
@@ -226,6 +232,9 @@ export function toggleNoclip(player, solids) {
   player.ticksSinceLanding = Infinity;
   player.edgebugSkid = false;
   player.pixelSurfing = false;
+  player.surfBoost = false;
+  player.surfSnapHeld = false;
+  player.edgejumpCrouching = false;
   player.stepOffset = 0;
 }
 
@@ -324,20 +333,23 @@ export function supportTravelFraction(player, delta, solids) {
   return sweep(player, delta, height, solids)?.time ?? 1;
 }
 
-function traceGrenade(map, position, delta, radius) {
-  const solids = map.nearbySolids?.(position.x, position.z, radius + Math.hypot(delta.x, delta.z),
+function traceGrenade(map, position, delta, radius, passed = null) {
+  let solids = map.nearbySolids?.(position.x, position.z, radius + Math.hypot(delta.x, delta.z),
     position.y + Math.min(0, delta.y), position.y + 2 * radius + Math.max(0, delta.y)) ?? map.solids;
+  if (passed) solids = solids.filter(solid => !passed.has(solid.propId));
   return sweep(position, delta, 2 * radius, solids, radius);
 }
 
-export function throwGrenade(map, id, slot, player, eyeY, aim) {
-  return launchGrenade({ id, slot, player, eyeY, aim,
+export function throwGrenade(map, id, slot, player, eyeY, aim, strength = 1) {
+  return launchGrenade({ id, slot, player, eyeY, aim, strength,
     trace: (position, delta, radius) => traceGrenade(map, position, delta, radius) });
 }
 
-export function stepThrownGrenade(grenade, map) {
+/** One tick of a thrown grenade. Only a real one (`breaks`) breaks the panes in its way; a prediction flies through them. */
+export function stepThrownGrenade(grenade, map, { breaks = false } = {}) {
   grenade.tickCarry ??= 0;
-  flyGrenade(grenade, TICK, (position, delta, radius) => traceGrenade(map, position, delta, radius));
+  flyGrenade(grenade, TICK, (position, delta, radius) =>
+    traceThroughPanes(() => traceGrenade(map, position, delta, radius, grenade.passed), map.mapProps, grenade, delta, breaks));
 }
 
 const WALL_GLIDE_OFFSETS = [0.01, 0.025, 0.05, 0.085, 0.12, 0.16];
@@ -482,7 +494,7 @@ function slide(position, velocity, height, solids, wallGlide = true, endStepHeig
 const THIN_STEP_DEPTH = 0.55;
 const THIN_STEP_OVERSTEP = 1.1 / SOURCE_UNITS_PER_METER;
 
-function movePlayer(player, height, solids, onGround, physics, wallGlide = true, airStep = true) {
+function movePlayer(player, height, solids, onGround, physics, wallGlide = true, airStep = true, surfBoost = false) {
   const origin = { x: player.x, y: player.y, z: player.z };
   const velocity = { x: player.vx, y: player.vy, z: player.vz };
   const direct = slide({ ...origin }, { ...velocity }, height, solids, wallGlide, onGround ? physics.stepHeight : 0);
@@ -490,8 +502,8 @@ function movePlayer(player, height, solids, onGround, physics, wallGlide = true,
 
   // On ground: step up walkable steps up to physics.stepHeight.
   // In the air these stairs are separate treads where Source has a playerclip ramp, so a jump
-  // also clears a riser of up to one step without losing horizontal speed or its upward
-  // impulse. Only a riser above stair-like ground counts: a tread within one step below it
+  // keeps horizontal speed against a low riser while the jump clears it naturally.
+  // Only a riser above stair-like ground counts: a tread within one step below it
   // must lie under the player, which is the step a grounded player would take anyway. A crate
   // or ledge has open floor there, and stops the jump as it does in Source instead of adding
   // to its height.
@@ -521,6 +533,15 @@ function movePlayer(player, height, solids, onGround, physics, wallGlide = true,
     if (canStepRise && stepFloor > origin.y + maxLift + EPSILON) continue;
     if (canStepRise && floorBetween({ x: origin.x, y: stepFloor - EPSILON, z: origin.z },
       stepFloor - physics.stepHeight, solids) === null) continue;
+    // The raised sweep only tests clearance. Moving the feet up to a tread
+    // while keeping the jump impulse would add up to a step of free height.
+    if (canStepRise && !surfBoost && stepFloor > direct.position.y) {
+      if (direct.velocity.y > 0) {
+        direct.velocity.x = velocity.x;
+        direct.velocity.z = velocity.z;
+      }
+      return direct;
+    }
     const targetY = canStepRise ? Math.max(stepFloor, direct.position.y) : stepFloor;
     const obstruction = sweep(step.position, { x: 0, y: targetY - step.position.y, z: 0 }, height, solids);
     if (obstruction && obstruction.time < 1 - EPSILON) continue;
@@ -636,6 +657,7 @@ function jump(player, event, events, physics, competitive = false) {
   player.grounded = false;
   player.edgebugSkid = false;
   player.pixelSurfing = false;
+  if (event !== 'edgejump') player.edgejumpCrouching = false;
   player.ticksSinceLanding = Infinity;
   events.push(event);
 }
@@ -740,13 +762,20 @@ export function stepPlayer(player, input, solids, { autoHop = false, physics: cu
   let onGround = support !== null;
   if (onGround) player.y = support;
 
-  const jumpbugAssist = !noStand && input.jumpbugAssist && !onGround && player.vy < 0;
+  if (onGround || !input.edgejump) player.edgejumpCrouching = false;
+  const snapKeys = Boolean(input.pixelSurf && input.jumpbugAssist && jumpDown);
+  if (!snapKeys) player.surfSnapHeld = false;
+  const jumpbugAssist = !noStand && input.jumpbugAssist && !onGround && player.vy < 0 &&
+    !(snapKeys && player.pixelSurfing);
   const assistRange = player.crouched ? AIR_DUCK_LIFT : Math.max(0.06, (-player.vy + physics.gravity * TICK) * TICK * 2);
   const timedAssist = jumpbugAssist
     && floorBetween(player, player.y - assistRange, solids) !== null;
   const assistRelease = timedAssist && player.crouched;
   const assistCrouch = jumpbugAssist && player.crouched;
-  const crouchDown = !assistRelease && (Boolean(input.crouch) || timedAssist || assistCrouch);
+  // Real CS:GO LJ bind (+duck; +jump; -forward): holds crouch only while the edgejump key is held;
+  // releasing the key uncrouches in midair so you strafe normally and crouch manually before landing.
+  const ejCrouchHold = Boolean(player.edgejumpCrouching && input.edgejump) && !onGround;
+  const crouchDown = !assistRelease && (Boolean(input.crouch) || timedAssist || assistCrouch || ejCrouchHold);
   const releasedCrouch = player.previousCrouch && !crouchDown;
   player.previousCrouch = crouchDown;
 
@@ -760,7 +789,16 @@ export function stepPlayer(player, input, solids, { autoHop = false, physics: cu
   const pixelSurf = Boolean(input.pixelSurf);
   const previousSurfWall = player.pixelSurfing ? player.surfWall : null;
   const wantsHeadTap = input.surfHeadTap && input.crouch && player.crouched && !onGround;
-  const surfJump = (input.allowSurfJump || wantsHeadTap) && pixelSurf && player.pixelSurfing && freshJump &&
+  // A held combo fires once when a real surf catches. Sweep the full hull
+  // before changing height, then let normal movement recheck the wall above.
+  if (snapKeys && !player.surfSnapHeld && !onGround && previousSurfWall &&
+      touchingSurfWall(player, { x: player.vx, z: player.vz }, height, solids, previousSurfWall)) {
+    player.surfSnapHeld = true;
+    const hit = sweep(player, { x: 0, y: SURF_SNAP_RISE, z: 0 }, height, solids);
+    player.y += SURF_SNAP_RISE * (hit?.time ?? 1);
+    player.vy = 0;
+  }
+  const surfJump = !snapKeys && (input.allowSurfJump || wantsHeadTap) && pixelSurf && player.pixelSurfing && freshJump &&
     touchingSurfWall(player, { x: player.vx, z: player.vz }, height, solids, previousSurfWall);
   const surfHeadTap = Boolean(surfJump && wantsHeadTap);
   const headTapRecovering = player.surfHeadTapTicks > 0;
@@ -779,13 +817,17 @@ export function stepPlayer(player, input, solids, { autoHop = false, physics: cu
 
   const halfGravity = physics.gravity * TICK / 2;
   const creativeSurf = pixelSurf && input.pixelSurfMode === 'creative';
+  // Creative surf jumps deliberately keep the old riser boost until the apex.
+  player.surfBoost = Boolean(!surfHeadTap && player.vy > 0 &&
+    ((creativeSurf && surfJump) || (!jumped && player.surfBoost)));
   if (surfHeadTap) player.vy = Math.min(player.vy, PIXEL_SURF_HEAD_TAP_RISE / TICK + halfGravity);
   const surfContact = pixelSurf && player.pixelSurfing && !headTapRecovering && !onGround && player.vy <= 0
     ? touchingSurfWall(player, { x: player.vx, z: player.vz }, height, solids, previousSurfWall) : null;
   const lockedWall = creativeSurf && surfContact;
   if (lockedWall) player.vy = 0;
   else if (!onGround) player.vy -= halfGravity;
-  const velocityModifier = physics.prestrafe ? prestrafeFactor(player, input, onGround, turnDelta) : 1;
+  // `tagged` is what a bullet that just hit the player left of their speed (cs2-damage.mjs); absent, nothing slows them.
+  const velocityModifier = (physics.prestrafe ? prestrafeFactor(player, input, onGround, turnDelta) : 1) * (input.tagged ?? 1);
   // CS2 and Valve matchmaking simulate at 64 Hz, where the 30-unit wish-speed cap allows one
   // air-strafe push per tick. At 128 Hz the same strafe gets two, and gains nearly twice the
   // speed. Competitive air acceleration therefore takes one 64 Hz step every other airborne tick.
@@ -810,7 +852,7 @@ export function stepPlayer(player, input, solids, { autoHop = false, physics: cu
   const stepOnGround = onGround || (noStand && player.vy <= 0);
   const movement = movePlayer(player, height, solids, stepOnGround, physics,
     pixelSurf ? surfContact : (stepOnGround ? (input.strafe ? 'grounded-strafe' : false) : true),
-    !surfHeadTap);
+    !surfHeadTap, player.surfBoost);
   const { position, velocity, impactSpeed } = movement;
 
   const probe = onGround ? physics.stepHeight : 0;
@@ -859,20 +901,27 @@ export function stepPlayer(player, input, solids, { autoHop = false, physics: cu
   player.edgebugSkid = floor !== null && skidImpact && Math.hypot(player.vx, player.vz) > EPSILON;
 
   if (edgeJumped) {
-    if (input.edgejumpCrouch && !player.crouched) {
-      player.y += AIR_DUCK_LIFT;
-      player.crouched = true;
+    if (input.edgejumpCrouch) {
+      if (!player.crouched) {
+        player.y += AIR_DUCK_LIFT;
+        player.crouched = true;
+      }
+      player.edgejumpCrouching = true;
     }
     jump(player, 'edgejump', events, physics, competitive);
+    // Crouching and jumping in the same tick lifts about 1.2 units higher (1-2 ticks longer in the air, 3-4 units
+    // further), even if the bind is let go and the player stands up in midair.
+    if (input.edgejumpCrouch) player.vy *= 1.011;
   }
   if (edged) events.push('edgebug');
   if (!onGround && player.grounded) {
     player.ticksSinceLanding = 0;
+    player.edgejumpCrouching = false;
     if (jumpbugAssist && !jumped && fits(player, STAND_HEIGHT, solids)) {
       player.crouched = false;
       jump(player, 'jumpbug', events, physics);
     } else if (jumpRequested && !jumped) jump(player, hopEvent(player, physics), events, physics, competitive);
-    if (player.grounded && player.crouched && crouchDown) {
+    if (player.grounded && player.crouched && Boolean(input.crouch)) {
       // A settled crouch landing enters the ground movement speed immediately.
       const speed = Math.hypot(player.vx, player.vz);
       if (speed > physics.crouchSpeed) {

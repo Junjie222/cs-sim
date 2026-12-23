@@ -69,7 +69,7 @@ try {
   await app.setValue('render-scale', '1');
   await click('lobby-game-cs2');
   for (const name of maps) {
-    const tab = `[...document.querySelectorAll('.map-tab')].find(r => r.textContent === '${name}')`;
+    const tab = `[...document.querySelectorAll('.map-tab')].find(r => (r.dataset.mapName || r.textContent.trim()) === '${name}')`;
     await waitFor(`Boolean(${tab})`, 60000, 'map tab');
     await evaluate(`${tab}.click(), true`);
     const option = `[...document.querySelectorAll('#map-choice option')].find(o => o.value.includes('${name.toLowerCase()}'))`;

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { killFeedLayout } from '../src/clip-hud.mjs';
-import { killClips, killFeedAt, killWindow, takeKills } from '../src/kill-feed.mjs';
+import { killClips, killFeedAt, killWindow, neighbourHighlight, takeKills } from '../src/kill-feed.mjs';
 import { createNameBook, LOCAL_NOTICE_MULTIPLIER, NOTICE, NOTICE_FADE_IN, NOTICE_FADE_OUT, NOTICE_LIMIT, NOTICE_SECONDS, noticeLifetime, noticeOpacity,
   noticeParts, noticeTotalSeconds, takeNameBook, weaponIconId } from '../src/kill-notice.mjs';
 import { KILL_FEED_ICONS } from '../src/kill-feed-icons.mjs';
@@ -163,4 +163,15 @@ test('kill clips give each kill its own clip and merge kills close enough to sha
   assert.equal(killClips([kill(5), kill(8.3)], 20, { before: 2, after: 1.4 }).length, 1);
   assert.deepEqual(killClips([], 10), []);
   assert.deepEqual(killClips([kill(1)], 0), []);
+});
+
+test('the highlight jump steps through highlights and kills in order and skips plain jumps', () => {
+  const replay = { ...take([[0, [100]], [0, [100]], [0, [100]], [0, [0]]]),
+    events: [{ tick: 1, type: 'bhop' }, { tick: 2, type: 'jump' }, { tick: 5, type: 'edgebug' }] };
+  assert.equal(neighbourHighlight(replay, 0, 1), 1);
+  assert.equal(neighbourHighlight(replay, 1, 1), 3);
+  assert.equal(neighbourHighlight(replay, 3, 1), 5);
+  assert.equal(neighbourHighlight(replay, 5, 1), undefined);
+  assert.equal(neighbourHighlight(replay, 5, -1), 3);
+  assert.equal(neighbourHighlight(replay, 1, -1), undefined);
 });

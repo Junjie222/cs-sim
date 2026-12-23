@@ -1,6 +1,7 @@
 import { Box3, Matrix4, Vector3 } from 'three';
 import { MOVEMENT, PLAYER_RADIUS, SOURCE_UNITS_PER_METER, STAND_HEIGHT } from './movement.mjs';
 import prepared from './prepared-catalog.cjs';
+import { takeSceneCollision } from './scene-collision.mjs';
 
 const CELL = 0.30;
 // Lists with fewer merged boxes than this keep the plain pairwise containment test.
@@ -18,7 +19,7 @@ const MAX_OCCUPIED_COLUMNS = 1_200_000;
 const MAX_FLAT_GRID_CELLS = 6_000_000;
 const MAX_COORDINATE = 100_000;
 const EPSILON = 1e-6;
-export const COLLISION_CACHE_VERSION = 13;
+export const COLLISION_CACHE_VERSION = 16;
 const FLOOR_NAME = /(?:floor|ground|terrain|walkway|platform)/i;
 const SPAWN_NAME = /(?:atk|attack(?:er)?)[_\s-]*spawn/i;
 const DECORATION = /(?:^|[_\s])(?:sky(?:box|dome)?|fog|decal|floater|puddle|tiretrack|graffiti|mural|billboard|leaves|foliage|canopy|plant|bush|vine|ivy|flower|grass|papers?|poster|banner|flag|cloth|curtain|cobweb|trash|debris|wires?|cables?|ropes?|chains?|cloud|vfx|fx|water|vista|background|snowpile|lights?|lamps?|lanterns?|fixtures?|chandeliers?|bulbs?|neon|fluorescent|spotlights?|streetlights?|ceiling_?lights?|wall_?lights?)(?:$|[_\s\d])|mesh_overlay/i;
@@ -54,7 +55,22 @@ function landingEdge(ax, az, bx, bz) {
   return [x, z, x * ax + z * az];
 }
 
-function isNonSolidMaterial(material) {
+// These exported fence panels use "wire" in mesh names or alpha blending
+// for the gaps. Keep their actual triangles, never the merged mesh bounds.
+const CS_FENCE_PANEL = /^(?:(?:dust_)?chainlink_fence_wire_00[12]b?|chainlink_fence_001_card|metalfence004a)$/i;
+
+// CS exports name merged world geometry after its material, so ground mixed with grass or a wall with debris reads like
+// decoration (Cache's whole T road is a gravel and grass blend). World surface shaders tell it from plants and litter.
+const CS_SURFACE_MIX = /(?:^|_)(?:grass|leaves|debris|mural)(?=[_\d]|$)/i;
+const CS_SURFACE_SHADER = /^csgo_(?:environment(?:_blend)?|lightmappedgeneric)\.vfx$/;
+
+function isSurfaceMix(node) {
+  if (!CS_SURFACE_MIX.test(node.name)) return false;
+  const shader = node.material?.userData?.vmat?.ShaderName;
+  return shader ? CS_SURFACE_SHADER.test(shader) : /_blend_/.test(node.name);
+}
+
+function isNonSolidMaterial(material, fence = false) {
   if (!material) return false;
   if (material.visible === false || material.polygonOffset === true) return true;
   const name = material.name ?? '';
@@ -62,7 +78,7 @@ function isNonSolidMaterial(material) {
   if (OVERLAY_MATERIAL.test(name) && !SOLID_MASK.test(name)) return true;
   if (material.transparent) {
     if (material.opacity < 0.05) return true;
-    return !GLASS_MATERIAL.test(name);
+    return !fence && !GLASS_MATERIAL.test(name);
   }
   if (material.alphaTest > 0) {
     return NON_SOLID_MASK.test(name) && !SOLID_MASK.test(name);
@@ -71,6 +87,7 @@ function isNonSolidMaterial(material) {
 }
 
 function inspectMeshes(scene, mapId) {
+  const cs = prepared.counterStrikeMapIds.includes(mapId);
   const decorativeProp = CS_DECORATIVE_PROPS.get(mapId);
   const meshes = [];
   const markers = [];
@@ -80,7 +97,9 @@ function inspectMeshes(scene, mapId) {
   const size = new Vector3();
   scene.updateMatrixWorld(true);
   scene.traverseVisible(node => {
-    if (!node.isMesh || !node.geometry.attributes.position || DECORATION.test(node.name)) return;
+    if (!node.isMesh || !node.geometry.attributes.position) return;
+    const fence = cs && CS_FENCE_PANEL.test(node.material?.name ?? '') && !/mesh_overlay/i.test(node.name);
+    if (!fence && DECORATION.test(node.name) && !(cs && isSurfaceMix(node))) return;
     let placement = node;
     while (placement.parent && !placement.userData.mvmSourceMap && !placement.userData.mvmSourceLevel &&
            !placement.userData.mvmSourceOwner && !placement.userData.mvmSourceComponent) placement = placement.parent;
@@ -97,7 +116,7 @@ function inspectMeshes(scene, mapId) {
     if (materials.every(material => NON_SOLID_ALWAYS.test(material?.name ?? '') && !SOLID_MASK.test(material?.name ?? ''))) return;
     if (mapId === 'local-mirage' && (MIRAGE_SCENERY.test(node.name) ||
         materials.every(material => MIRAGE_SCENERY.test(material?.name ?? '')))) return;
-    if (materials.every(isNonSolidMaterial)) return;
+    if (materials.every(material => isNonSolidMaterial(material, fence))) return;
     const materialName = materials[0]?.name;
     const catwalkDecoration = mapId === 'local-mirage' && materials.every(material => material?.name === materialName)
       ? MIRAGE_CATWALK_DECORATION.get(materialName)
@@ -918,12 +937,31 @@ function pickSpawn(markers, nearbySolids, { radii = [0, 1, 2, 4, 7, 11], floorDe
   return null;
 }
 
-function pickCheckpoints(markers, nearbySolids, spawn, authored) {
+function pickCheckpoints(markers, nearbySolids, spawn, authored, reachable) {
   const checkpoints = [{ ...spawn, id: 'spawn', name: authored.find(p => p.id === 'spawn')?.name ?? 'Spawn',
     description: 'Return to the start of the map.' }, ...authored.filter(p => p.id !== 'spawn')];
   // Keep IDs from older takes and preferences. An inferred floor has no authored location name.
   const fallbackIds = ['mid', 'site-a', 'site-b', 'upper', 'flank']
     .filter(id => !checkpoints.some(point => point.id === id));
+  if (reachable) {
+    // Large background floors can be disconnected from both teams. Never
+    // seed the navigation graph there or assign a missing site to scenery.
+    const pool = reachable.filter(p => p.neighbors >= 4);
+    for (const [index, id] of ['mid', 'upper', 'flank'].entries()) {
+      if (!fallbackIds.includes(id)) continue;
+      let best, separation = 14;
+      for (const point of pool) {
+        const distance = Math.min(...checkpoints.map(cp => Math.hypot(point.x - cp.x, point.z - cp.z)));
+        if (distance > separation) { best = point; separation = distance; }
+      }
+      if (!best) break;
+      const candidate = pickSpawn([best], nearbySolids, { radii: [0], floorDepth: 0.2 });
+      pool.splice(pool.indexOf(best), 1);
+      if (candidate) checkpoints.push({ ...candidate, id, name: `Practice spot ${index + 1}`,
+        description: 'Start here to practice movement.' });
+    }
+    return checkpoints;
+  }
   let count = 0;
   for (const mark of markers.slice(0, 60)) {
     if (count >= fallbackIds.length) break;
@@ -1130,9 +1168,8 @@ function floodPlayableFromSpawn(spawn, nearbySolids) {
   return nodes;
 }
 
-function deriveMatchSpawns(spawn, checkpoints, markers, nearbySolids) {
+function deriveMatchSpawns(spawn, checkpoints, markers, nearbySolids, reachable) {
   const occupied = [spawn];
-  const reachable = floodPlayableFromSpawn(spawn, nearbySolids);
 
   // Pick an enemy anchor strictly inside the playable region proven reachable on foot from spawn!
   let enemyAnchor = null;
@@ -1213,10 +1250,12 @@ export function restoreMeshCollision(cached) {
 }
 
 /** Approximate movement collision from a locally supplied static visual scene. */
-export function deriveMeshCollision(scene, sites = [], areaEntrances = [], mapId) {
-  const { meshes, markers } = inspectMeshes(scene, mapId);
+export function deriveMeshCollision(scene, sites = [], areaEntrances = [], mapId, clips) {
+  // A scene with collision-only nodes (tools/csgo) brings the game's own collision.
+  const { meshes, markers } = inspectMeshes(takeSceneCollision(scene) ?? scene, mapId);
   if (!markers.length) throw new Error('No walkable floor was found in the scene. Choose a collision manifest.');
-  const { materializeSolids, nearbySolids, gridData } = collisionGrid(meshes, prepared.counterStrikeMapIds.includes(mapId));
+  const { materializeSolids, nearbySolids: worldQuery, gridData } = collisionGrid(meshes, prepared.counterStrikeMapIds.includes(mapId));
+  const nearbySolids = clips ? clips.wrap(worldQuery) : worldQuery;
   const authored = [];
   const anchors = [...areaEntrances, ...sites.map(site => ({ ...site, id: `site-${site.id}` }))];
   for (const anchor of anchors) {
@@ -1227,12 +1266,14 @@ export function deriveMeshCollision(scene, sites = [], areaEntrances = [], mapId
   }
   const spawn = authored.find(point => point.id === 'spawn') ?? pickSpawn(markers, nearbySolids);
   if (!spawn) throw new Error('A walkable spawn with standing clearance could not be derived. Choose a collision manifest.');
-  const checkpoints = pickCheckpoints(markers, nearbySolids, spawn, authored);
-  const matchSpawns = deriveMatchSpawns(spawn, checkpoints, markers, nearbySolids);
+  const reachable = floodPlayableFromSpawn(spawn, nearbySolids);
+  const competitive = prepared.standardMaps.some(map => map.id === mapId && map.external && !map.solo);
+  const checkpoints = pickCheckpoints(markers, nearbySolids, spawn, authored, competitive ? reachable : null);
+  const matchSpawns = deriveMatchSpawns(spawn, checkpoints, markers, nearbySolids, reachable);
   const result = {
     spawn,
     checkpoints,
-    nearbySolids,
+    nearbySolids: worldQuery,
     ...(matchSpawns && { matchSpawns }),
     cacheData: {
       version: COLLISION_CACHE_VERSION,

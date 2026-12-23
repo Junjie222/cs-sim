@@ -89,9 +89,10 @@ test('the free camera flies along its view', () => {
 });
 
 test('handheld motion is deterministic and off at zero', () => {
-  assert.deepEqual(handheldOffset(3.2, 0), { yaw: 0, pitch: 0, roll: 0 });
+  assert.deepEqual(handheldOffset(3.2, 0), { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0 });
   assert.deepEqual(handheldOffset(3.2, 0.6), handheldOffset(3.2, 0.6));
-  assert.ok(Math.abs(handheldOffset(3.2, 1).yaw) < 0.02);
+  assert.notDeepEqual(handheldOffset(3.2, 0.6, 1, 1), handheldOffset(3.2, 0.6, 1, 2));
+  assert.ok(Math.abs(handheldOffset(3.2, 1).yaw) < 0.04);
 });
 
 test('looks normalize, and presets differ from the map default', () => {

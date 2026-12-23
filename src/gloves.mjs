@@ -1,4 +1,5 @@
 import { NoColorSpace, RepeatWrapping, Skeleton, SkinnedMesh, SRGBColorSpace, TextureLoader } from 'three';
+import { gpuBytes } from './asset-textures.mjs';
 import { GLOVE_SKIN_BY_ID, gloveTargetLayer } from './glove-skins.mjs';
 
 export const GLOVE_STYLES = Object.freeze([
@@ -7,7 +8,7 @@ export const GLOVE_STYLES = Object.freeze([
   // The map pack's optional first-person hardknuckle layer
   // (source-teams/ct-hands.glb, pinned by source-teams/ct-hands.json).
   // Bind the real layer when the map provides it; never invent a tint.
-  Object.freeze({ id: 'hardknuckle', name: 'Hardknuckle (installed)' }),
+  Object.freeze({ id: 'hardknuckle', name: 'Hardknuckle + full sleeves' }),
 ]);
 const STYLE_BY_ID = new Map(GLOVE_STYLES.map(style => [style.id, style]));
 const SKIN_IDS = new Set(GLOVE_SKIN_BY_ID.keys());
@@ -34,7 +35,7 @@ export function gloveSkinNormalUrl(value) {
 }
 
 // First-person glove layers a pack may install as source-teams/glove-<layer>.glb.
-const PAINT_LAYER_IDS = new Set(['slick', 'specialist', 'handwrap', 'motorcycle', 'bloodhound', 'brokenfang', 'sporty']);
+export const PAINT_LAYER_IDS = new Set(['slick', 'specialist', 'handwrap', 'motorcycle', 'bloodhound', 'brokenfang', 'sporty']);
 
 function layerRig(map, layer) {
   if (typeof layer !== 'string' || !PAINT_LAYER_IDS.has(layer) && layer !== 'hardknuckle') return null;
@@ -79,6 +80,16 @@ function rigFallbacks(map, style, team) {
  */
 export function gloveRigFor(map, styleId, team = 't') {
   return rigFallbacks(map, gloveStyleId(styleId), team)[0] ?? null;
+}
+
+export function sleeveForStyle(map, style, team) {
+  const models = map.teamModels;
+  const own = models?.get?.(team === 'ct' ? 'ct' : 't')?.sleeves ?? null;
+  if (team !== 'ct' && style === 'hardknuckle') {
+    const full = models?.get?.('ct')?.sleeves;
+    if (full?.children.length) return full;
+  }
+  return own;
 }
 
 function previewUrl(url) {
@@ -231,6 +242,32 @@ const skinWaiters = new Map();
 const styled = new WeakMap();
 const textureLoader = new TextureLoader();
 const PREVIEW_CHANNELS = Object.freeze(['color', 'normal']);
+let previewsArrived = () => {};
+
+/** `callback` runs when a preview has decoded and is on the hands: a paused picture is not drawn again by itself. */
+export function onGlovePreviews(callback) {
+  previewsArrived = callback;
+}
+
+// Kept beyond the worn gloves, for going back to a recent pair: two pairs of 2048² previews (43 MB each).
+export const SPARE_GLOVE_BYTES = 96 * 1024 ** 2;
+
+/**
+ * Releases the decoded previews of glove skins nobody wears, least recently applied first, once they pass `spareBytes`:
+ * every pair tried in the picker stayed resident until quit. `worn` lists the chosen styles. A hidden weapon still
+ * dressed in a released pair keeps its image and uploads it again if it is ever drawn before it changes gloves.
+ */
+export function releaseGloveTextures(worn = [], spareBytes = SPARE_GLOVE_BYTES) {
+  let bytes = 0;
+  for (const [skinId, channels] of [...skinTextures].reverse()) {
+    if (worn.includes(skinId) || previewLoading(skinId)) continue;
+    const textures = PREVIEW_CHANNELS.map(channel => channels[channel]?.texture).filter(Boolean);
+    for (const texture of textures) bytes += gpuBytes(texture.image);
+    if (bytes <= spareBytes && spareBytes > 0) continue;
+    skinTextures.delete(skinId);
+    for (const texture of textures) texture.dispose();
+  }
+}
 
 function rememberSkinModel(skinId, model) {
   let waiters = skinWaiters.get(skinId);
@@ -291,6 +328,7 @@ function previewTextureFor(skin, channel, url) {
           if (!model || styled.get(model)?.style !== skin.id) continue;
           applyGloveSkinMaps(model, skin.id, maps);
         }
+        previewsArrived();
       }
       settleSkinTextures(skin.id);
     }, undefined, () => {
@@ -338,6 +376,9 @@ export function applyGloveStyle(model, styleId, rig = null) {
     const colorUrl = colorUrlForSkin(skin);
     const normalUrl = normalUrlForSkin(skin);
     if (colorUrl || normalUrl) {
+      // The cache is kept in the order the skins were last applied.
+      const cached = skinTextures.get(skin.id);
+      if (cached && skinTextures.delete(skin.id)) skinTextures.set(skin.id, cached);
       if (colorUrl) previewTextureFor(skin, 'color', colorUrl);
       if (normalUrl) previewTextureFor(skin, 'normal', normalUrl);
       // Remember the model while either preview is still in flight so a later
@@ -482,12 +523,21 @@ export function bindTeamSleeves(model, source) {
   if (!model) return false;
   const bones = new Map();
   const previous = [];
+  const isShown = node => {
+    for (let cur = node; cur; cur = cur.parent) if (!cur.visible) return false;
+    return true;
+  };
   let anchor = null;
+  let fallbackAnchor = null;
   model.traverse(node => {
     if (node.isBone) bones.set(node.name, node);
     if (node.userData.teamSleeve) previous.push(node);
-    else if (!anchor && node.isSkinnedMesh) anchor = node;
+    else if (node.isSkinnedMesh) {
+      if (!anchor && isShown(node) && /weapon_arms|bare_arm|glove/i.test(node.name || node.material?.name || '')) anchor = node;
+      else if (!fallbackAnchor && isShown(node)) fallbackAnchor = node;
+    }
   });
+  anchor ??= fallbackAnchor;
   // A rig reused across a team switch keeps only the current team's sleeves.
   for (const sleeve of previous) sleeve.removeFromParent();
   if (!source) return false;

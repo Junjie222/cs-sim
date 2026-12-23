@@ -69,3 +69,51 @@ export function createFlickFollow(random = Math.random) {
     get active() { return time < OUT_SECONDS + BACK_SECONDS; },
   };
 }
+
+const TRAVEL_BASE = 0.035;
+const TRAVEL_PER_RADIAN = 0.22;
+const TRAVEL_MAX = 0.14;
+const BOW = 0.06; // the sideways bow of a hand's path, as a share of the turn
+const minimumJerk = s => s * s * s * (10 - 15 * s + 6 * s * s);
+
+/**
+ * The flick's own movement: instead of the view jumping onto the target in one tick, it travels there over a time
+ * that grows with the angle (about 40 ms for a nudge, 140 ms for a half turn) on a minimum-jerk speed curve,
+ * bowing a little off the straight line like a hand does. `step(dt)` returns the view change for the tick;
+ * `finished` is true once for the step that arrives, so the follow-through can start from there.
+ */
+export function createFlickTravel(random = Math.random) {
+  let yaw = 0, pitch = 0, seconds = 0, time = Infinity, progress = 0, bow = 0, bowShare = 0;
+  return {
+    start(dYaw, dPitch) {
+      yaw = wrap(dYaw);
+      pitch = dPitch;
+      const turn = Math.hypot(yaw, pitch);
+      if (!(turn >= MIN_FLICK)) { time = Infinity; return false; }
+      seconds = clamp(TRAVEL_BASE + TRAVEL_PER_RADIAN * turn, TRAVEL_BASE, TRAVEL_MAX);
+      bow = (random() < 0.5 ? -1 : 1) * turn * BOW * (0.4 + 0.6 * random());
+      time = 0;
+      progress = 0;
+      bowShare = 0;
+      return true;
+    },
+    step(dt) {
+      if (!(time < seconds)) return null;
+      time += dt;
+      const s = Math.min(1, time / seconds);
+      const along = minimumJerk(s);
+      const side = bow * Math.sin(Math.PI * s);
+      const turn = Math.hypot(yaw, pitch) || 1;
+      // Perpendicular unit vector to the turn, in (yaw, pitch).
+      const px = -pitch / turn, py = yaw / turn;
+      const deltaAlong = along - progress;
+      const deltaSide = side - bowShare;
+      progress = along;
+      bowShare = side;
+      if (s >= 1) time = Infinity;
+      return { yaw: yaw * deltaAlong + px * deltaSide, pitch: pitch * deltaAlong + py * deltaSide, finished: s >= 1 };
+    },
+    cancel() { time = Infinity; },
+    get active() { return time < seconds; },
+  };
+}

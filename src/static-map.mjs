@@ -1,8 +1,12 @@
 import { BatchedMesh, Box3, BufferAttribute, BufferGeometry, InstancedMesh, Matrix3, Matrix4, Mesh, Object3D, Vector3 } from 'three'
+import { csEffectSettings } from './cs-effects.mjs'
+import { csSurfaceFeatures } from './cs-surface.mjs'
+import { mergedPieces } from './map-breakables.mjs'
 import { createOcclusionCuller, frustumContainsBox } from './occlusion-culler.mjs'
 import { collectOverlayBounds, multiMapMaterial, sourceMaterialKey } from './static-map-materials.mjs'
 
 const CELL_SIZE = 24
+const DETAIL_CELL_SIZE = 32
 const MERGE_CELL_XZ = 44
 const MERGE_CELL_Y = 12
 // A material with fewer triangles than this merges map-wide instead of per cell. The draw call costs far more CPU
@@ -136,7 +140,7 @@ export function releaseGeometryAfterUpload(model) {
       if (!geometry.boundingSphere) geometry.computeBoundingSphere()
     }
     for (const buffer of buffersOf(geometry)) {
-      if (kept.has(buffer) || armed.has(buffer)) continue
+      if (kept.has(buffer) || armed.has(buffer) || geometry.userData.keepIndex && buffer === geometry.index) continue
       armed.add(buffer)
       buffer.onUpload(function releaseArray() {
         // Batches read the index element size every frame, so keep a typed array in place.
@@ -172,9 +176,20 @@ function materialContentKey(material, { ignoreColor = false } = {}) {
     } else if (value === null || ['number', 'string', 'boolean'].includes(typeof value)) parts.push(`${name}:${value}`)
     else if (value?.isMaterial) parts.push(`${name}:material:${value.uuid}`)
   }
-  // CS2's authored surface data changes the patched shader; it must take part in identity.
+  // Only the vmat fields that still affect shaders after static batching (patchCsSurface / patchCsEffectCard)
+  // belong in material identity. Authoring metadata like vmat.Name, unused TextureParams, or already-baked UV
+  // transforms split identical CS2 surfaces into hundreds of duplicate draw calls (e.g. Train 1,151 -> ~392).
   const vmat = material.userData?.vmat
-  if (vmat) parts.push(`vmat:${JSON.stringify(vmat, (key, value) => typeof value === 'function' ? String(value) : value)}`)
+  if (vmat) {
+    const shader = typeof vmat.ShaderName === 'string' ? vmat.ShaderName.replace(/\.vfx$/, '') : ''
+    if (shader) {
+      const features = csSurfaceFeatures(material, null)
+      const effect = csEffectSettings(material)
+      parts.push(`vmat:${shader}:${features ? JSON.stringify(features) : ''}:${effect ? JSON.stringify(effect) : ''}`)
+    } else {
+      parts.push(`vmat:${JSON.stringify(vmat, (key, value) => typeof value === 'function' ? String(value) : value)}`)
+    }
+  }
   const key = parts.join('|')
   cache.set(material, key)
   return key
@@ -346,6 +361,15 @@ function mergeStaticGroup(entries, rootInverse, tintFoldCache = null) {
       me[8] === 0 && me[9] === 0 && me[10] === 1 && me[11] === 0 &&
       me[12] === 0 && me[13] === 0 && me[14] === 0 && me[15] === 1
 
+    const m0 = me[0], m1 = me[1], m2 = me[2]
+    const m4 = me[4], m5 = me[5], m6 = me[6]
+    const m8 = me[8], m9 = me[9], m10 = me[10]
+    const m12 = me[12], m13 = me[13], m14 = me[14]
+    const ne = normalMat.elements
+    const n0 = ne[0], n1 = ne[1], n2 = ne[2]
+    const n3 = ne[3], n4 = ne[4], n5 = ne[5]
+    const n6 = ne[6], n7 = ne[7], n8 = ne[8]
+
     for (let a = 0; a < attrNames.length; a += 1) {
       const name = attrNames[a]
       if (needsTintFold && name === 'color') continue
@@ -357,6 +381,15 @@ function mergeStaticGroup(entries, rootInverse, tintFoldCache = null) {
       if (name === 'position') {
         if (identity && contiguous && sa instanceof Float32Array) {
           dst.set(sa, base)
+        } else if (!src.normalized && !identity) {
+          for (let i = 0; i < count; i += 1) {
+            const si = i * stride + offset
+            const vx = sa[si], vy = sa[si + 1], vz = sa[si + 2]
+            const di = base + i * 3
+            dst[di] = m0 * vx + m4 * vy + m8 * vz + m12
+            dst[di + 1] = m1 * vx + m5 * vy + m9 * vz + m13
+            dst[di + 2] = m2 * vx + m6 * vy + m10 * vz + m14
+          }
         } else {
           for (let i = 0; i < count; i += 1) {
             const j = i * 3
@@ -374,6 +407,20 @@ function mergeStaticGroup(entries, rootInverse, tintFoldCache = null) {
       } else if (name === 'normal') {
         if (identity && contiguous && sa instanceof Float32Array) {
           dst.set(sa, base)
+        } else if (!src.normalized && !identity) {
+          for (let i = 0; i < count; i += 1) {
+            const si = i * stride + offset
+            const vx = sa[si], vy = sa[si + 1], vz = sa[si + 2]
+            const nx = n0 * vx + n3 * vy + n6 * vz
+            const ny = n1 * vx + n4 * vy + n7 * vz
+            const nz = n2 * vx + n5 * vy + n8 * vz
+            const len = Math.hypot(nx, ny, nz) || 1
+            const inv = 1 / len
+            const di = base + i * 3
+            dst[di] = nx * inv
+            dst[di + 1] = ny * inv
+            dst[di + 2] = nz * inv
+          }
         } else {
           for (let i = 0; i < count; i += 1) {
             const j = i * 3
@@ -391,6 +438,20 @@ function mergeStaticGroup(entries, rootInverse, tintFoldCache = null) {
       } else if (name === 'tangent') {
         if (identity && contiguous && sa instanceof Float32Array) {
           dst.set(sa, base)
+        } else if (!src.normalized && !identity) {
+          for (let i = 0; i < count; i += 1) {
+            const si = i * stride + offset
+            const vx = sa[si], vy = sa[si + 1], vz = sa[si + 2]
+            const tx = m0 * vx + m4 * vy + m8 * vz
+            const ty = m1 * vx + m5 * vy + m9 * vz
+            const tz = m2 * vx + m6 * vy + m10 * vz
+            const inv = 1 / (Math.hypot(tx, ty, tz) || 1)
+            const di = base + i * itemSize
+            dst[di] = tx * inv
+            dst[di + 1] = ty * inv
+            dst[di + 2] = tz * inv
+            if (itemSize === 4) dst[di + 3] = sa[si + 3]
+          }
         } else {
           for (let i = 0; i < count; i += 1) {
             const j = i * itemSize
@@ -487,12 +548,16 @@ function mergeStaticGroup(entries, rootInverse, tintFoldCache = null) {
   return mesh
 }
 
-export function batchStaticMap(model, { multiDraw = false, materialGroups = false, mergeStatic = false } = {}) {
+// `extra` joins scenery that is not in the model to the same culling (map-batches.mjs): { entries, onCulled(camera),
+// onRestored(), dispose() }.
+export function batchStaticMap(model, { multiDraw = false, materialGroups = false, mergeStatic = false, extra = null } = {}) {
   const deduped = dedupeStaticMaterials(model)
   const debug = { meshes: 0, valid: 0, keys: new Set(), created: 0, merged: 0, transparent: 0 }
   const batches = new Map()
   const batchBounds = new Map()
   const materialBatches = new Map()
+  // What shows and hides the breakable props inside merged meshes (map-breakables.mjs).
+  const pieces = []
   const overlays = []
   const separatorIds = []
   const detailName = /decal|overlay|poster|mural|stain|graph|paint|floater|sticker/i
@@ -502,8 +567,10 @@ export function batchStaticMap(model, { multiDraw = false, materialGroups = fals
     /csgo_static_overlay/i.test(material.userData?.vmat?.ShaderName || '') ||
     /parking|arrow|stripe|scuff|logo|caustic|decal|sign|grime|dirt/i.test(material.name || '')
   )
-  // Static glass/windows batch per cell to remove redundant draw calls, but never distance-cull.
+  // Static glass/windows batch per cell to remove redundant draw calls, but never distance-cull. So does whatever else a
+  // CS:GO map blends (plants, puddles, fences): it comes as one mesh per prop.
   const isGlassMaterial = material => Boolean(material?.transparent) && (
+    material.userData?.vmat?.Source1 === 1 ||
     /csgo_glass/i.test(material.userData?.vmat?.ShaderName || '') ||
     /glass|window/i.test(material.name || '')
   )
@@ -684,6 +751,7 @@ export function batchStaticMap(model, { multiDraw = false, materialGroups = fals
         const merged = mergeStaticGroup(entries, rootInverse, tintFoldCache)
         if (merged) {
           batchGeometryBytes += mergedBytes
+          pieces.push(...mergedPieces(merged, entries))
           installBatch(model, merged, entries, batchBounds)
           debug.merged += 1
           continue
@@ -692,7 +760,8 @@ export function batchStaticMap(model, { multiDraw = false, materialGroups = fals
       // A BatchedMesh fallback has one material and cannot restore per-source tints.
       if (blowsUpMemory || entries.some(mesh => mesh.material !== entries[0].material)) continue
     }
-    if (!multiDraw) continue
+    // Only a merged mesh can lose a breakable again; elsewhere it stays a mesh of its own.
+    if (!multiDraw || entries.some(mesh => mesh.userData.mapProp)) continue
     if (batchGeometryBytes + uniqueBytes > MAX_BATCH_GEOMETRY_BYTES) continue
     batchGeometryBytes += uniqueBytes
     const group = materialGroups ? multiMapMaterial(entries) : null
@@ -710,7 +779,7 @@ export function batchStaticMap(model, { multiDraw = false, materialGroups = fals
   }
 
   for (const entries of batches.values()) {
-    const remaining = entries.filter(mesh => mesh.parent)
+    const remaining = entries.filter(mesh => mesh.parent && !mesh.userData.mapProp)
     if (remaining.length < 2) continue
     const first = remaining[0]
     const mesh = new InstancedMesh(first.geometry, first.material, remaining.length)
@@ -738,7 +807,7 @@ export function batchStaticMap(model, { multiDraw = false, materialGroups = fals
     if (!instanceTransformIsSupported(instanceMatrix)) return
     if (!geometry.boundingBox) geometry.computeBoundingBox()
     geometry.boundingBox.getCenter(center).applyMatrix4(mesh.matrixWorld)
-    const cell = [center.x, center.y, center.z].map(value => Math.floor(value / CELL_SIZE)).join(',')
+    const cell = [center.x, center.y, center.z].map(value => Math.floor(value / DETAIL_CELL_SIZE)).join(',')
     const detailKey = mergeStatic && material.color?.isColor
       ? materialContentKey(material, { ignoreColor: true }) ?? material.id
       : material.id
@@ -757,7 +826,7 @@ export function batchStaticMap(model, { multiDraw = false, materialGroups = fals
     buckets.push(entries)
   }
   const transparentBuckets = []
-  for (const buckets of transparentByKey.values()) transparentBuckets.push(...foldSingletonBuckets(buckets, CELL_SIZE * 1.5))
+  for (const buckets of transparentByKey.values()) transparentBuckets.push(...foldSingletonBuckets(buckets, DETAIL_CELL_SIZE * 1.5))
   for (const entries of transparentBuckets) {
     if (entries.length < 2) continue
     const geometries = new Set(entries.map(mesh => mesh.geometry))
@@ -776,13 +845,14 @@ export function batchStaticMap(model, { multiDraw = false, materialGroups = fals
       const merged = mergeStaticGroup(entries, rootInverse, tintFoldCache)
       if (merged) {
         batchGeometryBytes += bytes
+        pieces.push(...mergedPieces(merged, entries))
         installBatch(model, merged, entries, batchBounds)
         if (isDetailMaterial(entries[0].material)) detailBatches.push(merged)
         debug.transparent += 1
         continue
       }
     }
-    if (entries.some(mesh => mesh.material !== entries[0].material)) continue
+    if (entries.some(mesh => mesh.material !== entries[0].material || mesh.userData.mapProp)) continue
     batchGeometryBytes += bytes
     const mesh = new BatchedMesh(entries.length, vertices, indices, entries[0].material)
     mesh.sortObjects = true
@@ -838,6 +908,7 @@ export function batchStaticMap(model, { multiDraw = false, materialGroups = fals
     }
     cullEntries.push({ mesh, boxes, unionBox, groups: boxes.length > BOX_GROUP_MIN ? groupBoxes(boxes) : null })
   }
+  if (extra) for (const entry of extra.entries) cullEntries.push(entry)
   const occlusion = createOcclusionCuller(cullEntries)
   const hidden = []
   const cullEntry = (entry, frustum) => {
@@ -884,6 +955,7 @@ export function batchStaticMap(model, { multiDraw = false, materialGroups = fals
   materialBatches.clear()
   return {
     deduped,
+    pieces,
     debug: { meshes: debug.meshes, valid: debug.valid, uniqueKeys: debug.keys.size, created: debug.created, merged: debug.merged, transparent: debug.transparent, groups, overlays: overlays.length },
     cull(frustum, cameraPos, detailLimit = Infinity, occlusionRenderer = null, occlusionCamera = null) {
       const state = occlusion.beginFrame(occlusionRenderer, occlusionCamera, frustum, Boolean(occlusionRenderer && occlusionCamera))
@@ -940,6 +1012,7 @@ export function batchStaticMap(model, { multiDraw = false, materialGroups = fals
         }
 
       }
+      extra?.onCulled(occlusionCamera)
     },
     testOcclusion(renderer, camera, target = null) {
       if (occlusionActive) occlusion.issueQueries(renderer, camera, target)
@@ -948,9 +1021,11 @@ export function batchStaticMap(model, { multiDraw = false, materialGroups = fals
     restore() {
       for (let i = 0; i < hidden.length; i += 1) hidden[i].visible = true
       hidden.length = 0
+      extra?.onRestored()
     },
     dispose() {
       occlusion.dispose()
+      extra?.dispose()
     },
   }
 }

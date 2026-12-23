@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { BoxGeometry, BufferAttribute, Color, DirectionalLight, Group, Mesh, MeshStandardMaterial, Texture, Vector3 } from 'three'
+import { BoxGeometry, BufferAttribute, Color, CompressedTexture, DirectionalLight, Group, Mesh, MeshStandardMaterial, RGBA_S3TC_DXT5_Format, RepeatWrapping, Texture, Vector3 } from 'three'
 import { BAKED_LIGHT_RANGE, createLocalWorld, createLocalWorldFromModel, fixCsEnvironmentVertexColors, flattenUnmappedMetal, hasValidLightmapUv, loadHavenFog, loadHavenSky, loadHavenSourceColors, loadHavenSun, loadHavenTerrainTexture, loadMapLocations, loadMapSites, parseLocalScene, setMirageColorGrade, shadeCsSurface, shadeCsWater, validateLocalGlb } from '../src/local-scene.mjs'
 
 const floor = { x: 0, y: -1, z: 0, w: 20, h: 2, d: 20 }
@@ -141,9 +141,11 @@ test('a CS map with a sky panorama draws it behind the world and fogs toward its
   // The editor's looks tint sky meshes through their material colour.
   assert.equal(skies[0].material.color.isColor, true)
   assert.ok(world.fog.color.equals(panorama.userData.horizon))
-  const shader = { vertexShader: '#include <project_vertex>' }
+  const shader = { uniforms: {}, vertexShader: '#include <project_vertex>', fragmentShader: '#include <map_fragment>' }
   skies[0].material.onBeforeCompile(shader)
   assert.match(shader.vertexShader, /gl_Position\.z = gl_Position\.w;/)
+  assert.match(shader.fragmentShader, /<map_fragment>\s+diffuseColor\.rgb \*= csEyeRatio;/, 'the sky follows the eye')
+  assert.equal(shader.uniforms.csEyeRatio.value, 1)
 
   const plain = new Group()
   plain.add(new Mesh(new BoxGeometry(), new MeshStandardMaterial()))
@@ -519,6 +521,25 @@ test('matches recovered opaque colors by authored material and image without cha
   assert.equal(material.map.flipY, false)
   assert.equal(cutout.map, original)
   assert.equal(opaqueWithoutSource.map, original)
+})
+
+test('recovered opaque colors replace a block compressed map', () => {
+  const { model } = terrainFixture()
+  const blocks = new CompressedTexture([{ data: new Uint8Array(16), width: 4, height: 4 }], 4, 4, RGBA_S3TC_DXT5_Format)
+  blocks.name = 'Wood_M10_DF'
+  blocks.wrapS = RepeatWrapping
+  const material = new MeshStandardMaterial({ map: blocks, name: 'Wood_M10_WoodPlanks_MI' })
+  material.userData.mvmSourceMaterial = 'ShooterGame/Content/Environment/Asset/WorldMaterials/Wood/M10/Wood_M10_WoodPlanks_MI.uasset'
+  material.userData.mvmBlendMode = 'BLEND_Opaque'
+  model.add(new Mesh(new BoxGeometry(), material))
+  const preferred = new Texture({ width: 512, height: 512 })
+  createLocalWorldFromModel(parseLocalScene(scene({ id: 'haven' })), model,
+    { sourceColors: new Map([['Wood_M10_WoodPlanks_MI', { imageName: 'Wood_M10_DF', texture: preferred }]]) })
+  assert.equal(material.map.source, preferred.source)
+  assert.ok(!material.map.isCompressedTexture && !material.map.mipmaps.length, 'the old blocks would still be drawn')
+  assert.equal(material.map.format, preferred.format)
+  assert.equal(material.map.generateMipmaps, true)
+  assert.equal(material.map.wrapS, RepeatWrapping)
 })
 
 test('unrelated source packages do not become Haven opaque overrides', async () => {

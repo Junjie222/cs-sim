@@ -1,6 +1,7 @@
 //! cs-sim on Tauri: the native side of src/tauri/studio.mjs.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod assets;
 mod files;
 mod settings;
 
@@ -258,6 +259,6 @@ fn main() {
             files::fs_rename,
             files::fs_unlink,
         ])
-        .run(tauri::generate_context!())
+        .run(assets::with_folders_beside_exe(tauri::generate_context!()))
         .expect("cs-sim failed to start");
 }

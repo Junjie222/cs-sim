@@ -20,15 +20,27 @@ function carry(delta, remainder) {
   return tail < subCount ? 0 : Math.sign(delta) * tail;
 }
 
-function rotate(pose, x, y, sensitivity, recoilPitch = 0) {
+function clampRad(deltaRad, maxDegPerSec, seconds) {
+  const maxRad = (Math.max(0, maxDegPerSec) * Math.PI / 180) * seconds;
+  return Math.max(-maxRad, Math.min(maxRad, deltaRad));
+}
+
+function rotate(pose, x, y, sensitivity, recoilPitch = 0, msl = null) {
   if (x === 0 && y === 0) return;
   const scale = sensitivity * sensitivityScale;
-  const yaw = pose.yaw - x * scale;
+  const stepSeconds = msl?.seconds > 0 ? msl.seconds : 1 / 128;
+  let yawRad = x * scale;
+  let pitchRad = y * scale;
+  if (msl?.enabled) {
+    if (msl.affectYaw && Number.isFinite(msl.yawLimit)) yawRad = clampRad(yawRad, msl.yawLimit, stepSeconds);
+    if (msl.affectPitch && Number.isFinite(msl.pitchLimit)) pitchRad = clampRad(pitchRad, msl.pitchLimit, stepSeconds);
+  }
+  const yaw = pose.yaw - yawRad;
   pose.yaw = Math.atan2(Math.sin(yaw), Math.cos(yaw));
-  if (y !== 0) {
+  if (pitchRad !== 0) {
     // Limit the visible camera. The simulation consumes the part of this turn that counters recoil.
     const visiblePitch = Math.max(-1.53, Math.min(1.53, pose.pitch + recoilPitch));
-    const nextPitch = Math.max(-1.53, Math.min(1.53, visiblePitch - y * scale));
+    const nextPitch = Math.max(-1.53, Math.min(1.53, visiblePitch - pitchRad));
     if (nextPitch !== visiblePitch) pose.pitch = nextPitch - recoilPitch;
   }
 }
@@ -55,7 +67,7 @@ export function createMouseLook() {
       queuedY += y;
     },
 
-    apply(pose, sensitivity, seconds, smooth = true, until = Infinity, recoilPitch = 0, subTicks = 1) {
+    apply(pose, sensitivity, seconds, smooth = true, until = Infinity, recoilPitch = 0, subTicks = 1, msl = null) {
       while (next < events.length && events[next].time <= until) {
         const { x, y } = events[next++];
         queuedX -= x;
@@ -71,13 +83,14 @@ export function createMouseLook() {
         next = 0;
       }
       if (pendingX === 0 && pendingY === 0) return;
+      const clamp = msl?.enabled ? { ...msl, seconds: seconds > 0 ? seconds : 1 / 128 } : null;
       // On multi-tick frames (e.g. 60Hz render running 2-3 128Hz ticks), distribute
       // buffered mouse turn evenly across the frame's sub-ticks so fast 180° air-strafes
       // get smooth per-tick yaw velocity instead of chunked overshoots.
       if (subTicks > 1) {
         const stepX = pendingX / subTicks;
         const stepY = pendingY / subTicks;
-        rotate(pose, stepX, stepY, sensitivity, recoilPitch);
+        rotate(pose, stepX, stepY, sensitivity, recoilPitch, clamp);
         pendingX -= stepX;
         pendingY -= stepY;
         return;
@@ -85,18 +98,19 @@ export function createMouseLook() {
       const remainder = smooth && seconds > 0 ? Math.exp(-seconds / smoothingSeconds) : 0;
       const nextX = carry(pendingX, remainder);
       const nextY = carry(pendingY, remainder);
-      rotate(pose, pendingX - nextX, pendingY - nextY, sensitivity, recoilPitch);
+      rotate(pose, pendingX - nextX, pendingY - nextY, sensitivity, recoilPitch, clamp);
       pendingX = nextX;
       pendingY = nextY;
     },
 
-    preview(pose, sensitivity, smooth = true) {
+    preview(pose, sensitivity, smooth = true, msl = null) {
       // Present fresh input without advancing the simulation or spending the smoothing tail twice.
       if (next === events.length) return;
       const remainder = smooth ? Math.exp(-(1 / 240) / smoothingSeconds) : 0;
       const x = pendingX + queuedX;
       const y = pendingY + queuedY;
-      rotate(pose, x - carry(x, remainder), y - carry(y, remainder), sensitivity);
+      const clamp = msl?.enabled ? { ...msl, seconds: 1 / 128 } : null;
+      rotate(pose, x - carry(x, remainder), y - carry(y, remainder), sensitivity, 0, clamp);
     },
 
     reset() {

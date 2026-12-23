@@ -2,6 +2,14 @@ import { CROUCH_HEIGHT, PLAYER_RADIUS, STAND_HEIGHT, standingPosition, TICK, TIC
 import prepared from './prepared-catalog.cjs';
 import { corpseSeconds } from './death-clips.mjs';
 import { bloodImpacts } from './blood.mjs';
+import { accuracyShot, createAccuracy, offsetAim, shotOffsets, shotRandom, stepAccuracy } from './cs2-accuracy.mjs';
+import { applyTagging, bulletFlight, CS2_KNIFE, hitDamage, isBackstab, KNIFE_REPEAT_SECONDS, knifeBounds, plainHitDamage, rangeFalloff, recoverTagging } from './cs2-damage.mjs';
+import { bodyZone, hitboxAimPoint, rayHitboxes, stanceHitboxes, zoneMultiplier } from './cs2-hitboxes.mjs';
+import { cs2KnifeSpec, cs2Spec, cs2WeaponMode } from './cs2-specs.mjs';
+import { CS2_WEAPON_DATA } from './cs2-weapon-data.mjs';
+import { wallSurfaceAt } from './wall-surfaces.mjs';
+import { shootBreakables } from './map-breakables.mjs';
+import { clearLives, createMatchStats, PLAYER, recordDamage } from './match-stats.mjs';
 
 export const FIREFLY_SLOT = 12;
 export const OPERATOR_SLOT = 16;
@@ -44,17 +52,23 @@ export function botAgentCodeForSlot(index, { practiceBots = false, enemyOnly = f
   return ENEMY_AGENT_POOL[(index - 4) % ENEMY_AGENT_POOL.length];
 }
 
+// Live and recorded lineups put allies first. Mixed rounds always have five enemies.
+export function alliedBotCount(frame) {
+  return frame.practiceBots ? 0 : Math.max(0, (frame.bots?.length ?? 0) - 5);
+}
+
 export function visibleAgentCodes(playerAgent, showPlayer, lineups) {
   const codes = new Set(showPlayer ? [playerAgent] : []);
   const seen = new Set();
   for (const frame of lineups) {
     const count = frame.bots?.length ?? 0;
-    const enemyOnly = frame.practiceBots || count <= 5;
+    const allies = alliedBotCount(frame);
+    const enemyOnly = allies === 0;
     const key = count * 2 + Number(Boolean(enemyOnly));
     if (seen.has(key)) continue;
     seen.add(key);
     for (let index = 0; index < count; index++) {
-      codes.add(botAgentCodeForSlot(index, { playerAgent, enemyOnly }));
+      codes.add(botAgentCodeForSlot(index < allies ? index : index - allies, { playerAgent, enemyOnly: index >= allies }));
     }
   }
   return [...codes];
@@ -127,42 +141,19 @@ export const WEAPONS = Object.freeze([
   ...prepared.addedFirearms.map(({ name, category, magazine, reserve, damage, rate, reload, ready, automatic = false,
     pellets, spread, zoom, unzoomOnShot }) => ({ name, category, magazine, reserve, damage, interval: 1 / rate, reload, ready,
     automatic, pellets, spread, zoom, unzoomOnShot, range: pellets ? 18 : category === 'Pistol' ? 45 : 140 })),
-  { name: 'P250', category: 'Pistol', magazine: 13, reserve: 26, damage: 38,
-    range: 45, interval: 0.15, reload: 2.2, ready: 0.85, automatic: false },
-  ...prepared.mirageEquipment.map(({ name, category }) => category === 'Melee' ? {
-    name, category, magazine: 0, reserve: 0, damage: 38, range: 1.85, interval: 0.48, equip: 0.45,
-    automatic: false, melee: true, secondary: Object.freeze({ damage: 70, range: 1.65, interval: 0.85 }),
-  } : { name, category, magazine: 0, reserve: 0, damage: 0, range: 0, interval: 1, automatic: false }),
+  // From here on every weapon is a Counter-Strike 2 one. Its numbers come from the game's weapon table (cs2-specs.mjs).
+  { name: 'P250', category: 'Pistol', ...cs2Spec('P250') },
+  ...prepared.mirageEquipment.map(({ name, category }) => category === 'Melee' ? { name, category, ...cs2KnifeSpec() }
+    : { name, category, magazine: 0, reserve: 0, damage: 0, range: 0, interval: 1, automatic: false }),
   // Counter-Strike 2 AWP. Slots 0-42 are fixed above, so this keeps the
   // map armory slot in sync with prepared.awpSlot (43).
-  { name: 'AWP', category: 'Sniper', magazine: 5, reserve: 10,
-    damage: 115, range: 140, interval: 1.455, reload: 3.666667, equip: 0.9, ready: 0.9,
-    automatic: false, zoom: [2.05, 8.52], zoomFov: [40, 10], unzoomOnShot: true },
-  { name: 'Desert Eagle', category: 'Pistol', magazine: 7, reserve: 21,
-    damage: 53, range: 80, interval: 0.225, reload: 2.2, ready: 1, automatic: false, recoilRecovery: 0.45 },
-  { name: 'USP-S', category: 'Pistol', magazine: 12, reserve: 24,
-    damage: 35, headDamage: 140, legDamage: 26, armorRatio: 1.01,
-    range: 45, interval: 0.17, reload: 2.2, equip: 0.65, ready: 0.75, automatic: false },
-  ...prepared.extraPistols.map(({ slot, rig, runSpeed: _runSpeed, ...pistol }) => ({
-    category: 'Pistol', range: 45, ready: 0.8, automatic: false, ...pistol, fallbackSlot: rig,
-    headDamage: pistol.headDamage ?? pistol.damage * 4, legDamage: pistol.legDamage ?? Math.floor(pistol.damage * 0.75),
-  })),
-  ...prepared.cs2Roster.map(weapon => {
-    if (weapon.category === 'Melee') return {
-      name: weapon.name, category: 'Melee', magazine: 0, reserve: 0, damage: 40, range: 1.85,
-      interval: 0.48, equip: 0.45, automatic: false, melee: true,
-      secondary: Object.freeze({ damage: 70, range: 1.65, interval: 0.85 }),
-    };
-    const { name, category, magazine, reserve, damage, rate, reload, ready = 0.8, automatic = false,
-      pellets, spread, zoom, headDamage, legDamage, armorRatio, suppressed } = weapon;
-    return {
-      name, category, magazine, reserve, damage, interval: 1 / rate, reload, ready, automatic,
-      range: pellets ? 18 : category === 'Pistol' ? 45 : 140,
-      ...(pellets && { pellets, spread }), ...(zoom && { zoom, unzoomOnShot: true }),
-      headDamage: headDamage ?? damage, legDamage: legDamage ?? damage,
-      ...(armorRatio && { armorRatio }), ...(suppressed && { suppressed: true }),
-    };
-  }),
+  { name: 'AWP', category: 'Sniper', ...cs2Spec('AWP', { equip: 0.9, zoom: [2.05, 8.52] }) },
+  { name: 'Desert Eagle', category: 'Pistol', ...cs2Spec('Desert Eagle'), recoilRecovery: 0.45 },
+  { name: 'USP-S', category: 'Pistol', ...cs2Spec('USP-S', { equip: 0.65 }) },
+  ...prepared.extraPistols.map(({ name, rig }) => ({ name, category: 'Pistol', ...cs2Spec(name), fallbackSlot: rig })),
+  // The catalog's magnifications stay for the takes made before the scope's own FOV was recorded.
+  ...prepared.cs2Roster.map(({ name, category, reload, zoom }) => category === 'Melee'
+    ? { name, category, ...cs2KnifeSpec() } : { name, category, ...cs2Spec(name, { reload, zoom }) }),
 ].map(weapon => {
   const category = weapon.pellets ? 'Shotgun' : weapon.category;
   const recoilRecovery = weapon.recoilRecovery ?? categoryRecovery[category] ??
@@ -183,48 +174,11 @@ export function infiniteAmmoEnabled() { return infiniteAmmo; }
 
 // Counter-Strike map packs share the CS2 armory, so they share its weapon specs.
 const CS_WEAPON_SPECS = Object.freeze({
-  0: Object.freeze({
-    ...WEAPONS[0],
-    name: 'AK-47', magazine: 30, reserve: 90,
-    damage: 36, headDamage: 144, legDamage: 27, armorRatio: 1.55,
-    interval: 0.1, reload: 2.43, automatic: true,
-  }),
-  1: Object.freeze({
-    ...WEAPONS[1],
-    name: 'Glock-18', magazine: 20, reserve: 120,
-    damage: 30, headDamage: 120, legDamage: 22, armorRatio: 0.94,
-    interval: 0.15, reload: 2.3, automatic: false,
-  }),
-  12: Object.freeze({
-    ...WEAPONS[12],
-    name: 'Karambit',
-  }),
-  [P250_SLOT]: Object.freeze({
-    ...WEAPONS[P250_SLOT],
-    name: 'P250', magazine: 13, reserve: 39,
-    damage: 38, headDamage: 152, legDamage: 28, armorRatio: 1.28,
-    interval: 0.15, reload: 2.2, ready: 0.85, automatic: false,
-  }),
-  [AWP_SLOT]: Object.freeze({
-    ...WEAPONS[AWP_SLOT],
-    name: 'AWP', magazine: 5, reserve: 10,
-    damage: 115, headDamage: 460, legDamage: 115, armorRatio: 1.95, oneShot: true,
-    interval: 1.455, reload: 3.666667, equip: 0.9, ready: 0.9,
-    zoom: [2.05, 8.52], zoomFov: [40, 10], unzoomOnShot: true,
-  }),
-  [DEAGLE_SLOT]: Object.freeze({
-    ...WEAPONS[DEAGLE_SLOT],
-    name: 'Desert Eagle', magazine: 7, reserve: 21,
-    damage: 53, headDamage: 207, legDamage: 39, armorRatio: 1.864,
-    interval: 0.225, reload: 2.2, ready: 1,
-  }),
-  [USP_SLOT]: Object.freeze({
-    ...WEAPONS[USP_SLOT],
-    name: 'USP-S', category: 'Pistol', magazine: 12, reserve: 24,
-    damage: 35, headDamage: 140, legDamage: 26, armorRatio: 1.01,
-    range: 45, interval: 0.17, reload: 2.2, equip: 0.65, ready: 0.75,
-    automatic: false, recoilRecovery: 0.26,
-  }),
+  0: Object.freeze({ ...WEAPONS[0], name: 'AK-47', ...cs2Spec('AK-47', { equip: WEAPONS[0].equip }) }),
+  1: Object.freeze({ ...WEAPONS[1], name: 'Glock-18', ...cs2Spec('Glock-18', { equip: WEAPONS[1].equip }) }),
+  12: Object.freeze({ ...WEAPONS[12], name: 'Karambit', ...cs2KnifeSpec() }),
+  // A sandbox rule, not CS2: any AWP hit kills, legs and armour included.
+  [AWP_SLOT]: Object.freeze({ ...WEAPONS[AWP_SLOT], legDamage: 115, oneShot: true }),
 });
 const MAP_WEAPON_SPECS = Object.freeze(Object.fromEntries(prepared.counterStrikeMapIds.map(id => [id, CS_WEAPON_SPECS])));
 
@@ -237,8 +191,9 @@ export function weaponEquipSeconds(slot, clipDuration) {
   return Math.min(clipDuration ?? 0, WEAPONS[slot]?.equip ?? Math.min(0.75, weaponReadySeconds(slot)));
 }
 
-export function weaponReadySeconds(slot) {
-  const weapon = WEAPONS[slot];
+/** Seconds from drawing a weapon to its first shot. On a Counter-Strike map (`mapOrLoadout`) slots 0, 1 and 12 are CS2 weapons. */
+export function weaponReadySeconds(slot, mapOrLoadout) {
+  const weapon = weaponFor(mapOrLoadout, slot);
   return weapon?.ready ?? (weapon?.melee ? 0.75 : 1);
 }
 
@@ -283,7 +238,8 @@ const SPATIAL_CELL = 4;
 const LOS_SCAN_STRIDE = 8; // 16 Hz bot LOS checks instead of 128 Hz — 8× faster with smooth per-tick movement
 const NEIGHBORS = [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [-1, 1], [1, -1], [1, 1]];
 
-// Real Valorant & CS2 bomb site anchors in glTF meters.
+// Real Valorant & CS2 bomb site anchors in glTF meters. A CS pack brings its own (map-locations.mjs) and those win; these
+// are for packs made before that, and for the Valorant maps.
 export const MAP_SITES = Object.freeze({
   'local-haven': Object.freeze([
     Object.freeze({ id: 'a', name: 'A Site', x: 65.27, y: 3.0, z: -93.17 }),
@@ -342,7 +298,12 @@ export const MAP_SITES = Object.freeze({
   ]),
 });
 
-const MAX_ASTAR_EXPANSIONS = 1400;
+/** The bomb sites of a loaded map, for the radar and the site choices: none on hostage and arms race maps. */
+export function bombSites(map) {
+  if (map?.sites?.length) return map.sites;
+  return map?.objectives?.length ? [] : MAP_SITES[map?.id] ?? [];
+}
+
 const MAX_ROUTES_PER_TICK = 1;
 
 const angleDelta = (target, angle) => Math.atan2(Math.sin(target - angle), Math.cos(target - angle));
@@ -389,6 +350,7 @@ export function grenadeBotKills(state, grenade) {
     const point = ['x', 'y', 'z'].map(axis => grenade.prev[axis] + (to[axis] - grenade.prev[axis]) * t);
     const hitZone = point[1] >= bot.y + height - 0.3 ? 'head' : point[1] < bot.y + height * 0.45 ? 'leg' : 'body';
     const yaw = wrapYaw(Math.atan2(-(to.x - grenade.prev.x), -(to.z - grenade.prev.z)));
+    recordDamage(state.stats, { attacker: PLAYER, victim: bot.id, damage: bot.health, health: bot.health, killed: true });
     Object.assign(bot, { health: 0, alive: false, deathAge: 0, deathZone: hitZone, deathWallbang: false, deathElapsed: 0,
       deathCrouched: Boolean(bot.crouched), deathYaw: yaw, deathPitch: 0, deathPoint: point });
     state.playerKills = (state.playerKills ?? 0) + 1;
@@ -396,6 +358,32 @@ export function grenadeBotKills(state, grenade) {
       noscope: false, inAir: false });
   }
   return kills;
+}
+
+/**
+ * What an HE or a fire (utility-live.mjs) does to a bot: `health` and `armor` points it loses. `thrower` is the bot that threw it, or
+ * undefined for the player, whose kills count and come back as a kill-feed row; anything else returns null.
+ */
+export function grenadeDamage(state, bot, { health, armor = 0, thrower, slot, from }) {
+  const before = bot.health, damage = Math.min(before, health);
+  if (!bot.alive || !(damage > 0)) return null;
+  bot.health = before - damage;
+  bot.armor = Math.max(0, (bot.armor ?? 0) - armor);
+  const killed = bot.health === 0;
+  recordDamage(state.stats, { attacker: thrower ? thrower.id : PLAYER, victim: bot.id, damage, health: before, killed,
+    teammates: other => (other === PLAYER ? 0 : state.bots.find(row => row.id === other)?.team) === (thrower?.team ?? 0) });
+  if (!killed) {
+    // It knows something hurt it, not who threw it.
+    bot.alertedTick = state.tick;
+    bot.holdUntil = 0;
+    if (bot.health <= 55) bot.retreatUntil = state.tick + Math.round(1.1 * TICK_RATE);
+    return null;
+  }
+  Object.assign(bot, { alive: false, deathAge: 0, deathZone: 'body', deathWallbang: false, deathElapsed: 0, deathCrouched: Boolean(bot.crouched),
+    deathYaw: wrapYaw(Math.atan2(from[0] - bot.x, from[2] - bot.z)), deathPitch: 0, deathPoint: [bot.x, bot.y + 1, bot.z] });
+  if (thrower) return null;
+  state.playerKills = (state.playerKills ?? 0) + 1;
+  return { victimId: bot.id, hitZone: 'body', headshot: false, wallbang: false, collateral: false, weapon: slot, noscope: false, inAir: false };
 }
 const direction = (yaw, pitch) => [-Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch)];
 
@@ -745,6 +733,16 @@ function intersectActorZones(from, vector, actor, maxDistance) {
   return bestZone ? { distance: bestDist, zone: bestZone } : null;
 }
 
+// Counter-Strike maps use the CS2 agents' own capsules, everything else the three boxes above. `match.hitboxPose(index)` gives
+// the ones on a bot's drawn bones; a bot that is not drawn stands or crouches in its rest pose.
+export const usesCapsules = match => Boolean(MAP_WEAPON_SPECS[match.map?.id]);
+export const hitboxEnds = (match, actor, index) => (index >= 0 && actor.health > 0 && match.hitboxPose?.(index)) ||
+  stanceHitboxes(actor.stanceBlend ?? Number(Boolean(actor.crouched)));
+function intersectActor(match, from, vector, actor, index, maxDistance) {
+  return usesCapsules(match) ? rayHitboxes(from, vector, actor, hitboxEnds(match, actor, index), maxDistance)
+    : intersectActorZones(from, vector, actor, maxDistance);
+}
+
 function penetrationProfile(weapon) {
   const category = weapon?.category ?? 'Rifle';
   const name = weapon?.name ?? '';
@@ -909,6 +907,8 @@ function collectWallSpans(map, world, origin, vector, maxDistance, { walls = Inf
   return mergeWallSpans(spans);
 }
 
+// The collision grid's cell. A wall that does not line up with it comes out up to one cell too thick.
+const COLLISION_CELL = 0.3;
 // A wall thicker than this gets no exit hole, so a wall scan need not find where the bullet would come out of it.
 const MAX_EXIT_HOLE_THICKNESS = 2.4;
 
@@ -929,15 +929,15 @@ export function traceBulletSurface(map, pose, range = MAX_RANGE) {
   return { from, to: entryPos, impact: true, normal: first.enterNormal, impacts };
 }
 
-/** The older, rounding way, for bots and for weapons without a row in the table. Only for a covered place with armour left. */
-function plainHitDamage(damage, armorRatio, armor) {
-  const through = Math.round(damage * armorRatio * 0.5);
-  const price = Math.max(0, damage - through) / 2;
-  if (armor >= price) return { health: through, loss: price };
-  return { health: Math.max(0, Math.round(damage - 2 * armor)), loss: armor };
+// The scoreboard's numbers for one hit, after the victim's health changed.
+function noteDamage(match, actor, target, hit) {
+  const id = who => who === match.player ? PLAYER : who.id;
+  recordDamage(match.stats, { attacker: id(actor), victim: id(target), killed: target.health === 0, ...hit,
+    teammates: other => (other === PLAYER ? 0 : match.bots.find(bot => bot.id === other)?.team) === actor.team });
 }
 
-function shoot(match, actor, team, yaw, pitch, damage, range = MAX_RANGE, { headDamage = damage, legDamage = damage, melee = false, penetrate = !melee, weapon = null } = {}) {
+// The runner's CS2 weapons (`cs2`) use the game's damage: zone multipliers, falloff and armour from the weapon table.
+function shoot(match, actor, team, yaw, pitch, damage, range = MAX_RANGE, { headDamage = damage, legDamage = damage, melee = false, penetrate = !melee, weapon = null, cs2 = null, knife = null } = {}) {
   const from = eyes(actor);
   const vector = direction(yaw, pitch);
   // A bullet that cannot pierce needs only the first wall. One that can needs the actors on its line first: the walls
@@ -950,19 +950,24 @@ function shoot(match, actor, team, yaw, pitch, damage, range = MAX_RANGE, { head
   if (melee) {
     let bestDist = maxActorDist;
     let bestActor = null;
-    for (const candidate of [match.player, ...match.bots]) {
-      if (candidate === actor || candidate.health <= 0) continue;
-      const hitDistance = intersect(from, vector, actorBounds(candidate), bestDist);
-      if (hitDistance < bestDist) {
-        bestDist = hitDistance;
-        bestActor = candidate;
+    // A CS2 knife tries the straight line first and then a wide hull along it.
+    for (const bounds of knife ? [knifeBounds, candidate => knifeBounds(candidate, true)] : [actorBounds]) {
+      for (const candidate of [match.player, ...match.bots]) {
+        if (candidate === actor || candidate.health <= 0) continue;
+        const hitDistance = intersect(from, vector, bounds(candidate), bestDist);
+        if (hitDistance < bestDist) {
+          bestDist = hitDistance;
+          bestActor = candidate;
+        }
       }
+      if (bestActor) break;
     }
     if (bestActor) intersected.push({ actor: bestActor, distance: bestDist, zone: 'body' });
   } else {
-    for (const candidate of [match.player, ...match.bots]) {
+    for (let index = -1; index < match.bots.length; index += 1) {
+      const candidate = index < 0 ? match.player : match.bots[index];
       if (candidate === actor || candidate.health <= 0) continue;
-      const hitResult = intersectActorZones(from, vector, candidate, maxActorDist);
+      const hitResult = intersectActor(match, from, vector, candidate, index, maxActorDist);
       if (hitResult) intersected.push({ actor: candidate, distance: hitResult.distance, zone: hitResult.zone });
     }
     intersected.sort((a, b) => a.distance - b.distance);
@@ -974,6 +979,13 @@ function shoot(match, actor, team, yaw, pitch, damage, range = MAX_RANGE, { head
   const firstWallDist = spans.length ? spans[0].enter : range;
 
   const profile = penetrationProfile(weapon ?? WEAPONS[match.weapon ?? 0]);
+  // On Counter-Strike maps bots keep their own damage numbers, but their bullets weaken over distance and slow whom they hit
+  // like the runner's: as an AK-47, or as the pistol of a pistol round.
+  const botGun = actor !== match.player && usesCapsules(match) ? weapon?.cs2 ?? 'AK-47' : null;
+  // "CS2 materials": what a wall takes depends on what it is made of and how thick it is. Otherwise bullets go through every wall.
+  const flight = cs2 && !melee && match.penetrationMode === 'materials' ? bulletFlight(cs2, damage, range,
+    distance => wallSurfaceAt(match.map?.wallSurfaces, pointAt(from, vector, distance), vector),
+    match.map?.nearbySolids ? COLLISION_CELL / Math.max(0.25, Math.abs(vector[0]), Math.abs(vector[1]), Math.abs(vector[2])) : 0) : null;
   const impacts = [];
   const hits = [];
   const victimIds = [];
@@ -990,13 +1002,14 @@ function shoot(match, actor, team, yaw, pitch, damage, range = MAX_RANGE, { head
   let totalDamage = 0;
   let primaryZone = null;
   let stoppedAtWall = false;
+  let bodyStop = range;
 
   for (let c = 0; c < intersected.length; c += 1) {
     const cand = intersected[c];
     // Process any walls located before this actor along the ray.
     while (wallIdx < spans.length && spans[wallIdx].enter < cand.distance - 1e-4) {
       const span = spans[wallIdx];
-      if (!penetrate || penetratedWalls >= profile.maxWalls) {
+      if (!penetrate || penetratedWalls >= profile.maxWalls || (flight && !flight.wall(span))) {
         stoppedAtWall = true;
         if (!anyActorReached) {
           endDist = span.enter;
@@ -1013,12 +1026,12 @@ function shoot(match, actor, team, yaw, pitch, damage, range = MAX_RANGE, { head
         impacts.push({ pos: pointAt(from, vector, span.exit), normal: span.exitNormal, kind: 'exit' });
       }
     }
-    if (stoppedAtWall) break;
+    if (stoppedAtWall || (flight && flight.at(cand.distance) <= 0)) break;
 
     anyActorReached = true;
     endDist = cand.distance;
     const target = cand.actor;
-    const hitZone = cand.zone;
+    const hitZone = bodyZone(cand.zone);
     const enemyHit = target.team !== team;
     const headshot = enemyHit && !melee && hitZone === 'head';
     // CS2 marks a kill as penetrated when the bullet went through anything first: a wall, or a player (a collateral).
@@ -1028,31 +1041,48 @@ function shoot(match, actor, team, yaw, pitch, damage, range = MAX_RANGE, { head
         pos: pointAt(from, vector, cand.distance),
         normal: [-vector[0], -vector[1], -vector[2]],
         kind: headshot ? 'headshot' : 'flesh',
+        ...(target === match.player && { player: true }), // not drawn through the eyes it hit
       });
     }
 
     if (enemyHit) {
-      const rawDamage = melee ? damage : (hitZone === 'head' ? headDamage : hitZone === 'leg' ? legDamage : damage);
+      const falloff = botGun ? rangeFalloff(CS2_WEAPON_DATA[botGun].rangeModifier, cand.distance) : 1;
+      const rawDamage = (melee ? damage : (hitZone === 'head' ? headDamage : hitZone === 'leg' ? legDamage : damage)) * falloff;
       const effectiveScale = (penetratedWalls > 0 || penetratedBodies > 0) ? Math.max(profile.minScale, penScale) : 1;
       let appliedDamage = (penetratedWalls > 0 || penetratedBodies > 0)
         ? Math.max(1, Math.round(rawDamage * effectiveScale))
-        : rawDamage;
+        : botGun ? Math.max(1, Math.round(rawDamage)) : rawDamage;
       // CS2 kevlar: an armoured torso or helmeted head takes weapon armour-ratio × 0.5 of the damage to health,
       // and the vest loses the blocked share. Legs are never armoured. The AWP's oneShot makes any hit lethal.
       const armored = !melee && hitZone !== 'leg' && (hitZone === 'head' ? Boolean(target.helmet) : true);
-      if (armored && (target.armor ?? 0) > 0) {
+      const plated = armored && (target.armor ?? 0) > 0; // before this hit wears the vest down
+      if (headshot && plated) impacts[impacts.length - 1].surface = 'helmet'; // it sparks instead of only bleeding
+      if (cs2) {
+        const { rangeModifier, headshot: headMultiplier, armorRatio } = CS2_WEAPON_DATA[cs2];
+        const reaching = knife ? (isBackstab(actor, target) ? knife.back : damage)
+          : flight ? flight.at(cand.distance) : damage * rangeFalloff(rangeModifier, cand.distance) * effectiveScale;
+        const taken = hitDamage(reaching * zoneMultiplier(cand.zone, headMultiplier), cand.zone, armorRatio, target);
+        appliedDamage = taken.health;
+        if (taken.loss) target.armor = Math.max(0, target.armor - taken.loss);
+      } else if (armored && (target.armor ?? 0) > 0) {
         const armorRatio = Number.isFinite(weapon?.armorRatio) ? weapon.armorRatio : 0.5;
         const taken = plainHitDamage(appliedDamage, armorRatio, target.armor);
         appliedDamage = taken.health;
         target.armor = Math.max(0, target.armor - taken.loss);
       }
+      if (target !== match.player && (cs2 || botGun)) target.tag = applyTagging(target.tag ?? {}, cs2 ?? botGun, botRunSpeed(match));
       if (weapon?.oneShot) appliedDamage = Math.max(appliedDamage, target.health);
       let killed = false;
+      if (target === match.player && usesCapsules(match)) {
+        match.playerTag = applyTagging(match.playerTag ?? {}, weapon?.cs2 ?? 'AK-47', CS2_WEAPON_DATA[weaponFor(match, match.weapon)?.cs2]?.speed[0] ?? 250);
+      }
       if (target === match.player && match.playerInvulnerable) {
         target.health = 100;
         match.health = 100;
       } else {
+        const healthBefore = target.health;
         target.health = Math.max(0, target.health - appliedDamage);
+        noteDamage(match, actor, target, { damage: appliedDamage, health: healthBefore, headshot });
         if (target === match.player) {
           match.health = target.health;
           // How the runner went down: the zone and the bullet's world yaw (travel direction), for the death pose.
@@ -1087,7 +1117,7 @@ function shoot(match, actor, team, yaw, pitch, damage, range = MAX_RANGE, { head
             collateral: hits.length > 0,
             weapon: match.weapon,
             // For the kill feed's marks: a sniper shot without the scope up, and a kill made off the ground.
-            noscope: Boolean(weapon?.zoom) && !(actor.scopeLevel || actor.scoped),
+            noscope: Boolean(weapon?.zoom) && (!cs2 || weapon.category === 'Sniper') && !(actor.scopeLevel || actor.scoped),
             inAir: actor.grounded === false,
           };
           match.lastKill = killEvent;
@@ -1105,11 +1135,16 @@ function shoot(match, actor, team, yaw, pitch, damage, range = MAX_RANGE, { head
       hits.push({
         victimId: target.id ?? null,
         hitZone,
+        hitbox: cand.zone,
         headshot,
         wallbang,
         killed,
         damage: appliedDamage,
         collateral: hits.length > 0,
+        // For the sound of it (take-event-sources.mjs): where it struck, whether kevlar or a helmet took it, and whom.
+        at: pointAt(from, vector, cand.distance),
+        armored: plated,
+        ...(target === match.player && { player: true }),
       });
       // CS2 blood on the floor past the victim and on the walls behind it.
       const room = MAX_TRACER_IMPACTS - 2 - impacts.length;
@@ -1122,7 +1157,7 @@ function shoot(match, actor, team, yaw, pitch, damage, range = MAX_RANGE, { head
     }
 
     penetratedBodies += 1;
-    if (!penetrate || penetratedBodies >= profile.maxBodies) break;
+    if (!penetrate || penetratedBodies >= profile.maxBodies || (flight && !flight.body(cand.distance))) { bodyStop = cand.distance; break; }
     penScale *= profile.bodyRetention;
   }
 
@@ -1133,10 +1168,33 @@ function shoot(match, actor, team, yaw, pitch, damage, range = MAX_RANGE, { head
       impacts.length = 0;
       impacts.push({ pos: pointAt(from, vector, first.enter), normal: first.enterNormal, kind: 'wall' });
       const thickness = first.exit - first.enter;
-      if (penetrate && first.exit < range - 0.05 && thickness > 0.02 && thickness <= MAX_EXIT_HOLE_THICKNESS) {
+      if (penetrate && first.exit < range - 0.05 && thickness > 0.02 && thickness <= MAX_EXIT_HOLE_THICKNESS && (!flight || flight.wall(first))) {
         impacts.push({ pos: pointAt(from, vector, first.exit), normal: first.exitNormal, kind: 'exit' });
       }
     }
+  }
+
+  const props = match.breaksNothing ? undefined : match.map?.mapProps;
+  if (props?.along && melee) {
+    // A knife that finds nobody scratches the first thing in its reach.
+    const [first] = anyActorReached ? [] : props.along(from, vector, Math.min(range, firstWallDist + 0.02));
+    if (first) props.strike(first.row, damage, 'slash');
+  } else if (props?.along) {
+    const ballistics = cs2 ?? botGun;
+    const through = flight && bulletFlight(cs2, damage, range, distance => wallSurfaceAt(match.map.wallSurfaces, pointAt(from, vector, distance), vector),
+      COLLISION_CELL / Math.max(0.25, Math.abs(vector[0]), Math.abs(vector[1]), Math.abs(vector[2])));
+    let walls = 0, kept = 1;
+    shootBreakables(props, from, vector, range, 'bullet', {
+      end: bodyStop,
+      spans: distance => collectWallSpans(match.map, match.world, from, vector, range, { walls: 0, through: distance + 0.01, depth: MAX_EXIT_HOLE_THICKNESS }),
+      passes(span) {
+        if (!penetrate || through) return Boolean(through?.wall(span));
+        kept *= profile.wallRetention * Math.exp(-Math.max(0.02, span.exit - span.enter) * profile.thicknessDecay);
+        return (walls += 1) <= profile.maxWalls;
+      },
+      at: distance => through ? through.at(distance)
+        : damage * (ballistics ? rangeFalloff(CS2_WEAPON_DATA[ballistics].rangeModifier, distance) : 1) * (walls ? Math.max(profile.minScale, kept) : 1),
+    });
   }
 
   const hit = hits.length > 0;
@@ -1158,7 +1216,8 @@ function shoot(match, actor, team, yaw, pitch, damage, range = MAX_RANGE, { head
   };
 }
 
-function aimBonePoint(actor, bone = 'head') {
+function aimBonePoint(world, actor, bone = 'head') {
+  if (usesCapsules(world)) return hitboxAimPoint(actor, hitboxEnds(world, actor, world.bots.indexOf(actor)), bone);
   const crouched = Boolean(actor.crouched);
   // Matched to the height of the prepared Valorant models (standing head 1.75-2.00m -> center 1.85m).
   const offsetY = bone === 'chest'
@@ -1219,7 +1278,7 @@ export function findAimAssistTarget(world, pose, options = {}, { maxRange = 95, 
   for (const bot of world.bots) {
     if (!bot.alive || bot.health <= 0 || bot.team === 0) continue;
     for (const bone of bones) {
-      const point = aimBonePoint(bot, bone);
+      const point = aimBonePoint(world, bot, bone);
       const dx = point[0] - from[0];
       const dy = point[1] - from[1];
       const dz = point[2] - from[2];
@@ -1301,7 +1360,7 @@ export function applyAimAssist(world, pose, options = {}, dt = TICK, eyeY) {
 }
 
 export function shotAim(pose, loadout, aimAssist = null) {
-  if (WEAPONS[loadout.weapon].melee || loadout.weapon === OPERATOR_SLOT) return pose;
+  if (WEAPONS[loadout.weapon].melee || loadout.weapon === OPERATOR_SLOT || loadout.accuracyMode === 'exact') return pose;
   if (aimAssist?.enabled && aimAssist.magnet && weaponSupportsAimAssist(loadout.weapon)) return pose;
   const { shotCount, burst } = loadout.inventory[loadout.weapon];
   const scoped = Boolean(pose.scopeLevel || pose.scoped);
@@ -1322,10 +1381,32 @@ export function shotAim(pose, loadout, aimAssist = null) {
     pitch: Math.max(-1.53, Math.min(1.53, pose.pitch + Math.sin(phase) * spread)) };
 }
 
+// The optional pinpoint rule: a first shot fired standing (and, for a sniper, scoped) goes exactly where the crosshair is.
+function pinpointShot(player, weapon, gun) {
+  return gun.burst <= 1 && player.grounded !== false && Math.hypot(player.vx ?? 0, player.vz ?? 0) / 6.25 < 0.15 &&
+    (weapon.category !== 'Sniper' || Boolean(player.scopeLevel || player.scoped));
+}
+
+function swingCs2Knife(match, weapon, secondary) {
+  const { yaw, pitch } = match.player;
+  const gun = match.inventory[match.weapon];
+  const swing = secondary ? CS2_KNIFE.stab : CS2_KNIFE.slash;
+  const shot = shoot(match, match.player, 0, yaw, pitch, match.knifeRepeat ? swing.repeat : swing.first, swing.range,
+    { melee: true, weapon, cs2: weapon.cs2, knife: swing });
+  // Hitting something, a wall too, holds the knife back a little longer than swinging through air.
+  if (shot.impact) {
+    gun.readyExact += (swing.hit - swing.miss) * TICK_RATE;
+    gun.ready = Math.ceil(gun.readyExact - 1e-6);
+  }
+  return { ...shot, melee: true, secondary };
+}
+
 function shootWeapon(match, weapon, secondary, aimAssist = null) {
-  let { yaw, pitch } = shotAim(match.player, match, aimAssist);
+  if (weapon.cs2 === 'Knife') return swingCs2Knife(match, weapon, secondary);
+  let { yaw, pitch } = weapon.cs2 ? match.player : shotAim(match.player, match, aimAssist);
   const attack = secondary ? weapon.secondary : weapon;
-  if (weaponSupportsAimAssist(match.weapon) && !secondary && aimAssist?.enabled && aimAssist.magnet) {
+  const magnet = weaponSupportsAimAssist(match.weapon) && !secondary && aimAssist?.enabled && aimAssist.magnet;
+  if (magnet) {
     // Mouse 1 has a wider forgiveness cone than the passive tracking cone so a
     // deliberate shot snaps to the nearest visible head/chest instead of missing.
     const fireAssist = { ...aimAssist, fov: Math.max(aimAssist.fov ?? 12, 35) };
@@ -1341,12 +1422,26 @@ function shootWeapon(match, weapon, secondary, aimAssist = null) {
     melee: Boolean(weapon.melee),
     penetrate: !weapon.melee,
     weapon,
+    cs2: weapon.cs2 ?? null,
   };
-  const shot = shoot(match, match.player, 0, yaw, pitch, attack.damage, attack.range, dmgOpts);
+  let offsets = null;
+  if (weapon.cs2) {
+    // A bullet lands inside the gun's current inaccuracy, and each pellet inside its spread around that. The magnetism option
+    // of aim assist and the exact setting promise exact bullets while moving, jumping and spraying; pellets keep their pattern.
+    const gun = match.inventory[match.weapon];
+    const exact = magnet || match.accuracyMode === 'exact' || (match.accuracyMode === 'pinpoint' && pinpointShot(match.player, weapon, gun));
+    offsets = exact && !weapon.pellets ? null : shotOffsets(weapon.cs2, match.mode, exact ? 0 : match.accuracy.value,
+      shotRandom(match.shotSeed, match.shotSerial), Math.trunc(match.accuracy.index));
+    match.shotSerial += 1;
+    accuracyShot(match.accuracy);
+  }
+  const first = offsets ? offsetAim(yaw, pitch, offsets[0][0], offsets[0][1]) : { yaw, pitch };
+  const shot = shoot(match, match.player, 0, first.yaw, first.pitch, attack.damage, attack.range, dmgOpts);
   for (let pellet = 1; pellet < (weapon.pellets ?? 1); pellet += 1) {
     const angle = (pellet - 1) / (weapon.pellets - 1) * Math.PI * 2;
-    const scatter = shoot(match, match.player, 0, yaw + Math.cos(angle) * weapon.spread,
-      pitch + Math.sin(angle) * weapon.spread, weapon.damage, weapon.range, dmgOpts);
+    const way = offsets ? offsetAim(yaw, pitch, offsets[pellet][0], offsets[pellet][1])
+      : { yaw: yaw + Math.cos(angle) * weapon.spread, pitch: pitch + Math.sin(angle) * weapon.spread };
+    const scatter = shoot(match, match.player, 0, way.yaw, way.pitch, weapon.damage, weapon.range, dmgOpts);
     shot.hit ||= scatter.hit;
     shot.headshot ||= scatter.headshot;
     shot.killed ||= scatter.killed;
@@ -1380,6 +1475,43 @@ function buildNodeBuckets(nodes, cellSize = 4) {
     list.push(node);
   }
   return { buckets, cellSize, keyOf };
+}
+
+const PIT_MAX_NODES = 12;
+
+/**
+ * Finds small hollows a bot can drop into but not walk out of, like Inferno's fountain (a player jumps out, a bot stood
+ * there all round), takes the ways in out of the graph and returns their nodes. A large area without a way back, such
+ * as a floor bots could only leave by a ladder, stays.
+ */
+function closePits(nodes) {
+  if (!nodes.length) return [];
+  const incoming = nodes.map(() => []);
+  for (const node of nodes) for (const edge of node.edges) incoming[edge.index].push(node);
+  // Nodes with a way back to the spawn the graph was grown from.
+  const returns = new Uint8Array(nodes.length);
+  returns[0] = 1;
+  const main = [nodes[0]];
+  for (let i = 0; i < main.length; i += 1) {
+    for (const from of incoming[main[i].index]) if (!returns[from.index]) { returns[from.index] = 1; main.push(from); }
+  }
+  const seen = new Uint8Array(nodes.length);
+  const pits = [];
+  for (const node of nodes) {
+    if (returns[node.index] || seen[node.index]) continue;
+    const group = [node];
+    seen[node.index] = 1;
+    for (let i = 0; i < group.length; i += 1) {
+      for (const other of [...group[i].edges, ...incoming[group[i].index]]) {
+        if (!returns[other.index] && !seen[other.index]) { seen[other.index] = 1; group.push(other); }
+      }
+    }
+    if (group.length <= PIT_MAX_NODES) pits.push(...group);
+  }
+  for (const pit of pits) {
+    for (const from of incoming[pit.index]) if (returns[from.index]) from.edges = from.edges.filter(edge => edge !== pit);
+  }
+  return pits;
 }
 
 function labelComponents(nodes) {
@@ -1487,17 +1619,20 @@ function nearestWalkableNode(nav, from, { requireTravel = true, component = -1 }
   return best;
 }
 
+const GAP_STRIDES = [0.115, 0.15, 0.185];
 const SLIDE_DEFLECTIONS = [
   [Math.cos(0.62), Math.sin(0.62)],
   [Math.cos(-0.62), Math.sin(-0.62)],
 ];
 
-function buildWallSlide(stepDirect) {
+function buildWallSlide(stepDirect, stepOver = null) {
   return function tryStep(from, dx, dz, allowSlide = true) {
     const len = Math.hypot(dx, dz);
     if (len < 1e-6) return { x: from.x, y: from.y, z: from.z };
     const direct = stepDirect(from, from.x + dx, from.z + dz);
     if (direct) return direct;
+    const over = stepOver?.(from, dx / len, dz / len);
+    if (over) return over;
     if (!allowSlide) return null;
 
     // Wall-slide along X, Z, or angled deflections so bots glide past doorframes, corners, and stair rails.
@@ -1526,13 +1661,13 @@ function buildWallSlide(stepDirect) {
   };
 }
 
-/**
- * Multi-elevation flood-fill navigation for full Valorant maps (Haven, Bind, Corrode, Lotus, Abyss),
- * plus crisp single-floor grid mode for flat arenas / tests.
- */
+// Real CS geometry has rails, crates and thresholds between the coarse samples: walk those maps in fine steps.
+const preciseRouteMaps = new Set(prepared.counterStrikeMapIds);
+const usesPreciseRoutes = map => preciseRouteMaps.has(map.id);
+
 function createNavigation(map, world, worldIndex) {
-  // Short ramp landings on Vertigo can hide a blocking step between ordinary samples.
-  const walkSubstep = map.id === 'local-vertigo' ? 0.115 : WALK_SUBSTEP;
+  // Short landings and narrow lips can hide a blocking step between ordinary samples.
+  const walkSubstep = usesPreciseRoutes(map) ? 0.115 : WALK_SUBSTEP;
   const allSpawns = [map.spawn, ...(map.matchSpawns?.flat() ?? []), ...(map.checkpoints ?? [])]
     .filter(p => p && Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z));
   const flatArena = !map.nearbySolids && world.length <= 24 &&
@@ -1628,6 +1763,7 @@ function createNavigation(map, world, worldIndex) {
   // Multi-elevation walkable navigation for real prepared maps (Haven, Bind, Corrode, Lotus, Abyss).
   const candidateTops = [];
   function querySolidsNear(x, z, radius, lowY, highY) {
+    if (map.nearbyPlayerSolids) return map.nearbyPlayerSolids(x, z, radius, lowY, highY);
     if (map.nearbySolids) return map.nearbySolids(x, z, radius, lowY, highY);
     return worldIndex.collectSolids(x, z, radius, lowY, highY);
   }
@@ -1762,8 +1898,26 @@ function createNavigation(map, world, worldIndex) {
   const tryStep = buildWallSlide((from, tx, tz) => {
     const fromY = from.y ?? map.spawn.y;
     const walked = traceWalk(from.x, fromY, from.z, tx, tz);
-    return walked ? { x: walked.x ?? tx, y: walked.y, z: walked.z ?? tz } : null;
-  });
+    return walked && !entersPit(fromY, walked.x ?? tx, walked.y, walked.z ?? tz)
+      ? { x: walked.x ?? tx, y: walked.y, z: walked.z ?? tz } : null;
+  }, usesPreciseRoutes(map) ? stepOverGap : null);
+
+  // Links between nodes are walked in 0.115 m samples, so one can cross a narrower gap in the standable floor, like the
+  // foot of Baggage's catwalk stairs. A bot's own steps are 3 to 7 cm and end in that gap: it takes it in one stride, as
+  // the link did. A wall or railing leaves a gap of at least twice the clearance radius, far wider than this.
+  function stepOverGap(from, dirX, dirZ) {
+    for (const stride of GAP_STRIDES) {
+      const x = from.x + dirX * stride, z = from.z + dirZ * stride;
+      const y = sampleFloor(x, z, from.y ?? map.spawn.y);
+      if (y !== null) return entersPit(from.y ?? map.spawn.y, x, y, z) ? null : { x, y, z };
+    }
+    return null;
+  }
+
+  // Set once the graph is built. A bot's step may round a corner more tightly than its route and drop in there.
+  let pits = [];
+  const entersPit = (fromY, x, y, z) => pits.length > 0 && fromY - y > BOT_STEP_HEIGHT &&
+    pits.some(pit => Math.abs(pit.x - x) < step && Math.abs(pit.z - z) < step && Math.abs(pit.y - y) < 0.6);
 
   function findNearestClear(x, z, refY) {
     const directY = sampleFloor(x, z, refY);
@@ -1828,7 +1982,7 @@ function createNavigation(map, world, worldIndex) {
       const gz = r * step;
       const walked = traceWalk(seed.x, seedY, seed.z, gx, gz);
       if (walked) {
-        addNode(c, r, gx, walked.y, gz);
+        addNode(c, r, walked.x ?? gx, walked.y, walked.z ?? gz);
         return;
       }
     }
@@ -1887,7 +2041,8 @@ function createNavigation(map, world, worldIndex) {
           }
         }
         if (!walked) continue;
-        const neighbor = addNode(nc, nr, nx, walked.y, nz);
+        // A walk that ends past a ledge's edge stops on the floor below: the node belongs there, not in the gap.
+        const neighbor = addNode(nc, nr, walked.x ?? nx, walked.y, walked.z ?? nz);
         if (!neighbor) continue;
         if (!current.edges.includes(neighbor)) current.edges.push(neighbor);
         if (walked.bidirectional && !neighbor.edges.includes(current)) {
@@ -1907,6 +2062,7 @@ function createNavigation(map, world, worldIndex) {
   }
   expandQueue();
 
+  if (usesPreciseRoutes(map)) pits = closePits(nodes);
   const components = labelComponents(nodes);
   return {
     step,
@@ -2013,13 +2169,13 @@ function route(nav, from, target, avoidPoints = null) {
 
   let best = start;
   let bestTargetScore = Math.hypot(start.x - target.x, start.z - target.z) + Math.abs((start.y ?? 0) - targetY) * 1.4;
-  let expansions = 0;
 
-  while (heapSize > 0 && expansions < MAX_ASTAR_EXPANSIONS) {
+  // A search visits each node at most once, about a millisecond at worst. It used to stop after 1400 nodes, which left bots
+  // on the floor above or below their goal on maps like Nuke, where the way there is long.
+  while (heapSize > 0) {
     const u = heapPop();
     if (closed[u] === run) continue;
     closed[u] = run;
-    expansions += 1;
     const node = nav.nodes[u];
 
     const tScore = Math.hypot(node.x - target.x, node.z - target.z) + Math.abs((node.y ?? 0) - targetY) * 1.4;
@@ -2219,8 +2375,9 @@ function newBot(spawn, id, team = id < 4 ? 0 : 1, roleIndex = id) {
 export function createPracticeLoadout(map, preferredMelee) {
   const inventory = WEAPONS.map((_, index) => {
     const weapon = weaponFor(map, index);
+    // altFire: burst mode on, or the silencer off. readyExact: the next shot's time in ticks before rounding.
     return { ammo: weapon.magazine, reserve: weapon.reserve,
-      ready: 0, reloadUntil: 0, shotCount: 0, burst: 0, lastShot: -Infinity };
+      ready: 0, readyExact: 0, reloadUntil: 0, shotCount: 0, burst: 0, lastShot: -Infinity, altFire: false, burstLeft: 0, burstAt: 0 };
   });
   const teamKnife = map?.team === 'ct' ? 35 : 34;
   const defaultKnife = map?.weapons?.has(teamKnife) ? teamKnife : FIREFLY_SLOT;
@@ -2228,13 +2385,14 @@ export function createPracticeLoadout(map, preferredMelee) {
   const meleeWeapon = availableMelee ? preferredMelee : defaultKnife;
   const sidearmWeapon = map?.team === 'ct' && map?.weapons?.has(USP_SLOT) ? USP_SLOT : 1;
   const loadout = { inventory, weapon: 0, primaryWeapon: 0, sidearmWeapon, meleeWeapon, grenadeWeapon: null,
-    tick: 0, fireWasHeld: false, shot: false, shotSecondary: false };
+    tick: 0, fireWasHeld: false, secondaryWasHeld: false, shot: false, shotSecondary: false, knifeRepeat: false,
+    accuracy: createAccuracy(), mode: 0, shotSerial: 0, shotSeed: 0, playerTag: null, unsilenced: false, altToggled: null };
   publishWeapon(loadout);
   return loadout;
 }
 
 export function createPracticeRange(map, loadout = createPracticeLoadout(map)) {
-  return Object.assign(loadout, { practice: true, map, bots: [], botTracers: [], player: {}, health: 100, playerKills: 0, shotTrace: null });
+  return Object.assign(loadout, { practice: true, map, bots: [], botTracers: [], player: {}, health: 100, playerKills: 0, shotTrace: null, stats: createMatchStats() });
 }
 
 export function placePracticeBot(range, point) {
@@ -2286,14 +2444,29 @@ export function respawnAllPracticeTargets(range) {
 
 // Whether nothing solid stands between a practice bot's eyes and the runner at `height`.
 function practiceSightClear(range, bot, height) {
-  const from = eyes(bot);
-  const to = [range.player.x - from[0], height - from[1], range.player.z - from[2]];
-  const length = Math.hypot(...to);
-  const spans = collectWallSpans(range.map, range.world, from, to.map(part => part / length), length, { walls: 1, depth: 0 });
-  return !spans.length || spans[0].enter >= length;
+  return sightClear(range, eyes(bot), [range.player.x, height, range.player.z]);
+}
+
+/** Whether no wall of a match or practice range, and no smoke, is between two points. */
+export function sightClear({ map, world, utility }, from, to) {
+  const vector = to.map((part, axis) => part - from[axis]);
+  const length = Math.hypot(...vector);
+  if (length < 1e-6) return true;
+  const spans = collectWallSpans(map, world, from, vector.map(part => part / length), length, { walls: 1, depth: 0 });
+  return (!spans.length || spans[0].enter >= length) && !utility?.hides(from, to);
+}
+
+// How the runner's CS2 weapons are played, from the settings: the first shot, walls, a seed for this session's bullets and
+// where to read the drawn bots' hitboxes.
+function applyGunplay(match, { accuracy, penetration, shotSeed, hitboxPose }) {
+  match.accuracyMode = accuracy;
+  match.penetrationMode = penetration;
+  if (hitboxPose) match.hitboxPose = hitboxPose;
+  if (shotSeed !== undefined) match.shotSeed = mixSeed(shotSeed, match.round ?? 0);
 }
 
 export function stepPracticeRange(range, player, input, enemyFire, options = {}) {
+  applyGunplay(range, options);
   advanceBotEffects(range);
   if (options.respawnTargets) respawnPracticeTargets(range, BOT_FALL_SECONDS, { corpseClips: Boolean(options.corpseClips) });
   if (options?.playerInvulnerable) {
@@ -2303,10 +2476,12 @@ export function stepPracticeRange(range, player, input, enemyFire, options = {})
   Object.assign(range.player, player, { health: range.health, team: 0 });
   stepPracticeLoadout(range, { ...input, canAttack: input.canAttack !== false && range.health > 0 });
   const weapon = weaponFor(range, range.weapon);
-  range.shotTrace = range.shot && range.bots.length && weapon.category !== 'Grenade'
+  settleAccuracy(range, weapon, input);
+  range.shotTrace = range.shot && (range.bots.length || weapon.cs2) && weapon.category !== 'Grenade'
     ? shootWeapon(range, weapon, range.shotSecondary, options?.aimAssist) : null;
   for (const bot of range.bots) {
     if (!bot.alive || range.health <= 0) continue;
+    if (range.tick < (bot.blindUntil ?? 0)) { bot.practiceSees = bot.practiceSeenAt = null; continue; }
     const distance = horizontalDistance(bot, range.player);
     if (distance > BOT_VIEW) { bot.practiceSees = null; continue; }
     const height = range.player.y + (range.player.crouched ? 0.75 : 1.22);
@@ -2330,7 +2505,7 @@ export function stepPracticeRange(range, player, input, enemyFire, options = {})
     bot.fireAt = range.tick + Math.ceil(0.28 * TICK_RATE);
     const ray = shoot(range, bot, bot.team, bot.yaw, bot.pitch, 22, Math.hypot(distance, height - (bot.y + 1.62)) + 0.4, { penetrate: false });
     bot.shot = ray.hit;
-    range.botTracers.push({ from: ray.from, to: ray.to, impact: ray.impact, impacts: ray.impacts, shooter: bot.id });
+    range.botTracers.push({ from: ray.from, to: ray.to, impact: ray.impact, impacts: ray.impacts, hits: ray.hits, shooter: bot.id });
   }
 }
 
@@ -2360,11 +2535,13 @@ function resolveMatchSites(map, nav, mainComp) {
     return { id: raw.id, name: raw.name, x: node.x, y: node.y, z: node.z };
   };
 
-  // 1. Authored map.sites (custom maps / tests) or verified real Valorant map bomb sites.
-  const explicit = Array.isArray(map.sites) && map.sites.length ? map.sites : MAP_SITES[map.id];
+  // 1. The map's own bomb sites, else the areas its pack names for the fight (hostages, the middle of the map), else the
+  //    built-in site table. A map with one site (wingman) plays on that one.
+  const authored = Array.isArray(map.sites) && map.sites.length ? map.sites : map.objectives;
+  const explicit = authored?.length ? authored : MAP_SITES[map.id];
   if (explicit?.length) {
     const resolved = explicit.map(s => snapSite(s, 22)).filter(Boolean);
-    if (resolved.length >= 2) return resolved;
+    if (resolved.length >= Math.min(2, explicit.length)) return resolved;
   }
 
   // 2. Derived map checkpoints (excluding spawn) that live inside mainComp and are well separated.
@@ -2673,7 +2850,7 @@ function alertSiteSquad(match, sourceActor, threatPos, includeSelf = false) {
   }
 }
 
-function alertBotsToSound(match, sourcePos, radius) {
+export function alertBotsToSound(match, sourcePos, radius) {
   if (!sourcePos || !match.bots?.length) return;
   for (const bot of match.bots) {
     if (!bot.alive || bot.team !== 1) continue;
@@ -2731,7 +2908,7 @@ const LAYOUTS_PER_COURSE = 2;
 function layoutSignature(map) {
   const point = p => p && [p.x, p.y, p.z];
   return JSON.stringify([map.id ?? null, point(map.spawn), map.matchSpawns?.map(group => group.map(point)) ?? null,
-    map.checkpoints?.map(point) ?? null, map.mapProps?.snapshot?.() ?? null]);
+    map.checkpoints?.map(point) ?? null, map.mapProps?.standing?.() ?? map.mapProps?.snapshot?.() ?? null]);
 }
 
 function matchLayout(map) {
@@ -2778,6 +2955,7 @@ export function createMatch(map, { includeAllies = true, targetSite, meleeWeapon
     activeSite: null,
     mainComp: -1,
     round: 0, score: [0, 0],
+    stats: createMatchStats(),
     seed: seed >>> 0,
   };
   resetRound(match, meleeWeapon);
@@ -2786,6 +2964,7 @@ export function createMatch(map, { includeAllies = true, targetSite, meleeWeapon
 
 export function resetRound(match, preferredMelee = match.meleeWeapon) {
   match.round += 1;
+  clearLives(match.stats);
   match.roundSeed = mixSeed(match.seed ?? 0, match.round);
   const roleOrder = roundRoleOrder(match);
   match.phase = 'playing';
@@ -2808,12 +2987,10 @@ export function resetRound(match, preferredMelee = match.meleeWeapon) {
   }
   match.activeSite = selectActiveSite(match);
 
-  const spawnEntries = match.includeAllies
-    ? [
-        ...match.map.matchSpawns[0].map((spawn, slot) => ({ spawn, team: 0, slot })),
-        ...match.map.matchSpawns[1].map((spawn, slot) => ({ spawn, team: 1, slot })),
-      ]
-    : match.map.matchSpawns[1].map((spawn, slot) => ({ spawn, team: 1, slot }));
+  const spawnEntries = [
+    ...(match.includeAllies ? match.map.matchSpawns[0].map((spawn, slot) => ({ spawn, team: 0, slot })) : []),
+    ...match.map.matchSpawns[1].map((spawn, slot) => ({ spawn, team: 1, slot })),
+  ];
 
   match.bots = spawnEntries.map(({ spawn, team, slot }, id) => {
     const bot = newBot(spawn, id, team, roleOrder[slot % roleOrder.length]);
@@ -2871,6 +3048,16 @@ function publishWeapon(loadout) {
   loadout.ammo = gun.ammo;
   loadout.reserve = gun.reserve;
   loadout.reloading = gun.reloadUntil > 0;
+  loadout.unsilenced = gun.altFire && weaponFor(loadout, loadout.weapon).altToggle === 'silencer';
+}
+
+// The held CS2 gun's inaccuracy after this tick's movement, for the shot this tick fires and for the crosshair.
+function settleAccuracy(loadout, weapon, input) {
+  const { player } = loadout;
+  const gun = loadout.inventory[loadout.weapon];
+  player.walking = Boolean(input.walking);
+  loadout.mode = cs2WeaponMode(weapon, { scoped: Boolean(player.scopeLevel || player.scoped), altFire: gun.altFire, secondary: loadout.shotSecondary });
+  stepAccuracy(loadout.accuracy, weapon.cs2, loadout.mode, player, TICK, { reloading: loadout.reloading });
 }
 
 /** Whether a weapon may be bought and held in a pistol round: pistols, knives and grenades. */
@@ -2881,7 +3068,7 @@ export function equipWeapon(loadout, index) {
   if (index >= P250_SLOT && !loadout.map?.weapons?.has(index)) return false;
   const weapon = weaponFor(loadout, index);
   if (loadout.pistolRound && !pistolRoundAllows(weapon)) return false;
-  if (index !== loadout.weapon) loadout.inventory[loadout.weapon].reloadUntil = 0;
+  if (index !== loadout.weapon) Object.assign(loadout.inventory[loadout.weapon], { reloadUntil: 0, burstLeft: 0 });
   if (weapon.category === 'Pistol') {
     loadout.sidearmWeapon = index;
     if (loadout.pistolRound) loadout.primaryWeapon = index;
@@ -2907,9 +3094,17 @@ function updateWeapon(loadout, input, canAttack) {
   const weapon = weaponFor(loadout, loadout.weapon);
   const grenade = weapon.category === 'Grenade';
   const state = loadout.inventory[loadout.weapon];
-  const secondary = Boolean(weapon.secondary && input.secondaryAttack);
+  const secondary = Boolean(weapon.secondary && input.secondaryAttack && (weapon.melee || state.ammo > 0));
   const attack = secondary ? weapon.secondary : weapon;
   loadout.shotSecondary = false;
+  loadout.altToggled = null;
+  // Right click switches burst fire, or takes the silencer off and puts it back on.
+  if (weapon.altToggle && canAttack && input.secondaryAttack && !loadout.secondaryWasHeld && state.reloadUntil === 0 &&
+      state.burstLeft === 0 && loadout.tick >= state.ready) {
+    state.altFire = !state.altFire;
+    loadout.altToggled = weapon.altToggle;
+  }
+  loadout.secondaryWasHeld = Boolean(input.secondaryAttack);
 
   for (let index = 0; index < loadout.inventory.length; index += 1) {
     const gun = loadout.inventory[index];
@@ -2922,8 +3117,13 @@ function updateWeapon(loadout, input, canAttack) {
 
   let shot = null;
   if (canAttack && state.reloadUntil === 0) {
-    const primary = input.fire && (grenade || weapon.melee || state.ammo > 0) &&
+    // A grenade is cooked while the attack button is held (it never goes off in the hand) and thrown on release.
+    if (!grenade || loadout.cookingSlot !== loadout.weapon) loadout.cookingSlot = null;
+    if (grenade && input.fire && loadout.tick >= state.ready) loadout.cookingSlot = loadout.weapon;
+    const released = grenade && loadout.cookingSlot === loadout.weapon && !input.fire;
+    const primary = grenade ? released : input.fire && (weapon.melee || state.ammo > 0) &&
       (weapon.melee || weapon.automatic || input.firePressed || !loadout.fireWasHeld);
+    if (released) loadout.cookingSlot = null;
     const emptyReloadReady = loadout.tick >= state.ready &&
       loadout.tick - state.lastShot >= Math.ceil(Math.max(attack.interval, 0.28) * TICK_RATE);
     const canReload = !weapon.melee && !grenade &&
@@ -2934,12 +3134,33 @@ function updateWeapon(loadout, input, canAttack) {
         ? Math.min(8, Math.max(0.05, reloadSeconds))
         : weapon.reload;
       state.reloadUntil = loadout.tick + Math.ceil(duration * TICK_RATE);
+      state.burstLeft = 0;
+    } else if (state.burstLeft > 0) {
+      // The rest of a burst follows the first bullet by itself, whatever the trigger does.
+      if (state.ammo <= 0) state.burstLeft = 0;
+      else if (loadout.tick >= state.burstAt - 1e-6) {
+        if (!infiniteAmmo) state.ammo -= 1;
+        state.burstLeft -= 1;
+        state.burstAt += weapon.burst.gap * TICK_RATE;
+        state.burst += 1;
+        state.lastShot = loadout.tick;
+        state.shotCount++;
+        shot = weapon;
+      }
     } else if ((secondary || primary) && loadout.tick >= state.ready) {
       if (!weapon.melee && !grenade && !infiniteAmmo) state.ammo -= 1;
       state.burst = loadout.tick - state.lastShot < weapon.recoilRecovery * TICK_RATE ? state.burst + 1 : 1;
       state.lastShot = loadout.tick;
       state.shotCount++;
-      state.ready = loadout.tick + Math.ceil(attack.interval * TICK_RATE);
+      if (weapon.cs2) {
+        // CS2 weapons fire at their real rate: a held trigger carries the part of a tick the last shot was rounded up by.
+        const bursting = weapon.burst && state.altFire;
+        const due = state.readyExact > loadout.tick - 1 ? state.readyExact : loadout.tick;
+        loadout.knifeRepeat = state.shotCount > 1 && loadout.tick - state.readyExact < KNIFE_REPEAT_SECONDS * TICK_RATE;
+        state.readyExact = due + (bursting ? weapon.burst.cycle : attack.interval) * TICK_RATE;
+        state.ready = Math.ceil(state.readyExact - 1e-6);
+        if (bursting) { state.burstLeft = 2; state.burstAt = loadout.tick + weapon.burst.gap * TICK_RATE; }
+      } else state.ready = loadout.tick + Math.ceil(attack.interval * TICK_RATE);
       shot = weapon;
       loadout.shotSecondary = secondary;
     }
@@ -2962,6 +3183,24 @@ function face(bot, x, y, z, turnRate = 0.068, pitchRate = 0.052) {
   bot.yaw = angleDelta(bot.yaw, 0);
   bot.pitch += Math.max(-pitchRate, Math.min(pitchRate, pitch - bot.pitch));
   return Math.abs(angleDelta(yaw, bot.yaw)) + Math.abs(pitch - bot.pitch);
+}
+
+// Walk a short, clear leg away from a blocked approach before replanning.
+// Sampling at actual walking speed catches lips skipped by route smoothing.
+function escapeApproach(match, bot, point) {
+  const angle = Math.atan2(point.z - bot.z, point.x - bot.x);
+  const side = bot.id % 2 ? 1 : -1;
+  for (const turn of [2, -2, 3, -3, 4]) {
+    const heading = angle + side * turn * Math.PI / 4;
+    const dx = Math.cos(heading) * 0.035, dz = Math.sin(heading) * 0.035;
+    let end = bot;
+    for (let i = 0; i < 42; i++) {
+      end = match.nav.tryStep(end, dx, dz, false);
+      if (!end || crowdedAt(match, bot, end, BOT_MIN_SEPARATION)) break;
+    }
+    if (end && !crowdedAt(match, bot, end, BOT_MIN_SEPARATION)) return end;
+  }
+  return null;
 }
 
 function pickPatrolTarget(match, bot, fallbackEnemy) {
@@ -3336,8 +3575,8 @@ function botMove(match, bot, target) {
   // Strict route budget & failure backoff: prevents round-2+ multi-level A* stalls (e.g. Nuke 3 FPS lock).
   // Keep a valid approach to a fixed site. Replanning from a stair mid-turn
   // can snap the start node back to the landing the bot just left.
-  const vertigo = match.map.id === 'local-vertigo';
-  const followingSite = vertigo && siteSpot && bot.plannedSite === siteSpot &&
+  const precise = usesPreciseRoutes(match.map);
+  const followingSite = precise && siteSpot && bot.plannedSite === siteSpot &&
     bot.path.length && !bot.patrolGoal && !recentSeen;
   const wantsPlan = !followingSite && (match.tick >= bot.planAt || (!bot.path.length && match.tick >= (bot.minPlanAt ?? 0)));
   if (wantsPlan && (match.routesThisTick ?? 0) < MAX_ROUTES_PER_TICK) {
@@ -3390,7 +3629,7 @@ function botMove(match, bot, target) {
 
   while (bot.path.length > 0) {
     const wp = bot.path[0];
-    const threshold = bot.path.length > 1 ? (vertigo ? 0.045 : 0.42) : 0.24;
+    const threshold = bot.path.length > 1 ? (precise ? 0.045 : 0.42) : 0.24;
     if (horizontalDistance(bot, wp) < threshold && Math.abs((wp.y ?? bot.y) - bot.y) < 0.9) {
       bot.path.shift();
     } else {
@@ -3410,7 +3649,7 @@ function botMove(match, bot, target) {
   }
 
   const distance = horizontalDistance(bot, point);
-  const moveSpeed = bot.moveSpeed ?? (4.6 + (bot.id % 3) * 0.25);
+  const moveSpeed = (bot.moveSpeed ?? (4.6 + (bot.id % 3) * 0.25)) * (bot.tag?.velocity ?? 1);
   const stepLen = Math.min(distance, moveSpeed * TICK);
   const baseDx = ((point.x - bot.x) / Math.max(1e-6, distance)) * stepLen;
   const baseDz = ((point.z - bot.z) / Math.max(1e-6, distance)) * stepLen;
@@ -3454,7 +3693,18 @@ function botMove(match, bot, target) {
       destination = steppedBase;
     } else if (!steppedAdj && !steppedBase) {
       // Discourage the failed corner for this bot only, without closing a narrow route.
-      if (vertigo) blockWaypoint(match, bot, point, 4);
+      if (precise) blockWaypoint(match, bot, point, 4);
+      if (match.map.id === 'local-dust2' && siteSpot && !recentSeen && !bot.patrolGoal) {
+        const escape = escapeApproach(match, bot, point);
+        if (escape) {
+          bot.path = [escape];
+          bot.patrolGoal = escape;
+          bot.patrolUntil = bot.planAt = match.tick + 64;
+          bot.stuckTicks = 0;
+          bot.waypoint = null;
+          return;
+        }
+      }
       bot.replanFailCount = Math.min(6, (bot.replanFailCount ?? 0) + 1);
       const backoff = Math.min(96, 18 * bot.replanFailCount);
       bot.minPlanAt = Math.max(bot.minPlanAt ?? 0, match.tick + backoff);
@@ -3496,7 +3746,10 @@ function botMove(match, bot, target) {
     bot.waypointSince = match.tick;
   }
   // A bot held back by squadmates is not evidence that the way is shut.
-  if (crowdedAt(match, bot, bot, BOT_AVOID_RADIUS)) bot.waypointCrowded = true; else if (match.tick - bot.waypointSince > WAYPOINT_STALL_TICKS) {
+  if (crowdedAt(match, bot, bot, BOT_AVOID_RADIUS)) {
+    bot.waypointCrowded = true;
+    if (siteSpot && match.tick - bot.waypointSince > SPOT_TRADE_TICKS) tradeSiteSpots(match, bot, point);
+  } else if (match.tick - bot.waypointSince > WAYPOINT_STALL_TICKS) {
     breakStalledEdge(match, bot, point);
     blockWaypoint(match, bot, point, 8);
     bot.waypoint = null;
@@ -3509,6 +3762,24 @@ function botMove(match, bot, target) {
 // when a replan is due, since walking bots close in every tick or two.
 const WAYPOINT_STALL_TICKS = Math.round(TICK_RATE * 0.75);
 const WAYPOINT_REPLAN_STALL_TICKS = 12;
+const SPOT_TRADE_TICKS = Math.round(TICK_RATE * 0.35);
+
+/**
+ * On a narrow stair or catwalk a squadmate that already holds its spot can bar the only way to the others' spots. The
+ * two trade spots then: the one in front walks on, and the one behind takes its place.
+ */
+function tradeSiteSpots(match, bot, point) {
+  const ahead = horizontalDistance(bot, point);
+  const mate = match.bots.find(other => other !== bot && other.alive && other.team === bot.team && other.siteArrived &&
+    Math.abs(other.y - bot.y) < BOT_HEIGHT && horizontalDistance(other, bot) < BOT_AVOID_RADIUS &&
+    horizontalDistance(other, point) < ahead);
+  if (!mate) return;
+  [bot.siteSpot, mate.siteSpot] = [mate.siteSpot, bot.siteSpot];
+  [bot.siteWatchYaw, mate.siteWatchYaw] = [mate.siteWatchYaw, bot.siteWatchYaw];
+  for (const each of [bot, mate]) {
+    Object.assign(each, { siteArrived: false, path: [], patrolGoal: null, waypoint: null, stuckTicks: 0, planAt: match.tick, minPlanAt: match.tick });
+  }
+}
 
 /**
  * The nav graph can link nodes across a wall the bot's collider cannot pass (Mirage T spawn: nodes at x 3.75 joined to
@@ -3596,7 +3867,7 @@ function botCombatStrafe(match, bot, enemy) {
   }
   const perpX = Math.cos(bot.yaw) * bot.strafeDir;
   const perpZ = -Math.sin(bot.yaw) * bot.strafeDir;
-  const strafeSpeed = seekingCover ? 3.8 : (forcedDir !== 0 ? 3.4 : 3.1);
+  const strafeSpeed = (seekingCover ? 3.8 : (forcedDir !== 0 ? 3.4 : 3.1)) * (bot.tag?.velocity ?? 1);
   const strafeStep = strafeSpeed * TICK;
   const stepped = match.nav.tryStep(bot, perpX * strafeStep, perpZ * strafeStep, false);
   if (stepped && horizontalDistance(stepped, enemy) > 2.4 && !crowdedAt(match, bot, stepped, BOT_MIN_SEPARATION)) {
@@ -3608,6 +3879,8 @@ function botCombatStrafe(match, bot, enemy) {
   }
 }
 
+/** The slot of the gun the bots hold, for what a decoy of theirs plays: the AK-47, or their pistol in a pistol round. */
+export const botWeaponSlotOf = match => match.pistolRound ? match.botWeaponSlot ?? 1 : 0;
 const BOT_RIFLE = Object.freeze({ damage: 18, head: 42, leg: 14, magazine: 24, spread: 0, spec: null, gap: 0 });
 
 // What a bot shoots with: the usual rifle numbers, or in a pistol round its team pistol at a pistol's cadence.
@@ -3627,6 +3900,9 @@ function botGunFor(match) {
   return gun;
 }
 
+// The run speed of what the bots hold, in units/s: how hard a hit slows them depends on it.
+const botRunSpeed = match => CS2_WEAPON_DATA[match.pistolRound ? weaponFor(match, match.botWeaponSlot ?? 1).cs2 : 'AK-47']?.speed[0] ?? 215;
+
 // A bot's human reaction: the time from first seeing a target to the first shot. It grows with how far the
 // target is from where the bot was looking and how far away it is, and varies per bot and per sighting, so a
 // peek is never punished on the same tick it appears.
@@ -3645,9 +3921,54 @@ export function botAimPenalty(match, bot, enemy, reactionTicks) {
   return (1 - settle) * 0.1 + moving;
 }
 
+// One step in a direction, for a bot that is getting away from something. Returns whether there was room.
+function botStepAway(match, bot, x, z, speed) {
+  const stepped = match.nav.tryStep(bot, x * speed * TICK, z * speed * TICK, true);
+  if (!stepped) return false;
+  bot.x = stepped.x;
+  bot.z = stepped.z;
+  updateBotElevation(bot, stepped.y);
+  return true;
+}
+
+/**
+ * A blinded bot sees nobody. It turns away and backs off, or it sprays where it last knew someone to be, as some players do.
+ */
+function blindBotStep(match, bot) {
+  bot.visibleEnemy = bot.target = null;
+  bot.burstShots = 0;
+  bot.path = [];
+  bot.progressX = bot.x; bot.progressZ = bot.z;
+  bot.progressTick = match.tick;
+  const since = match.tick - (bot.blindFrom ?? match.tick);
+  const known = bot.lastSeenPos && match.tick - bot.lastSeenTick < TICK_RATE * 5 ? bot.lastSeenPos : null;
+  if (known && (bot.id * 7 + (bot.blindFrom ?? 0)) % 5 < 2) {
+    if (since < 0.15 * TICK_RATE || since > 1.6 * TICK_RATE || match.tick < bot.fireAt || match.tick < (bot.reloadingUntil ?? 0)) return;
+    const gun = botGunFor(match), drift = (bot.id * 9 + match.tick) * 1.47;
+    const ray = shoot(match, bot, bot.team, bot.yaw + Math.sin(drift) * 0.11, bot.pitch + Math.cos(drift) * 0.05, gun.damage,
+      gun.spec ? gun.spec.range : MAX_RANGE, { headDamage: gun.head, legDamage: gun.leg, penetrate: true, weapon: gun.spec });
+    bot.shot = true;
+    bot.fireAt = match.tick + (gun.gap || 13);
+    match.botTracers.push({ from: ray.from, to: ray.to, impact: ray.impact, impacts: ray.impacts, hits: ray.hits, shooter: bot.id });
+    return;
+  }
+  const dx = known ? bot.x - known.x : Math.sin(bot.yaw), dz = known ? bot.z - known.z : Math.cos(bot.yaw);
+  const length = Math.hypot(dx, dz) || 1;
+  // Its head goes down and away from the light.
+  bot.pitch += Math.max(-0.03, Math.min(0.03, -0.7 - bot.pitch));
+  if (since < 1.5 * TICK_RATE && match.nav) botStepAway(match, bot, dx / length, dz / length, 3.2);
+}
+
 function botStep(match, bot, enemies) {
   if (!bot.alive) return;
   depenetrateBot(match, bot);
+  if (match.tick < (bot.blindUntil ?? 0)) return blindBotStep(match, bot);
+  const away = match.utility?.escape(bot);
+  if (away && (botStepAway(match, bot, away.x, away.z, 5.2) || botStepAway(match, bot, away.z, -away.x, 5.2) ||
+      botStepAway(match, bot, -away.z, away.x, 5.2))) {
+    bot.siteArrived = false;
+    bot.path = [];
+  }
 
   // True staggered 16 Hz LOS throttle (1 bot per tick), plus immediate re-scan when alerted or target died.
   const shouldScan = ((match.tick + bot.id) % LOS_SCAN_STRIDE) === 0 ||
@@ -3678,7 +3999,7 @@ function botStep(match, bot, enemies) {
       let seenHeight = null;
       for (const h of [headH, chestH]) {
         const vector = [enemy.x - from[0], h - from[1], enemy.z - from[2]];
-        if (traceWorld(worldIdx, from, vector, 1) >= 1) {
+        if (traceWorld(worldIdx, from, vector, 1) >= 1 && !match.utility?.hides(from, [enemy.x, h, enemy.z])) {
           const friendly = [match.player, ...match.bots].some(ally => ally !== bot && ally.team === bot.team && ally.health > 0
             && intersect(from, vector, actorBounds(ally), 1) < 1);
           if (!friendly) {
@@ -3713,13 +4034,18 @@ function botStep(match, bot, enemies) {
         bot.shot = true;
         bot.suppressShots -= 1;
         bot.fireAt = match.tick + 24;
-        match.botTracers.push({ from: ray.from, to: ray.to, impact: ray.impact, impacts: ray.impacts, shooter: bot.id });
+        match.botTracers.push({ from: ray.from, to: ray.to, impact: ray.impact, impacts: ray.impacts, hits: ray.hits, shooter: bot.id });
       }
     }
     bot.target = null;
     bot.burstShots = 0;
     const goal = bot.nearestEnemy ?? enemies[0];
-    if (goal) botMove(match, bot, goal);
+    const { x, y, z } = bot;
+    if (goal && !away) botMove(match, bot, goal);
+    // Nobody walks into a fire: it waits in front of it.
+    if (match.utility?.burning(bot.x, bot.y, bot.z, 0.35) && !match.utility.burning(x, y, z, 0.35)) {
+      Object.assign(bot, { x, y, z, progressX: x, progressZ: z, progressTick: match.tick, stuckTicks: 0 });
+    }
     return;
   }
 
@@ -3746,7 +4072,7 @@ function botStep(match, bot, enemies) {
   }
   // Human flick speed (~250 deg/s) instead of aimbot snap.
   const alignment = face(bot, enemy.x, bot.visibleHeight, enemy.z, 0.034, 0.028);
-  botCombatStrafe(match, bot, enemy);
+  if (!away) botCombatStrafe(match, bot, enemy);
   if (match.tick < (bot.reloadingUntil ?? 0)) return;
   const reactionTicks = bot.targetReactionTicks ?? 64;
   if (alignment < 0.085 && match.tick >= bot.fireAt && match.tick >= bot.targetSince + reactionTicks) {
@@ -3758,7 +4084,7 @@ function botStep(match, bot, enemies) {
       bot.pitch + Math.cos(drift) * (burstSpread * 0.55),
       gun.damage, gun.spec ? gun.spec.range : MAX_RANGE, { headDamage: gun.head, legDamage: gun.leg, penetrate: true, weapon: gun.spec });
     bot.shot = true;
-    match.botTracers.push({ from: ray.from, to: ray.to, impact: ray.impact, impacts: ray.impacts, shooter: bot.id });
+    match.botTracers.push({ from: ray.from, to: ray.to, impact: ray.impact, impacts: ray.impacts, hits: ray.hits, shooter: bot.id });
     bot.shotsInMag = (bot.shotsInMag ?? 0) + 1;
     if (bot.shotsInMag >= gun.magazine) {
       bot.shotsInMag = 0;
@@ -3777,8 +4103,10 @@ function advanceBotEffects(match) {
   match.botTracers = [];
   match.lastKill = null;
   match.lastKills = [];
+  if (match.playerTag && recoverTagging(match.playerTag, TICK).velocity >= 1 && match.playerTag.stack >= 1) match.playerTag = null;
   for (const bot of match.bots) {
     bot.shot = false;
+    if (bot.tag && recoverTagging(bot.tag, TICK).velocity >= 1 && bot.tag.stack >= 1) bot.tag = null;
     if (!bot.alive) {
       bot.deathAge = Math.min(BOT_FALL_SECONDS, (bot.deathAge ?? BOT_FALL_SECONDS) + TICK);
       bot.deathElapsed = (bot.deathElapsed ?? BOT_FALL_SECONDS) + TICK;
@@ -3787,6 +4115,7 @@ function advanceBotEffects(match) {
 }
 
 export function stepMatch(match, player, input = {}, options = {}) {
+  applyGunplay(match, options);
   match.shot = null;
   match.shotSecondary = false;
   match.routesThisTick = 0;
@@ -3800,6 +4129,7 @@ export function stepMatch(match, player, input = {}, options = {}) {
   match.tick += 1;
   const weapon = updateWeapon(match, input, match.health > 0 && input.canAttack !== false);
   match.grenadeThrown = weapon?.category === 'Grenade';
+  settleAccuracy(match, weaponFor(match, match.weapon), input);
   if (weapon && weapon.category !== 'Grenade') {
     match.shot = shootWeapon(match, weapon, match.shotSecondary, options?.aimAssist);
     if (!weapon.melee) alertBotsToSound(match, match.player, 22);

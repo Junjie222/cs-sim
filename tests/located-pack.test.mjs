@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, symlink, truncate, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, truncate, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { fileStillMatches, findDirectorPack, flushHashCache, locateDirectorMapArmory, listDirectorMaps, listDirectorCosmetics, listWeaponAudio, readDirectorCosmetic, readDirectorMap, readDirectorMapArmory, readDirectorPack, readWeaponAudioClip, useHashCache } from '../src/located-pack.cjs';
+import { fileStillMatches, findDirectorPack, flushHashCache, locateDirectorMapArmory, listDirectorMaps, listDirectorCosmetics, listWeaponAudio, readDirectorCosmetic, readDirectorMap, readDirectorMapArmory, readDirectorMapModels, readDirectorPack, readWeaponAudioClip, useHashCache } from '../src/located-pack.cjs';
 
 import prepared from '../src/prepared-catalog.cjs';
 
@@ -244,7 +244,7 @@ test('verified pack hashes persist across launches keyed by file identity', asyn
   await flushHashCache();
   const saved = JSON.parse(await readFile(cacheFile, 'utf8'));
   assert.equal(saved.version, 1);
-  assert.ok(saved.entries.some(([key, value]) => key.includes('scene.glb') && value === hash('cached map')));
+  assert.ok(saved.entries.some(([, value]) => value === hash('cached map')));
 });
 
 test('Nuke installs as a second Counter-Strike map pack with its own armory and team models', async t => {
@@ -315,6 +315,52 @@ test('reads optional pinned glove layer sidecars beside ct-hands and rejects unp
   const oversized = Buffer.alloc(32 * 1024 ** 2 + 1);
   await pinned('slick', oversized);
   assert.deepEqual((await load()).filter(record => record.gloveLayer).map(record => record.gloveLayer), ['sporty']);
+});
+
+test('a map read can leave out the shared models a session holds, and they can be read later by name', async t => {
+  const { documents } = await fixture(t);
+  const root = path.join(documents, 'Valorant-Source', 'maps', 'de_mirage');
+  const hash = data => createHash('sha256').update(data).digest('hex');
+  const pinned = async (name, data) => {
+    await put(root, `source-teams/${name}.glb`, data);
+    await put(root, `source-teams/${name}.json`, JSON.stringify({ file: `source-teams/${name}.glb`, sha256: hash(data) }));
+  };
+  await put(root, 'scene.glb', 'map');
+  await put(root, 'source-teams/t.glb', 't rig');
+  await put(root, 'source-teams/ct.glb', 'ct rig');
+  await pinned('ct-hands', 'ct hands');
+  await pinned('glove-slick', 'slick rig');
+  await pinned('glove-sporty', 'sporty rig');
+  await put(root, 'map-manifest.json', JSON.stringify({ schema: 'mvm-map-pack-1', name: 'Mirage', codename: 'de_mirage',
+    scene: { file: 'scene.glb', sha256: hash('map') },
+    teamModels: { t: { file: 'source-teams/t.glb', sha256: hash('t rig') }, ct: { file: 'source-teams/ct.glb', sha256: hash('ct rig') } } }));
+  const names = records => records.flatMap(record => record.teamModel ?? (record.gloveLayer ? [`glove-${record.gloveLayer}`] : [])).sort();
+  const map = teamModels => readDirectorMap(documents, 'local-mirage', { armorySlots: [], lightmap: false, teamModels });
+  const every = ['ct', 'ct-hands', 'glove-slick', 'glove-sporty', 't'];
+
+  assert.deepEqual(names(await map(true)), every);
+  assert.deepEqual(names(await map(undefined)), every, 'a caller that does not ask gets everything, as before');
+  assert.deepEqual(names(await map(false)), []);
+  assert.deepEqual(names(await map([])), []);
+  assert.deepEqual(names(await map(['t', 'glove-slick'])), ['glove-slick', 't'], 'only what the session is missing is read');
+
+  const later = await readDirectorMapModels(documents, 'local-mirage', ['glove-sporty', 'ct-hands']);
+  assert.deepEqual(names(later), ['ct-hands', 'glove-sporty']);
+  assert.equal(Buffer.from(later.find(record => record.gloveLayer).bytes).toString(), 'sporty rig');
+  // A layer the pack lacks, or a name no pack has, is left out instead of failing the others.
+  assert.deepEqual(names(await readDirectorMapModels(documents, 'local-mirage', ['glove-specialist', '../t', 'ct'])), ['ct']);
+  await assert.rejects(readDirectorMapModels(documents, 'local-mirage', 'ct'), /Choose the models/);
+
+  // Like a map read, a large model reaches the desktop page as a pack URL and a small one as bytes.
+  await pinned('glove-slick', Buffer.alloc(2 * 1024 ** 2, 1));
+  const located = await readDirectorMapModels(documents, 'local-mirage', ['ct', 'glove-slick'],
+    { locateFile: ({ filename }) => `sandbox://studio/pack/${path.basename(filename)}` });
+  assert.deepEqual(located.map(record => [record.teamModel ?? record.gloveLayer, record.url, record.bytes?.byteLength]).sort(),
+    [['ct', undefined, 6], ['slick', 'sandbox://studio/pack/glove-slick.glb', undefined]]);
+
+  // A model that no longer matches the pack's hash is not handed out.
+  await put(root, 'source-teams/glove-sporty.glb', 'changed rig');
+  assert.deepEqual(names(await readDirectorMapModels(documents, 'local-mirage', ['glove-sporty', 't'])), ['t']);
 });
 
 test('accepts exactly the seven glove layer contracts and ignores malformed sidecars', async t => {
@@ -547,7 +593,8 @@ test('discovers portable map packs without Director and verifies their scene has
   }
   assert.deepEqual(await listDirectorMaps(documents), prepared.maps.map(map => map.id));
   const codes = new Set(prepared.maps.map(map => map.code));
-  assert.equal(codes.size, 36);
+  assert.equal(codes.size, prepared.maps.length, 'every map has a codename of its own');
+  assert.ok(codes.size >= 49);
   const standardCodes = new Set(['Triad', 'Duality', 'Rook', 'Jam', 'Plummet', 'Infinity',
     'Ascent', 'Foxtrot', 'Canyon', 'Port', 'Pitt', 'Bonsai', 'Juliett']);
   assert.deepEqual(new Set(prepared.standardMaps.filter(map => !map.external).map(map => map.code)), standardCodes);
@@ -998,9 +1045,31 @@ test('the pack hash cache drops its least recently used entries instead of clear
   const saved = JSON.parse(await readFile(cacheFile, 'utf8')).entries;
   const keys = new Set(saved.map(([key]) => key));
   assert.equal(saved.length, 8192);
-  assert.ok(saved.some(([key, value]) => key.includes('scene.glb') && value === hash('lru map')));
+  assert.ok(saved.some(([, value]) => value === hash('lru map')));
   assert.ok(keys.has(filler.at(-1)[0]), 'recent hashes survive');
   assert.ok(!keys.has(filler[0][0]), 'the oldest hashes go first');
+});
+
+test('files that packs share through a hard link are hashed once', async t => {
+  const { documents } = await fixture(t);
+  const { link } = await import('node:fs/promises');
+  const maps = path.join(documents, 'Valorant-Source', 'maps');
+  const hash = data => createHash('sha256').update(data).digest('hex');
+  const cacheFile = path.join(documents, 'pack-hashes.json');
+  await put(path.join(maps, 'de_mirage'), 'scene.glb', 'shared scene');
+  await mkdir(path.join(maps, 'de_nuke'), { recursive: true });
+  await link(path.join(maps, 'de_mirage', 'scene.glb'), path.join(maps, 'de_nuke', 'scene.glb'));
+  for (const [code, name] of [['de_mirage', 'Mirage'], ['de_nuke', 'Nuke']]) {
+    await put(path.join(maps, code), 'map-manifest.json', JSON.stringify({ schema: 'mvm-map-pack-1', name, codename: code,
+      scene: { file: 'scene.glb', sha256: hash('shared scene') } }));
+  }
+  useHashCache(cacheFile);
+  t.after(() => useHashCache(null));
+  await readDirectorMap(documents, 'local-mirage');
+  await readDirectorMap(documents, 'local-nuke');
+  await flushHashCache();
+  const saved = JSON.parse(await readFile(cacheFile, 'utf8')).entries;
+  assert.equal(saved.filter(([, value]) => value === hash('shared scene')).length, 1);
 });
 
 test('the pack hash cache removes stale and failed temporary files', async t => {
@@ -1093,4 +1162,147 @@ test('a large layer located without its bytes is still checked against its pinne
   const read = await readDirectorMap(documents, 'local-mirage');
   assert.ok(Buffer.from(read.find(record => record.teamModel === 't').bytes).equals(rig));
   assert.equal(read.find(record => record.teamModel === 'ct'), undefined);
+});
+
+test('a CS map hands its source textures to the page as streams, pinned to the scene, the map and their hashes', async t => {
+  const { documents } = await fixture(t);
+  const root = path.join(documents, 'Valorant-Source', 'maps', 'de_nuke');
+  const hash = data => createHash('sha256').update(data).digest('hex');
+  const contents = { 512: Buffer.alloc(1024 ** 2 + 16, 5), 1024: Buffer.alloc(1024 ** 2 + 32, 6), 2048: Buffer.alloc(1024 ** 2 + 48, 7), vertices: 'paint' };
+  const fileOf = key => key === 'vertices' ? 'vertices.bin' : `textures-${key}.bin`;
+  await put(root, 'scene.glb', 'map');
+  await put(root, 'map-manifest.json', JSON.stringify({schema: 'mvm-map-pack-1', name: 'Nuke', codename: 'de_nuke',
+    scene: {file: 'scene.glb', sha256: hash('map')}}));
+  const layer = (change = () => {}) => {
+    const json = { schema: 'strafe-cs-source-textures-1', map: 'de_nuke', scene: hash('map'), source: { vpk: hash('vpk'), tool: 1 },
+      files: Object.fromEntries(Object.entries(contents).map(([key, data]) => [key, { file: fileOf(key), bytes: data.length, sha256: hash(data) }])),
+      textures: [], materials: [] };
+    change(json);
+    return put(root, 'source-textures/materials.json', JSON.stringify(json));
+  };
+  for (const [key, data] of Object.entries(contents)) await put(root, `source-textures/${fileOf(key)}`, data);
+  await layer();
+  let located = [];
+  const read = async (options = { worldDetail: 1024 }) => {
+    located = [];
+    const records = await readDirectorMap(documents, 'local-nuke', { armorySlots: [], ...options,
+      locateFile: file => { located.push(file); return `sandbox://studio/pack/${located.length}`; } });
+    return records.filter(record => record.relativePath.includes('/source-textures/'));
+  };
+  const names = records => records.map(record => record.relativePath.split('/').at(-1));
+
+  const records = await read();
+  assert.deepEqual(names(records), ['materials.json', 'vertices.bin', 'textures-512.bin', 'textures-1024.bin']);
+  assert.equal(Buffer.from(records[1].bytes).toString(), 'paint');
+  for (const [index, size] of [[2, 512], [3, 1024]]) {
+    const { url, ...rest } = records[index];
+    assert.deepEqual(rest, { relativePath: `de_nuke/source-textures/textures-${size}.bin`, size: contents[size].length, stream: true },
+      'the page gets the size and a URL, never the bytes');
+    const file = located[Number(url.split('/').at(-1)) - 1];
+    assert.equal(file.filename, path.join(root, 'source-textures', `textures-${size}.bin`));
+    assert.ok(await fileStillMatches(file));
+  }
+  // The detail setting decides which sizes are checked and sent.
+  assert.deepEqual(names(await read({ worldDetail: 512 })), ['materials.json', 'vertices.bin', 'textures-512.bin']);
+  assert.deepEqual(names(await read({ worldDetail: 2048 })), ['materials.json', 'vertices.bin', 'textures-512.bin', 'textures-1024.bin', 'textures-2048.bin']);
+  // A load that does not ask for them, or that cannot take URLs, gets none.
+  assert.deepEqual(await read({}), []);
+  assert.ok(!(await readDirectorMap(documents, 'local-nuke', { armorySlots: [], worldDetail: 1024 })).some(record => record.relativePath.includes('source-textures')));
+
+  // Anything that is not made for this map and scene, or is not the pinned file, leaves the map on its old textures.
+  const refused = {
+    'another schema': json => { json.schema = 'strafe-cs-source-textures-2'; },
+    'another map': json => { json.map = 'de_mirage'; },
+    'another scene': json => { json.scene = hash('repacked map'); },
+    'a damaged small file': json => { json.files['512'].sha256 = hash('other'); },
+    'no small file': json => { json.files['512'] = null; },
+    'a hash that is none': json => { json.files['512'].sha256 = 'abc'; },
+    'a file outside the folder': json => { json.files['512'].file = '../scene.glb'; },
+    'another file of the folder': json => { json.files['512'].file = 'textures-1024.bin'; },
+    'damaged vertices': json => { json.files.vertices.sha256 = hash('other'); },
+    'no file list': json => { delete json.files; },
+  };
+  for (const [reason, change] of Object.entries(refused)) {
+    await layer(change);
+    assert.deepEqual(names(await read()), [], reason);
+  }
+  // A larger size that is gone or damaged only lowers the detail; the sizes above it need its mips.
+  await layer(json => { json.files['1024'].sha256 = hash('other'); });
+  assert.deepEqual(names(await read({ worldDetail: 2048 })), ['materials.json', 'vertices.bin', 'textures-512.bin']);
+  await layer();
+  await rm(path.join(root, 'source-textures', 'textures-2048.bin'));
+  assert.deepEqual(names(await read({ worldDetail: 2048 })), ['materials.json', 'vertices.bin', 'textures-512.bin', 'textures-1024.bin']);
+
+  // Over the limit of its kind.
+  await truncate(path.join(root, 'source-textures', 'vertices.bin'), 64 * 1024 ** 2 + 1);
+  assert.deepEqual(names(await read()), []);
+  await put(root, 'source-textures/vertices.bin', contents.vertices);
+  await truncate(path.join(root, 'source-textures', 'materials.json'), 8 * 1024 ** 2 + 1);
+  assert.deepEqual(names(await read()), []);
+  await put(root, 'source-textures/materials.json', 'not json');
+  assert.deepEqual(names(await read()), []);
+
+  // A folder that leads out of the pack is not followed, as with every other layer.
+  await layer();
+  assert.equal((await read()).length, 4);
+  await rename(path.join(root, 'source-textures'), path.join(documents, 'elsewhere'));
+  await symlink(path.join(documents, 'elsewhere'), path.join(root, 'source-textures'), 'junction');
+  assert.deepEqual(names(await read()), []);
+});
+
+test('a CS map brings the scenery behind it with layers pinned to that scenery', async t => {
+  const { documents } = await fixture(t);
+  const root = path.join(documents, 'Valorant-Source', 'maps', 'de_nuke');
+  const hash = data => createHash('sha256').update(data).digest('hex'), big = Buffer.alloc(1024 ** 2 + 16, 5);
+  await put(root, 'scene.glb', 'map');
+  await put(root, 'map-manifest.json', JSON.stringify({schema: 'mvm-map-pack-1', name: 'Nuke', codename: 'de_nuke', scene: {file: 'scene.glb', sha256: hash('map')}}));
+  const entry = (file, data) => ({ file, bytes: data.length, sha256: hash(data) });
+  const layer = (dir, map, scene) => Promise.all([put(root, `${dir}/textures-512.bin`, big), put(root, `${dir}/vertices.bin`, 'paint'),
+    put(root, `${dir}/materials.json`, JSON.stringify({ schema: 'strafe-cs-source-textures-1', map, scene: hash(scene), source: { vpk: hash('vpk'), tool: 1 },
+      files: { 512: entry('textures-512.bin', big), vertices: entry('vertices.bin', 'paint') }, textures: [], materials: [] }))]);
+  const sky = (more = {}) => put(root, 'source-skybox/skybox.json', JSON.stringify({ schema: 'strafe-cs-source-skybox-1', map: 'de_nuke', scene: hash('map'), prefab: 'prefabs/de_nuke/sky',
+    glb: entry('skybox.glb', 'hills'), origin: [0, 0, 0], scale: 16, reference: [0, 0, 0], ...more }));
+  await layer('source-textures', 'de_nuke', 'map');
+  await put(root, 'source-skybox/skybox.glb', 'hills');
+  await layer('source-skybox/source-textures', 'prefabs/de_nuke/sky', 'hills');
+  await sky();
+  const read = async () => (await readDirectorMap(documents, 'local-nuke', { armorySlots: [], worldDetail: 1024, locateFile: () => 'sandbox://studio/pack/1' }))
+    .map(record => record.relativePath).filter(name => /source-(textures|skybox)/.test(name)).map(name => name.slice('de_nuke/'.length));
+  const map = ['source-textures/materials.json', 'source-textures/vertices.bin', 'source-textures/textures-512.bin'];
+  assert.deepEqual(await read(), [...map, 'source-skybox/skybox.json', 'source-skybox/skybox.glb', ...map.map(name => `source-skybox/${name}`)]);
+  // Another map's or scene's sky, or one whose scene changed, leaves the map with its panorama.
+  for (const more of [{ map: 'de_mirage' }, { scene: hash('repacked') }, { prefab: 'prefabs/de_mirage/sky' }, { glb: entry('skybox.glb', 'other') }, { glb: entry('../scene.glb', 'map') }]) {
+    await sky(more);
+    assert.deepEqual(await read(), map, JSON.stringify(more));
+  }
+});
+
+test('CS maps send their source textures as streams, up to the wanted size and pinned to the scene', async t => {
+  const { documents } = await fixture(t);
+  const root = path.join(documents, 'Valorant-Source', 'maps', 'de_nuke');
+  const hash = data => createHash('sha256').update(data).digest('hex');
+  await put(root, 'scene.glb', 'map');
+  await put(root, 'map-manifest.json', JSON.stringify({schema: 'mvm-map-pack-1', name: 'Nuke', codename: 'de_nuke', scene: {file: 'scene.glb', sha256: hash('map')}}));
+  const layer = change => {
+    const data = {schema: 'strafe-cs-source-textures-1', map: 'de_nuke', scene: hash('map'), files: {
+      512: {file: 'textures-512.bin', sha256: hash('small')}, 1024: {file: 'textures-1024.bin', sha256: hash('large')}, 2048: null, vertices: {file: 'vertices.bin', sha256: hash('paint')}}};
+    change?.(data);
+    return put(root, 'source-textures/materials.json', JSON.stringify(data));
+  };
+  await put(root, 'source-textures/textures-512.bin', 'small');
+  await put(root, 'source-textures/textures-1024.bin', 'large');
+  await put(root, 'source-textures/vertices.bin', 'paint');
+  await layer();
+  const read = async options => (await readDirectorMap(documents, 'local-nuke', { armorySlots: [], locateFile: record => record.filename, ...options }))
+    .filter(record => record.relativePath.includes('/source-textures/')).map(record => `${record.relativePath.split('/').at(-1)}${record.stream ? ' stream' : ''}`);
+  assert.deepEqual(await read({ worldDetail: 1024 }), ['materials.json', 'vertices.bin', 'textures-512.bin stream', 'textures-1024.bin stream']);
+  assert.deepEqual(await read({ worldDetail: 512 }), ['materials.json', 'vertices.bin', 'textures-512.bin stream']);
+  assert.deepEqual(await read({}), [], 'World detail Original reads nothing');
+  assert.deepEqual(await read({ worldDetail: 1024, locateFile: undefined }), [], 'a caller that cannot stream gets no texture files');
+  await layer(data => { data.files[1024].sha256 = hash('other'); });
+  assert.deepEqual(await read({ worldDetail: 1024 }), ['materials.json', 'vertices.bin', 'textures-512.bin stream']);
+  await layer(data => { data.files.vertices.sha256 = hash('other'); });
+  assert.deepEqual(await read({ worldDetail: 1024 }), []);
+  await layer(data => { data.scene = hash('older map'); });
+  assert.deepEqual(await read({ worldDetail: 1024 }), []);
 });

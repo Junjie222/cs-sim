@@ -3,8 +3,8 @@ import test from 'node:test'
 import { Group, SRGBColorSpace } from 'three'
 import { loadEmbeddedGlb } from '../src/local-scene.mjs'
 import {
-  MAX_PARALLEL_DECODES,
-  budgetedImageSizes, disposeMapTextureSources, imageDimensions, MAP_TEXTURE_BUDGET, mapTextureBudget, mapTextureSourcesReleased,
+  MAX_PARALLEL_DECODES, PLAY_PARALLEL_DECODES, setDecodeGate,
+  boundedImageLoader, budgetedImageSizes, disposeMapTextureSources, imageDimensions, MAP_TEXTURE_BUDGET, mapTextureBudget, mapTextureSourcesReleased,
   MIRAGE_TEXTURE_BUDGET, releaseMapBitmapsInSlices, releaseUploadedMapTextureSources,
 } from '../src/map-textures.mjs'
 
@@ -84,6 +84,27 @@ function triangleWithImages() {
   binary.copy(output, 28 + jsonSize)
   return output.buffer
 }
+
+test('fewer images decode at once while a round is played, and as many as before once it is not', async (t) => {
+  let playing = true, inFlight = 0, peak = 0, started = 0
+  setDecodeGate(() => playing)
+  globalThis.createImageBitmap = async (_, options) => {
+    peak = Math.max(peak, ++inFlight)
+    // The buy menu opens while the second image is decoded.
+    if (++started === 2 && options.resizeWidth === 256) playing = false
+    await new Promise(resolve => setImmediate(resolve))
+    inFlight--
+    return { width: options.resizeWidth, height: options.resizeHeight, close() {} }
+  }
+  t.after(() => { delete globalThis.createImageBitmap; setDecodeGate(() => false) })
+  await loadEmbeddedGlb(triangleWithImages(), { textureBudget: { maxColorSize: 512 } })
+  assert.equal(peak, PLAY_PARALLEL_DECODES)
+  assert.equal(started, 3)
+  started = peak = 0
+  await Promise.all([1, 2].map(() => loadEmbeddedGlb(triangleWithImages(), { textureBudget: { maxColorSize: 256 } })))
+  assert.equal(started, 6, 'nothing is left waiting')
+  assert.ok(peak >= Math.min(4, MAX_PARALLEL_DECODES), `${peak} at once`)
+})
 
 test('GLB map textures are decoded once at the planned resolution and closed on scene eviction', async (t) => {
   let inFlight = 0
@@ -166,6 +187,10 @@ test('each map has its texture budget, and a block encoder snaps only colour ima
   assert.deepEqual(encoded.get(0), [2048, 1024])
   assert.deepEqual(encoded.get(1), plain.get(1))
   assert.deepEqual(encoded.get(2), plain.get(2))
+  // CS:GO packs compress their normal maps as well.
+  const normals = budgetedImageSizes(json, header, { ...MAP_TEXTURE_BUDGET, encoder: {}, encodeNormals: true })
+  assert.deepEqual(normals.get(1), plain.get(1))
+  assert.deepEqual(normals.get(2), [1024, 512])
 })
 
 test('releaseMapBitmapsInSlices yields between frames and stops when cancelled', async (t) => {
@@ -191,4 +216,15 @@ test('releaseMapBitmapsInSlices yields between frames and stops when cancelled',
   const rest = await releaseMapBitmapsInSlices(world, () => true, () => 100, () => false, async () => {})
   assert.equal(rest, 1)
   assert.equal(closed.length, 3)
+})
+
+test('images only the batches use are neither read nor counted against the texture budget', async () => {
+  const json = { images: [{ bufferView: 0 }, { bufferView: 1 }], textures: [{ source: 0 }, { source: 1 }], materials: [{ pbrMetallicRoughness: { baseColorTexture: { index: 0 } } }, { pbrMetallicRoughness: { baseColorTexture: { index: 1 } } }] }
+  const read = [], header = image => { read.push(json.images.indexOf(image)); return pngHeader(4096, 4096) }
+  const sizes = budgetedImageSizes(json, header, { maxPixels: 4096 * 4096 }, new Set([0]))
+  assert.deepEqual([...sizes.keys()], [1])
+  assert.ok(read.every(index => index === 1))
+  const parser = {}
+boundedImageLoader({ images: [{ uri: 'data:image/png;base64,' }] }, new ArrayBuffer(0), 0, undefined, { skip: new Set([0]) }).plugin(parser).beforeRoot()
+  assert.deepEqual((({ width, data }) => [width, ...data])((await parser.loadImageSource(0)).image), [1, 255, 255, 255, 255])
 })

@@ -4,9 +4,10 @@
 import * as THREE from 'three';
 import { BLOOD_FLOOR_FADES, decalFrame } from './blood.mjs';
 import { BLOOD_ATLAS_GRID } from './blood-decal-table.mjs';
+import { MAX_IMPACTS } from './shot-log.mjs';
 
 export const BLOOD_ATLAS_URL = 'assets/blood-decals/blood-atlas.png';
-const MAX_BLOOD_DECALS = 128;
+const MAX_BLOOD_DECALS = MAX_IMPACTS;
 // Wall blood stays like a bullet hole: 38 s, then a 7 s fade.
 const WALL_HOLD = 38;
 const WALL_FADE = 7;
@@ -83,13 +84,13 @@ export function createBloodDecals(scene, { url = BLOOD_ATLAS_URL, loader = new T
 
   const matrix = new THREE.Matrix4();
   const data = new THREE.Color();
-  let lastKey = '';
+  let lastKey = 0;
 
   /** Shows `events` (blood impacts with ages). Returns true while any of them is still appearing or fading. */
   return function update(events = []) {
     let count = 0;
     let changing = false;
-    let key = ready ? '' : 'loading';
+    let key = ready ? 0 : -1;
     if (ready) {
       for (const ev of events) {
         if (count >= MAX_BLOOD_DECALS || !ev.pos || !ev.normal) continue;
@@ -109,7 +110,7 @@ export function createBloodDecals(scene, { url = BLOOD_ATLAS_URL, loader = new T
         );
         mesh.setMatrixAt(count, matrix);
         mesh.setColorAt(count, data.setRGB(opacity, ev.tile, 0));
-        key += `${ev.pos[0]},${ev.pos[2]},${opacity.toFixed(3)};`;
+        key = (Math.imul(key, 31) + Math.round(ev.pos[0] * 1000) + Math.imul(Math.round(ev.pos[2] * 1000), 7919) + Math.round(opacity * 1000) * 104729) | 0 || 1;
         count += 1;
       }
     }

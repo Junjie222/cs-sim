@@ -7,6 +7,7 @@ export const KEY_GROUPS = ['Playback', 'Cameras', 'Flying'];
 export const KEY_ACTIONS = [
   { id: 'play', group: 'Playback', label: 'Play or pause', keys: ['Space', 'KeyN'] },
   { id: 'playCine', group: 'Playback', label: 'Play Cine from its first camera key', keys: ['F3'] },
+  { id: 'playCineHere', group: 'Playback', label: 'Play Cine from the playhead', keys: ['Shift+Space'] },
   { id: 'stepBack', group: 'Playback', label: 'Step back (Shift: 1 s)', keys: ['ArrowLeft'] },
   { id: 'stepForward', group: 'Playback', label: 'Step forward (Shift: 1 s)', keys: ['ArrowRight'] },
   { id: 'toIn', group: 'Playback', label: 'Go to the in mark', keys: ['Home'] },
@@ -17,6 +18,7 @@ export const KEY_ACTIONS = [
   { id: 'markCine', group: 'Playback', label: 'Mark the camera keys (render just the camera path)', keys: ['KeyJ'] },
   { id: 'highlightPrev', group: 'Playback', label: 'Previous highlight or kill', keys: ['BracketLeft'] },
   { id: 'highlightNext', group: 'Playback', label: 'Next highlight or kill', keys: ['BracketRight'] },
+  { id: 'graph', group: 'Playback', label: 'Graph Editor', keys: ['Shift+F3'] },
   { id: 'cameraPov', group: 'Cameras', label: 'First person camera', keys: ['Digit1'] },
   { id: 'cameraFree', group: 'Cameras', label: 'Free cam', keys: ['Digit2'] },
   { id: 'cameraFollow', group: 'Cameras', label: 'Follow camera', keys: ['Digit3'] },
@@ -62,17 +64,18 @@ export const mouseButtonCode = event => MOUSE_BUTTON_CODES[event?.button] ?? nul
 /** A key's short name for display, "Shift+KeyK" -> "Shift+K". */
 export function keyName(spec) {
   if (!spec) return '';
-  const shift = spec.startsWith('Shift+');
-  const code = shift ? spec.slice(6) : spec;
-  const name = NAMES[code] ?? code.replace(/^Key/, '').replace(/^Digit/, '').replace(/^Numpad/, 'Num ');
-  return shift ? `Shift+${name}` : name;
+  const at = spec.lastIndexOf('+') + 1;
+  const code = spec.slice(at);
+  return spec.slice(0, at) + (NAMES[code] ?? code.replace(/^Key/, '').replace(/^Digit/, '').replace(/^Numpad/, 'Num '));
 }
 
-/** The binding for a key press, or null for a bare modifier and Escape (which cancels). */
+/** The binding for a key press ("Ctrl+Shift+KeyK"), or null for a bare modifier and Escape (which cancels). */
 export function specFor(event) {
   if (!event?.code || MODIFIER_CODES.test(event.code) || event.code === 'Escape') return null;
-  return event.shiftKey ? `Shift+${event.code}` : event.code;
+  return `${event.ctrlKey || event.metaKey ? 'Ctrl+' : ''}${event.altKey ? 'Alt+' : ''}${event.shiftKey ? 'Shift+' : ''}${event.code}`;
 }
+/** Chords the editor keeps for itself (undo, redo, save, search and the two fixed ones): a key set to one would never run. */
+export const RESERVED = new Set(['Ctrl+KeyZ', 'Ctrl+Shift+KeyZ', 'Ctrl+KeyY', 'Ctrl+KeyS', 'Ctrl+KeyK', 'Ctrl+Space', 'F1', 'Alt+BracketLeft', 'Alt+BracketRight']);
 
 /**
  * What a key press means while Settings > Keys waits for a new key: Esc cancels, Backspace or Delete take the key away,
@@ -107,29 +110,31 @@ const COMMAND_KEYS = new Set(['KeyZ', 'KeyY', 'KeyS', 'KeyA']);
  * What a Ctrl (or Cmd) chord does while the editor has the keyboard. In the free cam Ctrl descends, so Ctrl with a fly key
  * flies. The keys that are also commands (Ctrl+Z undo, Ctrl+Y redo, Ctrl+S save, Ctrl+A select all) only fly once Ctrl has been
  * held past CTRL_FLIGHT_MS or another fly key or the look button is already down; a quick tap of them is the command.
- * Ctrl+A never selects the page. Returns 'undo', 'redo', 'fly', 'swallow' or null (leave the chord alone).
+ * Ctrl+Space previews the selected keys, so Space only flies with Ctrl while something else is already flying.
+ * Ctrl+A never selects the page. `bound`: the keymap has a command on this chord, so it is one of those keys too.
+ * Returns 'undo', 'redo', 'fly', 'swallow' or null (leave the chord alone).
  */
-export function ctrlChord(code, { flying = false, ctrlHeldMs = 0, held = false, shift = false, moveKeys = {} } = {}) {
-  const flies = flying && (Boolean(moveKeys[code]) || code === 'Space') && (!COMMAND_KEYS.has(code) || ctrlHeldMs > CTRL_FLIGHT_MS || held);
+export function ctrlChord(code, { flying = false, ctrlHeldMs = 0, held = false, shift = false, moveKeys = {}, bound = false } = {}) {
+  const flies = flying && (code === 'Space' ? held : Boolean(moveKeys[code]) && (!(bound || COMMAND_KEYS.has(code)) || ctrlHeldMs > CTRL_FLIGHT_MS || held));
   if ((code === 'KeyZ' || code === 'KeyY') && !flies) return code === 'KeyY' || shift ? 'redo' : 'undo';
   if (flies) return 'fly';
   return code === 'KeyA' ? 'swallow' : null;
 }
 
-const ids = new Set(KEY_ACTIONS.map(action => action.id));
-const defaults = () => Object.fromEntries(KEY_ACTIONS.map(action => [action.id, [action.keys[0] ?? null, action.keys[1] ?? null]]));
-const validSpec = value => typeof value === 'string' && /^(Shift\+)?[A-Za-z0-9]{1,24}$/.test(value);
+const defaults = (actions = KEY_ACTIONS) => Object.fromEntries(actions.map(action => [action.id, [action.keys?.[0] ?? null, action.keys?.[1] ?? null]]));
+const validSpec = value => typeof value === 'string' && /^(Ctrl\+)?(Alt\+)?(Shift\+)?[A-Za-z0-9]{1,24}$/.test(value) && !RESERVED.has(value);
 
 /**
  * Bindings (id -> [first, second]) merged over the defaults; anything malformed falls back to the default. A key the player
  * chose wins over a default another action has, so a new default never takes a key somebody uses.
  */
-export function normalizeBindings(stored) {
-  const result = defaults();
+export function normalizeBindings(stored, actions = KEY_ACTIONS) {
+  const result = defaults(actions);
+  const ids = Object.keys(result);
   if (!stored || typeof stored !== 'object') return result;
   const chosen = [];
   for (const [id, value] of Object.entries(stored)) {
-    if (!ids.has(id) || !Array.isArray(value)) continue;
+    if (!ids.includes(id) || !Array.isArray(value)) continue;
     result[id] = [0, 1].map(slot => value[slot] === null ? null : validSpec(value[slot]) ? value[slot] : result[id][slot]);
     chosen.push(id);
   }
@@ -140,10 +145,10 @@ export function normalizeBindings(stored) {
 
 /** What is kept: the format version and only the actions whose keys differ from the defaults, so changed defaults reach everyone. */
 export const KEYS_FORMAT = 2;
-export function storedBindings(bindings) {
-  const base = defaults();
+export function storedBindings(bindings, actions = KEY_ACTIONS) {
+  const base = defaults(actions);
   const keys = {};
-  for (const id of ids) if (bindings[id].some((spec, slot) => spec !== base[id][slot])) keys[id] = bindings[id];
+  for (const { id } of actions) if (bindings[id].some((spec, slot) => spec !== base[id][slot])) keys[id] = bindings[id];
   return { v: KEYS_FORMAT, keys };
 }
 /** The bindings inside a stored value, or null for an older format (which kept every key and so froze the defaults). */
@@ -154,16 +159,28 @@ export const readStoredBindings = stored => stored?.v === KEYS_FORMAT && stored.
  * action already has takes it from that action, so a key never does two things.
  */
 export function createKeymap(storage = globalThis.localStorage, name = 'ed-keys') {
-  let bindings;
-  try { bindings = normalizeBindings(readStoredBindings(JSON.parse(storage?.getItem(name)))); } catch { bindings = defaults(); }
+  const actions = [...KEY_ACTIONS];
+  const groups = [...KEY_GROUPS];
+  let stored = null;
+  try { stored = readStoredBindings(JSON.parse(storage?.getItem(name))); } catch { /* nothing kept, or not ours */ }
+  let bindings = normalizeBindings(stored, actions);
   let version = 0;
   let lookup = null;
+  let moves = null;
   const listeners = new Set();
-  const save = () => {
+  const has = id => Object.hasOwn(bindings, id);
+  const changed = () => {
     version++;
-    lookup = null;
-    try { storage?.setItem(name, JSON.stringify(storedBindings(bindings))); } catch { /* storage may be unavailable */ }
+    lookup = moves = null;
     for (const listener of listeners) listener();
+  };
+  const save = () => {
+    // A key of an action that is not registered in this build is kept for when it is.
+    const others = Object.fromEntries(Object.entries(stored ?? {}).filter(([id]) => !has(id)));
+    const kept = storedBindings(bindings, actions);
+    stored = { ...others, ...kept.keys };
+    try { storage?.setItem(name, JSON.stringify({ ...kept, keys: stored })); } catch { /* storage may be unavailable */ }
+    changed();
   };
   function table() {
     if (lookup) return lookup;
@@ -174,23 +191,52 @@ export function createKeymap(storage = globalThis.localStorage, name = 'ed-keys'
   return {
     get version() { return version; },
     onChange(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+    /** Every action with its default keys, and the groups in the order Settings > Keys lists them. */
+    get actions() { return actions; },
+    get groups() { return groups; },
+    /**
+     * Adds actions ({ id, group, label, keys }) that are not built in (editor-registry.mjs). The player's own keys for them come
+     * back. One that was added before (an editor built again) stays as it is.
+     */
+    extend(rows) {
+      if (rows.some(row => KEY_ACTIONS.some(action => action.id === row.id))) throw new Error('A built-in key action cannot be registered again.');
+      const added = rows.filter(row => !has(row.id));
+      if (!added.length) return;
+      for (const action of added) {
+        actions.push(action);
+        bindings[action.id] = [null, null];
+        if (!groups.includes(action.group)) groups.push(action.group);
+      }
+      bindings = normalizeBindings({ ...storedBindings(bindings, actions.slice(0, actions.length - added.length)).keys, ...stored }, actions);
+      changed();
+    },
     keys: id => [...(bindings[id] ?? [null, null])],
-    /** The action a key press runs. Shift falls back to the plain key, so Shift+Arrow still steps by a second. */
+    /** The action that has this key now, or null. */
+    owner: spec => table().get(spec) ?? null,
+    /** Whether the player gave an action other keys than its own. */
+    isChanged: id => has(id) && defaults(actions)[id].some((spec, slot) => spec !== bindings[id][slot]),
+    /**
+     * The action a key press runs. Shift falls back to the plain key, so Shift+Arrow still steps by a second, and so does Alt,
+     * which flies slowly. A Ctrl chord is only ever itself.
+     */
     actionFor(event) {
       const spec = specFor(event);
       if (!spec) return null;
-      return table().get(spec) ?? (event.shiftKey ? table().get(event.code) ?? null : null);
+      const exact = table().get(spec);
+      if (exact || event.ctrlKey || event.metaKey) return exact ?? null;
+      return (event.altKey && event.shiftKey ? table().get(`Shift+${event.code}`) : null) ?? (event.shiftKey || event.altKey ? table().get(event.code) ?? null : null);
     },
     /** The action bound to a plain key code, for the keys held while flying. */
     actionForCode: code => table().get(code) ?? null,
-    /** Every key code bound to the flying actions, as { code: [axis, sign] }. */
+    /** Every key code bound to the flying actions, as { code: [axis, sign] }. Read each frame while flying, so it is kept. */
     moveKeys() {
-      const keys = {};
-      for (const [id, [axis, sign]] of Object.entries(MOVE_AXES)) for (const spec of bindings[id]) if (spec && !spec.startsWith('Shift+')) keys[spec] = [axis, sign];
-      return keys;
+      if (moves) return moves;
+      moves = {};
+      for (const [id, [axis, sign]] of Object.entries(MOVE_AXES)) for (const spec of bindings[id]) if (spec && !spec.includes('+')) moves[spec] = [axis, sign];
+      return moves;
     },
     set(id, slot, spec) {
-      if (!ids.has(id) || (slot !== 0 && slot !== 1) || (spec !== null && !validSpec(spec))) return false;
+      if (!has(id) || (slot !== 0 && slot !== 1) || (spec !== null && !validSpec(spec))) return false;
       if (spec) for (const [other, specs] of Object.entries(bindings)) {
         for (const [index, existing] of specs.entries()) if (existing === spec && !(other === id && index === slot)) specs[index] = null;
       }
@@ -199,7 +245,12 @@ export function createKeymap(storage = globalThis.localStorage, name = 'ed-keys'
       return true;
     },
     reset(id) {
-      bindings = id ? { ...bindings, [id]: defaults()[id] } : defaults();
+      if (!id) { bindings = defaults(actions); return save(); }
+      if (!has(id)) return;
+      // Its own keys come back to it, away from whatever took them.
+      const own = defaults(actions)[id];
+      for (const [other, specs] of Object.entries(bindings)) if (other !== id) for (const [slot, spec] of specs.entries()) if (spec && own.includes(spec)) specs[slot] = null;
+      bindings[id] = own;
       save();
     },
   };

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { screenSize } from './screen-target.mjs';
-import { BOT_HEIGHT, MAX_PRACTICE_BOTS } from './match.mjs';
+import { alliedBotCount, BOT_HEIGHT, MAX_PRACTICE_BOTS } from './match.mjs';
+import { CS2_HITBOXES } from './cs2-hitbox-data.mjs';
 
 const outline = new THREE.Color(0x111019);
 const enemy = new THREE.Color(0xf5a2bc);
@@ -25,7 +26,46 @@ export function createBotEsp() {
   const head = new THREE.Vector3();
   const feet = new THREE.Vector3();
   const healthColor = new THREE.Color();
+  const headView = new THREE.Vector3();
+  const feetView = new THREE.Vector3();
+  const capsuleEnd = new THREE.Vector3();
+  const bounds = { left: 0, right: 0, bottom: 0, top: 0 };
   let vertices = 0;
+
+  // The screen rectangle around an agent's hitbox capsules, in `bounds`. False when part of it is behind the camera.
+  function capsuleBounds(ends, x, y, z, yaw, camera) {
+    const view = camera.matrixWorldInverse, scaleX = camera.projectionMatrix.elements[0], scaleY = camera.projectionMatrix.elements[5];
+    const shiftX = camera.projectionMatrix.elements[8], shiftY = camera.projectionMatrix.elements[9];
+    const cos = Math.cos(yaw), sin = Math.sin(yaw);
+    bounds.left = bounds.bottom = Infinity;
+    bounds.right = bounds.top = -Infinity;
+    for (let i = 0; i < CS2_HITBOXES.length; i++) {
+      const { radius } = CS2_HITBOXES[i];
+      for (let at = i * 6; at < i * 6 + 6; at += 3) {
+        capsuleEnd.set(x + ends[at] * cos + ends[at + 2] * sin, y + ends[at + 1], z - ends[at] * sin + ends[at + 2] * cos).applyMatrix4(view);
+        const depth = -capsuleEnd.z;
+        if (depth < camera.near * 1.5 + radius) return false;
+        const ndcX = capsuleEnd.x * scaleX / depth - shiftX, ndcY = capsuleEnd.y * scaleY / depth - shiftY;
+        bounds.left = Math.min(bounds.left, ndcX - radius * scaleX / depth);
+        bounds.right = Math.max(bounds.right, ndcX + radius * scaleX / depth);
+        bounds.bottom = Math.min(bounds.bottom, ndcY - radius * scaleY / depth);
+        bounds.top = Math.max(bounds.top, ndcY + radius * scaleY / depth);
+      }
+    }
+    return true;
+  }
+
+  // Projects a world point to NDC. A point behind the near plane is pulled along the segment to `other` until it sits
+  // just in front of it, so a box the camera is inside or standing on keeps its true screen size and never flips.
+  function projectClipped(out, view, other, camera) {
+    if (view.z > -camera.near * 1.5) {
+      const edge = -camera.near * 1.5;
+      const t = (edge - view.z) / (other.z - view.z);
+      out.copy(view).lerp(other, Math.min(1, Math.max(0, t)));
+      out.z = edge;
+    } else out.copy(view);
+    return out.applyMatrix4(camera.projectionMatrix);
+  }
 
   function vertex(x, y, tint) {
     position.setXYZ(vertices, x, y, 0);
@@ -41,30 +81,36 @@ export function createBotEsp() {
     vertex(left, top, tint);
   }
 
-  function draw(renderer, camera, pose) {
+  // `hitboxes(index)` gives a bot's CS2 capsules in its own frame; the box then encloses those instead of a fixed height.
+  function draw(renderer, camera, pose, hitboxes = null) {
     const { width, height } = screenSize(renderer);
     const dx = 2 / width;
     const dy = 2 / height;
     const rows = pose.bots;
-    const enemyOnly = pose.practiceBots || rows.length <= 5;
+    const allies = alliedBotCount(pose);
     camera.updateMatrixWorld();
     vertices = 0;
     for (let i = 0; i < Math.min(rows.length, MAX_PRACTICE_BOTS); i++) {
-      const [x, y, z, , , health] = rows[i];
-      if (!(health > 0)) continue;
-      head.set(x, y + BOT_HEIGHT, z).project(camera);
-      feet.set(x, y, z).project(camera);
-      if (head.z < -1 || head.z > 1 || feet.z < -1 || feet.z > 1) continue;
-      const top = Math.max(head.y, feet.y);
-      const bottom = Math.min(head.y, feet.y);
+      const [x, y, z, yaw, , health] = rows[i];
+      // Somebody of the film stands in for him (staged-scene.mjs).
+      if (!(health > 0) || (pose.hiddenBots >> i & 1)) continue;
+      headView.set(x, y + BOT_HEIGHT, z).applyMatrix4(camera.matrixWorldInverse);
+      feetView.set(x, y, z).applyMatrix4(camera.matrixWorldInverse);
+      if (headView.z > -camera.near * 1.5 && feetView.z > -camera.near * 1.5) continue;
+      projectClipped(head, headView.clone(), feetView, camera);
+      projectClipped(feet, feetView.clone(), headView, camera);
+      if (head.z > 1 || feet.z > 1) continue;
+      const fitted = hitboxes !== null && capsuleBounds(hitboxes(i), x, y, z, yaw, camera);
+      const top = fitted ? bounds.top : Math.max(head.y, feet.y);
+      const bottom = fitted ? bounds.bottom : Math.min(head.y, feet.y);
       if (top - bottom < 12 * dy || top < -1 || bottom > 1) continue;
       const horizontalPad = (top - bottom) * height / width * 0.23;
-      const left = Math.min(feet.x, head.x) - horizontalPad;
-      const right = Math.max(feet.x, head.x) + horizontalPad;
+      const left = fitted ? bounds.left : Math.min(feet.x, head.x) - horizontalPad;
+      const right = fitted ? bounds.right : Math.max(feet.x, head.x) + horizontalPad;
       if (right < -1 || left > 1) continue;
       const armX = (right - left) * 0.28;
       const armY = (top - bottom) * 0.21;
-      const tint = enemyOnly || i >= 4 ? enemy : ally;
+      const tint = i >= allies ? enemy : ally;
       for (const [edgeX, directionX] of [[left, 1], [right, -1]]) {
         for (const [edgeY, directionY] of [[bottom, 1], [top, -1]]) {
           const innerX = edgeX + armX * directionX;

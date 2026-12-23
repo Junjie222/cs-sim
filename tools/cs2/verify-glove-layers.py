@@ -248,7 +248,7 @@ def main() -> int:
     for pack in packs:
         teams = pack / "source-teams"
         manifest_path = pack / "map-manifest.json"
-        entry = {"layers": {}, "filesAdded": [], "filesChangedOrRemoved": []}
+        entry = {"layers": {}, "filesAdded": [], "filesChangedOrRemoved": [], "postSnapshotChanges": []}
         manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig")) if manifest_path.is_file() else {}
         # Existing team pins from the manifest.
         for team in ("t", "ct"):
@@ -315,7 +315,12 @@ def main() -> int:
                 layer_entry.update(verify_packed_structure(layer, item["glove"], item["expectedJoints"], glb_bytes, item["doc"], item["bin"], item["images"]))
             entry["layers"][layer] = layer_entry
 
-        # Snapshot delta: existing source-teams files and manifest untouched, only the 14 layer files added.
+        # Snapshot delta: only the 14 layer files may be added; ct-hands and the
+        # before-animation backups must stay byte-identical to the pre-install
+        # snapshot. Team rigs and map-manifest.json can legitimately advance in
+        # later waves (team animations, parity work) as long as the current
+        # teamModels pins match the current ct.glb/t.glb bytes checked above.
+        allowed_drift = {"map-manifest.json", "source-teams/ct.glb", "source-teams/t.glb"}
         if before is not None:
             prior = before.get(pack.name, {})
             current = {"map-manifest.json": sha256(manifest_path.read_bytes())} if manifest_path.is_file() else {}
@@ -324,15 +329,19 @@ def main() -> int:
                     current["source-teams/" + p.name] = sha256(p.read_bytes())
             for key, digest in prior.items():
                 if current.get(key) != digest:
-                    entry["filesChangedOrRemoved"].append(key)
-                    fail(f"{pack.name}: pre-existing {key} changed")
+                    if key in allowed_drift:
+                        entry["postSnapshotChanges"].append(key)
+                    else:
+                        entry["filesChangedOrRemoved"].append(key)
+                        fail(f"{pack.name}: immutable pre-existing {key} changed")
             added = sorted(set(current) - set(prior))
             entry["filesAdded"] = added
             if len(added) != 14 or any(not (name.startswith("source-teams/glove-") and (name.endswith(".glb") or name.endswith(".json"))) for name in added):
                 fail(f"{pack.name}: unexpected added files {added}")
         report["packs"][pack.name] = entry
         print(f"{pack.name}: layers={len(entry['layers'])}/{len(expected)} ct-hands={entry['ctHands']['actual'][:12]} "
-              f"team ct/t match={entry.get('team_ct',{}).get('match')}/{entry.get('team_t',{}).get('match')} added={len(entry['filesAdded'])}")
+              f"team ct/t match={entry.get('team_ct',{}).get('match')}/{entry.get('team_t',{}).get('match')} added={len(entry['filesAdded'])} "
+              f"post-snapshot team/manifest updates={len(entry['postSnapshotChanges'])}")
 
     report["ok"] = not failures
     if args.json:
@@ -343,7 +352,8 @@ def main() -> int:
         for message in failures:
             print(" -", message)
         return 1
-    print(f"OK: {len(packs)} packs x {len(expected)} glove layers verified; existing ct-hands/team/manifest hashes unchanged")
+    print(f"OK: {len(packs)} packs x {len(expected)} glove layers verified; ct-hands unchanged; ct/t match current manifest pins; "
+          f"post-snapshot team/manifest updates={sum(len(p.get('postSnapshotChanges', [])) for p in report['packs'].values())}")
     for layer, summary in report["layers"].items():
         installed = next(iter(report["packs"].values()))["layers"].get(layer, {})
         print(f"  {layer}: {installed.get('glbBytes')} bytes sha256={installed.get('glbSha256')}")

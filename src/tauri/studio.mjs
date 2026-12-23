@@ -8,16 +8,17 @@ import { process } from './shims/process.mjs'
 import { open, readdir, readFile, rename, rm, stat, writeFile } from './shims/fs-promises.mjs'
 import { randomUUID } from './shims/crypto.mjs'
 import pack from '../located-pack.cjs'
+import { validExportName } from '../export-name.cjs'
 
 const {
   useHashCache, listDirectorCosmetics, listDirectorMaps, listDirectorPlayers, listWeaponAudio,
-  readDirectorAgentHands, readDirectorCosmetic, readDirectorMap, readDirectorMapArmory, readDirectorPack,
+  readDirectorAgentHands, readDirectorCosmetic, readDirectorMap, readDirectorMapArmory, readDirectorMapModels, readDirectorPack,
   readDirectorPlayerAgent, readDirectorPlayerShared, readStagedMapSceneChunk, readWeaponAudioClip,
 } = pack
 
 const formats = new Map([
   ['json', 'Movement replay'], ['mp4', 'MPEG-4 video'], ['webm', 'WebM video'], ['png', 'PNG image'],
-  ['csv', 'FPS log'],
+  ['csv', 'FPS log'], ['py', 'Blender script'], ['jsx', 'After Effects script'],
 ])
 // Takes saved beside VALORANT Movie Maker projects by earlier versions stay listed in the take library.
 const directorFolder = 'VALORANT Movie Maker'
@@ -71,16 +72,17 @@ export function createStudio(info) {
     return result
   }
   const slotList = slots => Array.isArray(slots) && slots.length <= 64 && slots.every(Number.isInteger) ? slots : null
+  const modelList = names => Array.isArray(names) && names.length <= 16 && names.every(name => typeof name === 'string') ? names : null
   let takeLibrary = []
   let saving = false
 
   async function saveExport(exportFile) {
     if (saving) throw new Error('Save is unavailable.')
     const { extension, name, data } = exportFile
-    const label = formats.get(extension)
-    const bytes = (extension === 'json' || extension === 'csv') && typeof data === 'string' ? Buffer.from(data)
+    const label = exportFile.kind === 'camera' ? 'Camera motion' : formats.get(extension)
+    const bytes = ['json', 'csv', 'py', 'jsx'].includes(extension) && typeof data === 'string' ? Buffer.from(data)
       : (extension === 'mp4' || extension === 'webm' || extension === 'png') && data instanceof ArrayBuffer ? Buffer.from(data) : null
-    const validName = typeof name === 'string' && /^[a-z0-9-]{1,115}$/.test(name)
+    const validName = validExportName(name)
     if (!label || !validName || !bytes?.length || bytes.length > 550 * 1024 ** 2) throw new Error('Invalid export data.')
 
     saving = true
@@ -133,7 +135,8 @@ export function createStudio(info) {
         staged = { token, scene, offset: 0, reading: false }
         return token
       } : undefined
-      return queueMapRead(() => readDirectorMap(documents, id, { armorySlots, lightmap: options?.lightmap === 'atlas' ? 'atlas' : options?.lightmap !== false, stageScene }))
+      return queueMapRead(() => readDirectorMap(documents, id, { armorySlots, lightmap: options?.lightmap === 'atlas' ? 'atlas' : options?.lightmap !== false,
+        armoryAudio: options?.armoryAudio !== false, teamModels: modelList(options?.teamModels) ?? options?.teamModels !== false, stageScene }))
     },
     readDirectorMapChunk: async (token, offset) => {
       const current = staged
@@ -153,6 +156,10 @@ export function createStudio(info) {
     readDirectorMapArmory: async (id, slots) => {
       if (!slotList(slots)) throw new Error('Prepared weapons are unavailable.')
       return queueMapRead(() => readDirectorMapArmory(documents, id, slots))
+    },
+    readDirectorMapModels: async (id, names) => {
+      if (!modelList(names)) throw new Error('Prepared models are unavailable.')
+      return readDirectorMapModels(documents, id, names)
     },
     listDirectorCosmetics: previousSignature => listDirectorCosmetics(documents, previousSignature),
     readDirectorCosmetic: key => readDirectorCosmetic(documents, key),

@@ -1,3 +1,5 @@
+import { neighbours, smoothBetween, smoothTurn } from './smooth-sample.mjs';
+import { breakImpacts } from './break-fx.mjs';
 import { MAX_KEY_BITS } from './clip-hud.mjs';
 import { defaultEyeY } from './crouch-view.mjs';
 import { normalizeTakeEdit } from './take-edit.mjs';
@@ -6,6 +8,8 @@ import { checkedMapProps, createMapPropRecorder, sampledMapProps } from './map-p
 import { TICK_RATE } from './movement.mjs';
 import { createViewmodelState, resetViewmodelState, stepViewmodelTravel } from './viewmodel-motion.mjs';
 import { createGaitTracker, KEY_WALK, LADDER_CYCLE_M, wrapDegrees } from './anim-gait.mjs';
+import { IMPACT_SECONDS, MAX_IMPACTS, shotsUntil, takeShots } from './shot-log.mjs';
+import { createTakeEventLog, normalizeTakeEvents } from './take-events.mjs';
 
 const FORMAT = 'valorant-source-replay';
 const VERSION = 1;
@@ -13,9 +17,10 @@ const MAX_TICK_RATE = 256;
 const ANGLE_TURN = 2 * Math.PI;
 const IDENTIFIER = /^[a-z0-9][a-z0-9_-]{0,79}$/i;
 const EVENT_TYPES = new Set(['jump', 'bhop', 'jumpbug', 'edgebug', 'edgejump']);
-const COMBAT_FLAGS = ['shot', 'reloading', 'equip', 'inspect', 'secondaryShot', 'scoped', 'practiceBots'];
+const COMBAT_FLAGS = ['shot', 'reloading', 'equip', 'inspect', 'secondaryShot', 'scoped', 'practiceBots', 'unsilenced', 'lastRound'];
 const MAX_BOTS = 9;
 const MAX_WEAPON_INDEX = WEAPONS.length - 1;
+const SCOPE_FIELDS = [['zoomFov', 90], ['inaccuracy', 1]];
 const SHOT_FLASH_SECONDS = 0.065;
 const BOT_YAW_LIMIT = Math.floor(Math.PI * 1000) / 1000;
 const BOT_PITCH_LIMIT = Math.floor(Math.PI * 500) / 1000;
@@ -23,6 +28,8 @@ const weaponTimings = new WeakMap();
 const viewmodelTracks = new WeakMap();
 const animTracks = new WeakMap();
 const botTracks = new WeakMap();
+const worldShots = new WeakMap();
+const shotLogs = new WeakMap();
 const JUMP_EVENTS = new Set(['jump', 'bhop', 'jumpbug', 'edgejump']);
 const DEATH_ZONES = new Set(['head', 'body', 'leg']);
 // A take that opens on a bot whose capped death age is saturated (1.2 s) cannot know how long ago it died.
@@ -38,7 +45,6 @@ export const TRACER_SECONDS = 0.18;
 // punch briefly passes 0.35, and the viewmodel clamps the same way when it plays a take back.
 export const RECORDED_RECOIL_PITCH = 0.35;
 export const RECORDED_RECOIL_YAW = 0.15;
-const REPLAY_IMPACT_SECONDS = 25;
 // blood: a CS2 wall blood splat; bloodfloor: a CS2 floor spray that lands `delay` s after the shot and lasts `life` s.
 const IMPACT_KINDS = new Set(['wall', 'exit', 'flesh', 'headshot', 'blood', 'bloodfloor']);
 
@@ -118,6 +124,18 @@ function checkedCombat(combat, tick) {
     if (combat.scoped !== true || !Number.isInteger(combat.scopeLevel) || combat.scopeLevel < 1 || combat.scopeLevel > allowed) throw invalid();
     fields.scopeLevel = combat.scopeLevel;
   }
+  // A CS2 scope's own FOV and the gun's error in it. Older takes have neither and keep the zoom they were made with.
+  for (const [name, max] of SCOPE_FIELDS) {
+    if (combat[name] === undefined) continue;
+    if (combat.scoped !== true || !bounded(combat[name], max) || combat[name] < 0) throw invalid();
+    // The error decides how sharp a scope is: a thousandth is six pixels at the AWP's second zoom, so it keeps more digits.
+    fields[name] = Math.round(combat[name] * 1e5) / 1e5;
+  }
+  if (combat.csTurn !== undefined) {
+    if (!Array.isArray(combat.csTurn) || combat.csTurn.length !== 2 ||
+        ![combat.csTurn[0], combat.csTurn[1]].every(value => bounded(value, Math.PI + 0.00001))) throw invalid();
+    fields.csTurn = combat.csTurn.map(compact);
+  }
   if (combat.sway !== undefined) {
     if (!Array.isArray(combat.sway) || combat.sway.length !== 2 ||
         ![combat.sway[0], combat.sway[1]].every(value => bounded(value, 0.18))) throw invalid();
@@ -132,8 +150,8 @@ function checkedCombat(combat, tick) {
     fields.recoilYaw = compact(combat.recoilYaw);
   }
   if (combat.tracer !== undefined) {
-    const { start, end, impact, impacts } = combat.tracer ?? {};
-    if (impact !== undefined && typeof impact !== 'boolean') throw invalid();
+    const { start, end, impact, impacts, hit, headshot } = combat.tracer ?? {};
+    if ([impact, hit, headshot].some(flag => flag !== undefined && typeof flag !== 'boolean')) throw invalid();
     let checkedImpacts;
     if (impacts !== undefined) {
       if (!Array.isArray(impacts) || impacts.length > 18) throw invalid();
@@ -147,6 +165,9 @@ function checkedCombat(combat, tick) {
           pos: checkedPoint(ev.pos),
           ...(ev.normal ? { normal: checkedPoint(ev.normal) } : {}),
           kind: ev.kind,
+          // What the wall is made of, for its mark, debris and sound. Older takes do not say.
+          ...(typeof ev.surface === 'string' && /^[a-z]{1,24}$/.test(ev.surface) && { surface: ev.surface }),
+          ...(ev.graze !== undefined && bounded(ev.graze, 10) && { graze: compact(ev.graze) }),
           ...(blood && { tile: ev.tile, size: compact(ev.size), spin: compact(ev.spin) }),
           ...(ev.kind === 'bloodfloor' && { delay: compact(ev.delay), life: compact(ev.life) }),
         };
@@ -156,6 +177,7 @@ function checkedCombat(combat, tick) {
       start: checkedPoint(start),
       end: checkedPoint(end),
       ...(impact !== undefined && { impact }),
+      ...(hit && { hit }), ...(headshot && { headshot }),
       ...(checkedImpacts?.length && { impacts: checkedImpacts }),
     };
   }
@@ -170,13 +192,13 @@ function checkedCombat(combat, tick) {
   }
   if (combat.thrownGrenades !== undefined) {
     const grenades = combat.thrownGrenades;
-    if (!Array.isArray(grenades) || grenades.length > 6) throw invalid();
+    if (!Array.isArray(grenades) || grenades.length > 12) throw invalid();
     const ids = new Set();
     fields.thrownGrenades = Array.from(grenades, grenade => {
       const { id, slot, x, y, z, age, restedAt } = grenade ?? {};
       if (!Number.isSafeInteger(id) || id < 0 || ids.has(id) || !Number.isInteger(slot) ||
           WEAPONS[slot]?.category !== 'Grenade' || ![x, y, z].every(value => bounded(value, 100000)) ||
-          !bounded(age, 3) || (restedAt !== undefined && (!bounded(restedAt, 3) || restedAt < 0 || restedAt > age))) {
+          !bounded(age, 60) || (restedAt !== undefined && (!bounded(restedAt, 60) || restedAt < 0 || restedAt > age))) {
         throw invalid();
       }
       ids.add(id);
@@ -350,6 +372,7 @@ function validateIdentifiers(mapId, checkpointId) {
  * rows), `botDeathYaws` (world yaw in radians of the bullet that killed each defeated bot, else null), the player's
  * `ladderYaw` (the yaw that faces into the ladder while climbing) and, on the first health 0 frame, `deathZone` and
  * `deathYaw`. sampleReplay derives `anim`, `botAnim` and the uncapped death clocks from the recorded frames alone.
+ * What happened around the player (steps, the bots' shots and deaths, grenades) is in `takeEvents` (take-events.mjs).
  */
 function recordedLoadout(agentCode, weaponSkins, weaponFinishes) {
   const loadout = {};
@@ -389,10 +412,10 @@ export function takeRecordedFramesJson(take) {
 /**
  * keepText writes each frame's JSON as it is captured (10-15 µs a tick with 9 bots), so saving a long take
  * afterwards joins text instead of stringifying every frame at once on the main thread, and `full` can also stop the
- * take once its frames, events and map props reach maxTextLength characters (a take file must stay under
+ * take once its frames, events, world events and map props reach maxTextLength characters (a take file must stay under
  * MAX_REPLAY_TEXT_LENGTH to reopen).
  */
-export function createRecorder({ mapId, sceneSha256, checkpointId = null, tickRate, quickEquip = false, agentCode, weaponSkins, weaponFinishes, readMapProps, team, maxSeconds = MAX_REPLAY_SECONDS, keepText = false, maxTextLength = Infinity }) {
+export function createRecorder({ mapId, sceneSha256, checkpointId = null, tickRate, quickEquip = false, agentCode, weaponSkins, weaponFinishes, readMapProps, readEyeExposure, team, maxSeconds = MAX_REPLAY_SECONDS, keepText = false, maxTextLength = Infinity }) {
   validateIdentifiers(mapId, checkpointId);
   const loadout = recordedLoadout(agentCode, weaponSkins, weaponFinishes);
   const baseLimit = frameLimit(tickRate);
@@ -401,22 +424,29 @@ export function createRecorder({ mapId, sceneSha256, checkpointId = null, tickRa
   const frames = [];
   const events = [];
   const propRecorder = createMapPropRecorder(sceneSha256 && readMapProps);
+  const world = createTakeEventLog();
   // Frame JSON in joined runs of 1024, so a long take is a few thousand strings rather than one per tick.
   const textRuns = [];
   let textRun = [];
   let textLength = 0;
   let eventTextLength = 0;
+  // How bright the picture was as the take began, on a map the eye adapts on (eye-exposure.mjs).
+  let eyeExposure;
   let finished = false;
   let replay = null;
   const full = () => frames.length >= limit ||
-    textLength + eventTextLength + (propRecorder?.textLength ?? 0) >= maxTextLength;
+    textLength + eventTextLength + world.textLength + (propRecorder?.textLength ?? 0) >= maxTextLength;
 
   return {
     get full() {
       return full();
     },
 
-    capture(player, markers = [], combat = {}) {
+    /**
+     * Adds the next tick. Everything kept is copied, so a caller may hand over objects it reuses. `worldEvents` are
+     * this tick's rows for the take's event channel (take-events.mjs): `{ type, pos, data }`.
+     */
+    capture(player, markers = [], combat = {}, worldEvents = undefined) {
       if (finished || full()) {
         return false;
       }
@@ -447,6 +477,7 @@ export function createRecorder({ mapId, sceneSha256, checkpointId = null, tickRa
         if (values.every(value => value === null)) delete frame[key];
       }
       frames.push(frame);
+      if (tick === 0) eyeExposure = checkedEyeExposure(readEyeExposure?.());
       if (keepText) {
         // A frame is never changed once pushed, so its text now is its text at save time.
         const text = JSON.stringify(frame);
@@ -458,6 +489,7 @@ export function createRecorder({ mapId, sceneSha256, checkpointId = null, tickRa
         }
       }
       propRecorder?.capture(tick);
+      world.add(tick, worldEvents);
       if (markers.length > 0) {
         for (const type of new Set(markers)) {
           events.push({ tick, type });
@@ -474,9 +506,14 @@ export function createRecorder({ mapId, sceneSha256, checkpointId = null, tickRa
           replay = { format: FORMAT, version: VERSION, mapId, checkpointId, tickRate, frames, events, ...loadout,
             ...((team === 'ct' || team === 't') && { team }),
             ...(/^[a-f0-9]{64}$/.test(sceneSha256) && { sceneSha256 }),
-            ...(quickEquip && { quickEquip: true }) };
+            ...(quickEquip && { quickEquip: true }),
+            // Takes made before 2026-12-22 dipped the Counter-Strike viewmodel on jumps and landings; the game has no such motion.
+            ...(frames.some(frame => frame.csTurn) && { steadyAir: true }),
+            ...(eyeExposure && { eyeExposure }) };
           const props = propRecorder?.finish();
           if (props?.length) replay.mapProps = props;
+          const takeEvents = world.finish();
+          if (takeEvents) replay.takeEvents = takeEvents;
           if (keepText) {
             if (textRun.length) textRuns.push(textRun.join(','));
             recordedFrameTexts.set(replay, `[${textRuns.join(',')}]`);
@@ -489,6 +526,8 @@ export function createRecorder({ mapId, sceneSha256, checkpointId = null, tickRa
     },
   };
 }
+
+const checkedEyeExposure = value => typeof value === 'number' && value > 0 && value <= 100 ? Math.round(value * 1e5) / 1e5 : undefined;
 
 export function parseReplay(text, mapIds) {
   if (typeof text !== 'string' || text.length > MAX_REPLAY_TEXT_LENGTH) {
@@ -543,13 +582,18 @@ export function parseReplay(text, mapIds) {
   });
 
   const props = checkedMapProps(data.mapProps, frames.length);
+  const takeEvents = normalizeTakeEvents(data.takeEvents, frames.length);
   const edit = normalizeTakeEdit(data.edit);
   if (props?.length && !data.sceneSha256) throw new Error('Recorded map props need their scene digest.');
   return { format: FORMAT, version: VERSION, mapId, checkpointId, tickRate, frames, events, ...recordedLoadout(data.agentCode, data.weaponSkins, data.weaponFinishes),
     ...(team && { team }),
     ...(props?.length && { mapProps: props }),
+    ...(takeEvents && { takeEvents }),
     ...(data.sceneSha256 && { sceneSha256: data.sceneSha256 }),
     ...(quickEquip && { quickEquip: true }),
+    ...(data.steadyAir === true && { steadyAir: true }),
+    // Takes made before 2026-12-22 have none and keep the one exposure of their map.
+    ...(checkedEyeExposure(data.eyeExposure) && { eyeExposure: data.eyeExposure }),
     ...(edit && { edit }) };
 }
 
@@ -567,7 +611,9 @@ function weaponTimingFor(replay) {
   const inspectTicks = new Int32Array(replay.frames.length);
   const deathTicks = new Int32Array(replay.frames.length);
   const impactTicks = new Int32Array(replay.frames.length);
+  const cutTicks = new Int32Array(replay.frames.length);
   let impactTick = -1;
+  let cutTick = 0;
   let weapon = replay.frames[0].weapon;
   let skin = replay.frames[0].skin === undefined ? replay.weaponSkins?.[weapon] : replay.frames[0].skin;
   let shotTick = -1;
@@ -601,13 +647,14 @@ function weaponTimingFor(replay) {
       if (deathTick < 0) deathTick = tick;
     } else deathTick = -1;
     deathTicks[tick] = deathTick;
-    if (frame.teleport) impactTick = -1;
+    if (frame.teleport) { impactTick = -1; cutTick = tick; }
+    cutTicks[tick] = cutTick;
     if (frame.tracer?.impacts?.length) impactTick = tick;
     impactTicks[tick] = impactTick;
     drawCuts[tick] = Number(Boolean(drawCut));
   }
 
-  const timing = { shotTicks, reloadTicks, equipTicks, inspectTicks, deathTicks, impactTicks, drawCuts };
+  const timing = { shotTicks, reloadTicks, equipTicks, inspectTicks, deathTicks, impactTicks, cutTicks, drawCuts };
   weaponTimings.set(replay, timing);
   return timing;
 }
@@ -615,6 +662,8 @@ function weaponTimingFor(replay) {
 function viewmodelTrackFor(replay) {
   const cached = viewmodelTracks.get(replay);
   if (cached) return cached;
+  const csSpeed = new Float32Array(replay.frames.length);
+  const csTime = new Float64Array(replay.frames.length);
   const bob = new Float32Array(replay.frames.length);
   const lower = new Float32Array(replay.frames.length);
   const air = new Float32Array(replay.frames.length);
@@ -629,11 +678,13 @@ function viewmodelTrackFor(replay) {
       // Live viewmodel motion samples the player before each movement tick.
       for (let step = 0; step < steps; step++) stepViewmodelTravel(state, replay.frames[i - 1], dt);
     }
+    csSpeed[i] = state.csBobSpeed;
+    csTime[i] = state.csBobTime;
     bob[i] = state.bobBlend;
     lower[i] = state.lowerBlend;
     air[i] = state.airY;
   }
-  const track = { bob, lower, air };
+  const track = { bob, lower, air, csSpeed, csTime };
   viewmodelTracks.set(replay, track);
   return track;
 }
@@ -835,6 +886,43 @@ function botTrackFor(replay) {
   return result;
 }
 
+/**
+ * The bots' shots and what they hit, from the take's event channel, or null for a take without them. Older takes only say
+ * that a bot fired, so they show its muzzle flash and no bullet, as they always did.
+ */
+function worldShotsFor(replay) {
+  if (worldShots.has(replay)) return worldShots.get(replay);
+  const shots = [], impacts = [];
+  for (const { tick, type, pos, data } of replay.takeEvents?.rows ?? []) {
+    if (type === 'shot' && data?.to) {
+      shots.push({ tick, tracer: { start: pos, end: data.to, impact: data.impact, ...(data.actor !== undefined && { shooter: data.actor }),
+        ...(data.weapon !== undefined && { weapon: data.weapon }) } });
+    } else if (type === 'impact') {
+      const { actor, ...hit } = data;
+      // Blood is drawn from its atlas tile: without one there is nothing to draw.
+      if ((hit.kind === 'blood' || hit.kind === 'bloodfloor') && (hit.tile === undefined || !(hit.size > 0) || hit.spin === undefined || !hit.normal)) continue;
+      if (hit.kind === 'bloodfloor' && (hit.delay === undefined || !(hit.life > 0))) continue;
+      impacts.push({ tick, impact: { pos, ...hit } });
+    } else if (type === 'break') {
+      for (const impact of breakImpacts({ pos, data })) impacts.push({ tick, impact });
+    }
+  }
+  const result = shots.length || impacts.length ? { shots, impacts } : null;
+  worldShots.set(replay, result);
+  return result;
+}
+
+/** The first row of a tick-sorted list after `tick`. */
+function rowAfter(rows, tick) {
+  let low = 0, high = rows.length;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    if (rows[mid].tick <= tick) low = mid + 1;
+    else high = mid;
+  }
+  return low;
+}
+
 function runnerAnimAt(replay, tick, index, blend, next, a, sample) {
   const track = animTrackFor(replay);
   const mix = array => array[index] + (array[next] - array[index]) * blend;
@@ -883,7 +971,13 @@ function botAnimAt(row, state, b, bot, index, blend) {
   };
 }
 
-export function sampleReplay(replay, seconds) {
+const MOVING = ['x', 'y', 'z', 'vx', 'vy', 'vz', 'pitch'];
+const NO_NEIGHBOURS = Object.freeze([]);
+/**
+ * The take's moment at `seconds`. `smooth` puts what moves on one curve through the ticks (smooth-sample.mjs) instead of straight
+ * lines between them: the replay editor, its stills and its exports all ask for that, so slow motion is even everywhere.
+ */
+export function sampleReplay(replay, seconds, { smooth = false } = {}) {
   const lastTick = replay.frames.length - 1;
   const approximateTick = Math.min(lastTick, Math.max(0, seconds * replay.tickRate || 0));
   const nearestTick = Math.round(approximateTick);
@@ -894,13 +988,22 @@ export function sampleReplay(replay, seconds) {
   const b = replay.frames[index + 1] ?? a;
   const lerp = (start, end) => start + (end - start) * blend;
   const lerpYaw = (start, end) => normalizeYaw(start + normalizeYaw(end - start) * blend);
+  const curved = smooth && blend > 0 && !b.teleport;
+  const [before, after] = curved ? neighbours(replay.frames, index) : NO_NEIGHBOURS;
+  // `read` takes the value out of a frame.
+  const along = read => curved ? smoothBetween(before && read(before), read(a), read(b), after && read(after), blend) : lerp(read(a), read(b));
+  const turning = read => curved ? normalizeYaw(smoothTurn(before && read(before), read(a), read(b), after && read(after), blend)) : lerpYaw(read(a), read(b));
 
   const sample = { ...a, ...(replay.agentCode && { agentCode: replay.agentCode }), ...(replay.team && { team: replay.team }) };
-  const { bob, lower, air } = viewmodelTrackFor(replay);
+  const { bob, lower, air, csSpeed, csTime } = viewmodelTrackFor(replay);
   const next = b.teleport ? index : Math.min(index + 1, lastTick);
+  if (a.csTurn || b.csTurn) {
+    sample.csBobSpeed = lerp(csSpeed[index], csSpeed[next]);
+    sample.csBobTime = lerp(csTime[index], csTime[next]);
+  }
   sample.bobBlend = lerp(bob[index], bob[next]);
   sample.lowerBlend = lerp(lower[index], lower[next]);
-  sample.airY = lerp(air[index], air[next]);
+  sample.airY = replay.steadyAir ? 0 : lerp(air[index], air[next]);
   if (replay.mapProps) sample.mapProps = sampledMapProps(replay.mapProps, tick);
   if (blend > 0 && a.thrownGrenades && b.thrownGrenades) {
     sample.thrownGrenades = a.thrownGrenades.map(grenade => {
@@ -921,27 +1024,24 @@ export function sampleReplay(replay, seconds) {
     };
   }
   if (blend > 0 && !b.teleport) {
-    sample.x = lerp(a.x, b.x);
-    sample.y = lerp(a.y, b.y);
-    sample.z = lerp(a.z, b.z);
-    sample.vx = lerp(a.vx, b.vx);
-    sample.vy = lerp(a.vy, b.vy);
-    sample.vz = lerp(a.vz, b.vz);
-    sample.yaw = lerpYaw(a.yaw, b.yaw);
-    sample.pitch = lerp(a.pitch, b.pitch);
+    for (const name of MOVING) sample[name] = along(frame => frame[name]);
+    sample.yaw = turning(frame => frame.yaw);
     if (a.eyeY !== undefined || b.eyeY !== undefined) {
-      sample.eyeY = lerp(a.eyeY ?? defaultEyeY(a), b.eyeY ?? defaultEyeY(b));
+      sample.eyeY = along(frame => frame.eyeY ?? defaultEyeY(frame));
     }
     if (a.stanceBlend !== undefined || b.stanceBlend !== undefined) {
-      sample.stanceBlend = lerp(a.stanceBlend ?? Number(a.crouched), b.stanceBlend ?? Number(b.crouched));
+      sample.stanceBlend = along(frame => frame.stanceBlend ?? Number(frame.crouched));
     }
-    if (a.sway || b.sway) sample.sway = [0, 1].map(axis => lerp(a.sway?.[axis] ?? 0, b.sway?.[axis] ?? 0));
+    if (a.csTurn || b.csTurn) {
+      sample.csTurn = [turning(frame => frame.csTurn?.[0] ?? 0), along(frame => frame.csTurn?.[1] ?? 0)];
+    }
+    if (a.sway || b.sway) sample.sway = [0, 1].map(axis => along(frame => frame.sway?.[axis] ?? 0));
     for (const axis of ['recoilPitch', 'recoilYaw']) {
-      if (a[axis] !== undefined || b[axis] !== undefined) sample[axis] = lerp(a[axis] ?? 0, b[axis] ?? 0);
+      if (a[axis] !== undefined || b[axis] !== undefined) sample[axis] = along(frame => frame[axis] ?? 0);
     }
   }
 
-  const { shotTicks, reloadTicks, equipTicks, inspectTicks, deathTicks, impactTicks, drawCuts } = weaponTimingFor(replay);
+  const { shotTicks, reloadTicks, equipTicks, inspectTicks, deathTicks, impactTicks, cutTicks, drawCuts } = weaponTimingFor(replay);
   if (deathTicks[index] >= 0) {
     sample.deathAge = (tick - deathTicks[index]) / replay.tickRate;
     // How the runner died: the stance from the death tick, the zone and bullet yaw only when the take recorded them.
@@ -978,22 +1078,42 @@ export function sampleReplay(replay, seconds) {
   if (sample.tracer) delete sample.tracer;
   const firstTracerTick = Math.max(0, Math.floor(tick - TRACER_SECONDS * replay.tickRate) + 1);
   for (let shotTick = index; shotTick >= firstTracerTick; shotTick -= 1) {
-    const tracer = replay.frames[shotTick].tracer;
-    if (tracer) (sample.tracers ??= []).push({ ...tracer, age: (tick - shotTick) / replay.tickRate });
+    const { tracer, weapon, unsilenced } = replay.frames[shotTick];
+    if (tracer) (sample.tracers ??= []).push({ ...tracer, own: true, weapon, ...(unsilenced && { unsilenced }), age: (tick - shotTick) / replay.tickRate });
   }
   // Collect persistent surface impacts within the current round (stopping at any round-restart teleport cut).
-  const firstImpactTick = Math.max(0, Math.floor(tick - REPLAY_IMPACT_SECONDS * replay.tickRate));
+  const firstImpactTick = Math.max(0, Math.floor(tick - IMPACT_SECONDS * replay.tickRate));
   for (let shotTick = impactTicks[index]; shotTick >= firstImpactTick; shotTick = impactTicks[shotTick - 1]) {
     const frame = replay.frames[shotTick];
     if (frame.tracer?.impacts?.length) {
       const age = (tick - shotTick) / replay.tickRate;
       const list = (sample.impacts ??= []);
       for (const ev of frame.tracer.impacts) {
-        if (list.length >= 128) break;
+        if (list.length >= MAX_IMPACTS) break;
         list.push({ ...ev, age });
       }
     }
-    if (shotTick === 0 || frame.teleport || sample.impacts?.length >= 128) break;
+    if (shotTick === 0 || frame.teleport || sample.impacts?.length >= MAX_IMPACTS) break;
+  }
+  const world = worldShotsFor(replay);
+  // What the shots of the last seconds left: casings, trails and barrel smoke (shot-log.mjs).
+  let shots = shotLogs.get(replay);
+  if (!shots) shotLogs.set(replay, shots = takeShots(replay, world?.shots));
+  if (shots.length) sample.shots = { rows: shots, until: shotsUntil(shots, tick / replay.tickRate), at: tick / replay.tickRate, since: cutTicks[index] / replay.tickRate };
+  if (world) {
+    for (let i = rowAfter(world.shots, tick) - 1; i >= 0 && world.shots[i].tick >= firstTracerTick; i--) {
+      (sample.tracers ??= []).push({ ...world.shots[i].tracer, age: (tick - world.shots[i].tick) / replay.tickRate });
+    }
+    // A cut clears the marks of the bots' bullets as it does the player's.
+    const oldest = Math.max(firstImpactTick, cutTicks[index]);
+    const own = sample.impacts?.length ?? 0;
+    for (let i = rowAfter(world.impacts, tick) - 1; i >= 0 && world.impacts[i].tick >= oldest; i--) {
+      const list = (sample.impacts ??= []);
+      if (list.length - own >= MAX_IMPACTS) break;
+      list.push({ ...world.impacts[i].impact, age: (tick - world.impacts[i].tick) / replay.tickRate });
+    }
+    // Live play keeps the newest of all of them, whoever fired.
+    if (sample.impacts?.length > MAX_IMPACTS) sample.impacts = sample.impacts.sort((one, two) => one.age - two.age).slice(0, MAX_IMPACTS);
   }
 
   if (a.bots) {
@@ -1036,6 +1156,17 @@ export function sampleReplay(replay, seconds) {
       const next = b.bots?.[botIndex];
       const jumped = !next || b.teleport || Math.hypot(next[0] - row[0], next[2] - row[2]) > 3.5;
       const target = row[5] > 0 && next?.[5] > 0 && !jumped ? next : row;
+      if (curved && target === next) {
+        // The rows around count only while the bot lived and walked there.
+        const near = (frame, from) => {
+          const other = frame?.bots?.[botIndex];
+          return other?.[5] > 0 && Math.hypot(other[0] - from[0], other[2] - from[2]) <= 3.5 ? other : undefined;
+        };
+        const from = near(before, row), to = near(after, next);
+        const at = n => smoothBetween(from?.[n], row[n], next[n], to?.[n], blend);
+        return [at(0), at(1), at(2), normalizeYaw(smoothTurn(from?.[3], row[3], next[3], to?.[3], blend)), at(4), row[5],
+          recent.some(frame => frame.bots?.[botIndex]?.[6])];
+      }
       return [
         lerp(row[0], target[0]), lerp(row[1], target[1]), lerp(row[2], target[2]),
         lerpYaw(row[3], target[3]), lerp(row[4], target[4]), row[5],

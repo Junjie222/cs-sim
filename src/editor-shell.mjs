@@ -2,12 +2,12 @@
 // toggles and the timeline's ruler, playhead and lanes. It owns no edit state: every control it adds triggers an
 // existing control (by id) or reads what the editor and the app already show.
 import { aspectValue, editorLayout, rulerStep } from './editor-layout.mjs';
-import { normalizeHiddenTracks, storedTracks, trackLayout, TRACKS, withTrack } from './editor-tracks.mjs';
-
-const formatSeconds = seconds => {
-  const minutes = Math.floor(seconds / 60);
-  return `${String(minutes).padStart(2, '0')}:${(seconds - minutes * 60).toFixed(2).padStart(5, '0')}`;
-};
+import { normalizeHiddenTracks, soloTrack, storedTracks, TRACK_IDS, trackLayout, withTrack } from './editor-tracks.mjs';
+import { openContextMenu } from './context-menu.mjs';
+import { createRegistryView } from './editor-registry-view.mjs';
+import { createSeams } from './editor-seams.mjs';
+import { fuzzySearch } from './fuzzy-search.mjs';
+import { formatTime as formatSeconds } from './timecode.mjs';
 
 const readStore = (name, fallback) => {
   try {
@@ -21,23 +21,27 @@ const writeStore = (name, value) => {
 
 // Labels for the segmented strips built from selects.
 const SEGMENT_LABELS = {
-  rate: { 0.1: '0.1×', 0.25: '0.25×', 0.5: '0.5×', 1: '1×', 2: '2×' },
+  rate: { 0.1: '0.1×', 0.25: '0.25×', 0.5: '0.5×', 1: '1×', 2: '2×', 4: '4×', 8: '8×' },
   'look-letterbox': { 0: 'Off', 1.85: '1.85', 2: '2', 2.39: '2.39' },
   'cam-view': { pov: 'First', free: 'Free', follow: 'Follow', wide: 'Wide' },
 };
 const CAMERA_NAMES = { pov: 'First person', follow: 'Follow', wide: 'Wide', free: 'Free cam', path: 'Camera path' };
-const TABS = ['camera', 'look', 'world', 'viewmodel', 'export'];
 
 /**
- * Wires the editor's frame. `editor` is the replay editor (undo, redo, setMode), `seek` moves the playhead and
+ * Wires the editor's frame. `editor` is the replay editor (undo, redo, setMode, keyboard), `seek` moves the playhead and
  * `jumpToEvent(±1)` steps between highlights and `redraw()` asks the app for a fresh frame after the layout
  * changes. Call `update()` whenever the timeline changes.
  */
-export function createEditorShell({ $, editor, seek, jumpToEvent, redraw = () => {} }) {
+export function createEditorShell({ $, editor, seek, jumpToEvent, playCineFromHere = () => {}, previewSegment = () => {}, redraw = () => {}, aspect: exportAspect }) {
   const body = document.body;
   const panels = { outliner: true, properties: true, timeline: true, ...readStore('ed-panels', {}) };
   const folds = readStore('ed-folds', {});
-  let tab = TABS.includes(readStore('ed-tab', 'camera')) ? readStore('ed-tab', 'camera') : 'camera';
+  // Panel sizes somebody dragged (editor-seams.mjs); the others follow the window.
+  let sizes = readStore('ed-sizes', {});
+  let shownSizes = {};
+  // A page a feature adds later is shown once it is there.
+  let wantedTab = readStore('ed-tab', 'camera');
+  let tab = 'camera';
   let drawerOpen = false;
   let layoutKey = '';
   let rulerKey = '';
@@ -55,22 +59,38 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, redraw = () =>
   const inEditor = () => body.classList.contains('screen-review');
 
   // ── Tracks: each timeline track (and its outliner list) can be hidden ──
+  let registered = null;
+  const trackIds = () => [...TRACK_IDS, ...(registered?.laneIds ?? [])];
+  const shownIds = () => [...TRACK_IDS, ...(registered?.usedLanes() ?? [])];
   let hiddenTracks = normalizeHiddenTracks(readStore('ed-tracks', null));
   let tracks = trackLayout(hiddenTracks);
   function applyTracks() {
-    tracks = trackLayout(hiddenTracks);
+    tracks = trackLayout(hiddenTracks, shownIds());
+    registered?.placeLanes(tracks.index);
     body.dataset.edHide = tracks.hidden.join(' ');
     setVar(body, '--ed-lanes', String(tracks.count));
-    for (const { id } of TRACKS) setVar(body, `--ed-i-${id}`, String(tracks.index[id]));
+    for (const id of TRACK_IDS) setVar(body, `--ed-i-${id}`, String(tracks.index[id]));
     for (const button of document.querySelectorAll('.ed-lane-eye[data-track]')) button.setAttribute('aria-pressed', String(!hiddenTracks.has(button.dataset.track)));
     layout();
   }
-  function setTrack(id, visible) {
-    hiddenTracks = withTrack(hiddenTracks, id, visible);
-    writeStore('ed-tracks', storedTracks(hiddenTracks));
+  function setTracks(hidden) {
+    hiddenTracks = hidden;
+    writeStore('ed-tracks', storedTracks(hiddenTracks, trackIds()));
     applyTracks();
     update();
   }
+  const setTrack = (id, visible) => setTracks(withTrack(hiddenTracks, id, visible, trackIds()));
+  const soloed = id => !hiddenTracks.has(id) && shownIds().length > 1 && shownIds().every(other => other === id || hiddenTracks.has(other));
+  // Right-click on a track's header; Alt and a click on its eye shows that track alone, and again shows all.
+  document.querySelector('.ed-lane-heads').addEventListener('contextmenu', event => {
+    event.preventDefault();
+    const id = event.target.closest?.('.ed-lane-head[data-lane]')?.dataset.lane;
+    openContextMenu(event.clientX, event.clientY, [
+      ...(id ? [{ label: soloed(id) ? 'Show every track' : 'Show only this track', key: 'Alt+click the eye', run: () => setTracks(soloTrack(hiddenTracks, id, shownIds())) },
+        { label: 'Hide this track', run: () => setTrack(id, false) }, null] : []),
+      { label: 'Show all tracks', disabled: !tracks.hidden.length, run: () => setTracks(new Set()) },
+    ]);
+  });
 
   // A dropdown or slider the mouse just used gives the keyboard back, so the editor's keys work right away.
   let byKeyboard = false;
@@ -81,14 +101,15 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, redraw = () =>
 
   // ── Panels and layout ──
   function layout() {
-    const aspect = aspectValue($('video-aspect').value);
+    const aspect = exportAspect?.() || aspectValue($('video-aspect').value);
     const width = window.innerWidth;
     const height = window.innerHeight;
     const lanes = tracks.count;
-    const key = `${width}x${height}|${aspect}|${panels.outliner}${panels.properties}${panels.timeline}|${drawerOpen}|${lanes}`;
+    const key = `${width}x${height}|${aspect}|${panels.outliner}${panels.properties}${panels.timeline}|${drawerOpen}|${lanes}|${sizes.left}|${sizes.right}|${sizes.timeline}`;
     if (key === layoutKey) return;
     layoutKey = key;
-    const result = editorLayout({ width, height, aspect, lanes, ...panels });
+    const result = editorLayout({ width, height, aspect, lanes, ...panels, sizes });
+    shownSizes = result;
     body.dataset.edDensity = result.density;
     body.dataset.edLeft = panels.outliner ? (result.drawer ? (drawerOpen ? 'drawer' : 'off') : 'on') : 'off';
     body.dataset.edRight = panels.properties ? 'on' : 'off';
@@ -117,18 +138,31 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, redraw = () =>
   $('ed-toggle-right').onclick = () => togglePanel('properties');
   $('ed-toggle-timeline').onclick = () => togglePanel('timeline');
   window.addEventListener('resize', () => { layout(); update(); });
+  createSeams({ parent: body, size: panel => shownSizes[panel],
+    resize(panel, px) { sizes = { ...sizes, [panel]: px ?? undefined }; layout(); update(); },
+    // What is kept is the size that was shown, not how far past its limit the pointer went.
+    keep() {
+      for (const panel of ['left', 'right', 'timeline']) if (sizes[panel]) sizes[panel] = shownSizes[panel] || sizes[panel];
+      writeStore('ed-sizes', sizes);
+    } });
+  editor.registry.commands.add({ id: 'panelSizes', label: 'Reset panel sizes', group: 'View', menu: 'view', section: 'panels', keywords: 'layout workspace width',
+    run() { sizes = {}; writeStore('ed-sizes', sizes); layout(); update(); }, when: () => Object.values(sizes).some(Boolean) });
   // The tight density's outliner drawer closes on Escape or a click outside it.
+  function closeDrawer() {
+    drawerOpen = false;
+    layout();
+  }
   document.addEventListener('pointerdown', event => {
     // Menus, the action search and anything that toggles the outliner handle the drawer themselves.
     if (!drawerOpen || event.target.closest?.('.ed-outliner, #ed-toggle-left, .ed-menu, .ed-palette, [data-proxy=ed-toggle-left]')) return;
-    drawerOpen = false;
-    layout();
+    closeDrawer();
   });
 
   // ── Tabs ──
   const tabButtons = [...document.querySelectorAll('.ed-tabs [role=tab]')];
+  const pageListeners = new Set();
   function showTab(next, { focus = false } = {}) {
-    if (!TABS.includes(next)) return;
+    if (!tabButtons.some(button => button.dataset.tab === next)) return;
     const changed = next !== tab;
     tab = next;
     writeStore('ed-tab', tab);
@@ -137,6 +171,7 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, redraw = () =>
       button.setAttribute('aria-selected', String(chosen));
       button.tabIndex = chosen ? 0 : -1;
       if (chosen && focus) button.focus();
+      if (chosen) button.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
     }
     for (const page of document.querySelectorAll('.ed-page')) {
       const shown = page.dataset.page === tab;
@@ -149,24 +184,29 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, redraw = () =>
       }
     }
     placeTabPlate();
+    if (changed) for (const listener of pageListeners) listener(tab);
   }
   function placeTabPlate() {
     const chosen = tabButtons.find(button => button.dataset.tab === tab);
     const plate = document.querySelector('.ed-tab-plate');
     if (!chosen || !plate || !chosen.offsetWidth) return;
     plate.style.width = `${chosen.offsetWidth}px`;
-    plate.style.transform = `translateX(${chosen.offsetLeft}px)`;
+    // With many pages the tabs stand in two rows.
+    plate.style.transform = `translate(${chosen.offsetLeft}px, ${chosen.offsetTop - 3}px)`;
+    plate.style.height = `${chosen.offsetHeight}px`;
   }
-  for (const button of tabButtons) {
-    button.addEventListener('click', () => showTab(button.dataset.tab));
+  function wireTab(button) {
+    button.addEventListener('click', () => { wantedTab = button.dataset.tab; showTab(button.dataset.tab); });
     button.addEventListener('keydown', event => {
       const step = event.code === 'ArrowRight' ? 1 : event.code === 'ArrowLeft' ? -1 : 0;
       if (!step) return;
       event.preventDefault();
       event.stopPropagation();
-      showTab(TABS[(TABS.indexOf(tab) + step + TABS.length) % TABS.length], { focus: true });
+      const at = tabButtons.findIndex(other => other.dataset.tab === tab);
+      showTab(tabButtons[(at + step + tabButtons.length) % tabButtons.length].dataset.tab, { focus: true });
     });
   }
+  tabButtons.forEach(wireTab);
   new ResizeObserver(placeTabPlate).observe(document.querySelector('.ed-tabs'));
 
   // ── Outliner folds ──
@@ -268,6 +308,10 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, redraw = () =>
       disabled = false;
     } else if (item.dataset.action) {
       disabled = $('play').disabled;
+    } else if (item.dataset.command) {
+      const command = registered?.command(item.dataset.command);
+      disabled = $('play').disabled || command?.when?.() === false;
+      if (command?.checked) checked = Boolean(command.checked());
     }
     if (item.id) {
       // A real control in a menu (Load take, Back to sandbox, Main menu) keeps its own state.
@@ -283,7 +327,7 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, redraw = () =>
     item.hidden = hidden;
     if (checked !== null && item.getAttribute('role')?.startsWith('menuitem')) item.setAttribute('aria-checked', String(checked));
   }
-  function runItem(item) {
+  function runItem(item, alt = false) {
     if (item.dataset.proxy) {
       const target = $(item.dataset.proxy);
       if (target && !target.disabled) target.click();
@@ -296,23 +340,31 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, redraw = () =>
         syncSegments();
       }
     } else if (item.dataset.camera) {
-      if (!$('camera').disabled) editor.setMode(item.dataset.camera);
+      if (!$('camera').disabled) { if (item.dataset.camera === 'path') editor.watchFilm(); else editor.setMode(item.dataset.camera); }
       update();
     } else if (item.dataset.tab) {
       showTab(item.dataset.tab);
     } else if (item.dataset.track) {
-      setTrack(item.dataset.track, hiddenTracks.has(item.dataset.track));
+      const { track } = item.dataset;
+      if (alt && item.classList.contains('ed-lane-eye')) setTracks(soloTrack(hiddenTracks, track, shownIds()));
+      else setTrack(track, hiddenTracks.has(track));
+    } else if (item.dataset.command) {
+      if (!$('play').disabled) editor.keyboard.run(item.dataset.command);
     } else if (item.dataset.action === 'highlight-prev' || item.dataset.action === 'highlight-next') {
       if (!$('play').disabled) jumpToEvent(item.dataset.action === 'highlight-next' ? 1 : -1);
+    } else if (item.dataset.action === 'cine-here') {
+      if (!$('play').disabled) playCineFromHere();
+    } else if (item.dataset.action === 'preview-segment') {
+      if (!$('play').disabled) previewSegment();
     }
   }
   document.addEventListener('click', event => {
     const menuItem = event.target.closest?.('.ed-menu .ed-menu-item');
-    const item = event.target.closest?.('[data-proxy], [data-set], [data-camera], [data-tab]:not([role=tab]), [data-action], [data-track]');
+    const item = event.target.closest?.('[data-proxy], [data-set], [data-camera], [data-tab]:not([role=tab]), [data-action], [data-track], [data-command]');
     if (item && !item.closest('.ed-seg')) {
       // A button inside a section header must not fold the section.
       if (item.closest('summary')) event.preventDefault();
-      runItem(item);
+      runItem(item, event.altKey);
     }
     const menu = menuItem?.closest('.ed-menu');
     if (menu?.matches(':popover-open')) menu.hidePopover();
@@ -389,19 +441,20 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, redraw = () =>
   let paletteRows = [];
   let paletteChoice = 0;
   let paletteOpener = null;
+  // Things of the moment that are found by their name (saved views): functions that answer { label, group, words, key, item: { disabled, click() } }.
+  const searchRows = new Set();
   const actionItems = () => [...menus, $('ed-palette-extra')].flatMap(menu => [...menu.querySelectorAll('.ed-menu-item')].map(item => ({
-    item, group: menu.getAttribute('aria-label'),
+    item, group: item.dataset.group ?? menu.getAttribute('aria-label'), words: item.dataset.words ?? '',
     label: [...item.childNodes].filter(node => node.nodeType === Node.TEXT_NODE).map(node => node.textContent).join('').trim(),
     key: item.querySelector('kbd')?.textContent ?? '',
   })));
   function renderPalette() {
-    const words = paletteInput.value.toLowerCase().split(/\s+/).filter(Boolean);
-    paletteRows = actionItems().filter(row => {
+    const rows = actionItems().filter(row => {
       syncItem(row.item);
-      if (row.item.hidden) return false;
-      const text = `${row.label} ${row.group}`.toLowerCase();
-      return words.every(word => text.includes(word));
+      return !row.item.hidden;
     });
+    for (const more of searchRows) rows.push(...more());
+    paletteRows = fuzzySearch(paletteInput.value, rows, row => ({ label: row.label, extra: `${row.group} ${row.words}` }));
     paletteChoice = Math.min(paletteChoice, Math.max(0, paletteRows.length - 1));
     paletteList.replaceChildren(...paletteRows.map((row, index) => {
       const option = document.createElement('div');
@@ -457,31 +510,19 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, redraw = () =>
     }
   });
   $('ed-search').onclick = openPalette;
-  document.addEventListener('keydown', event => {
-    if (!inEditor()) return;
-    const dialog = document.querySelector('dialog[open]');
-    if (dialog && dialog !== palette) return;
-    // While the free cam flies with Ctrl held down (it descends) these keys are fly keys, not shortcuts.
-    if (!dialog && editor.flyChord?.(event)) return;
-    if ((event.ctrlKey || event.metaKey) && event.code === 'KeyK' && !event.shiftKey && !event.altKey) {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      openPalette();
-    } else if ((event.ctrlKey || event.metaKey) && event.code === 'KeyS' && !event.shiftKey && !event.altKey && !dialog) {
-      // Ctrl+S saves the take with its edit.
-      event.preventDefault();
-      if (!$('review-save').disabled && !event.repeat) $('review-save').click();
-    } else if (event.code === 'F1' && !dialog) {
-      event.preventDefault();
-      $('ed-menu-help').togglePopover();
-    } else if (event.code === 'Escape' && drawerOpen && !dialog) {
-      event.preventDefault();
-      drawerOpen = false;
-      layout();
-    }
-  }, true);
 
-  // ── Undo and redo ──
+  // ── Keys ── (editor-keyboard.mjs decides what a press does; these are the shell's commands)
+  editor.keyboard.handle({
+    search: openPalette,
+    // Ctrl+S saves the take with its edit.
+    save: () => { if (!$('review-save').disabled) $('review-save').click(); },
+    help: () => $('ed-menu-help').togglePopover(),
+    closeDrawer,
+  });
+  editor.keyboard.provide({ drawer: () => drawerOpen });
+
+  // ── Undo and redo ── (the buttons name the step they would take back or put back)
+  const setTitle = (element, title) => { if (element.title !== title) element.title = title; };
   $('ed-undo').onclick = () => { editor.undo(); update(); };
   $('ed-redo').onclick = () => { editor.redo(); update(); };
 
@@ -489,11 +530,13 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, redraw = () =>
   for (const row of document.querySelectorAll('.ed-cam-row')) row.setAttribute('aria-pressed', 'false');
   $('camera').addEventListener('change', () => update());
 
-  // ── Highlights: one row per movement event and kill, built when a take loads ──
+  // ── Highlights: one row per movement event, built when a take loads. Kills are in the rows for the jumps and the snapping, and
+  // in the list of moments above (moments-panel.mjs), so they are not listed twice. ──
   function setHighlights(rows) {
     highlightRows = rows;
     const list = $('ed-highlights');
-    list.replaceChildren(...rows.map(row => {
+    const listed = rows.filter(row => !row.type.startsWith('kill'));
+    list.replaceChildren(...listed.map(row => {
       const item = document.createElement('li');
       const button = Object.assign(document.createElement('button'), { type: 'button', className: `ed-ol-row ed-hl ed-hl-${row.type}`,
         title: `Go to ${formatSeconds(row.t)}` });
@@ -504,11 +547,11 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, redraw = () =>
       item.append(button);
       return item;
     }));
-    const kills = rows.filter(row => row.type.startsWith('kill')).length;
+    const kills = rows.length - listed.length;
     setText($('ed-kill-count'), kills ? String(kills) : '');
-    setText($('ed-highlight-count'), rows.length ? String(rows.length) : '');
+    setText($('ed-highlight-count'), listed.length ? String(listed.length) : '');
     const section = $('ed-highlights-section');
-    if (typeof folds.highlights !== 'boolean') section.open = rows.length <= 12;
+    if (typeof folds.highlights !== 'boolean') section.open = listed.length <= 12;
     rulerKey = '';
   }
 
@@ -602,10 +645,15 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, redraw = () =>
     const fraction = duration > 0 ? Math.min(1, Math.max(0, time / duration)) : 0;
     setVar($('timeline'), '--ed-t', String(fraction));
     followPlayhead(fraction);
+    registered?.tick(time);
     const current = formatSeconds(time);
     for (const item of $('cam-key-list').children) {
       item.classList.toggle('is-current', hasTake && item.firstElementChild?.textContent === current);
     }
+  }
+  function syncCameraName() {
+    const camera = $('camera').value;
+    setText($('ed-cam-label').querySelector('.ed-cam-label-name'), camera === 'path' ? editor.pathLabel : CAMERA_NAMES[camera] ?? camera);
   }
   function syncCameraFov() {
     const camera = $('camera').value;
@@ -629,24 +677,26 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, redraw = () =>
     $('ed-mark-in-row').disabled = $('ed-mark-out-row').disabled = !hasTake || $('ed-to-in').disabled;
     // Cameras: the selected row, the body's camera colour and the label on the picture.
     const camera = $('camera').value;
-    if (camera !== lastCamera) {
-      lastCamera = camera;
+    // The camera path is the free cam keyed, so the Free cam row stays lit while you look through it, unless the film's cameras have rows.
+    const lit = camera === 'path' && !editor.film.others && !editor.film.shots ? 'free' : camera;
+    if (`${camera} ${lit}` !== lastCamera) {
+      lastCamera = `${camera} ${lit}`;
       body.dataset.edCam = camera;
-      // The camera path is the free cam keyed, so the Free cam row stays lit while you look through it.
-      for (const row of document.querySelectorAll('.ed-cam-row')) {
-        row.setAttribute('aria-pressed', String(row.dataset.camera === camera || (row.dataset.camera === 'free' && camera === 'path')));
+      for (const row of document.querySelectorAll('.ed-cam-row[data-camera]')) {
+        row.setAttribute('aria-pressed', String(row.dataset.camera === lit));
       }
     }
     for (const row of document.querySelectorAll('.ed-cam-row')) row.disabled = $('camera').disabled;
-    const label = $('ed-cam-label');
-    label.hidden = !hasTake;
-    setText(label.querySelector('.ed-cam-label-name'), CAMERA_NAMES[camera] ?? camera);
+    $('ed-cam-label').hidden = !hasTake;
+    syncCameraName();
     syncCameraFov();
     $('ed-undo').disabled = $('ed-redo').disabled = $('play').disabled;
     if (!$('play').disabled) {
       $('ed-undo').disabled = !editor.canUndo;
       $('ed-redo').disabled = !editor.canRedo;
     }
+    setTitle($('ed-undo'), editor.undoLabel ? `Undo: ${editor.undoLabel} (Ctrl+Z)` : 'Undo (Ctrl+Z)');
+    setTitle($('ed-redo'), editor.redoLabel ? `Redo: ${editor.redoLabel} (Ctrl+Shift+Z)` : 'Redo (Ctrl+Shift+Z)');
     // A line in the camera path lane from the first key to the last.
     const lanes = document.querySelector('.ed-lane-bg');
     const lefts = [...$('cam-key-markers').querySelectorAll('.cam-key-marker')].map(mark => parseFloat(mark.style.left)).filter(Number.isFinite);
@@ -655,15 +705,53 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, redraw = () =>
     const spanned = hasTake && lefts.length > 1;
     setVar(lanes, '--span-a', spanned ? `${(low / 100 * timelineWidth).toFixed(1)}px` : '0px');
     setVar(lanes, '--span-w', spanned ? `${((high - low) / 100 * timelineWidth).toFixed(1)}px` : '0px');
+    registered?.syncButtons($('play').disabled);
     syncSegments();
     syncRanges();
   }
 
+  // Going from one of the film's cameras to its shots is no change of view: the label follows at once.
+  editor.onView(syncCameraName);
+  // What features registered: menu items, pages, panels and lanes.
+  registered = createRegistryView({ $, editor, trackHidden: id => hiddenTracks.has(id),
+    lanesChanged() {
+      hiddenTracks = normalizeHiddenTracks(readStore('ed-tracks', null), trackIds());
+      applyTracks();
+      update();
+    },
+    pageAdded(id) {
+      tabButtons.splice(0, tabButtons.length, ...document.querySelectorAll('.ed-tabs [role=tab]'));
+      wireTab($(`ed-tab-${id}`));
+      if (wantedTab === id) showTab(id);
+    } });
+  hiddenTracks = normalizeHiddenTracks(readStore('ed-tracks', null), trackIds());
+
   // Edits made by code (presets, undo, loading a take) change values without events: catch up now and then.
   setInterval(() => { if (inEditor() && !document.hidden) update(); }, 300);
-  showTab(tab);
+  showTab(tabButtons.some(button => button.dataset.tab === wantedTab) ? wantedTab : tab);
   applyTracks();
+  registered.refresh();
 
-  return { update, movePlayhead, setHighlights, syncCameraFov, syncSegments, showTab, setTimelineZoom,
+  return { update, movePlayhead, setHighlights, syncCameraFov, syncSegments, showTab, setTimelineZoom, searchRows,
+    /** The export's shape changed: the monitor takes it. */
+    refreshLayout: () => { if (inEditor()) layout(); },
+    /** Shows a page of the properties panel, opening the panel first when it is closed. */
+    openPage(id) { if (!panels.properties) togglePanel('properties'); wantedTab = id; showTab(id); },
+    /** The window as it is arranged, and a way to arrange it (workspace-layouts.mjs). What an arrangement leaves out stays. */
+    get arrangement() { return { panels: { ...panels }, sizes: { ...sizes }, page: tab, hidden: [...hiddenTracks] }; },
+    arrange({ panels: open, sizes: wanted, page, hidden }) {
+      Object.assign(panels, open);
+      sizes = { ...wanted };
+      drawerOpen = false;
+      writeStore('ed-panels', panels);
+      writeStore('ed-sizes', sizes);
+      if (page) { wantedTab = page; showTab(page); }
+      if (hidden) setTracks(normalizeHiddenTracks({ hidden }, trackIds())); else { layout(); update(); }
+    },
+    /** Shows a track that was hidden, for a feature that has just put something on it. */
+    showTrack(id) { if (hiddenTracks.has(id)) setTrack(id, true); },
+    /** The page that is open, and `listener(id)` for every other one that is opened. */
+    get page() { return tab; },
+    onPage(listener) { pageListeners.add(listener); return () => pageListeners.delete(listener); },
     get timelineZoom() { return timelineZoom; }, get highlights() { return highlightRows; } };
 }

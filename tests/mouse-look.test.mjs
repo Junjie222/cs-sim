@@ -169,3 +169,35 @@ test('over a long session the queue never holds input past the tick that covers 
     assert.ok(worst <= Math.ceil(tick) + 2, `at most one tick of input waits (worst ${worst.toFixed(1)} counts, smooth ${smooth})`);
   }
 });
+
+test('Mouse Speed Limiter (MSL) caps yaw/pitch velocity per tick without post-swipe drift', () => {
+  const look = createMouseLook();
+  const pose = { yaw: 0, pitch: 0 };
+  const tick = 1 / 128;
+  const sens = sourceLookSensitivity(1); // 1 count = 0.022 deg
+  const msl = { enabled: true, affectYaw: true, yawLimit: 256, affectPitch: true, pitchLimit: 0 };
+  const expectedMaxRad = (256 * Math.PI / 180) * tick; // 2.0 deg per tick
+
+  // Fast swipe (+500 counts = 11 deg >> 2 deg): yaw clamps at exactly 2 deg, pitch stays locked at 0
+  look.add(500, 300);
+  look.apply(pose, sens, tick, false, Infinity, 0, 1, msl);
+  assert.ok(Math.abs(pose.yaw + expectedMaxRad) < 1e-12, `yaw clamped to -2 deg, got ${pose.yaw}`);
+  assert.equal(pose.pitch, 0, 'pitch locked when pitchLimit = 0');
+
+  // Excess mouse counts from the fast swipe must be discarded cleanly (no drift on the next tick)
+  const yawAfterFast = pose.yaw;
+  look.apply(pose, sens, tick, false, Infinity, 0, 1, msl);
+  assert.equal(pose.yaw, yawAfterFast);
+
+  // Slow swipe below limit (10 counts = 0.22 deg < 2 deg): passes 1:1 untouched when pitchLimit is raised
+  look.add(10, -10);
+  look.apply(pose, sens, tick, false, Infinity, 0, 1, { ...msl, pitchLimit: 320 });
+  assert.ok(Math.abs((pose.yaw - yawAfterFast) + 10 * 0.022 * Math.PI / 180) < 1e-12);
+  assert.ok(Math.abs(pose.pitch - 10 * 0.022 * Math.PI / 180) < 1e-12);
+
+  // Disabled MSL leaves the exact same fast swipe uncapped
+  const poseOff = { yaw: 0, pitch: 0 };
+  look.add(500, -100);
+  look.apply(poseOff, sens, tick, false, Infinity, 0, 1, { ...msl, enabled: false });
+  assert.ok(Math.abs(poseOff.yaw + 500 * 0.022 * Math.PI / 180) < 1e-12);
+});

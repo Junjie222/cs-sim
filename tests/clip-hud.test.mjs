@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { CAPTION_LIMIT, KEY_BITS, captionAlpha, crosshairRects, drawClipHud, keyBits, normalizeCaption, speedColor } from '../src/clip-hud.mjs';
+import { CAPTION_LIMIT, KEY_BITS, captionAlpha, drawClipHud, keyBits, movementLayout, normalizeCaption, speedColor } from '../src/clip-hud.mjs';
+import { crosshairRects } from '../src/crosshair.mjs';
 import { createRecorder, parseReplay, sampleReplay } from '../src/replay.mjs';
 
 const pose = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, yaw: 0, pitch: 0, grounded: true, crouched: false };
@@ -60,6 +61,24 @@ test('a long caption shrinks to fit the frame', () => {
   const fitted = 60 * 40 * sizes.at(-1) / sizes[0];
   assert.ok(sizes.at(-1) < sizes[0] && fitted <= 1280, `fitted width ${fitted}`);
   assert.equal(context.textAlign, 'right');
+});
+
+test('the movement overlays stay where they were, and stand on the margin at the bottom', () => {
+  const plain = movementLayout({ speed: true, keys: true, jump: false }, 1080, 1920, 1080);
+  assert.deepEqual([plain.x, plain.speedY, plain.keysX, plain.keysY, plain.unit], [960, 1080 * 0.62, 960 - 1.6 * 1080 * 0.034, 1080 * 0.68, 1080 * 0.034]);
+  for (const size of [0.75, 1, 2]) for (const place of ['lower', 'corner']) {
+    const at = movementLayout({ place, size, speed: true, keys: true, jump: true }, 1080, 1920, 1080);
+    // From the top: the number, the line about the jump, the keys, and then the margin.
+    assert.ok(at.speedY + 1080 * size * 0.021 <= at.jumpY - 1080 * size * 0.011 && at.jumpY + 1080 * size * 0.011 <= at.keysY);
+    assert.ok(Math.abs(at.keysY + 3.2 * at.unit - 1026) < 1e-6);
+    assert.equal(at.align, place === 'corner' ? 'left' : 'center');
+  }
+  const alone = movementLayout({ place: 'lower', speed: true }, 1080, 1920, 1080);
+  assert.ok(Math.abs(alone.speedY + 1080 * 0.021 - 1026) < 1e-6);
+  const texts = [], context = new Proxy({}, { get: (target, name) => name in target ? target[name] : name === 'fillText' ? text => texts.push([text, target.fillStyle]) : () => {}, set: (target, name, value) => { target[name] = value; return true; } });
+  drawClipHud(context, { speed: 300, jump: 'Take-off 250', hud: { plain: true } }, 1280, 720);
+  drawClipHud(context, { speed: 300 }, 1280, 720);
+  assert.deepEqual(texts, [['300', '#ffffff'], ['Take-off 250', '#ffffff'], ['300', '#7dff8a']]);
 });
 
 test('the crosshair scales from 1080p and stays centred on whole pixels', () => {

@@ -1,33 +1,92 @@
 """Install a packed CS2 map as a cs-sim map pack.
 
 usage: python install-cs-map.py <prepared-dir> <entities.vents> <maps-root> <codename> <display name> <source vpk>
+       python install-cs-map.py --sites <zones.json> <pack dir>
 
-<prepared-dir> holds scene.glb from pack-cs-map.py and, when present, traversal.json from derive-ladders.mjs,
+<prepared-dir> holds scene.glb from pack-cs-map.py and, when present, zones.json from extract-map-zones.py (bomb sites,
+objectives, hostage, buy and rescue zones, deathmatch spawns and place names, written into source-sites/sites.json),
+traversal.json from derive-ladders.mjs,
 baked-irradiance.png from bake-lightmap.py (for a scene that keeps its lightmap coordinates), sky-panorama.png
 from bake-sky.py, environment.json from write-environment.mjs and baked-lighting-layers/ from bake-lightmap.py
---layers (the CS2-fidelity sun shadow and RGBM irradiance, with their descriptor pinned in the manifest). The CS2 armory, weapon audio and team models are
-shared with the installed de_mirage pack through hard links, so they cost no extra space.
+--layers (the CS2-fidelity sun shadow and RGBM irradiance, with their descriptor pinned in the manifest). The CS2 armory, weapon audio, team models and
+glove layers are shared with the installed de_mirage pack through hard links, so they cost no extra space.
+A CS:GO map gives its .bsp as the source and "-" for the entities; its spawns then come from zones.json.
+
+--sites writes the zones of an extracted zones.json into a pack that is already installed. Only source-sites/sites.json
+and its hash in the manifest change; the files from before are kept beside them (*.before-zones.json).
 """
 import hashlib
 import json
-import math
 import os
-import re
 import shutil
 import sys
 from pathlib import Path
 
+from map_entities import parse_entities, spawn_rows
+
+MAX_SPAWNS = 12  # a side; the app reads no more
+# What sites.json takes from zones.json as it is; the rest of zones.json is its own header.
+ZONE_KEYS = ('sites', 'objectives', 'hostages', 'rescue', 'buy', 'deathmatch', 'places')
+
+
+def digest(path):
+    with path.open('rb') as file:
+        return hashlib.file_digest(file, 'sha256').hexdigest()
+
+
+def write_json(dest, payload, **options):
+    staging = dest.with_name(dest.name + '.staging')
+    staging.write_text(json.dumps(payload, **options), encoding='utf-8', newline='\n')
+    os.replace(staging, dest)
+
+
+def sites_document(scene_hash, teams, zones):
+    """source-sites/sites.json: spawns and start points, then the map's own zones when they were extracted."""
+    return {
+        'scene': scene_hash,
+        'teams': teams,
+        'checkpoints': [
+            {'id': 'spawn', 'name': 'T Spawn', **{k: teams['t'][0][k] for k in 'xyz'}},
+            {'id': 'ct-start', 'name': 'CT Spawn', **{k: teams['ct'][0][k] for k in 'xyz'}},
+        ],
+        **{key: zones[key] for key in ZONE_KEYS if zones.get(key)},
+    }
+
+
+if len(sys.argv) == 4 and sys.argv[1] == '--sites':
+    zones = json.loads(Path(sys.argv[2]).read_text(encoding='utf-8'))
+    pack = Path(sys.argv[3])
+    manifest_path, sites_path = pack / 'map-manifest.json', pack / 'source-sites' / 'sites.json'
+    manifest = json.loads(manifest_path.read_text(encoding='utf-8-sig'))
+    if manifest['codename'] != zones['codename']:
+        sys.exit(f"{sys.argv[2]} is for {zones['codename']}, the pack is {manifest['codename']}")
+    layer = (manifest.get('layers') or {}).get('source_sites')
+    if not layer or layer['file'] != 'source-sites/sites.json':
+        sys.exit(f'{pack} has no source_sites layer; install the map with this tool first')
+    current = json.loads(sites_path.read_text(encoding='utf-8'))
+    # Spawns, start points and anything else the pack already has stay as they are.
+    document = {**{key: value for key, value in current.items() if key not in ZONE_KEYS},
+                **{key: zones[key] for key in ZONE_KEYS if zones.get(key)}}
+    if document != current:
+        for path in (manifest_path, sites_path):
+            backup = path.with_name(path.stem + '.before-zones.json')
+            if not backup.exists():
+                shutil.copyfile(path, backup)
+        write_json(sites_path, document, separators=(',', ':'))
+        layer['sha256'] = digest(sites_path)
+        write_json(manifest_path, manifest, indent=2)
+    print(json.dumps({'pack': str(pack), 'changed': document != current,
+                      'zones': {key: len(document[key]) for key in ZONE_KEYS if key in document}}))
+    sys.exit(0)
+
+if len(sys.argv) < 7:
+    sys.exit(__doc__)
 prepared, entities_path, maps_root, codename, display_name, source_vpk = sys.argv[1:7]
 prepared, maps_root, source_vpk = Path(prepared), Path(maps_root), Path(source_vpk)
 pack = maps_root / codename
 mirage = maps_root / 'de_mirage'
 mirage_manifest = json.loads((mirage / 'map-manifest.json').read_text(encoding='utf-8-sig'))
 pack.mkdir(parents=True, exist_ok=True)
-
-
-def digest(path):
-    with path.open('rb') as file:
-        return hashlib.file_digest(file, 'sha256').hexdigest()
 
 
 def place(relative, source=None, payload=None, link=False):
@@ -45,51 +104,30 @@ def place(relative, source=None, payload=None, link=False):
     return {'file': relative, 'sha256': digest(dest)}
 
 
-def game(point):
-    """Source (x, y, z up) in inches to the scene frame (y, z, x) in metres, as the exporter writes it."""
-    x, y, z = point
-    return [round(v * 0.0254, 4) for v in (y, z, x)]
-
-
-def yaw(degrees):
-    angle = math.radians(degrees - 180)
-    return round(math.atan2(math.sin(angle), math.cos(angle)), 6)
-
-
-# Spawns from the entity lump.
-text = entities_path.read_text(encoding='utf-8', errors='replace') if isinstance(entities_path, Path) else Path(entities_path).read_text(encoding='utf-8', errors='replace')
-spawns = {'t': [], 'ct': []}
-for block in re.split(r'\n====\d+====\n', text):
-    classname = re.search(r'^classname\s+"([^"]+)"', block, re.M)
-    if not classname or classname[1] not in ('info_player_terrorist', 'info_player_counterterrorist'):
-        continue
-    if re.search(r'^enabled\s+false', block, re.M):
-        continue
-    origin = [float(v) for v in re.search(r'^origin\s+\[([^\]]+)\]', block, re.M)[1].split(',')]
-    angles = [float(v) for v in re.search(r'^angles\s+\[([^\]]+)\]', block, re.M)[1].split(',')]
-    priority = int((re.search(r'^priority\s+(-?\d+)', block, re.M) or [0, 0])[1])
-    side = 't' if classname[1] == 'info_player_terrorist' else 'ct'
-    x, y, z = game(origin)
-    spawns[side].append((priority, {'x': x, 'y': y, 'z': z, 'yaw': yaw(angles[1])}))
-teams = {side: [point for _, point in sorted(rows, key=lambda row: row[0])][:12] for side, rows in spawns.items()}
+# Spawns from the entity lump, in the order the game fills them.
+zones_path = prepared / 'zones.json'
+zones = json.loads(zones_path.read_text(encoding='utf-8')) if zones_path.exists() else {}
+if zones and zones.get('codename') != codename:
+    sys.exit(f"{zones_path} is for {zones.get('codename')}, not {codename}")
+if entities_path == '-':
+    teams = {side: zones['teams'][side][:MAX_SPAWNS] for side in ('t', 'ct')}
+else:
+    spawns = spawn_rows(parse_entities(Path(entities_path).read_text(encoding='utf-8', errors='replace')))
+    teams = {side: [point for _, point in sorted(spawns[side], key=lambda row: row[0])][:MAX_SPAWNS] for side in ('t', 'ct')}
 assert all(len(rows) >= 5 for rows in teams.values()), {side: len(rows) for side, rows in teams.items()}
 
 # Scene and lighting first: the site and traversal layers are pinned to the scene hash.
 scene = place('scene.glb', prepared / 'scene.glb')
-sites = {
-    'scene': scene['sha256'],
-    'teams': teams,
-    'checkpoints': [
-        {'id': 'spawn', 'name': 'T Spawn', **{k: teams['t'][0][k] for k in 'xyz'}},
-        {'id': 'ct-start', 'name': 'CT Spawn', **{k: teams['ct'][0][k] for k in 'xyz'}},
-    ],
-}
-layers = {'source_sites': place('source-sites/sites.json', payload=sites)}
+layers = {'source_sites': place('source-sites/sites.json', payload=sites_document(scene['sha256'], teams, zones))}
 traversal = prepared / 'traversal.json'
 if traversal.exists():
     data = json.loads(traversal.read_text(encoding='utf-8'))
     data['scene'] = scene['sha256']
     layers['source_traversal'] = place('source-traversal/traversal.json', payload=data)
+# What breaks (tools/csgo/breakables.py), cut from the scene when the app loads it.
+breakables = prepared / 'source-props' / 'props.json'
+if breakables.exists():
+    layers['source_props'] = place('source-props/props.json', breakables)
 # The baked-lighting atlas from bake-lightmap.py, for a scene packed with --keep-lightmap-uv.
 baked = prepared / 'baked-irradiance.png'
 if baked.exists():
@@ -133,14 +171,22 @@ for entry in mirage_manifest.get('armoryAudio', []):
         row[action] = [place(clip['file'], mirage / clip['file'], link=True) for clip in clips]
     audio.append(row)
 team_models = {team: place(row['file'], mirage / row['file'], link=True) for team, row in mirage_manifest['teamModels'].items()}
+# First-person glove and hand layers sit beside the team rigs with a descriptor each and are not in the manifest.
+for layer in sorted((mirage / 'source-teams').glob('*.json')):
+    model = layer.with_suffix('.glb')
+    if model.exists():
+        for file in (layer, model):
+            place(f'source-teams/{file.name}', file, link=True)
 
+legacy = source_vpk.suffix.lower() == '.bsp'
 manifest = {
     'schema': 'mvm-map-pack-1',
     'name': display_name,
     'codename': codename,
     'placeholder': False,
     'scene': scene,
-    'source': {'game': 'Counter-Strike 2', 'appId': 730, 'depotId': 2347770, 'file': source_vpk.name, 'sha256': digest(source_vpk)},
+    'source': {'game': 'CS:GO' if legacy else 'Counter-Strike 2', 'appId': 730, 'depotId': 731 if legacy else 2347770,
+               'file': source_vpk.name, 'sha256': digest(source_vpk)},
     'armory': shared['armory'],
     'armoryAudio': audio,
     'teamModels': team_models,
@@ -149,4 +195,5 @@ manifest = {
 staging = pack / 'map-manifest.json.staging'
 staging.write_text(json.dumps(manifest, indent=2), encoding='utf-8')
 os.replace(staging, pack / 'map-manifest.json')
-print(json.dumps({'pack': str(pack), 'spawns': {k: len(v) for k, v in teams.items()}, 'layers': list(layers)}))
+print(json.dumps({'pack': str(pack), 'spawns': {k: len(v) for k, v in teams.items()}, 'layers': list(layers),
+                  'zones': {key: len(zones[key]) for key in ZONE_KEYS if zones.get(key)}}))

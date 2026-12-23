@@ -55,7 +55,11 @@ test('colours blend and the sky and letterbox switch at the next key', () => {
   tracks = setTrackKey(tracks, 'fogColor', 4, '#fefefe', presetFields('linear'));
   tracks = setTrackKey(tracks, 'skybox', 2, 'map');
   tracks = setTrackKey(tracks, 'skybox', 4, 'storm');
-  assert.equal(sampleTrack('fogColor', tracks.fogColor, 3), '#7f7f7f');
+  // Halfway to the eye, which is darker than halfway between the numbers.
+  assert.equal(sampleTrack('fogColor', tracks.fogColor, 3), '#636363');
+  // Colour keys from before that blend as they did.
+  const old = normalizeLookTracks({ fogColor: tracks.fogColor.map(({ lab: _, ...key }) => key) });
+  assert.equal(sampleTrack('fogColor', old.fogColor, 3), '#7f7f7f');
   assert.equal(sampleTrack('skybox', tracks.skybox, 3), 'map');
   assert.equal(sampleTrack('skybox', tracks.skybox, 4), 'storm');
 });

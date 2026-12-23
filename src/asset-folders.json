@@ -1,0 +1,14 @@
+[
+  { "folder": "assets/glove-skins", "files": ["**/*.png"] },
+  { "folder": "assets/blood-decals", "files": ["**/*.png"], "optional": true },
+  { "folder": "assets/finishes", "files": ["**/*.png", "**/*.json"], "besideExe": true },
+  { "folder": "assets/weapon-icons", "files": ["**/*.svg"] },
+  { "folder": "assets/legacy-pov", "files": ["**/*.png"] },
+  { "folder": "assets/map-thumbs", "files": ["**/*.jpg", "**/*.png"] },
+  { "folder": "assets/audio/gokz", "files": ["*.mp3"] },
+  { "folder": "assets/audio/steps", "files": ["*.mp3"] },
+  { "folder": "assets/audio/world", "files": ["**/*.ogg", "**/*.json"], "optional": true },
+  { "folder": "assets/impact-fx", "files": ["**/*.png", "**/*.json"], "optional": true },
+  { "folder": "assets/utility", "files": ["*.webp", "*.png"], "optional": true },
+  { "folder": "assets/scaleform", "files": ["**/*"] }
+]

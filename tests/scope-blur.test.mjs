@@ -25,13 +25,13 @@ test('the sniper error the scope shows is the one its shots use', () => {
   assert.equal(sniperSpread({ ...pose, scopeLevel: 0 }), 0.065 + Math.hypot(3, 1) / 6.25 * 0.033);
 });
 
-test('the scope blur jumps up at once, recovers over a fraction of a second, and snaps after a cut', () => {
+test('the scope blur jumps up at once, settles briskly like CS:GO, and snaps after a cut', () => {
   const blur = createScopeBlur();
   assert.equal(stepScopeBlur(blur, 0.2, 10), 0.2);
-  const later = stepScopeBlur(blur, 0, 10.1);
-  assert.ok(later > 0.05 && later < 0.15, `recovering ${later}`);
-  assert.equal(stepScopeBlur(blur, 0, 10.1), later);
-  assert.ok(stepScopeBlur(blur, 0, 10.6) < 0.01);
+  const later = stepScopeBlur(blur, 0, 10.05);
+  assert.ok(later > 0.03 && later < 0.08, `settling ${later}`);
+  assert.equal(stepScopeBlur(blur, 0, 10.05), later);
+  assert.ok(stepScopeBlur(blur, 0, 10.16) < 0.005);
   stepScopeBlur(blur, 0.2, 11);
   assert.equal(stepScopeBlur(blur, 0, 5), 0);
   stepScopeBlur(blur, 0.2, 6);

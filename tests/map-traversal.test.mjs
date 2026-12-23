@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { loadMapTraversal, portalArrival, stepAscender, stepLadder, toggleAscender } from '../src/map-traversal.mjs';
-import { SOURCE_UNITS_PER_METER, createPlayer } from '../src/movement.mjs';
+import { checkLadderLandings, landingHasFloor, landingOnRails, loadMapTraversal, portalArrival, stepAscender, stepLadder, toggleAscender } from '../src/map-traversal.mjs';
+import { MOVEMENT_PRESETS, SOURCE_UNITS_PER_METER, createPlayer, stepPlayer } from '../src/movement.mjs';
+import { climbsOver, findLadderLanding } from '../tools/cs2/ladder-landing.mjs';
 
 const portal = { min: [5, 0, -1], max: [7, 3, 0], destination: [30, 3, -18] };
 const prior = { x: 6, y: 0, z: 0.03 };
@@ -14,6 +15,22 @@ test('a portal accepts entry once and lands at the authored horizontal target on
   assert.equal(portalArrival([portal], prior, { ...entry, noclipOrigin: prior }, () => [floor]), undefined);
   const ceiling = { ...floor, y: 3.3, h: 0.4 };
   assert.equal(portalArrival([portal], prior, entry, () => [floor, ceiling]), undefined);
+});
+
+test('Source trigger_teleport hull portals catch thin doorways at high speed, set yaw, and clear velocity', () => {
+  const thinDoor = {
+    min: [9.95, 0, -1], max: [10.05, 3, 1],
+    destination: [50, 2, 0], yaw: 1.5708, hull: true, clearVelocity: true,
+  };
+  const destFloor = { x: 50, y: 1.5, z: 0, w: 6, h: 1, d: 6 };
+  // High-speed hop completely crossing the 10 cm doorway in one tick (x: 9.2 -> 10.8)
+  const hit = portalArrival([thinDoor], { x: 9.2, y: 0.2, z: 0 }, { x: 10.8, y: 0.2, z: 0 }, () => [destFloor]);
+  assert.deepEqual(hit, { x: 50, y: 2, z: 0, yaw: 1.5708, vx: 0, vy: 0, vz: 0, grounded: false });
+  // Touching by hull radius against a wall-backed portal also triggers
+  const touch = portalArrival([thinDoor], { x: 9.5, y: 0, z: 0 }, { x: 9.75, y: 0, z: 0 }, () => [destFloor]);
+  assert.equal(touch?.x, 50);
+  // Staying overlapped does not re-trigger
+  assert.equal(portalArrival([thinDoor], { x: 9.75, y: 0, z: 0 }, { x: 9.8, y: 0, z: 0 }, () => [destFloor]), undefined);
 });
 
 test('route files bind to one cooked scene and reject reversed or unbounded trigger volumes', async () => {
@@ -234,4 +251,153 @@ test('crouch-jumping onto a ladder restores full climb speed as soon as crouch i
   stepLadder(player, { forward: 1, crouch: false }, ladders, () => []);
   assert.equal(player.crouched, false);
   assert.ok(Math.abs(player.vy * SOURCE_UNITS_PER_METER - 200) < 1);
+});
+
+// A ladder as the CS packs have them: its own 10 cm thick rails are solid up to the top, 2 m over the ground.
+const rails = { x: 0, y: 1, z: 0, w: 0.1, h: 2, d: 0.8 };
+const packLadder = fields => ({ bottom: [0.05, 0, 0], top: [0.05, 2, 0], width: 0.8, normal: [1, 0], ...fields });
+const cs = MOVEMENT_PRESETS['csgo-standard'].physics;
+const among = solids => () => solids;
+
+// Climbs with W and hands over the keys `ticks` after reaching the top (before it when negative).
+function leaveAtTop(ladder, solids, ticks, turn, input) {
+  const near = among(solids);
+  const player = createPlayer({ x: 0.45, y: 0, z: 0, yaw: Math.PI / 2 });
+  const step = keys => {
+    const climbing = stepLadder(player, { ...keys, ladderScale: cs.ladderScale }, [ladder], near);
+    if (!climbing) stepPlayer(player, { pitch: 0, ...keys, yaw: player.yaw }, solids, { physics: cs });
+    return Boolean(player.ladder);
+  };
+  let top = 0;
+  const reach = Math.ceil(2 / (156 / SOURCE_UNITS_PER_METER / 128));
+  for (; top < reach + ticks; top++) step({ forward: 1 });
+  const from = { x: player.x, z: player.z };
+  player.yaw += turn;
+  let grabs = 0, fastest = 0, held = Boolean(player.ladder), left = !held;
+  for (let tick = 0; tick < 128; tick++) {
+    const holds = step(input);
+    left ||= !holds;
+    if (left && holds && !held) grabs++;
+    if (left) fastest = Math.max(fastest, Math.hypot(player.vx, player.vz) * SOURCE_UNITS_PER_METER);
+    held = holds;
+    if (left && !holds && player.grounded) break;
+  }
+  return { fastest, grabs, distance: Math.hypot(player.x - from.x, player.z - from.z) * SOURCE_UNITS_PER_METER, player };
+}
+
+test('a landing on the ladder\'s own rails is dropped, one on a floor stays', () => {
+  const floor = { x: -2.1, y: 1, z: 0, w: 4, h: 2, d: 8 };
+  const onRails = packLadder({ landing: [0.35, 2, 0] });
+  const behind = packLadder({ landing: [-0.45, 2, 0] });
+  const near = among([ground, rails, floor]);
+  assert.equal(landingHasFloor(onRails.landing, near), false);
+  assert.equal(landingHasFloor(behind.landing, near), true);
+  assert.equal(landingOnRails(onRails, near), true);
+  const checked = checkLadderLandings([onRails, behind, packLadder()], near);
+  assert.equal(checked[0].landing, undefined);
+  assert.equal(checked[0].open, true);
+  assert.deepEqual(checked[0].top, onRails.top);
+  assert.equal(checked[1], behind);
+  assert.ok(onRails.landing, 'the loaded data itself is not touched');
+  // A lip well below or above the top is no rails landing: climbers do get off there.
+  assert.equal(landingOnRails(packLadder({ landing: [0.35, 1.6, 0] }), near), false);
+});
+
+test('over an open top a flick, a strafe and a jump leave with the ladder speed, also just after the top', () => {
+  const solids = [ground, rails];
+  const [ladder] = checkLadderLandings([packLadder({ landing: [0.35, 2, 0] })], among(solids));
+  for (const ticks of [-13, -4, -1, 6, 11]) for (const [turn, input] of [[-Math.PI / 2, { forward: 1 }], [Math.PI / 2, { forward: 1 }], [0, { strafe: 1 }], [0, { strafe: -1 }]]) {
+    const { fastest, grabs, distance } = leaveAtTop(ladder, solids, ticks, turn, input);
+    assert.equal(grabs, 0, `${ticks} ticks from the top: grabbed the ladder again`);
+    assert.ok(fastest > 150, `${ticks} ticks from the top: ${fastest.toFixed(0)} u/s`);
+    assert.ok(distance > 40, `${ticks} ticks from the top: ${distance.toFixed(0)} u far at ${fastest.toFixed(0)} u/s`);
+  }
+});
+
+test('jumping at an open top pushes off at 270 u/s and is not caught again', () => {
+  const solids = [ground, rails];
+  for (const ticks of [-4, 6, 11]) {
+    const { fastest, grabs, distance } = leaveAtTop(packLadder({ open: true }), solids, ticks, 0, { jump: true });
+    assert.ok(Math.abs(fastest - 270) < 5, `${ticks}: ${fastest}`);
+    assert.equal(grabs, 0);
+    assert.ok(distance > 60, `${ticks}: ${distance}`);
+  }
+});
+
+test('holding W past an open top does not grab the ladder again above it', () => {
+  const solids = [ground, rails];
+  const near = among(solids), ladder = packLadder({ open: true });
+  const player = createPlayer({ x: 0.45, y: 0, z: 0, yaw: Math.PI / 2 });
+  let highest = 0;
+  for (let tick = 0; tick < 128 * 5; tick++) {
+    const above = player.y > 2.01 && !player.ladder;
+    if (!stepLadder(player, { forward: 1, ladderScale: cs.ladderScale }, [ladder], near)) {
+      stepPlayer(player, { forward: 1, yaw: player.yaw, pitch: 0 }, solids, { physics: cs });
+    }
+    assert.ok(!(above && player.ladder && player.y > 2.01), `grabbed at ${player.y}`);
+    highest = Math.max(highest, player.y);
+  }
+  assert.ok(highest < 2.9, `hopped to ${highest}`);
+});
+
+test('a ceiling over an open top holds the climber on the ladder, free to jump off', () => {
+  // Its underside is 4 m up, or a little lower: no room to climb past the top.
+  let player;
+  for (const lower of [0, 0.25]) {
+    const near = among([ground, rails, { x: 0, y: 4.2 - lower, z: 0, w: 6, h: 0.4, d: 6 }]);
+    player = createPlayer({ x: 0.45, y: 0, z: 0, yaw: Math.PI / 2 });
+    let lost = 0;
+    for (let tick = 0; tick < 128 * 3; tick++) { stepLadder(player, { forward: 1, ladderScale: cs.ladderScale }, [packLadder({ open: true })], near); if (tick > 8 && !player.ladder) lost++; }
+    assert.equal(lost, 0, 'he does not drop and grab it again and again');
+    if (lower) assert.ok(player.y > 1.6, `${player.y}`);
+  }
+  const near = among([ground, rails, { x: 0, y: 4.2, z: 0, w: 6, h: 0.4, d: 6 }]);
+  player = createPlayer({ x: 0.45, y: 0, z: 0, yaw: Math.PI / 2 });
+  for (let tick = 0; tick < 128 * 3; tick++) stepLadder(player, { forward: 1, ladderScale: cs.ladderScale }, [packLadder({ open: true })], near);
+  assert.ok(player.ladder, 'still on the ladder');
+  assert.ok(player.y >= 1.9 && player.y < 2.4, `${player.y}`);
+  stepLadder(player, { jump: true, ladderScale: cs.ladderScale }, [packLadder({ open: true })], near);
+  assert.ok(Math.abs(player.vx * SOURCE_UNITS_PER_METER - 270) < 1e-6);
+});
+
+test('the ladder tool finds the floor behind the top, prefers it to one beside, and makes none up', () => {
+  const behind = { x: -2.1, y: 1, z: 0, w: 4, h: 2, d: 8 };
+  const beside = { x: 0.5, y: 1, z: 1.6, w: 2, h: 2, d: 1.6 };
+  const found = findLadderLanding(packLadder({ landing: [0.35, 2, 0] }), among([ground, rails, behind, beside]));
+  assert.ok(found.landing[0] < -0.3 && Math.abs(found.landing[1] - 2) < 1e-6, `${found.landing}`);
+  assert.equal(climbsOver(found, among([ground, rails, behind, beside])), true);
+  const none = findLadderLanding(packLadder({ landing: [0.35, 2, 0] }), among([ground, rails]));
+  assert.equal('landing' in none, false);
+  assert.equal(none.open, true);
+});
+
+test('on a CS:GO map a ladder with a floor behind it holds on over its top: a late flick or jump keeps its speed, W still gets off', () => {
+  const behind = { x: -2.1, y: 1, z: 0, w: 4, h: 2, d: 8 };
+  const solids = [ground, rails, behind], near = among(solids), row = packLadder({ landing: [-0.45, 2, 0] });
+  assert.equal(checkLadderLandings([row], near)[0], row, 'other maps keep their hop');
+  const [ladder] = checkLadderLandings([row], near, { holdTop: true });
+  assert.equal(ladder.hold, true);
+  for (const ticks of [-4, 6]) for (const turn of [-Math.PI / 2, Math.PI / 2]) {
+    const { fastest, grabs } = leaveAtTop(ladder, solids, ticks, turn, { forward: 1 });
+    assert.equal(grabs, 0);
+    assert.ok(fastest > 150, `${ticks} ticks from the top: ${fastest.toFixed(0)} u/s`);
+  }
+  assert.ok(Math.abs(leaveAtTop(ladder, solids, 6, 0, { jump: true }).fastest - 270) < 5);
+  const climb = (climbed, ladders, ceiling = []) => {
+    const all = [...solids, ...ceiling], player = createPlayer({ x: 0.45, y: 0, z: 0, yaw: Math.PI / 2 });
+    let highest = 0;
+    for (let tick = 0; tick < 128 * 3; tick++) {
+      if (!stepLadder(player, { forward: 1, ladderScale: cs.ladderScale, ...climbed }, ladders, among(all))) stepPlayer(player, { forward: 1, yaw: player.yaw, pitch: 0, ...climbed }, all, { physics: cs });
+      highest = Math.max(highest, player.y);
+      if (player.grounded && player.y > 1.9) break;
+    }
+    assert.ok(player.grounded && Math.abs(player.y - 2) < 0.01 && player.x < -0.1, `ends at ${player.x}, ${player.y}`);
+    return highest;
+  };
+  // The hop is as high as the one from the top.
+  assert.ok(Math.abs(climb({}, [ladder]) - climb({}, [row])) < 0.06);
+  climb({ walk: true }, [ladder]);
+  climb({ crouch: true }, [ladder]);
+  // With a ceiling close over the floor there is no room to hold on.
+  climb({}, [ladder], [{ x: 0, y: 4.2, z: 0, w: 12, h: 0.4, d: 6 }]);
 });

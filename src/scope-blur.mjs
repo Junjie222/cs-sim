@@ -1,9 +1,9 @@
 // The CS scope's crosshair blur. Like CS:GO's HUD scope, the lines spread over the screen as far as the weapon's random
 // error reaches at the current zoom: a small blur when moving at the first zoom level, a wide smear in the air or at
-// the second. The blur jumps up at once and settles back over the weapon's recovery.
+// the second. The blur jumps up at once and snaps back briskly so counter-strafes and landings feel immediate.
 
 export const SCOPE_BLUR_MAX = 0.22;
-const RECOVERY_SECONDS = 0.18;
+const RECOVERY_SECONDS = 0.035;
 
 // Half the blur band in screen heights for a spread in radians and the camera's vertical field of view in degrees.
 export function scopeBlurHalfWidth(spread, verticalFovDegrees) {

@@ -15,6 +15,8 @@ export const EDITOR_DENSITIES = Object.freeze({
 export const NARROW_LANE_HEADER = 132;
 /** The timeline never gets shorter than this, unless it is switched off. */
 export const MIN_TIMELINE = 140;
+/** A side panel somebody drags stays this wide at least. */
+export const MIN_PANEL = Object.freeze({ left: 200, right: 260 });
 /** The most spare width each side panel takes when the picture is limited by height. */
 export const MAX_PANEL_GROWTH = 120;
 
@@ -44,20 +46,29 @@ export function timelineRows(d, lanes) {
 /**
  * Lays the editor out for a window of `width` x `height` CSS px and an export `aspect` (width / height).
  * `outliner`, `properties` and `timeline` say which panels are shown; `lanes` is how many timeline lanes are shown. Returns whole-pixel sizes for the grid and the monitor
- * box that fits inside the picture area.
+ * box that fits inside the picture area. `sizes` ({ left, right, timeline } in px) are the ones somebody dragged: they are kept
+ * inside the same limits, and only the rest is worked out.
  */
 export function editorLayout({ width, height, aspect = 16 / 9, outliner = true, properties = true, timeline = true,
-  lanes = 3 }) {
+  lanes = 3, sizes = {} }) {
   const density = editorDensity(width, height);
   const d = EDITOR_DENSITIES[density];
   const drawer = density === 'tight';
   const { top, status, pad } = d;
   const showLeft = outliner && !drawer;
   const showRight = properties;
-  let left = showLeft ? clamp(width * d.left[1], d.left[0], d.left[2]) : 0;
-  let right = showRight ? clamp(width * d.right[1], d.right[0], d.right[2]) : 0;
+  const setLeft = showLeft && sizes?.left > 0, setRight = showRight && sizes?.right > 0, setTimeline = timeline && sizes?.timeline > 0;
+  let left = !showLeft ? 0 : setLeft ? Math.max(MIN_PANEL.left, sizes.left) : clamp(width * d.left[1], d.left[0], d.left[2]);
+  let right = !showRight ? 0 : setRight ? Math.max(MIN_PANEL.right, sizes.right) : clamp(width * d.right[1], d.right[0], d.right[2]);
   // The side panels never take more than 55% of the window between them.
   const guard = 0.55 * width;
+  // Room is taken from the panel somebody dragged wide, never from the one they left alone.
+  const spareLeft = setLeft ? left - MIN_PANEL.left : 0, spareRight = setRight ? right - MIN_PANEL.right : 0;
+  if (left + right > guard && spareLeft + spareRight > 0) {
+    const share = Math.min(1, (left + right - guard) / (spareLeft + spareRight));
+    left -= spareLeft * share;
+    right -= spareRight * share;
+  }
   if (left + right > guard) {
     const scale = guard / (left + right);
     left *= scale;
@@ -72,24 +83,24 @@ export function editorLayout({ width, height, aspect = 16 / 9, outliner = true, 
   else {
     const want = (across - 2 * pad) / aspect + 2 * pad;
     const most = 0.6 * room;
-    timelineHeight = clamp(room - want, Math.min(MIN_TIMELINE, most), most);
+    timelineHeight = clamp(setTimeline ? sizes.timeline : room - want, Math.min(MIN_TIMELINE, most), most);
   }
   timelineHeight = Math.round(timelineHeight);
   // A picture limited by height leaves spare width: the side panels take some of it.
   if (timeline) {
-    const shown = (showLeft ? 1 : 0) + (showRight ? 1 : 0);
+    const shown = (showLeft && !setLeft ? 1 : 0) + (showRight && !setRight ? 1 : 0);
     const spareWidth = rows => across - ((room - rows - 2 * pad) * aspect + 2 * pad);
     // The picture is short of height, not width: the timeline grows to show every lane before the spare width
     // goes to wider panels or to empty well beside the monitor.
-    if (spareWidth(timelineHeight) > 1) {
+    if (!setTimeline && spareWidth(timelineHeight) > 1) {
       const allLanes = timelineRows(d, lanes);
       timelineHeight = Math.round(Math.max(timelineHeight, Math.min(allLanes, 0.6 * room)));
     }
     const spare = spareWidth(timelineHeight);
     if (spare > 1) {
       const each = shown ? Math.min(MAX_PANEL_GROWTH, Math.floor(spare / shown)) : 0;
-      if (showLeft) left += each;
-      if (showRight) right += each;
+      if (showLeft && !setLeft) left += each;
+      if (showRight && !setRight) right += each;
     }
   }
   const pictureWidth = Math.max(0, width - left - right - 2 * pad);

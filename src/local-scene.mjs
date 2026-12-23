@@ -3,16 +3,22 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { PLAYER_RADIUS, STAND_HEIGHT } from './movement.mjs'
 import { bakeStaticSkins, batchStaticMap, compactSharedGeometry, releaseGeometryAfterUpload } from './static-map.mjs'
 import { patchCsEffectCard } from './cs-effects.mjs'
+import { collectPieces } from './map-breakables.mjs'
 import { restoreMirageMaterialLayers } from './mirage-materials.mjs'
+import { addGlow, addSource1Fog, beachFoam, hasVertexLight, liftOverlay, lightFromVertices, mirrorSky, skyboxFog, skyboxMaterial } from './cs-source1.mjs'
 import { sortOpaqueDraws } from './static-map-materials.mjs'
 import { boundedImageLoader, decodePreparedMapBitmap, disposePreparedMapBitmap } from './map-textures.mjs'
 import prepared from './prepared-catalog.cjs'
+import { MAP_LOCATIONS_LIMIT, parseMapLocations } from './map-locations.mjs'
 import { authoredExposure, bakedAmbientHemisphere, bakedBrightness, CS_BAKED_LIGHTING_LIMITS, CS_IRRADIANCE_RGBM_FILE,
   CS_STATIONARY_COOKIES_FILE, CS_STATIONARY_FILE, CS_STATIONARY_LIMITS, CS_STATIONARY_PARAMS, CS_STATIONARY_SHADOWS_FILE,
   CS_SUN_SHADOW_FILE, stationaryLightGrid, stationaryLightTexels, sunShadowFilter, validateStationaryLights, environmentLut, environmentSun, environmentTonemap,
   hemisphereFromAmbient, skyAmbient, tonemapUniforms } from './cs-environment.mjs'
 import { createLutTexture, patchCsDebugViews } from './cs-look.mjs'
 import { patchCsSurface } from './cs-surface.mjs'
+import { panoramaHarmonics, worldFogValues } from './map-fog.mjs'
+import { EYE_RATIO } from './eye-exposure.mjs'
+import { ambientProbeSource } from './map-ambient.mjs'
 
 export const MAX_LOCAL_SCENE_TEXT_BYTES = 1024 ** 2
 export const MAX_LOCAL_SCENE_GLB_BYTES = 448 * 1024 ** 2
@@ -321,7 +327,8 @@ export async function loadEmbeddedGlb(bytes, options) {
   })
   const loader = new GLTFLoader(manager)
   const boundedImages = options?.textureBudget && typeof createImageBitmap === 'function'
-    ? boundedImageLoader(json, bytes, binaryOffset, options.textureBudget, { releasable: options.releaseAfterUpload === true })
+    ? boundedImageLoader(json, bytes, binaryOffset, options.textureBudget,
+      { releasable: options.releaseAfterUpload === true, contentKeys: options.contentKeys === true, skip: options.world?.begin(json) })
     : null
   // Three's binary extension slices the entire BIN chunk before slicing the
   // vertex views. The original GLB is already validated, so ordinary embedded
@@ -340,9 +347,13 @@ export async function loadEmbeddedGlb(bytes, options) {
   }))
   if (boundedImages) loader.register(boundedImages.plugin)
   try {
+    const bindBody = binary && options?.preparePov?.(json)
     const result = await loader.parseAsync(binary ? json : bytes, '')
+    if (bindBody) result.setPainted = await bindBody(result.parser)
     if (options?.orphanNodes) result.orphans = await loadOrphanNodes(json, result.parser, options.orphanNodes)
     boundedImages?.own(result.scene)
+    // Which glTF mesh and material each node came from: the map's source textures are listed by those numbers.
+    options?.world?.attach({ json, associations: result.parser.associations })
     return result
   } catch (error) {
     boundedImages?.close()
@@ -439,6 +450,10 @@ export function createSkyPanorama(texture) {
       vec4 mvPosition = vec4( mat3( viewMatrix ) * transformed, 1.0 );
       gl_Position = projectionMatrix * mvPosition;
       gl_Position.z = gl_Position.w;`)
+    // The picture has the map's fixed exposure in it; the eye's is on top of that (1 on every map without).
+    shader.uniforms.csEyeRatio = EYE_RATIO
+    shader.fragmentShader = `uniform float csEyeRatio;\n${shader.fragmentShader}`
+      .replace('#include <map_fragment>', '#include <map_fragment>\n\tdiffuseColor.rgb *= csEyeRatio;')
   }
   const sky = new THREE.Mesh(new THREE.SphereGeometry(1, 64, 32), material)
   sky.name = 'Daylight sky'
@@ -681,6 +696,10 @@ const STATIONARY_LIGHTS_FRAGMENT = `
     return total;
   }
 `
+
+// The same light for the map's batches (map-native-light.mjs builds their shader from these parts).
+export const BAKED_LIGHT_GLSL = { sunCall: BAKED_SUN, relight: SUN_RELIGHT, sunShadow: SUN_SHADOW_SAMPLER, collapsed: COLLAPSED_SUN_SHADOW,
+  lamps: STATIONARY_LIGHTS_FRAGMENT }
 
 // CS2 lights a lightmapped surface with albedo * (baked sky and bounce light + sun * N.L * baked sun shadow).
 // The baked light replaces ambient and hemisphere light, and the sun is darkened by the baked shadow.
@@ -975,28 +994,8 @@ function ownsMapComponent(document, actor, code) {
 }
 
 export async function loadMapLocations(file, sceneSha256) {
-  if (!(file instanceof Blob) || !file.size || file.size > 4096) return {}
-  const document = JSON.parse(await file.text())
-  if (!plainObject(document) || (sceneSha256 && document.scene !== sceneSha256)) return {}
-  const { sites, checkpoints, teams } = document
-  const point = p => p && [p.x, p.y, p.z].every(value => finite(value, 10000))
-  const locations = {}
-  if (Array.isArray(sites) && sites.length >= 2 && sites.length <= 3 &&
-      sites.every((site, index) => point(site) && site.id === 'abc'[index])) {
-    locations.sites = sites.map(({ id, x, y, z }) => ({ id, name: `${id.toUpperCase()} Site`, x, y, z }))
-  }
-  if (Array.isArray(checkpoints) && checkpoints.length > 0 && checkpoints.length <= 12 &&
-      checkpoints.every(p => point(p) && typeof p.id === 'string' && p.id.length <= 60 && IDENTIFIER.test(p.id) &&
-        typeof p.name === 'string' && p.name.trim().length > 0 && p.name.length <= 80) &&
-      new Set(checkpoints.map(p => p.id)).size === checkpoints.length) {
-    locations.checkpoints = checkpoints.map(({ id, name, x, y, z }) => ({ id, name, x, y, z }))
-  }
-  if (plainObject(teams) && ['t', 'ct'].every(side => Array.isArray(teams[side]) && teams[side].length >= 5 &&
-      teams[side].length <= 12 && teams[side].every(p => point(p) && finite(p.yaw, 2 * Math.PI)))) {
-    locations.teams = Object.fromEntries(['t', 'ct'].map(side => [side,
-      teams[side].map(({ x, y, z, yaw }) => ({ x, y, z, yaw }))]))
-  }
-  return locations
+  if (!(file instanceof Blob) || !file.size || file.size > MAP_LOCATIONS_LIMIT) return {}
+  return parseMapLocations(JSON.parse(await file.text()), sceneSha256)
 }
 
 export async function loadMapSites(file) {
@@ -1135,8 +1134,15 @@ function restoreOpaqueColors(materials, sourceColors) {
         !material.transparent && material.alphaTest === 0 && recovered.imageName === material.map.name) {
       const key = `${material.map.id}:${recovered.texture.id}`
       if (!recoveredMaps.has(key)) {
-        const texture = material.map.clone()
+        // The GLB's texture may be block compressed by now, and a compressed texture draws its own blocks whatever its
+        // source is: a plain texture takes over the sampler and the recovered picture.
+        const texture = new THREE.Texture().copy(material.map)
         texture.source = recovered.texture.source
+        if (material.map.isCompressedTexture) {
+          texture.format = recovered.texture.format
+          texture.mipmaps = []
+          texture.generateMipmaps = true
+        }
         texture.needsUpdate = true
         recoveredMaps.set(key, texture)
       }
@@ -1976,7 +1982,7 @@ export function csEnvironmentLighting(environment) {
   }
 }
 
-export function createLocalWorldFromModel(map, model, { castShadows = true, terrainBase, sourceColors, multiDraw, materialGroups, sky, fog, emissive, sun, irradiance, skyPanorama, environment, bakedLighting } = {}) {
+export function createLocalWorldFromModel(map, model, { castShadows = true, terrainBase, sourceColors, multiDraw, materialGroups, sky, fog, emissive, sun, irradiance, skyPanorama, environment, bakedLighting, world } = {}) {
   const scene = new THREE.Scene()
   scene.background = new THREE.Color(map.palette.sky)
   const definition = prepared.maps.find(row => row.id === map.id)
@@ -2036,6 +2042,23 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
     }
     return bakedMaterials.get(key)
   }
+  const vertexLitMaterials = new Map(), skyMaterials = new Map(), clearMaterials = new Map()
+  // Materials the map takes out of its fog: Nuke's sky dome and clouds are models, and its haze buried them.
+  const clearMaterial = material => {
+    if (!clearMaterials.has(material)) {
+      const clear = material.clone()
+      Object.assign(clear, { fog: false, onBeforeCompile: material.onBeforeCompile, customProgramCacheKey: material.customProgramCacheKey })
+      clearMaterials.set(material, clear)
+    }
+    return clearMaterials.get(material)
+  }
+  const skyFog = csLighting && skyboxFog(environment, csLighting.exposure)
+  if (skyFog) scene.userData.csSkyFog = { shown: skyFog, values: Float32Array.from(skyFog) }
+  const vertexLitMaterial = material => {
+    if (!material.isMeshStandardMaterial) return material
+    if (!vertexLitMaterials.has(material)) vertexLitMaterials.set(material, lightFromVertices(material.clone(), CS_SUN_RELIGHT))
+    return vertexLitMaterials.get(material)
+  }
   let hasGeometry = false
   let hasAuthoredLights = false
   let importedSun
@@ -2058,11 +2081,14 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
     if (typeof node.userData.mvmSourceMap === 'string') hasSourcePlacements = true
     if (node.isMesh && node.geometry.getAttribute('position')?.count >= 3) {
       hasGeometry = true
-      if (definition?.external) {
+      // The batches of the map's source textures shade this mesh; it only counts for shadows and lightmap here.
+      const batched = Boolean(world?.covers(node))
+      if (definition?.external && !batched) {
         for (const material of [node.material].flat()) {
           flattenUnmappedMetal(material)
           fixCsEnvironmentVertexColors(material)
           shadeCsSurface(material)
+          liftOverlay(material) || addGlow(material)
         }
       }
       const materials = [node.material].flat().filter(Boolean)
@@ -2073,13 +2099,22 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
       const lightmapChannel = useUv2 ? 2 : 1
       const hasLightmapUv = forceUv2 ? useUv2 : hasValidLightmapUv(node.geometry, 'uv1')
       const baked = definition?.external && irradiance && hasLightmapUv && !node.isSkinnedMesh
-      if (baked) node.material = Array.isArray(node.material)
+      if (batched) world.light(node, baked ? useUv2 ? 'uv2' : 'uv1' : undefined)
+      else if (baked) node.material = Array.isArray(node.material)
         ? node.material.map(material => bakeMaterial(material, lightmapChannel))
         : bakeMaterial(node.material, lightmapChannel)
+      // CS:GO props carry vrad's light in their vertices (tools/csgo): the sun's shadow is in there too.
+      const vertexLit = Boolean(csLighting) && !baked && !node.isSkinnedMesh && hasVertexLight(node.geometry)
+      if (vertexLit) node.material = Array.isArray(node.material) ? node.material.map(vertexLitMaterial) : vertexLitMaterial(node.material)
+      if (environment?.noFog?.includes(node.material.name)) node.material = clearMaterial(node.material)
+      if (skyFog && node.material.fog && node.name.startsWith('skybox3d_')) {
+        if (!skyMaterials.has(node.material)) skyMaterials.set(node.material, skyboxMaterial(node.material, skyFog))
+        node.material = skyMaterials.get(node.material)
+      }
       // Ladder rungs are too thin for either shadow map; they only leave ghost bars on the wall behind them.
       node.castShadow = castShadows && !(definition?.external && /ladder/i.test(node.name))
       // The atlas carries the sun's shadow for the static world, which is all the static shadow map holds.
-      node.receiveShadow = !baked
+      node.receiveShadow = !baked && !vertexLit
       if (havenMaterials) {
         havenMeshes.push(node)
         const materials = Array.isArray(node.material) ? node.material : [node.material]
@@ -2105,9 +2140,9 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
     if (fog) installHavenFog(scene, havenMaterials, fog)
     for (const material of havenMaterials) {
       if (material.transparent && material.side === THREE.DoubleSide && !material.transmission) material.forceSinglePass = true
-      if (material.map) material.map.anisotropy = 16
-      if (material.normalMap) material.normalMap.anisotropy = 16
-      if (material.roughnessMap) material.roughnessMap.anisotropy = 16
+      if (material.map) material.map.anisotropy = 8
+      if (material.normalMap) material.normalMap.anisotropy = 4
+      if (material.roughnessMap) material.roughnessMap.anisotropy = 4
     }
     for (const mesh of havenMeshes) {
       const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
@@ -2116,9 +2151,21 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
     }
     // Train's light_environment has no brightness: CS2 lights it from the bake alone.
     if (importedSun && importedSun.intensity > 0) configureImportedSun(scene, importedSun, model, havenMeshes, map)
+    // With the map's own ambient light in the shade, nobody there gets a share of the sun as well.
+    if (csLighting && importedSun?.shadow) importedSun.shadow.intensity = 1
     bakeStaticSkins(model)
+    const batches = world?.active ? world.build(model, { glsl: BAKED_LIGHT_GLSL, baked: { irradiance, sunShadow, rgbmScale, stationary },
+      relight: CS_SUN_RELIGHT, tapShift: CS_SUN_SHADOW_TAP_SHIFT, lightMapIntensity: csLighting?.lightMapIntensity, sun: csLighting?.sun }) : undefined
     compactSharedGeometry(model)
-    scene.userData.staticVisibility = batchStaticMap(model, { multiDraw, materialGroups, mergeStatic: Boolean(multiDraw && !materialGroups) })
+    scene.userData.staticVisibility = batchStaticMap(model, { multiDraw, materialGroups, mergeStatic: Boolean(multiDraw && !materialGroups),
+      extra: batches && { ...batches, dispose: world.dispose } })
+    if (batches) scene.add(batches.group)
+    // CS:GO maps bring their ambient cubes instead of CS2's volumes.
+    const cubes = csLighting && environment.ambientCubes ? ambientProbeSource(environment.ambientCubes) : undefined
+    if (cubes) scene.userData.worldLight = cubes.source
+    scene.userData.worldProbes = cubes?.source ?? (batches && world.probes)
+    scene.userData.ownedTextures = cubes?.textures
+    scene.userData.mapPieces = collectPieces(model, batches?.pieces, scene.userData.staticVisibility.pieces)
     scene.userData.geometrySources = releaseGeometryAfterUpload(model)
     // CS2 dust and haze cards (csgo_effects) fade edge-on and drift; drawn plain they hang in the sky as flat slabs.
     model.traverse(node => {
@@ -2127,7 +2174,7 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
     if (csLighting) {
       // CS2 material inputs (roughness, specular flags, occlusion, overlay blend modes), then the debug views over them.
       model.traverse(node => {
-        if (node.isMesh) for (const material of [node.material].flat()) patchCsSurface(material, csLighting.sun)
+        if (node.isMesh) for (const material of [node.material].flat()) if (!mirrorSky(material, skyPanorama, csLighting.exposure) && !beachFoam(material)) patchCsSurface(material, csLighting.sun)
       })
       model.traverse(node => {
         if (node.isMesh) for (const material of [node.material].flat()) patchCsDebugViews(material)
@@ -2149,6 +2196,11 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
     csLighting)
   if (csLighting) {
     scene.userData.csToneMapping = { exposure: csLighting.exposure, curve: csLighting.curve, lut: createLutTexture(csLighting.lut) }
+    // CS2's own fog comes with the source textures; without them a map keeps the picture it had. Programs read it only
+    // when the scene has a fog, so one that starts beyond every map stands in.
+    scene.userData.csFog = scene.userData.staticVisibility && world?.active ? worldFogValues(environment, panoramaHarmonics(skyPanorama)) : null
+    if (scene.userData.csFog) scene.fog ??= new THREE.Fog(map.palette.sky, 1e6, 2e6)
+    else addSource1Fog(scene, environment, csLighting.exposure)
   }
   scene.add(model)
   const atmosphere = MAP_LIGHTING[map.id]

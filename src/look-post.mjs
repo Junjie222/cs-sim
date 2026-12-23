@@ -1,6 +1,11 @@
 import * as THREE from 'three';
+import { frameImageShader, frameImageUniforms, setFrameImage } from './frame-image.mjs';
 import { gradeIsNeutral } from './editor-look.mjs';
-import { lightningFlash } from './weather.mjs';
+import { lightningFlash, strikeAt } from './weather.mjs';
+import { shaderOn } from './look-extra.mjs';
+import { createShaderPass } from './look-shader.mjs';
+import { pictureColor, pictureDeclarations, pictureEnd, pictureFunctions, pictureKeep, pictureLens, pictureTone, pictureUniforms, setPictureUniforms,
+  usesPictureStyle } from './look-picture.mjs';
 
 // The Look tab's final frame grade, after the world, viewmodel and scope have drawn. It replaces editor-look.mjs
 // createGradePass: the colour, contrast, temperature / tint, vignette, lens fringe and letterbox maths are the same, so
@@ -412,7 +417,8 @@ const flareFragment = `
 
 const compositeFragment = `
   ${lutUniforms}
-  uniform sampler2D image, bloomTexture, streakTexture, flareTexture;
+  ${frameImageShader}
+  uniform sampler2D bloomTexture, streakTexture, flareTexture;
   uniform vec2 resolution, bloomTexel;
   uniform vec3 distortion;
   uniform float saturation, contrast, temperature, tint, vignette, sharpen, sharpenTap, chromatic, letterbox;
@@ -425,7 +431,7 @@ const compositeFragment = `
 
   float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
   vec3 sampleImage(vec2 uv) {
-    vec3 c = texture2D(image, clamp(uv, vec2(0.0), vec2(1.0))).rgb;
+    vec3 c = frameImage(uv);
     #ifdef USE_CS_LUT
     vec3 coords = clamp(c, 0.0, 1.0) * ((lutSize - 1.0) / lutSize) + 0.5 / lutSize;
     c = texture(lut, coords).rgb + (hash(gl_FragCoord.xy) - 0.5) / 255.0;
@@ -470,9 +476,17 @@ const compositeFragment = `
     return mix(mono, n, grainColor) * grainNorm;
   }
 
+  #ifdef LOOK_STYLE
+  ${pictureDeclarations}
+  ${pictureFunctions}
+  #endif
+
   void main() {
     vec2 uv = screenUv;
     vec2 lens = lensUv(uv);
+    #ifdef LOOK_STYLE
+    ${pictureLens}
+    #endif
     vec3 color;
     if (chromatic > 0.0) {
       vec2 offset = (lens - 0.5) * chromatic * 0.012;
@@ -489,6 +503,9 @@ const compositeFragment = `
       vec3 high = max(max(max(max(e, w), max(n, s)), max(max(ne, sw), max(nw, se))), color);
       color = clamp(color + (color - (e + w + n + s) * 0.25) * sharpen * 1.6, low, high);
     }
+    #ifdef LOOK_STYLE
+    ${pictureColor}
+    #endif
     if (bloomGain > 0.0 || halationGain > 0.0 || streakAmount > 0.0 || flareGain > 0.0) {
       // Light adds up in linear light, not in the display encoding.
       vec3 light = srgbToLinear(color);
@@ -514,8 +531,14 @@ const compositeFragment = `
     }
     color *= vec3(1.0 + temperature * 0.11 + tint * 0.04, 1.0 - tint * 0.07, 1.0 - temperature * 0.13 + tint * 0.04);
     float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
+    #ifdef LOOK_STYLE
+    ${pictureKeep}
+    #endif
     color = mix(vec3(luma), color, saturation);
     color = (color - 0.45) * contrast + 0.45;
+    #ifdef LOOK_STYLE
+    ${pictureTone}
+    #endif
     if (vignette > 0.0) {
       vec2 centered = (uv - 0.5) * vec2(resolution.x / resolution.y, 1.0);
       float edge = length(centered) / length(vec2(resolution.x / resolution.y, 1.0) * 0.5);
@@ -526,6 +549,9 @@ const compositeFragment = `
       float level = clamp(dot(color, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
       color += filmGrain(gl_FragCoord.xy) * grain * ${f(GRAIN_AMPLITUDE)} * (0.2 + 3.2 * level * (1.0 - level));
     }
+    #ifdef LOOK_STYLE
+    ${pictureEnd}
+    #endif
     if (letterbox > 0.0) {
       float aspect = resolution.x / resolution.y;
       float visible = min(1.0, aspect / letterbox);
@@ -557,8 +583,8 @@ function linearTarget() {
 }
 
 /**
- * The Look tab's frame grade: copies the drawn frame, runs the lens passes the look needs and draws the graded frame
- * back onto the canvas. `csLut` is the map's CS2 colour-correction LUT (cs-look.mjs createLutTexture), applied first.
+ * The Look tab's frame grade: runs the lens passes the look needs over the finished frame and draws the graded frame onto
+ * the canvas. `csLut` is the map's CS2 colour-correction LUT (cs-look.mjs createLutTexture), applied first.
  */
 export function createLookPost(csLut = null) {
   const scene = new THREE.Scene();
@@ -584,7 +610,7 @@ export function createLookPost(csLut = null) {
   const flare = passMaterial(flareFragment, { source: { value: null }, aspect: { value: 1 } });
   const composite = passMaterial(compositeFragment, {
     ...lut,
-    image: { value: null }, bloomTexture: { value: null }, streakTexture: { value: null }, flareTexture: { value: null },
+    ...frameImageUniforms(), bloomTexture: { value: null }, streakTexture: { value: null }, flareTexture: { value: null },
     resolution: { value: new THREE.Vector2(1, 1) }, bloomTexel: { value: new THREE.Vector2(1, 1) },
     distortion: { value: new THREE.Vector3(0, 0, 1) },
     saturation: { value: 1 }, contrast: { value: 1 }, temperature: { value: 0 }, tint: { value: 0 }, vignette: { value: 0 },
@@ -594,6 +620,17 @@ export function createLookPost(csLut = null) {
     flash: { value: 0 },
   }, lutDefines);
   const materials = [prefilter, down, up, streakPrefilter, streak, flare, composite];
+  // The last pass with the styles of look-picture.mjs in it, made by the first look that has one. It shares the plain one's uniforms.
+  let styled;
+  function lastPass(look) {
+    if (!usesPictureStyle(look)) return composite;
+    if (!styled) {
+      styled = passMaterial(compositeFragment, { ...composite.uniforms, ...pictureUniforms() }, { ...lutDefines, LOOK_STYLE: 1 });
+      materials.push(styled);
+    }
+    return styled;
+  }
+  let ownShader;
 
   const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), composite);
   quad.frustumCulled = false;
@@ -610,7 +647,9 @@ export function createLookPost(csLut = null) {
   const upTargets = [];
   const streakTargets = [];
   const flareTargets = [];
+  // The canvas as an image, only for renderers that hand over no finished frame of their own.
   let frame;
+  const canvasImage = { texture: null, width: 1, height: 1, targetWidth: 1, targetHeight: 1 };
   let zoomAmount = 0;
   let zoomAspect = 0;
   let zoom = 1;
@@ -628,11 +667,12 @@ export function createLookPost(csLut = null) {
     renderer.render(scene, camera);
   }
 
-  function renderBloom(renderer, look, width, height) {
+  // `width` and `height` are the canvas's: the levels keep their size whatever part of its texture the image fills.
+  function renderBloom(renderer, look, image, width, height) {
     bloomLevelSizes(width, height, bloomLevelCount(height), levelSizes);
     const first = levelSizes[0];
-    prefilter.uniforms.source.value = frame;
-    prefilter.uniforms.sourceSize.value.set(width, height);
+    prefilter.uniforms.source.value = image.texture;
+    prefilter.uniforms.sourceSize.value.set(image.width, image.height);
     draw(renderer, prefilter, sized(downTargets, 0, first.width, first.height));
     for (let i = 1; i < plan.levels; i++) {
       const source = levelSizes[i - 1];
@@ -686,15 +726,16 @@ export function createLookPost(csLut = null) {
     }
   }
 
-  function setGrade(look, time, width, height) {
+  function setGrade(look, time, image, width, height) {
     const uniforms = composite.uniforms;
-    uniforms.image.value = frame;
+    setFrameImage(uniforms, image, width, height);
     uniforms.resolution.value.set(width, height);
     for (let i = 0; i < GRADE_NAMES.length; i++) {
       const name = GRADE_NAMES[i];
       uniforms[name].value = Number.isFinite(look[name]) ? look[name] : GRADE_DEFAULTS[name];
     }
-    uniforms.sharpenTap.value = sharpenTap(height);
+    // In canvas pixels, and never less than a pixel of the image: closer taps would only see its own enlargement.
+    uniforms.sharpenTap.value = Math.max(sharpenTap(height), height / image.height);
     const amount = clamp(look.distortion || 0, -1, 1);
     const aspect = width / height;
     if (amount !== zoomAmount || aspect !== zoomAspect) {
@@ -714,24 +755,51 @@ export function createLookPost(csLut = null) {
     uniforms.flash.value = lightningFlash(look.lightning, time);
   }
 
-  function render(renderer, look, time = 0) {
-    if (!renderer.copyFramebufferToTexture || renderer.getRenderTarget()) return false;
-    renderer.getDrawingBufferSize(size);
-    const width = size.x;
-    const height = size.y;
+  // Without an image from the frame pipeline, the canvas is copied and graded in place.
+  function copyCanvas(renderer, width, height) {
     if (!frame || frame.image.width !== width || frame.image.height !== height) {
       frame?.dispose();
       frame = new THREE.FramebufferTexture(width, height);
       frame.minFilter = frame.magFilter = THREE.LinearFilter;
     }
     renderer.copyFramebufferToTexture(frame);
+    canvasImage.texture = frame;
+    canvasImage.width = canvasImage.targetWidth = width;
+    canvasImage.height = canvasImage.targetHeight = height;
+    return canvasImage;
+  }
+
+  /**
+   * Grades `image`, the finished frame (frame-pipeline.mjs end()), onto the canvas; without one, what is on the canvas. `time` is the
+   * film's clock; `moment` ({ take, sinceKill }) is what the effects on kills and the rain on the lens go by.
+   */
+  function render(renderer, look, time = 0, image = null, moment = null) {
+    if ((!image && !renderer.copyFramebufferToTexture) || renderer.getRenderTarget()) return false;
+    if (image && !renderer.getDrawingBufferSize) size.set(image.targetWidth, image.targetHeight);
+    else renderer.getDrawingBufferSize(size);
+    const width = size.x;
+    const height = size.y;
+    const source = image ?? copyCanvas(renderer, width, height);
+    const last = lastPass(look);
+    const shaded = shaderOn(look) && Boolean(renderer.copyFramebufferToTexture) && (ownShader ??= createShaderPass('final')).ready(renderer, look);
+    if (image && frame && !shaded) {
+      frame.dispose();
+      frame = undefined;
+    }
     lookPostPlan(look, height, plan);
     const { autoClear } = renderer;
     renderer.autoClear = false;
     try {
-      if (plan.levels > 0) renderBloom(renderer, look, width, height);
-      setGrade(look, time, width, height);
-      draw(renderer, composite, null);
+      if (plan.levels > 0) renderBloom(renderer, look, source, width, height);
+      setGrade(look, time, source, width, height);
+      if (look.lightning > 0 && look.lightningCue === 'kills') composite.uniforms.flash.value = look.lightning * strikeAt(moment?.sinceKill ?? Infinity);
+      if (last !== composite) {
+        setPictureUniforms(last.uniforms, look, { film: time, take: moment?.take ?? time, sinceKill: moment?.sinceKill });
+        if (shaded) last.uniforms.fade.value = 0;   // the film's shader comes after this and fades itself
+      }
+      draw(renderer, last, null);
+      // The film's own shader goes over the finished picture.
+      if (shaded) ownShader.render(renderer, { image: () => copyCanvas(renderer, width, height), look, film: time, take: moment?.take ?? time, sinceKill: moment?.sinceKill });
     } finally {
       renderer.setRenderTarget(null);
       renderer.autoClear = autoClear;
@@ -739,7 +807,19 @@ export function createLookPost(csLut = null) {
     return true;
   }
 
-  return { render, dispose() {
+  // The passes a look can use, for pass-warm.mjs: the final one always, the lens passes when the look has any.
+  function passes(look) {
+    lookPostPlan(look, REFERENCE_HEIGHT, plan);
+    const last = lastPass(look);
+    const used = [last];
+    if (plan.levels > 0) used.push(prefilter, down);
+    if (plan.bloom) used.push(up);
+    if (plan.streak) used.push(streakPrefilter, streak);
+    if (plan.flare) used.push(flare);
+    return used.map(material => ({ scene, camera, screen: material === last, use() { quad.material = material; } }));
+  }
+
+  return { render, passes, dispose() {
     frame?.dispose();
     frame = undefined;
     for (const list of [downTargets, upTargets, streakTargets, flareTargets]) {
@@ -747,6 +827,7 @@ export function createLookPost(csLut = null) {
       list.length = 0;
     }
     quad.geometry.dispose();
+    ownShader?.dispose();
     for (const material of materials) material.dispose();
   } };
 }

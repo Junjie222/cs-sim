@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { BoxGeometry, BufferGeometry, Float32BufferAttribute, Group, Mesh, MeshBasicMaterial, Scene } from 'three';
+import { BoxGeometry, BufferGeometry, Float32BufferAttribute, Group, Mesh, MeshBasicMaterial, PlaneGeometry, Scene } from 'three';
 import { deriveMeshCollision, markContainedBoxes, restoreMeshCollision, sortIndices } from '../src/mesh-collision.mjs';
 import { createPlayer, stepPlayer } from '../src/movement.mjs';
 
@@ -10,6 +10,55 @@ function box(scene, name, position, size) {
   mesh.position.fromArray(position);
   scene.add(mesh);
 }
+
+test('exported CS fence panels stop movement while gaps, loose wires and overlays remain open', () => {
+  for (const [map, material, blend] of [
+    ['dust2', 'dust_chainlink_fence_wire_001', false],
+    ['train', 'chainlink_fence_wire_001', false],
+    ['vertigo', 'chainlink_fence_wire_001', false],
+    ['overpass', 'chainlink_fence_wire_002', false],
+    ['nuke', 'chainlink_fence_001_card', true],
+    ['mirage', 'metalfence004a', true],
+  ]) {
+    const scene = new Scene();
+    box(scene, 'Ground', [0, -0.5, 0], [20, 1, 20]);
+    const panel = (x, name, surface) => {
+      const mesh = new Mesh(new PlaneGeometry(2, 3), new MeshBasicMaterial({
+        name: surface, transparent: blend, alphaTest: blend ? 0 : 0.5,
+      }));
+      mesh.name = name;
+      mesh.position.set(x, 1.5, -1.5);
+      scene.add(mesh);
+    };
+    panel(-3, 'n0_lr0_agg_merge_' + material + '_0_fragment1', material);
+    panel(3, 'n0_lr0_agg_merge_wire_001', 'loose_wire');
+    panel(0, 'n0_lr0_c0_s_mesh_overlay0', material);
+    const { nearbySolids } = deriveMeshCollision(scene, [], [], 'local-' + map);
+    for (const x of [-3, 0, 3]) {
+      const player = createPlayer({ x, y: 0.05, z: 0 });
+      for (let i = 0; i < 96; i++) stepPlayer(player, { forward: 1 }, nearbySolids(x, player.z, 1));
+      assert.ok(x === -3 ? player.z > -1.2 && player.z < -1 : player.z < -2, map + ' lane ' + x + ' z=' + player.z);
+    }
+  }
+});
+
+test('CS ground and walls named after a grass or debris blend are solid, plants and litter of the same name are not', () => {
+  const build = (name, ShaderName, alphaTest = 0) => {
+    const scene = new Scene();
+    box(scene, 'Ground', [0, -0.2, 0], [14, 0.4, 14]);
+    box(scene, name, [0, 1, 0], [2, 0.4, 2]);
+    Object.assign(scene.children.at(-1).material, { name: ShaderName ? name.replace(/^n0_lr0_agg_merge_|_0_fragment1$/g, '') : '', alphaTest, userData: ShaderName ? { vmat: { ShaderName } } : {} });
+    return deriveMeshCollision(scene, [], [], 'local-cache').nearbySolids(0, 0, 0.5, 0.9, 1.6).length > 0;
+  };
+  assert.ok(build('n0_lr0_agg_merge_ch2_blend_asphalt_gravel_grass_001_0_fragment1', 'csgo_environment_blend.vfx'));
+  assert.ok(build('n0_lr0_agg_merge_hr_grass_dirt_blend_001_0_fragment1', 'csgo_lightmappedgeneric.vfx'));
+  assert.ok(build('n0_lr0_agg_merge_inferno_stone_wall_09_debris_0_fragment1', 'csgo_environment.vfx'));
+  assert.ok(build('n0_lr0_agg_merge_eldorado_blend_wall_stone_05_mural_02_0_fragment1'));
+  assert.ok(!build('n0_lr0_agg_merge_zebra_grass_01_0_fragment1', 'csgo_foliage.vfx', 0.5));
+  assert.ok(!build('n0_lr0_agg_merge_composite_debris2_0_fragment1', 'csgo_vertexlitgeneric.vfx'));
+  assert.ok(!build('n0_lr0_agg_merge_flower_magnolia_leaves_1_0_fragment1', 'csgo_environment.vfx', 0.5));
+  assert.ok(!build('n0_lr0_agg_merge_cable_kit_01_clean_0_fragment1', 'csgo_environment.vfx'));
+});
 
 test('decorative lights and fixtures never become player collision', () => {
   const scene = new Scene();
@@ -156,6 +205,17 @@ test('nearby collision keeps floors and walls within range and excludes distant 
     stepPlayer(player, { strafe: 1 }, nearbySolids(player.x, player.z, 1));
   }
   assert.ok(player.x > 2 && player.x < 3);
+});
+
+test('competitive practice spots stay on reachable ground even when scenery has a larger floor', () => {
+  const scene = new Scene();
+  box(scene, 'Ground', [0, -0.5, 0], [44, 1, 20]);
+  box(scene, 'Ground', [90, -0.5, 0], [80, 1, 80]);
+  const start = [{ id: 'spawn', name: 'Start', x: 0, y: 0, z: 0 }];
+  const { checkpoints } = deriveMeshCollision(scene, [], start, 'local-nuke');
+  assert.ok(checkpoints.some(point => point.id === 'mid'));
+  assert.ok(checkpoints.every(point => Math.abs(point.x) < 22));
+  assert.ok(!checkpoints.some(point => point.id.startsWith('site-')));
 });
 
 test('site practice checkpoints land on their authored floor and omit unreachable sites', () => {

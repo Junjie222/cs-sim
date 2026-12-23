@@ -265,6 +265,8 @@ export function createSoundEngine() {
     playCue(cue, weapon, speed = 1) {
       playBank(banksFor(cue.action, weapon, cue.slot), speed);
     },
+    /** Whether a weapon has a sound of its own for an action. */
+    has: (action, weapon, slot = null) => banksFor(action, weapon, slot).length > 0,
     /** Loads every clip the cues can use, so clipForCue can answer synchronously. */
     async loadCueClips(cues, weaponForSlot) {
       await mapAudioLoad;

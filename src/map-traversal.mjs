@@ -5,7 +5,11 @@ const coordinate = point => Array.isArray(point) && point.length === 3 &&
 
 function validPortal(portal) {
   return [portal?.min, portal?.max, portal?.destination].every(coordinate) &&
-    portal.max.every((n, i) => n > portal.min[i] && n - portal.min[i] <= 12);
+    portal.max.every((n, i) => n > portal.min[i] && n - portal.min[i] <= 120) &&
+    (portal.yaw === undefined || (Number.isFinite(portal.yaw) && Math.abs(portal.yaw) <= Math.PI * 2)) &&
+    (portal.hull === undefined || typeof portal.hull === 'boolean') &&
+    (portal.clearVelocity === undefined || typeof portal.clearVelocity === 'boolean') &&
+    (portal.allowAirDestination === undefined || typeof portal.allowAirDestination === 'boolean');
 }
 
 function validLadder(row) {
@@ -44,7 +48,7 @@ export async function loadMapTraversal(file, code, sceneHash) {
   if (!(file instanceof Blob) || file.size > 32 * 1024 || !/^[0-9a-f]{64}$/.test(sceneHash)) return undefined;
   const data = JSON.parse(await file.text());
   if (data?.schema !== 'valorant-source-traversal-1' || data.codename !== code || data.scene !== sceneHash ||
-      !Array.isArray(data.portals) || data.portals.length > 8 || !data.portals.every(validPortal)) return undefined;
+      !Array.isArray(data.portals) || data.portals.length > 64 || !data.portals.every(validPortal)) return undefined;
   const rawAscenders = data.ascenders ?? [];
   if (!Array.isArray(rawAscenders) || rawAscenders.length > 40) return undefined;
   const ascenders = rawAscenders.map(prepareAscender);
@@ -60,6 +64,7 @@ const LADDER_SPEED = 200 / SOURCE_UNITS_PER_METER;
 const ladderReach = PLAYER_RADIUS + 0.10;
 const ladderSideReach = PLAYER_RADIUS * 0.5;
 const LADDER_TOP_REACH = 0.40;
+const LADDER_TOP_HOLD = LADDER_TOP_REACH - 0.02;
 // A ladder may reach further out (a ledge in front of its rails); the climber then eases in to here.
 const LADDER_CLIMB_GAP = ladderReach - 0.1;
 const LADDER_EASE_SPEED = 1.5;
@@ -103,10 +108,15 @@ function approachLadder(player, ladders, wishX, wishZ) {
     const [nx, nz] = ladder.normal;
     if (wishX * nx + wishZ * nz >= -0.42 * Math.hypot(wishX, wishZ) ||
         player.y < ladder.bottom[1] - 0.16 || player.y > ladder.top[1] + LADDER_TOP_REACH) continue;
+    const hopped = player.ladderHopped === ladder;
+    // After letting go over an open top the ladder catches only feet that are below its top again, as in Source. One who came
+    // down on the rails stands there, as on CS:GO's solid ladders.
+    if (hopped && player.y > ladder.top[1] - (player.grounded ? 0.05 : 0)) continue;
     const [x, z] = ladderCenter(ladder, player.y);
     const dx = player.x - x, dz = player.z - z;
     const gap = dx * nx + dz * nz;
-    if (gap >= 0.02 && gap <= (ladder.reach ?? ladderReach) && Math.abs(dx * nz - dz * nx) <= ladder.width / 2 + ladderSideReach) {
+    // The hop with W held can end up over the rails instead of in front of them.
+    if (gap >= (hopped && !player.grounded ? -0.12 : 0.02) && gap <= (ladder.reach ?? ladderReach) && Math.abs(dx * nz - dz * nx) <= ladder.width / 2 + ladderSideReach) {
       return { ladder, gap };
     }
   }
@@ -118,7 +128,8 @@ function mountFromTop(player, ladders, wishX, wishZ) {
   for (const ladder of ladders) {
     const [nx, nz] = ladder.normal;
     const floor = Math.min(ladder.top[1], ladder.landing?.[1] ?? ladder.top[1]);
-    if (wishX * nx + wishZ * nz < 0.42 * wish || player.y < floor - 0.1 || player.y > ladder.top[1] + 0.1) continue;
+    if (wishX * nx + wishZ * nz < 0.42 * wish || player.y < floor - 0.1 ||
+        player.y > Math.max(ladder.top[1], ladder.landing?.[1] ?? -Infinity) + 0.1) continue;
     const [x, z] = ladderCenter(ladder, ladder.top[1]);
     const dx = player.x - x, dz = player.z - z;
     const gap = dx * nx + dz * nz;
@@ -129,11 +140,48 @@ function mountFromTop(player, ladders, wishX, wishZ) {
 }
 
 // Landings beside or in front of the rails (hatches) cannot be reached by stepping off the top; the climber
-// is carried across to them instead.
+// is carried across to them instead. An `open` ladder has no floor there at all: it holds on to LADDER_TOP_REACH above its
+// top, so that a turn, a strafe or a jump there still leaves with the ladder's speed.
 function landingBehind(ladder) {
-  if (!ladder.landing) return true;
+  if (!ladder.landing) return !ladder.open;
   const [x, z] = ladderCenter(ladder, ladder.top[1]);
   return (ladder.landing[0] - x) * ladder.normal[0] + (ladder.landing[2] - z) * ladder.normal[1] < -0.1;
+}
+
+const FLOOR_PROBE = PLAYER_RADIUS * 0.75;
+const FLOOR_HEIGHT_SLACK = 0.07;
+
+/**
+ * Whether a ladder's landing is a floor to stand on, and not the narrow top of the ladder's own rails or a lip the hull only
+ * overhangs: more than half of the ground under the hull has to be there.
+ */
+export function landingHasFloor([x, y, z], nearbySolids) {
+  const solids = nearbySolids(x, z, PLAYER_RADIUS, y - 0.1, y + 0.1)
+    .filter(s => !s.landingEdges && Math.abs(s.y + s.h / 2 - y) < FLOOR_HEIGHT_SLACK);
+  let held = 0;
+  for (let i = -2; i <= 2; i++) for (let j = -2; j <= 2; j++) {
+    const px = x + i * FLOOR_PROBE / 2, pz = z + j * FLOOR_PROBE / 2;
+    if (solids.some(s => Math.abs(px - s.x) <= s.w / 2 + 0.01 && Math.abs(pz - s.z) <= s.d / 2 + 0.01)) held++;
+  }
+  return held >= 13;
+}
+
+/** Whether a landing is the ladder's own rails: level with the top, and no floor there. */
+export const landingOnRails = ({ top, landing }, nearbySolids) => Math.abs(landing[1] - top[1]) <= 0.12 && !landingHasFloor(landing, nearbySolids);
+
+/**
+ * The ladders of a map without the landings on their own rails, which packs made before 2026-12-22 can hold: the climber was
+ * carried onto those and lost all speed. Those ladders are `open` at the top instead. With `holdTop` (CS:GO maps, whose landings
+ * lie so close that the hop has little speed) a ladder with a floor behind it also `hold`s on over its top, so that a flick or a
+ * jump that comes a little late still has the ladder's speed; with W held the climber hops onto the floor as before.
+ */
+export function checkLadderLandings(ladders, nearbySolids, { holdTop = false } = {}) {
+  if (!nearbySolids || !ladders?.some(ladder => ladder.landing)) return ladders;
+  return ladders.map(ladder => {
+    if (!ladder.landing || !landingOnRails(ladder, nearbySolids)) return holdTop && ladder.landing && landingBehind(ladder) ? { ...ladder, hold: true } : ladder;
+    const { landing, ...rest } = ladder;
+    return { ...rest, open: true };
+  });
 }
 
 function leaveLadderAtTop(player, contact, nearbySolids, exitSpeed = LADDER_SPEED) {
@@ -210,6 +258,7 @@ export function stepLadder(player, { forward = 0, strafe = 0, jump = false, walk
   if (!contact) return false;
 
   const { ladder } = contact;
+  if (player.ladderHopped && (player.ladderHopped !== ladder || (player.grounded && player.y < ladder.top[1] - 0.05))) player.ladderHopped = null;
   const [nx, nz] = ladder.normal;
   if (jump) {
     const out = pushOff(nx, nz);
@@ -254,6 +303,7 @@ export function stepLadder(player, { forward = 0, strafe = 0, jump = false, walk
       leaveLadderAtTop(player, contact, nearbySolids, Math.abs(lift))) return true;
   const y = player.y + lift * TICK;
   if (y < ladder.bottom[1] - 0.08 || y > ladder.top[1] + LADDER_TOP_REACH) {
+    if (lift > 0 && ladder.open) player.ladderHopped = ladder;
     Object.assign(player, { ladder: null, ladderCooldown: 0.22, vx: alongX, vy: lift, vz: alongZ });
     return false;
   }
@@ -266,6 +316,7 @@ export function stepLadder(player, { forward = 0, strafe = 0, jump = false, walk
     Object.assign(player, { ladder: null, ladderCooldown: 0.18, vx: alongX, vy: lift, vz: alongZ });
     return false;
   }
+  if (ladder.open && contact.gap < 0.02) contact.gap = Math.min(0.02, contact.gap + LADDER_EASE_SPEED * TICK);
   let x = centerX + nx * contact.gap + nz * slide;
   let z = centerZ + nz * contact.gap - nx * slide;
   if (blockedAt(nearbySolids, x, y, z, height)) {
@@ -275,6 +326,16 @@ export function stepLadder(player, { forward = 0, strafe = 0, jump = false, walk
     let clearance = 0;
     for (let step = 0.04; step <= limit + 1e-9; step += 0.04) {
       if (!blockedAt(nearbySolids, x + nx * step, y, z + nz * step, height)) { clearance = step; break; }
+    }
+    if (clearance <= 0 && lift > 0 && y > ladder.top[1] - LADDER_TOP_REACH && ladder.open) {
+      // A ceiling at the top: hang there.
+      Object.assign(player, { ladder: contact, vx: 0, vy: 0, vz: 0, grounded: false });
+      return true;
+    }
+    if (clearance <= 0 && lift > 0 && player.y >= ladder.top[1] && ladder.hold) {
+      // A ceiling over the top: hop from below it.
+      hopOffTop(player, ladder, player.x, player.y, player.z, 0, pushingIn, alongX, alongZ);
+      return true;
     }
     if (clearance <= 0) {
       player.ladder = null;
@@ -293,8 +354,10 @@ export function stepLadder(player, { forward = 0, strafe = 0, jump = false, walk
       contact.gap = eased;
     }
   }
-  if (lift > 0 && y >= ladder.top[1] && landingBehind(ladder)) {
-    hopOffTop(player, ladder, x, y, z, lift, pushingIn, alongX, alongZ);
+  const over = ladder.hold ? y - ladder.top[1] : 0;
+  if (lift > 0 && y >= ladder.top[1] + (ladder.hold ? LADDER_TOP_HOLD : 0) && landingBehind(ladder)) {
+    // As fast as a hop from the top would still rise up here, so holding on does not make it a higher one.
+    hopOffTop(player, ladder, x, y, z, Math.sqrt(Math.max(0, lift * lift - 2 * GRAVITY * over)), pushingIn, alongX, alongZ);
     return true;
   }
   const vy = (y - player.y) / TICK;
@@ -312,27 +375,78 @@ function blockedAt(nearbySolids, x, y, z, height) {
 }
 
 function insidePortal(portal, feet) {
+  if (portal.hull) {
+    const height = feet.crouched ? CROUCH_HEIGHT : STAND_HEIGHT;
+    return feet.x + PLAYER_RADIUS >= portal.min[0] && feet.x - PLAYER_RADIUS <= portal.max[0] &&
+      feet.y < portal.max[1] && feet.y + height > portal.min[1] &&
+      feet.z + PLAYER_RADIUS >= portal.min[2] && feet.z - PLAYER_RADIUS <= portal.max[2];
+  }
   return feet.x >= portal.min[0] && feet.x <= portal.max[0] &&
     feet.y < portal.max[1] && feet.y + STAND_HEIGHT * 0.5 > portal.min[1] &&
     feet.z >= portal.min[2] && feet.z <= portal.max[2];
 }
 
+// Swept segment-vs-expanded-AABB test so high-speed bhops (up to 600+ u/s) never tunnel through a thin 4-unit doorway.
+function sweptIntoPortal(portal, prev, curr) {
+  if (insidePortal(portal, curr)) return true;
+  const padXZ = portal.hull ? PLAYER_RADIUS : 0;
+  const height = portal.hull ? (curr.crouched ? CROUCH_HEIGHT : STAND_HEIGHT) : STAND_HEIGHT * 0.5;
+  const minX = portal.min[0] - padXZ, maxX = portal.max[0] + padXZ;
+  const minY = portal.min[1] - height, maxY = portal.max[1];
+  const minZ = portal.min[2] - padXZ, maxZ = portal.max[2] + padXZ;
+  let tMin = 0, tMax = 1;
+  const axes = [
+    [prev.x, curr.x - prev.x, minX, maxX],
+    [prev.y, curr.y - prev.y, minY, maxY],
+    [prev.z, curr.z - prev.z, minZ, maxZ],
+  ];
+  for (let i = 0; i < 3; i += 1) {
+    const [p, d, lo, hi] = axes[i];
+    if (Math.abs(d) < 1e-9) {
+      if (p < lo || p > hi) return false;
+    } else {
+      let t0 = (lo - p) / d;
+      let t1 = (hi - p) / d;
+      if (t0 > t1) { const tmp = t0; t0 = t1; t1 = tmp; }
+      if (t0 > tMin) tMin = t0;
+      if (t1 < tMax) tMax = t1;
+      if (tMin > tMax) return false;
+    }
+  }
+  return true;
+}
+
 // The cooked target may sit at capsule height. Resolve the supporting floor at
 // its authored horizontal position before transferring the player.
+// Where a portal puts the player: standing on the floor at its destination, or in the air where the map allows it.
+export function portalLanding(portal, nearbySolids) {
+  const [x, y, z] = portal.destination;
+  const solids = nearbySolids(x, z, PLAYER_RADIUS + 0.1, y - 2.5, y + STAND_HEIGHT + 0.35);
+  let best;
+  for (const solid of solids) {
+    const top = solid.y + solid.h / 2;
+    if (top < y - 2.5 || top > y + 0.35 || (best && top <= best.y)) continue;
+    const floor = standingPosition({ x, y: top, z }, solids);
+    if (floor) best = floor;
+  }
+  if (!best && portal.allowAirDestination && !blockedAt(nearbySolids, x, y, z, STAND_HEIGHT)) {
+    best = { x, y, z };
+  }
+  return best;
+}
+
 export function portalArrival(portals, previous, player, nearbySolids) {
   if (!portals?.length || player.noclipOrigin || !nearbySolids) return undefined;
   for (const portal of portals) {
-    if (!insidePortal(portal, player) || insidePortal(portal, previous)) continue;
-    const [x, y, z] = portal.destination;
-    const solids = nearbySolids(x, z, PLAYER_RADIUS + 0.1, y - 2.5, y + STAND_HEIGHT + 0.35);
-    let best;
-    for (const solid of solids) {
-      const top = solid.y + solid.h / 2;
-      if (top < y - 2.5 || top > y + 0.35 || (best && top <= best.y)) continue;
-      const floor = standingPosition({ x, y: top, z }, solids);
-      if (floor) best = floor;
+    if (insidePortal(portal, previous) || !sweptIntoPortal(portal, previous, player)) continue;
+    const best = portalLanding(portal, nearbySolids);
+    if (best) {
+      return {
+        ...best,
+        ...(Number.isFinite(portal.yaw) && { yaw: portal.yaw }),
+        ...(portal.clearVelocity && { vx: 0, vy: 0, vz: 0, grounded: false }),
+      };
     }
-    if (best) return best;
   }
 }
 

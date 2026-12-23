@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  bindingKeys, loadMovementBindings, matchesMovementKey, mouseButtonInput,
+  bindingKeys, createNullingState, loadMovementBindings, matchesMovementKey, mouseButtonInput,
   movementActionForInput, movementActionsForInput, movementKeyLabel,
-  movementKeyPressed, rebindMovementKey, wheelInput,
+  movementKeyPressed, noteNullingPress, rebindMovementKey, resolveNulledAxis, wheelInput,
 } from '../src/movement-bindings.mjs';
 
 test('loads legacy assists alongside the movement defaults', () => {
@@ -111,4 +111,26 @@ test('routes shared clicks and wheel directions to all bound actions', () => {
   assert.ok(movementKeyPressed(new Set(), dualJump.jump, pulses));
   pulses.clear();
   assert.equal(movementKeyPressed(new Set(), dualJump.jump, pulses), false);
+});
+
+test('nulling (SOCD last-key-wins) resolves A+D and W+S overlap cleanly', () => {
+  const bindings = loadMovementBindings();
+  const state = createNullingState();
+
+  // Hold A -> -1
+  noteNullingPress(state, bindings, 'KeyA');
+  assert.equal(resolveNulledAxis(false, true, true, state, 'right', 'left'), -1);
+
+  // Press D while still holding A: without nulling -> 0 (overlap); with nulling -> +1 (D wins)
+  noteNullingPress(state, bindings, 'KeyD');
+  assert.equal(resolveNulledAxis(true, true, false, state, 'right', 'left'), 0);
+  assert.equal(resolveNulledAxis(true, true, true, state, 'right', 'left'), 1);
+
+  // Release D while A is still held -> snaps straight back to -1 (A)
+  assert.equal(resolveNulledAxis(false, true, true, state, 'right', 'left'), -1);
+
+  // Hold W, press S -> -1 (S wins) when W/S nulling enabled
+  noteNullingPress(state, bindings, 'KeyW');
+  noteNullingPress(state, bindings, 'KeyS');
+  assert.equal(resolveNulledAxis(true, true, true, state, 'forward', 'backward'), -1);
 });

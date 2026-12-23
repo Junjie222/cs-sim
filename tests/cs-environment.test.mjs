@@ -72,6 +72,11 @@ test('splits a CRLF entity dump into entities', () => {
   assert.deepEqual(light.angles, [50, 43, 0]);
 });
 
+test('reads the quoted vectors of maps compiled by older tools', () => {
+  const [sun] = parseVentsEntities(['====12====', 'classname "light_environment"', 'origin "-1.5 0 72.25"', 'angles "50.0 194.0 0.0"', 'targetname "1 2 3"', ''].join('\n'));
+  assert.deepEqual([sun.origin, sun.angles, sun.targetname], [[-1.5, 0, 72.25], [50, 194, 0], '1 2 3']);
+});
+
 test('builds an environment layer from the entities and the .vpost', () => {
   const tonemap = parseVpostTonemap(DUST2_VPOST);
   assert.deepEqual(tonemap, { exposureBias: 0, shoulderStrength: 0, linearStrength: 0.0009, linearAngle: 0.0009,

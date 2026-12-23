@@ -8,7 +8,9 @@ import path from 'node:path';
 import { loadEmbeddedGlb } from '../../src/local-scene.mjs';
 import { deriveMeshCollision } from '../../src/mesh-collision.mjs';
 import { createPlayer, MOVEMENT_PRESETS, standingPosition, stepPlayer } from '../../src/movement.mjs';
-import { stepLadder } from '../../src/map-traversal.mjs';
+import { landingHasFloor, stepLadder } from '../../src/map-traversal.mjs';
+import { loadPlayerClips } from '../../src/player-clips.mjs';
+import { findLadderLanding } from './ladder-landing.mjs';
 
 globalThis.self = globalThis;
 globalThis.createImageBitmap = async () => ({ width: 1, height: 1 });
@@ -25,8 +27,11 @@ const grid = deriveMeshCollision(scene, [], sites.checkpoints, mapId);
 // player further out than the standard grab distance, the ladder gets a longer reach. The bottom goes to
 // the floor and the landing onto the floor found beside the top of the rails.
 const physics = MOVEMENT_PRESETS['csgo-kz'].physics;
-const near = (x, z, r, lo, hi) => grid.nearbySolids(x, z, r, lo, hi);
-const solidsAt = (x, y, z) => grid.nearbySolids(x, z, 1.2, y - 2.6, y + 3.6);
+const manifest = JSON.parse(await fs.readFile(`${pack}/map-manifest.json`, 'utf8'));
+const clips = await fs.readFile(`${pack}/source-clips/player.json`)
+  .then(data => loadPlayerClips(new Blob([data]), codename, manifest.scene.sha256)).catch(() => undefined);
+const near = clips ? clips.wrap(grid.nearbySolids) : grid.nearbySolids;
+const solidsAt = (x, y, z) => near(x, z, 1.2, y - 2.6, y + 3.6);
 function placeLadder(cx, cz, railBottom, top, [nx, nz], face = 0.05) {
   for (const start of [0.6, 0.9, 1.2]) {
     const placed = placeLadderFrom(cx, cz, railBottom, top, [nx, nz], face, start);
@@ -55,10 +60,10 @@ function placeLadderFrom(cx, cz, railBottom, top, [nx, nz], face, start) {
   for (const side of [-1, 1]) for (const distance of [0.5, 0.75, 1, 1.3]) {
     if (landing) break;
     const x = cx + nx * (line + side * distance), z = cz + nz * (line + side * distance);
-    const solids = grid.nearbySolids(x, z, 0.6, top - 1.6, top + 3);
+    const solids = near(x, z, 0.6, top - 1.6, top + 3);
     const floors = solids.filter(s => Math.abs(x - s.x) < s.w / 2 + 0.2 && Math.abs(z - s.z) < s.d / 2 + 0.2)
       .map(s => s.y + s.h / 2).filter(y => y > top - 1.4 && y < top + 0.9).sort((p, q) => q - p);
-    const stand = floors.map(y => standingPosition({ x, y, z }, solids)).find(Boolean);
+    const stand = floors.map(y => standingPosition({ x, y, z }, solids)).find(floor => floor && landingHasFloor([x, floor.y, z], near));
     if (stand) landing = [+x.toFixed(4), +stand.y.toFixed(4), +z.toFixed(4)];
   }
   return { score: 1 + (landing ? 1 : 0), ladder: { bottom: point(Math.min(railBottom, floor)), top: point(Math.max(top, landing?.[1] ?? top)),
@@ -136,34 +141,8 @@ for (let i = 0; i < rails.length; i++) {
 }
 console.log(`rails ${rails.length}, paired ${paired.size}`);
 
-// Authoritative CS2 ladder volumes from the physics mesh (tools/cs2/extract-physics-ladders.py).
+// Authoritative ladder volumes from the physics mesh (tools/cs2/extract-physics-ladders.py) or the CS:GO brushes.
 // Probe both faces because the physics mesh can sit behind the rendered rails.
-function findNativeLanding(ladder, start) {
-  const [x, y, z] = ladder.top;
-  const [nx, nz] = ladder.normal;
-  for (const drop of [0, 0.1, 0.2, 0.3]) {
-    const top = y - drop;
-    for (const depth of [-1.2, -0.95, -0.75, -0.55, -0.35, 0.3, 0.55, 0.75, 0.95]) {
-      for (const side of [0, -0.27, 0.27, -0.5, 0.5]) {
-        const x1 = x + nx * depth + nz * side, z1 = z + nz * depth - nx * side;
-        const solids = near(x1, z1, 0.52, top - 0.9, top + 2);
-        const heights = new Set(solids.map(s => s.y + s.h / 2));
-        for (const height of heights) {
-          if (height < top - 0.85 || height > top + 0.1 || !standingPosition({ x: x1, y: height, z: z1 }, solids)) continue;
-          const candidate = { ...ladder, top: [x, top, z], landing: [x1, height, z1] };
-          const player = { ...start };
-          for (let tick = 0; tick < 430; tick++) {
-            const climbing = stepLadder(player, { forward: 1 }, [candidate], near);
-            if (player.ladderExit === candidate) return candidate;
-            if (!climbing) stepPlayer(player, { forward: 1 }, solidsAt(player.x, player.y, player.z), { physics });
-          }
-        }
-      }
-    }
-  }
-  return ladder;
-}
-
 const nativeLadders = [];
 const physicsArg = process.argv.indexOf('--physics');
 if (physicsArg > 0) {
@@ -172,34 +151,40 @@ if (physicsArg > 0) {
     const thinX = max[0] - min[0] < max[2] - min[2];
     const face = (thinX ? max[0] - min[0] : max[2] - min[2]) / 2;
     const width = Math.min(4, thinX ? max[2] - min[2] : max[0] - min[0]);
+    if (width < 0.1) continue; // a sliver: the app refuses a file that has one
     const candidates = [];
-    for (const normal of thinX ? [[1, 0], [-1, 0]] : [[0, 1], [0, -1]]) {
-      const [nx, nz] = normal;
-      const yaw = Math.atan2(nx, nz);
-      for (const offset of [face, face - 0.12, face + 0.12, face + 0.24]) {
-        const x = cx + nx * offset, z = cz + nz * offset;
-        const player = createPlayer({ x: x + nx * 0.85, y: min[1] + 0.6, z: z + nz * 0.85, yaw });
-        for (let tick = 0; tick < 68; tick++) stepPlayer(player, {}, solidsAt(player.x, player.y, player.z), { physics });
-        if (!player.grounded || Math.abs(player.y - min[1]) > 2 || player.y >= max[1] - 0.5) continue;
-        const ladder = { bottom: [x, Math.min(min[1], player.y), z], top: [x, max[1], z], normal,
-          width: +width.toFixed(4), reach: 0.75 };
-        const start = { ...player };
-        let peak = -Infinity;
-        for (let tick = 0; tick < 500; tick++) {
-          if (stepLadder(player, { forward: 1 }, [ladder], near)) {
-            peak = Math.max(peak, player.y);
-          } else stepPlayer(player, { forward: 1 }, solidsAt(player.x, player.y, player.z), { physics });
+    const probe = (lift, offsets) => {
+      for (const normal of thinX ? [[1, 0], [-1, 0]] : [[0, 1], [0, -1]]) {
+        const [nx, nz] = normal;
+        const yaw = Math.atan2(nx, nz);
+        for (const offset of offsets) {
+          const x = cx + nx * (face + offset), z = cz + nz * (face + offset);
+          const player = createPlayer({ x: x + nx * 0.85, y: min[1] + lift, z: z + nz * 0.85, yaw });
+          for (let tick = 0; tick < 68; tick++) stepPlayer(player, {}, solidsAt(player.x, player.y, player.z), { physics });
+          if (!player.grounded || Math.abs(player.y - min[1]) > 2 || player.y >= max[1] - 0.5) continue;
+          const ladder = { bottom: [x, Math.min(min[1], player.y), z], top: [x, max[1], z], normal,
+            width: +width.toFixed(4), reach: 0.75 };
+          const start = { ...player };
+          let peak = -Infinity;
+          for (let tick = 0; tick < 500; tick++) {
+            if (stepLadder(player, { forward: 1 }, [ladder], near)) {
+              peak = Math.max(peak, player.y);
+            } else stepPlayer(player, { forward: 1 }, solidsAt(player.x, player.y, player.z), { physics });
+          }
+          if (peak >= max[1] - 0.3) candidates.push({ ladder, peak, start });
         }
-        if (peak >= max[1] - 0.3) candidates.push({ ladder, peak, start });
       }
-    }
+    };
+    probe(0.6, [0, -0.12, 0.12, 0.24]);
+    // Office: one ladder starts below the snow in front of it, and the rails of the other stand 0.4 m off the wall.
+    if (!candidates.length) probe(1.4, [0, 0.12, 0.24, 0.36, 0.48, 0.6]);
     const placed = candidates.sort((a, b) => b.peak - a.peak)[0];
     if (!placed) { console.log('no verified climb for physics ladder at', [cx, min[1], cz]); continue; }
     // Physics ladders replace any model-derived ladder at the same spot.
     for (let i = ladders.length - 1; i >= 0; i--) {
       if (Math.hypot(ladders[i].bottom[0] - cx, ladders[i].bottom[2] - cz) < 1.5 && ladders[i].bottom[1] < max[1] && ladders[i].top[1] > min[1]) ladders.splice(i, 1);
     }
-    const ladder = findNativeLanding(placed.ladder, placed.start);
+    const ladder = findLadderLanding(placed.ladder, near, placed.start);
     nativeLadders.push(ladder);
     console.log('physics ladder', JSON.stringify(ladder));
   }

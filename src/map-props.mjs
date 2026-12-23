@@ -1,5 +1,6 @@
-import { Box3, Group, Quaternion, Vector3 } from 'three';
+import { Box3, Group, Object3D, Quaternion, Vector3 } from 'three';
 import { loadEmbeddedGlb } from './local-scene.mjs';
+import { createPropGrid, isBreakable, MAX_MAP_PROPS, MAX_MAP_PROPS_BYTES, placeNodes, rayEnters, takePieces } from './map-breakables.mjs';
 import { PLAYER_RADIUS, STAND_HEIGHT, CROUCH_HEIGHT } from './movement.mjs';
 
 const up = new Vector3(0, 1, 0);
@@ -12,6 +13,7 @@ function allowed(p) {
     vec(p.base?.p, 3, 10000) && vec(p.base.q, 4, 1.001) && Math.abs(Math.hypot(...p.base.q) - 1) < .001 &&
     vec(p.base.s, 3, 100) && p.base.s.every(x => Math.abs(x) > .00001) &&
     vec(p.bounds?.min, 3, 100) && vec(p.bounds.max, 3, 100) && p.bounds.min.every((x,i) => x < p.bounds.max[i]) &&
+    (p.parts === undefined || isBreakable(p)) &&
     (p.kind === 'break' && positive(p.hp, 10000) ||
      p.kind === 'switch' && typeof p.target === 'string' && positive(p.cooldown, 60) ||
      p.kind === 'slide' && vec(p.delta, 3, 20) && positive(p.duration, 60) && positive(p.hp, 10000) ||
@@ -52,6 +54,8 @@ function updatePose(row) {
   node.visible = row.health > 0;
   if (d.kind === 'slide') node.position.addScaledVector(new Vector3(...d.delta), partial);
   if (d.kind === 'rotate') node.quaternion.multiply(new Quaternion().setFromAxisAngle(up, d.radians * nativeCurve(d.curve, partial)));
+  row.pose = {id:d.id,meshSha256:d.meshSha256,p:node.position.toArray(),q:node.quaternion.toArray(),s:node.scale.toArray(),visible:node.visible};
+  if (d.parts) return;
   node.updateMatrix();
   const { min, max } = d.bounds;
   row.bounds.min.fromArray(min); row.bounds.max.fromArray(max); row.bounds.applyMatrix4(node.matrix);
@@ -62,8 +66,19 @@ function updatePose(row) {
     s.x=boxCenter.x; s.y=boxCenter.y; s.z=boxCenter.z;
     s.w=boxSize.x; s.h=boxSize.y; s.d=boxSize.z;
   }
-  row.pose = {id:d.id,meshSha256:d.meshSha256,p:node.position.toArray(),q:node.quaternion.toArray(),s:node.scale.toArray(),visible:node.visible};
 }
+
+// A breakable cut from the map's own scene stays where it is and has its boxes in the world already.
+function breakableRow(d) {
+  const row = { def: d, node: new Object3D(), slices: [], bounds: new Box3() };
+  row.solids = d.solids.map(([x0,y0,z0,x1,y1,z1]) => {
+    row.bounds.expandByPoint(boxCenter.set(x0,y0,z0)).expandByPoint(boxCenter.set(x1,y1,z1));
+    return { propId: d.id, x:(x0+x1)/2, y:(y0+y1)/2, z:(z0+z1)/2, w:x1-x0, h:y1-y0, d:z1-z0 };
+  });
+  return row;
+}
+const NONE = Object.freeze([]);
+const DAMAGE_TYPES = { bullet: 0, club: 1, blast: 2 };
 
 const overlaps = (p, s) => Math.abs(p.x-s.x) < s.w/2+PLAYER_RADIUS && Math.abs(p.z-s.z) < s.d/2+PLAYER_RADIUS &&
   p.y < s.y+s.h/2-.0001 && p.y+(p.crouched?CROUCH_HEIGHT:STAND_HEIGHT) > s.y-s.h/2+.0001;
@@ -89,13 +104,15 @@ function pushClear(row, player, nearby) {
   return false;
 }
 
-export function createMapProps(definitions, models, staticNearby) {
-  if (!Array.isArray(definitions) || !definitions.length || definitions.length > 40 || !definitions.every(allowed)) {
+/** `pieces` draws the breakables cut from the map's own scene: Map(id -> [show(visible)]) (map-breakables.mjs collectPieces). */
+export function createMapProps(definitions, models, staticNearby, pieces = new Map()) {
+  if (!Array.isArray(definitions) || !definitions.length || definitions.length > MAX_MAP_PROPS || !definitions.every(allowed)) {
     throw new Error('Invalid native map prop definitions.');
   }
   const root = new Group(), rows = new Map();
   for (const d of definitions) {
     if (rows.has(d.id)) throw new Error('Duplicate native map prop.');
+    if (d.parts) { rows.set(d.id, breakableRow(d)); continue; }
     const model = models.get(d.meshSha256);
     if (!model) throw new Error('Missing native map prop mesh.');
     const node = model.clone(true);
@@ -104,8 +121,16 @@ export function createMapProps(definitions, models, staticNearby) {
     rows.set(d.id,{def:d,node,slices,solids:slices.map(()=>({propId:d.id})),bounds:new Box3()});
   }
   if ([...rows.values()].some(r=>r.def.kind==='switch'&&!rows.has(r.def.target))) throw new Error('Missing map switch target.');
+  const fixed = [...rows.values()].filter(row => row.def.parts), moving = [...rows.values()].filter(row => !row.def.parts);
+  const standsStill = [...rows.values()].filter(row => row.def.kind === 'break');
+  const grid = createPropGrid(fixed.filter(row => !row.def.debris));
+  // Breakables that have broken since the map was loaded, in the order they did. Only these are recorded: a map has hundreds.
+  const touched = [];
+  let broken = [];
   function reset() {
+    broken = [];
     for (const row of rows.values()) {
+      if (row.def.parts && row.pose?.visible) { row.health = row.def.hp; continue; }
       row.health = row.def.hp ?? Infinity;
       row.partial = row.goal = Number(Boolean(row.def.initialOpen));
       row.lastUse = -Infinity;
@@ -117,20 +142,22 @@ export function createMapProps(definitions, models, staticNearby) {
   function nearby(x,z,r,low,high,limit=Infinity) {
     const base = staticNearby(x,z,r,low,high,limit);
     let result = base;
-    for (const row of rows.values()) {
+    const visit = row => {
       const bounds = row.bounds;
       if (!row.health || !row.solids.length || x+r < bounds.min.x || x-r > bounds.max.x || z+r < bounds.min.z ||
-          z-r > bounds.max.z || high < bounds.min.y || low > bounds.max.y) continue;
+          z-r > bounds.max.z || high < bounds.min.y || low > bounds.max.y) return;
       for (const s of row.solids) {
         if (Math.abs(s.x-x) > s.w/2+r || Math.abs(s.z-z) > s.d/2+r || s.y+s.h/2 < low || s.y-s.h/2 > high) continue;
         if (result === base) result = [...base];
         if (result.length < limit) result.push(s);
       }
-    }
+    };
+    for (const row of moving) visit(row);
+    if (fixed.length) grid.near(x,z,r,visit);
     return result;
   }
   function step(dt,player) {
-    for (const row of rows.values()) {
+    for (const row of moving) {
       if (!row.health || row.partial === row.goal) continue;
       const old=row.partial;
       const sign=Math.sign(row.goal-old);
@@ -159,21 +186,97 @@ export function createMapProps(definitions, models, staticNearby) {
     }
     return true;
   }
-  function damage(shot, amount) {
-    if (!shot?.impact || shot.hit || !Array.isArray(shot.to) || !positive(amount, 10000)) return;
-    const [x,y,z] = shot.to;
-    for (const row of rows.values()) {
-      if (!Number.isFinite(row.health) || row.health <= 0) continue;
-      if (row.solids.some(s => Math.abs(x-s.x)<=s.w/2+.002 && Math.abs(y-s.y)<=s.h/2+.002 && Math.abs(z-s.z)<=s.d/2+.002)) {
-        row.health=Math.max(0,row.health-amount);
-        if (!row.health) updatePose(row);
-        break;
-      }
+  const canBreak = row => Number.isFinite(row.health) && row.health > 0 && !row.def.trigger;
+  function breakRow(row) {
+    row.health = 0;
+    updatePose(row);
+    broken.push(row);
+    if (row.def.parts) {
+      if (!touched.includes(row)) touched.push(row);
+      // The model of a vent cover and the brush in front of it, a wall of panes: what the map ties together goes together.
+      for (const id of row.def.breaks ?? []) if (rows.get(id)?.health) breakRow(rows.get(id));
     }
+  }
+  function damageTaken(row, amount, type) {
+    if (!canBreak(row) || !positive(amount, 10000)) return 0;
+    const taken = amount * (row.def.damage?.[DAMAGE_TYPES[type]] ?? 1);
+    return taken < (row.def.minimum ?? 0) ? 0 : taken;
+  }
+  /** Whether a prop would break under this. */
+  const breaksAt = (row, amount, type) => row.health <= damageTaken(row, amount, type);
+  /** Damage of a type ('bullet', 'slash', 'club' or 'blast') to one prop; whether that broke it. */
+  function strike(row, amount, type = 'bullet') {
+    const taken = damageTaken(row, amount, type);
+    if (!taken) return false;
+    row.health = Math.max(0, row.health - taken);
+    if (!row.health) breakRow(row);
+    return !row.health;
+  }
+  /** Everything breakable on a ray, nearest first, as { row, enter }. */
+  function along(from, way, range) {
+    const struck = [];
+    for (const row of rows.values()) {
+      if (!canBreak(row)) continue;
+      let enter = Infinity;
+      if (row.solids.length > 2) {
+        row.bounds.getCenter(boxCenter); row.bounds.getSize(boxSize);
+        if (rayEnters(from, way, { x:boxCenter.x, y:boxCenter.y, z:boxCenter.z, w:boxSize.x, h:boxSize.y, d:boxSize.z }, range) === Infinity) continue;
+      }
+      for (const s of row.solids) enter = Math.min(enter, rayEnters(from, way, s, range));
+      if (enter < Infinity) struck.push({ row, enter });
+    }
+    return struck.sort((a, b) => a.enter - b.enter);
+  }
+  /** What a traced shot hit: every wall it entered or left and where it ended, also when it went on into somebody. */
+  function damage(shot, amount) {
+    if (!shot || !positive(amount, 10000)) return;
+    const points = (shot.impacts ?? []).filter(({ kind }) => kind === 'wall' || kind === 'exit').map(({ pos }) => pos);
+    if (shot.impact && !shot.hit) points.push(shot.to);
+    for (const row of rows.values()) {
+      if (canBreak(row) && row.solids.some(s => points.some(p => Array.isArray(p) && Math.abs(p[0]-s.x)<=s.w/2+.002 &&
+        Math.abs(p[1]-s.y)<=s.h/2+.002 && Math.abs(p[2]-s.z)<=s.d/2+.002))) strike(row, amount);
+    }
+  }
+  /** The breakable a solid of `nearby` belongs to, or undefined. */
+  function owner(solid) {
+    const row = solid.propId === undefined ? undefined : rows.get(solid.propId);
+    return row && canBreak(row) ? row : undefined;
+  }
+  /** Calls `visit(row, nearest point, distance)` for every breakable within `radius` of a point. */
+  function within([x, y, z], radius, visit) {
+    for (const row of rows.values()) {
+      if (!canBreak(row)) continue;
+      boxCenter.set(x, y, z).clamp(row.bounds.min, row.bounds.max);
+      const distance = Math.hypot(boxCenter.x-x, boxCenter.y-y, boxCenter.z-z);
+      if (distance <= radius) visit(row, boxCenter.toArray(), distance);
+    }
+  }
+  /** The breakables that broke since the last call: { def, pos }. */
+  function takeBroken() {
+    if (!broken.length) return NONE;
+    const list = broken.map(({ def, bounds }) => ({ def, pos: bounds.getCenter(new Vector3()).toArray() }));
+    broken = [];
+    return list;
   }
   function show(poses) {
     let changed = false;
-    for (const row of rows.values()) {
+    if (fixed.length) {
+      for (const row of fixed) row.wanted = poses ? true : row.health > 0;
+      if (poses) for (const { id, meshSha256, visible } of poses) {
+        const row = rows.get(id);
+        if (row?.def.parts && row.def.meshSha256 === meshSha256) row.wanted = visible;
+      }
+      for (const row of fixed) {
+        if (row.drawn === row.wanted) continue;
+        // The map comes with everything in place.
+        if (row.drawn !== undefined || !row.wanted) {
+          for (const set of pieces.get(row.def.id) ?? []) set(row.wanted);
+          changed = true;
+        }
+        row.drawn = row.wanted;
+      }
+    }
+    for (const row of moving) {
       const pose = poses
         ? poses.find(p=>p.id===row.def.id && p.meshSha256===row.def.meshSha256) ?? (row.def.sourceNodes ? row.initialPose : undefined)
         : row.pose;
@@ -181,6 +284,7 @@ export function createMapProps(definitions, models, staticNearby) {
       if (pose !== prior && (!pose || !prior || pose.visible !== prior.visible ||
           ['p','q','s'].some(key=>pose[key].some((value, i)=>value!==prior[key][i])))) changed = true;
       row.shown = pose;
+      row.drawn = Boolean(pose?.visible);
       row.node.visible = Boolean(pose?.visible);
       if (pose) {
         row.node.position.fromArray(pose.p); row.node.quaternion.fromArray(pose.q); row.node.scale.fromArray(pose.s);
@@ -188,7 +292,22 @@ export function createMapProps(definitions, models, staticNearby) {
     }
     return changed;
   }
-  return { root, nearby, step, use, damage, reset, show, snapshot: () => [...rows.values()].map(r=>r.pose) };
+  // The same array while nothing has moved: a recording asks for it every tick. A moved prop has a new pose object.
+  let poses = [];
+  function snapshot() {
+    let index = 0, same = poses.length === moving.length + touched.length;
+    for (const list of [moving, touched]) for (let i = 0; same && i < list.length; i += 1) same = list[i].pose === poses[index++];
+    if (!same) poses = [...moving, ...touched].map(r=>r.pose);
+    return poses;
+  }
+  /** How the props stand, for what is built from the map's collision: a pane that broke and is back changes nothing. */
+  const standing = () => [moving.map(row => row.pose), touched.filter(row => !row.health).map(row => row.def.id)];
+  /** The breakable a point lies on, for the marks on it: { drawn } is false while it is gone. */
+  function markedAt(pos) {
+    for (const row of standsStill) if (row.solids.some(s => Math.abs(pos[0]-s.x)<=s.w/2+.03 && Math.abs(pos[1]-s.y)<=s.h/2+.03 && Math.abs(pos[2]-s.z)<=s.d/2+.03)) return row;
+    return undefined;
+  }
+  return { root, nearby, step, use, damage, strike, breaksAt, along, markedAt, owner, within, takeBroken, reset, show, snapshot, standing };
 }
 
 async function prepareNukeWindows(geometry, hash) {
@@ -208,7 +327,7 @@ async function prepareNukeWindows(geometry, hash) {
     const meshSha256 = Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
     const bounds = new Box3().setFromObject(pane);
     const definition = {
-      id, meshSha256, kind: 'break', hp: 1, sourceNodes: [pane.name],
+      id, meshSha256, kind: 'break', hp: 1, sourceNodes: [pane.name], surface: 'glass', sound: 'Breakable.MatGlass',
       bounds: { min: bounds.min.toArray(), max: bounds.max.toArray() },
       base: { p: [0, 0, 0], q: [0, 0, 0, 1], s: [1, 1, 1] },
     };
@@ -239,11 +358,11 @@ export async function prepareMapProps(files, codename, hash, geometry) {
   if (!files?.length && codename === 'de_nuke') return prepareNukeWindows(geometry, hash);
   if (!files?.length) return;
   const metadata = files.find(f=>f.name==='props.json');
-  if (!metadata || metadata.size > 32*1024) return;
+  if (!metadata || metadata.size > MAX_MAP_PROPS_BYTES) return;
   const d=JSON.parse(await metadata.text());
   if (d.schema!=='valorant-source-map-props-1' || d.codename!==codename || d.scene!==hash ||
       !Array.isArray(d.assets) || d.assets.length>32 || !Array.isArray(d.props) ||
-      !d.props.length || d.props.length > 40) return;
+      !(d.props.length || d.poses?.length) || d.props.length > (d.props.some(row => row?.parts) ? MAX_MAP_PROPS : 40)) return;
   const models = new Map();
   const byName = new Map(files.map(f => [f.name, f]));
   for (const asset of d.assets) {
@@ -264,6 +383,7 @@ export async function prepareMapProps(files, codename, hash, geometry) {
   const definitions = [];
   for (const row of d.props) {
     let definition = row;
+    if (row?.parts !== undefined && !models.has(row.meshSha256)) models.set(row.meshSha256, null);
     if (row?.sourceNodes !== undefined) {
       if (codename !== 'de_mirage' || row.kind !== 'break' || !Array.isArray(row.sourceNodes) ||
           !row.sourceNodes.length || row.sourceNodes.length > 12 || models.has(row.meshSha256)) return;
@@ -293,7 +413,8 @@ export async function prepareMapProps(files, codename, hash, geometry) {
         if (!node.geometry.boundingBox) node.geometry.computeBoundingBox();
         bounds.union(node.geometry.boundingBox);
       }
-      definition = { ...row,
+      // CS:GO's Mirage has the same covers as func_breakables of sheet metal.
+      definition = { surface: 'metal', sound: 'Breakable.MatMetal', ...row,
         base: { p: position.toArray(), q: quaternion.toArray(), s: scale.toArray() },
         bounds: { min: bounds.min.toArray(), max: bounds.max.toArray() },
       };
@@ -305,12 +426,27 @@ export async function prepareMapProps(files, codename, hash, geometry) {
   const byId = new Set(definitions.map(row => row.id));
   if (byId.size !== definitions.length || definitions.some(row => row.kind === 'switch' && !byId.has(row.target))) return;
   for (const node of removed) node.removeFromParent();
-  return { definitions, models, staticExclusions: [...removed].map(node => node.name).sort() };
+  const staticExclusions = [...removed].map(node => node.name).sort();
+  if (d.poses || definitions.some(row => row.parts)) {
+    let placed = false;
+    try {
+      if (d.poses) { placeNodes(geometry, d.poses); placed = true; }
+      takePieces(geometry, definitions);
+    } catch (error) {
+      console.warn(`Nothing breaks in ${codename}:`, error);
+      if (!placed) return;
+      definitions.length = 0;
+    }
+    // The map's collision is kept from load to load; it is only good for the breakables it was made without.
+    staticExclusions.push(`parts ${Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(
+      JSON.stringify([d.poses ?? null, definitions.map(row => row.parts)])))), n => n.toString(16).padStart(2, '0')).join('')}`);
+  }
+  return { definitions, models, staticExclusions };
 }
 
 export function attachMapProps(course, scene, prepared) {
-  if (!prepared || !course.nearbySolids) return;
-  const props = createMapProps(prepared.definitions, prepared.models, course.nearbySolids);
+  if (!prepared?.definitions.length || !course.nearbySolids) return;
+  const props = createMapProps(prepared.definitions, prepared.models, course.nearbySolids, scene.userData.mapPieces);
   course.mapProps=props; course.nearbySolids=props.nearby;
   scene.add(props.root);
 }

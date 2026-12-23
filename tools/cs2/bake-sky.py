@@ -21,6 +21,8 @@ import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 from PIL import Image  # noqa: E402
 
+from map_entities import number, parse_entities, vector  # noqa: E402
+
 WIDTH, HEIGHT = 2048, 1024
 
 parser = argparse.ArgumentParser()
@@ -32,20 +34,17 @@ parser.add_argument('--s2v', type=Path, required=True)
 parser.add_argument('--work', type=Path, required=True)
 args = parser.parse_args()
 
-text = args.entities.read_text(encoding='utf-8', errors='replace')
 sky = None
-for block in re.split(r'\n====\d+====\n', text):
-    if not re.search(r'^classname\s+"env_sky"', block, re.M):
+for entity in parse_entities(args.entities.read_text(encoding='utf-8', errors='replace')):
+    if entity['classname'] != 'env_sky' or not isinstance(entity.get('skyname'), str) or not entity['skyname']:
         continue
-    name = re.search(r'^skyname\s+resource_name:"([^"]+)"', block, re.M)
-    if not name:
-        continue
+    tint = entity.get('tint_color')
     row = {
-        'material': name[1],
-        'disabled': bool(re.search(r'^StartDisabled\s+true', block, re.M)),
-        'yaw': float((re.search(r'^angles\s+\[\s*[-\d.]+,\s*([-\d.]+)', block, re.M) or [0, 0])[1]),
-        'brightness': float((re.search(r'^brightnessscale\s+([-\d.]+)', block, re.M) or [0, 1])[1]),
-        'tint': [float(v) / 255 for v in (re.search(r'^tint_color\s+\[([^\]]+)\]', block, re.M) or [0, '255,255,255'])[1].split(',')[:3]],
+        'material': entity['skyname'],
+        'disabled': entity.get('StartDisabled') is True,
+        'yaw': vector(entity, 'angles')[1],
+        'brightness': number(entity, 'brightnessscale', 1.0),
+        'tint': [float(v) / 255 for v in tint[:3]] if isinstance(tint, list) and len(tint) >= 3 else [1.0, 1.0, 1.0],
     }
     if sky is None or (sky['disabled'] and not row['disabled']):
         sky = row
@@ -70,7 +69,7 @@ if not re.search(r'"shader"\s+"sky\.vfx"', vmat):
     sys.exit(f'{sky["material"]} is not a sky.vfx panorama.')
 
 
-def number(key):
+def vmat_number(key):
     match = re.search(rf'"{key}"\s+"([-\d.]+)"', vmat)
     return float(match[1]) if match else 0.0
 
@@ -85,7 +84,7 @@ rgb = hdr[:, :, 2::-1].astype(np.float32)  # OpenCV reads BGR(A).
 rgb = cv2.resize(rgb, (WIDTH, HEIGHT), interpolation=cv2.INTER_AREA)
 # Fold the entity's yaw in: output column u shows texture column u + yaw / 360.
 rgb = np.roll(rgb, -int(round(sky['yaw'] / 360 * WIDTH)), axis=1)
-scale = sky['brightness'] * 2 ** (number('g_flBrightnessExposureBias') + number('g_flRenderOnlyExposureBias'))
+scale = sky['brightness'] * 2 ** (vmat_number('g_flBrightnessExposureBias') + vmat_number('g_flRenderOnlyExposureBias'))
 linear = np.clip(rgb * scale * np.array(sky['tint'], dtype=np.float32), 0, None)
 # CS2 always covers the lower half with the 3D skybox's scenery, which is not part of the scene. Fill it with the
 # haze just above the horizon so a free camera looking down past the map sees a horizon, not the unfinished half.

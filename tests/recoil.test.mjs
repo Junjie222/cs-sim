@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
-import { aimWithRecoil, cameraRecoilPitch, cameraWithRecoil, compensateRecoil, createRecoil, stepRecoil } from '../src/recoil.mjs';
+import { aimWithRecoil, cameraRecoilPitch, cameraWithRecoil, compensateRecoil, createRecoil, shotWithRecoil, stepRecoil } from '../src/recoil.mjs';
 import { TICK, TICK_RATE } from '../src/movement.mjs';
 import { createMouseLook } from '../src/mouse-look.mjs';
 import { createPracticeRange, DEAGLE_SLOT, equipWeapon, OPERATOR_SLOT, USP_SLOT, placePracticeBot, shotAim, stepPracticeRange, WEAPONS } from '../src/match.mjs';
@@ -250,7 +250,7 @@ test('camera gets partial visual recoil while bullets climb higher above the cro
   const poseMatch = source.match(/function gameplayPose\(\)\s*\{[\s\S]*?\n\}/);
   assert.ok(poseMatch, 'expected gameplayPose() in src/app.mjs');
   assert.match(poseMatch[0], /\bcameraWithRecoil\(basePose\(\), recoil\)/);
-  assert.match(source, /const shotPose = aimWithRecoil\(rawAim, recoil\);/);
+  assert.match(source, /const shotPose = shotWithRecoil\(rawAim, recoil, prefs\.shotAccuracy === 'exact'\);/);
   assert.match(source, /stepMatch\(match, shotPose,/);
   assert.match(source, /stepPracticeRange\(practiceLoadout, shotPose,/);
   assert.match(source, /trace(?:PracticeShot|BulletSurface)\(map, shotAim\(shotPose, loadout(?:\s*,\s*\w+)?\)/);
@@ -268,4 +268,18 @@ test('the Desert Eagle kicks harder than the Glock and the USP, and settles more
   // 0.3 s after the tap the Deagle is still well off target.
   for (let tick = 0; tick < 0.3 * TICK_RATE; tick += 1) stepRecoil(deagle.state, DEAGLE_SLOT, false);
   assert.ok(deagle.state.pitch > 0.01);
+});
+
+test('an exact shot leaves where the camera looks, however the spray has kicked; the game sends it higher', () => {
+  const pose = { yaw: 0.3, pitch: -0.1 };
+  for (const [slot, csName] of [[0, 'AK-47'], [0, null], [DEAGLE_SLOT, 'Desert Eagle'], [OPERATOR_SLOT, null]]) {
+    const recoil = createRecoil(slot, csName);
+    for (let shot = 0; shot < 8; shot += 1) {
+      for (let tick = 0; tick < 13; tick += 1) stepRecoil(recoil, slot, tick === 0, 1 / 128, { csName });
+      const camera = cameraWithRecoil(pose, recoil), exact = shotWithRecoil(pose, recoil, true);
+      assert.deepEqual([exact.yaw, exact.pitch], [camera.yaw, camera.pitch]);
+      assert.deepEqual(shotWithRecoil(pose, recoil, false), aimWithRecoil(pose, recoil));
+    }
+    if (csName) assert.ok(aimWithRecoil(pose, recoil).pitch - shotWithRecoil(pose, recoil, true).pitch > 0.005, `${csName} bullets rise above the crosshair`);
+  }
 });

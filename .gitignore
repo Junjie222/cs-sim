@@ -7,9 +7,17 @@ __pycache__/
 /src-tauri/gen/
 # CS2-extracted textures stay out of git like the map packs: the finish library (~5.7 GB,
 # tools/cs2/build-packaged-finish-library.py) and glove-skin textures (~150 MB,
-# tools/cs2/install-glove-layers.mjs) are regenerated from a local CS2 export.
+# tools/cs2/install-glove-layers.mjs) are regenerated from a local CS2 export, as are the stock weapon sheets (~70 MB,
+# tools/cs2/build-legacy-pov.py).
+/assets/legacy-pov/
 /assets/finishes/
 /assets/glove-skins/
 /assets/blood-decals/
+# The world's sounds (~8 MB, tools/cs2/extract-world-audio.py) and the marks, debris and shell casings of bullets
+# (tools/cs2/export-impact-fx.py) likewise.
+/assets/audio/world/
+/assets/impact-fx/
+# So are the pictures of smoke, fire and explosions (~1.6 MB, tools/cs2/export-utility-assets.py).
+/assets/utility/
 # Source 2 Viewer crash log.
 /exceptions.txt

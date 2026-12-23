@@ -1,6 +1,8 @@
 import { Box3, DataTexture, EquirectangularReflectionMapping, Group } from 'three'
 import { loadEmbeddedGlb } from './local-scene.mjs'
-import { disposeMapTextureSources } from './map-textures.mjs'
+import { prepareLegacyPov } from './legacy-pov.mjs'
+import { isPooledTexture } from './asset-textures.mjs'
+import { disposeMapTextureSources, takeTextureSources } from './map-textures.mjs'
 
 export const MAX_LOCAL_WEAPON_GLB_BYTES = 64 * 1024 ** 2
 const MAX_WEAPON_ACCESSOR_ELEMENTS = 8_000_000
@@ -153,6 +155,8 @@ export async function normalizeCs2Materials(scene) {
       if (!roughSources.has(map.source)) roughSources.set(map.source, repackRoughMetal(map.source))
       const repacked = await roughSources.get(map.source)
       if (repacked) {
+        // Identical images are shared between models; this one no longer shows what its bytes say.
+        map.userData.variant = 'cs2-rough'
         material.userData.cs2RoughMetal = true
         material.userData.cs2MetalShare = repacked.metalShare
         material.needsUpdate = true
@@ -183,8 +187,8 @@ export function createNativeWeaponLighting() {
   return scene => {
     scene.traverse(node => {
       for (const material of Array.isArray(node.material) ? node.material : [node.material]) {
-        if (!material?.isMeshStandardMaterial || !material.metalnessMap) continue
-        if (material.userData.cs2RoughMetal) {
+        if (!material?.isMeshStandardMaterial || !material.metalnessMap && !material.userData.cs2MetalShare) continue
+        if (material.userData.cs2RoughMetal || !material.metalnessMap) {
           // Metalness now comes from the map's real data; metal reads as black without a reflection.
           // The studio panorama also adds grey ambient light, which washes painted and wooden
           // weapons out, so only materials that are mostly bare metal get it.
@@ -210,11 +214,16 @@ export function createNativeWeaponLighting() {
   }
 }
 
-export async function loadLocalWeapon(bytes, { maxTextureSize, textureBudget, lightWeapon, orphanNodes } = {}) {
+// With `textures` (asset-textures.mjs) the model's textures belong to that pool: identical images are shared with the
+// other models in it and decoded copies close once uploaded. disposeLocalWeapon hands them back.
+export async function loadLocalWeapon(bytes, { maxTextureSize, textureBudget, lightWeapon, orphanNodes, legacyPov, textures } = {}) {
   if (!(bytes instanceof ArrayBuffer) || bytes.byteLength > MAX_LOCAL_WEAPON_GLB_BYTES) {
     throw new Error('Choose a weapon GLB file up to 64 MiB.')
   }
-  const { scene, animations, orphans } = await loadEmbeddedGlb(bytes, { maxAccessorElements: MAX_WEAPON_ACCESSOR_ELEMENTS, textureBudget, orphanNodes })
+  const { scene, animations, orphans, setPainted } = await loadEmbeddedGlb(bytes, {
+    maxAccessorElements: MAX_WEAPON_ACCESSOR_ELEMENTS, textureBudget, orphanNodes, contentKeys: Boolean(textures),
+    preparePov: legacyPov ? prepareLegacyPov : undefined,
+  })
   // Kept outside the scene so actor clones never copy them.
   const extras = orphans?.length ? new Group().add(...orphans) : null
   try {
@@ -224,7 +233,8 @@ export async function loadLocalWeapon(bytes, { maxTextureSize, textureBudget, li
     await normalizeCs2Materials(scene)
     if (extras) await normalizeCs2Materials(extras)
     lightWeapon?.(scene)
-    return extras ? { scene, animations, extras } : { scene, animations }
+    const owned = textures?.adopt([scene, extras], takeTextureSources(scene))
+    return { scene, animations, ...(extras && { extras }), ...(setPainted && { setPainted }), ...(owned && { textures: owned }) }
   } catch (error) {
     disposeLocalWeapon({ scene, extras })
     throw error
@@ -232,6 +242,8 @@ export async function loadLocalWeapon(bytes, { maxTextureSize, textureBudget, li
 }
 
 export function disposeLocalWeapon(asset) {
+  // Pooled textures go with the last model sampling them.
+  for (const owned of new Set([asset.textures, asset.firstPerson?.textures])) owned?.release()
   const textures = new Set()
   const materials = new Set()
   const geometries = new Set()
@@ -248,7 +260,7 @@ export function disposeLocalWeapon(asset) {
   for (const material of materials) {
     for (const [key, value] of Object.entries(material)) {
       // The armory owns a shared fallback for reflective equipment.
-      if (key !== 'envMap' && value?.isTexture) textures.add(value)
+      if (key !== 'envMap' && value?.isTexture && !isPooledTexture(value)) textures.add(value)
     }
     material.dispose()
   }

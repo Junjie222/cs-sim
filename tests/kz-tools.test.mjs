@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MOVEMENT_PRESETS, SOURCE_UNITS_PER_METER, createPlayer, stepPlayer } from '../src/movement.mjs';
 import {
-  clearCheckpoints, createCheckpointStack, createRoutePlayback, createRouteStore, createStrafeTracker,
+  clearCheckpoints, createCheckpointStack, createRoutePlayback, createRouteStore,
   deleteMovementRoute, exportMovementRoute, importMovementRoute, removeCheckpoint, renameMovementRoute,
   resolveCrosshairTeleport, routesForMap, saveCheckpoint, saveMovementRoute, selectedMovementRoute,
-  startRoutePlayback, stepCheckpoint, stepRoutePlayback, stepStrafeTracker, teleportToCheckpoint, undoLastTeleport,
+  startRoutePlayback, stepCheckpoint, stepRoutePlayback, teleportToCheckpoint, undoLastTeleport,
 } from '../src/kz-tools.mjs';
 import { createRecorder } from '../src/replay.mjs';
 
@@ -46,29 +46,6 @@ test('crosshair teleport resolves a standing spot on the aimed floor', () => {
   assert.ok(spot);
   assert.equal(spot.y, 0);
   assert.ok(spot.z < -2);
-});
-
-test('strafe tracker computes CS units/s, sync %, and last jump summary', () => {
-  const tracker = createStrafeTracker();
-  const player = createPlayer({ x: 0, y: 0, z: 0, yaw: 0, pitch: 0 });
-  player.grounded = true;
-  player.vz = -250 / SOURCE_UNITS_PER_METER;
-  stepStrafeTracker(tracker, player, { strafe: 0 }, 0, []);
-  assert.equal(Math.round(tracker.unitsSpeed), 250);
-
-  player.grounded = false;
-  stepStrafeTracker(tracker, player, { strafe: -1 }, 0.02, ['jump']);
-  for (let i = 0; i < 24; i++) {
-    player.z -= 0.06;
-    player.vz -= 0.02;
-    stepStrafeTracker(tracker, player, { strafe: -1 }, 0.015, []);
-  }
-  player.grounded = true;
-  stepStrafeTracker(tracker, player, { strafe: 0 }, 0, []);
-  assert.ok(tracker.lastJump);
-  assert.ok(tracker.lastJump.syncPct >= 90);
-  assert.ok(tracker.lastJump.distanceUnits > 40);
-  assert.equal(tracker.lastJump.strafes, 1);
 });
 
 test('CS:GO Bhop preset allows faster air speed than standard KZ cap', () => {

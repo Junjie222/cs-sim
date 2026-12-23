@@ -24,7 +24,7 @@ function overlapsActor(player, actor) {
 function nearby(map, actor) {
   const travel = Math.hypot(actor.vx ?? 0, actor.vz ?? 0) * TICK;
   const verticalTravel = Math.abs(actor.vy ?? 0) * TICK;
-  return map.nearbySolids?.(actor.x, actor.z, 0.8 + travel,
+  return (map.nearbyPlayerSolids ?? map.nearbySolids)?.(actor.x, actor.z, 0.8 + travel,
     actor.y - 2.5 - verticalTravel, actor.y + STAND_HEIGHT + 1.3 + verticalTravel) ?? map.solids;
 }
 

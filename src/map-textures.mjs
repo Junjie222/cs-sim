@@ -1,4 +1,4 @@
-import { CompressedTexture, RGB_S3TC_DXT1_Format, RGBA_S3TC_DXT5_Format, Texture } from 'three'
+import { CompressedTexture, DataTexture, RGB_S3TC_DXT1_Format, RGBA_S3TC_DXT5_Format, Texture } from 'three'
 import { decodeBitmap } from './bitmap-workers.mjs'
 import { blockTextureSize } from './block-encoder.mjs'
 
@@ -30,17 +30,44 @@ const decodeQueue = []
 // Decoding runs off the main thread, so use the spare cores; each decode is already resized to its
 // texture budget, which bounds the memory a wider queue can hold at once.
 export const MAX_PARALLEL_DECODES = Math.max(2, Math.min(6, Math.floor((globalThis.navigator?.hardwareConcurrency ?? 4) / 2)))
+// While someone plays, decodes in the background (a weapon that joins the armory after the spawn) leave most cores to the game
+// and the graphics driver.
+export const PLAY_PARALLEL_DECODES = 2
+let playing = () => false
+/** `check()` says whether a round is being played right now. */
+export const setDecodeGate = check => { playing = check }
+const decodeLimit = () => playing() ? PLAY_PARALLEL_DECODES : MAX_PARALLEL_DECODES
 let activeDecodes = 0
 
+// Keep a small bound on decoded bitmaps awaiting GPU block compression so CPU decode workers and GPU
+// block encoding overlap 100% in parallel without holding dozens of uncompressed bitmaps in RAM.
+const MAX_PENDING_ENCODES = 8
+const encodeQueue = []
+let activeEncodes = 0
+async function encodeWithLimit(run) {
+  if (activeEncodes < MAX_PENDING_ENCODES) activeEncodes++
+  else await new Promise(resolve => encodeQueue.push(resolve))
+  try {
+    return await run()
+  } finally {
+    const next = encodeQueue.shift()
+    if (next) next()
+    else activeEncodes--
+  }
+}
+
 async function decodeWithLimit(decode, { priority = false } = {}) {
-  if (activeDecodes < MAX_PARALLEL_DECODES) activeDecodes++
+  if (activeDecodes < decodeLimit()) activeDecodes++
   else await new Promise(resolve => priority ? decodeQueue.unshift(resolve) : decodeQueue.push(resolve))
   try {
     return await decode()
   } finally {
-    const next = decodeQueue.shift()
-    if (next) next()
-    else activeDecodes--
+    activeDecodes--
+    // The limit may have changed since this one started.
+    while (decodeQueue.length && activeDecodes < decodeLimit()) {
+      activeDecodes++
+      decodeQueue.shift()()
+    }
   }
 }
 
@@ -124,13 +151,17 @@ function scaledSize(width, height, limit) {
   return [Math.max(1, Math.floor(width * scale)), Math.max(1, Math.floor(height * scale))]
 }
 
+// Which images are block compressed: the colours, and the normal maps of packs that ask for it.
+const encodesRole = (budget, role) => Boolean(budget?.encoder) && (role === 3 || role === 2 && budget.encodeNormals === true)
+
 // With a block encoder (budget.encoder), colour images are block compressed: each side takes the power of two
 // nearest its budgeted size, which every mip level of a block compressed texture needs.
-export function budgetedImageSizes(json, readHeader, overrides) {
+export function budgetedImageSizes(json, readHeader, overrides, skip) {
   const budget = { ...MAP_TEXTURE_BUDGET, ...overrides }
   const roles = imageRoles(json)
   const images = new Map()
   for (const [index, image] of (json.images ?? []).entries()) {
+    if (skip?.has(index)) continue
     const size = imageDimensions(readHeader(image))
     // Supported authored textures fit within this bound even before resizing.
     if (!size || size.some(value => !value || value > 8192)) continue
@@ -158,7 +189,7 @@ export function budgetedImageSizes(json, readHeader, overrides) {
   }
   return new Map(Array.from(images, ([index, image]) => {
     const size = sizeAt(image, lower)
-    return [index, budget.encoder && image.role === 3 ? size.map(blockTextureSize) : size]
+    return [index, encodesRole(budget, image.role) ? size.map(blockTextureSize) : size]
   }))
 }
 
@@ -176,7 +207,15 @@ function closeBitmapResources(resources) {
   resources.bitmaps.clear()
 }
 
-export function boundedImageLoader(json, bytes, binaryOffset, budget, { releasable = false } = {}) {
+// The hash of an image's encoded bytes. Models that embed the same image share one texture by it (asset-textures.mjs).
+async function contentKeyOf(blob) {
+  const digest = await globalThis.crypto?.subtle?.digest('SHA-256', await blob.arrayBuffer()).catch(() => null)
+  return digest ? Array.from(new Uint8Array(digest, 0, 16), byte => byte.toString(16).padStart(2, '0')).join('') : undefined
+}
+
+// `skip` lists images nothing will draw (the batches of map-world.mjs read the source textures instead): they are
+// neither decoded nor budgeted, and their materials share one white texel.
+export function boundedImageLoader(json, bytes, binaryOffset, budget, { releasable = false, contentKeys = false, skip } = {}) {
   let sourceBytes = bytes
   const viewBytes = image => {
     const view = json.bufferViews?.[image.bufferView]
@@ -194,7 +233,7 @@ export function boundedImageLoader(json, bytes, binaryOffset, budget, { releasab
       return Uint8Array.from(atob(uri.slice(encoded, end)), char => char.charCodeAt(0)).subarray(start - aligned)
     }
   }
-  const sizes = budgetedImageSizes(json, viewBytes, budget)
+  const sizes = budgetedImageSizes(json, viewBytes, budget, skip)
   // Only released sources are compressed: the blocks are dropped from memory once the GPU has them, as bitmaps are.
   const encoder = releasable ? budget?.encoder : null
   const roles = encoder ? imageRoles(json) : null
@@ -203,46 +242,57 @@ export function boundedImageLoader(json, bytes, binaryOffset, budget, { releasab
     name: 'STRAFE_bounded_images',
     beforeRoot() {
       const sources = new Map()
+      let blank
       parser.loadImageSource = (index) => {
+        if (skip?.has(index)) return Promise.resolve((blank ??= whiteTexel()).clone())
         if (sources.has(index)) return sources.get(index).then(texture => texture.clone())
-        const pending = decodeWithLimit(async () => {
-          const size = sizes.get(index)
-          if (!size || resources.closed) throw new Error('The embedded texture has invalid dimensions.')
-          const image = json.images[index]
-          const mimeType = image.mimeType ?? image.uri?.slice(5, image.uri.indexOf(';'))
-          let blob
-          if (image.uri) blob = await (await fetch(image.uri)).blob()
-          else {
-            const view = json.bufferViews[image.bufferView]
-            const data = view.buffer === 0 && !json.buffers[0].uri
-              ? viewBytes(image) : await parser.getDependency('bufferView', image.bufferView)
-            blob = new Blob([data], { type: mimeType })
-          }
-          const [resizeWidth, resizeHeight] = size
-          const bitmap = await decodeBitmap(blob, {
-            resizeWidth, resizeHeight, resizeQuality: 'high', premultiplyAlpha: 'none', colorSpaceConversion: 'none',
-          })
-          if (resources.closed) {
-            bitmap.close?.()
-            throw new Error('The embedded texture was released.')
-          }
-          if (encoder && (roles.get(index) ?? 3) === 3) {
-            const texture = await blockTexture(encoder, bitmap, resources).catch(error => {
-              if (resources.closed) throw error
-              console.warn('A map colour texture stays uncompressed:', error)
-              return null
+        const role = roles?.get(index) ?? 3
+        const shouldEncode = Boolean(encoder) && encodesRole(budget, role)
+        const pending = (async () => {
+          const run = async () => {
+            const { bitmap, image, mimeType, contentKey } = await decodeWithLimit(async () => {
+              const size = sizes.get(index)
+              if (!size || resources.closed) throw new Error('The embedded texture has invalid dimensions.')
+              const image = json.images[index]
+              const mimeType = image.mimeType ?? image.uri?.slice(5, image.uri.indexOf(';'))
+              let blob
+              if (image.uri) blob = await (await fetch(image.uri)).blob()
+              else {
+                const view = json.bufferViews[image.bufferView]
+                const data = view.buffer === 0 && !json.buffers[0].uri
+                  ? viewBytes(image) : await parser.getDependency('bufferView', image.bufferView)
+                blob = new Blob([data], { type: mimeType })
+              }
+              const [resizeWidth, resizeHeight] = size
+              const contentKey = contentKeys ? await contentKeyOf(blob) : undefined
+              const bitmap = await decodeBitmap(blob, {
+                resizeWidth, resizeHeight, resizeQuality: 'high', premultiplyAlpha: 'none', colorSpaceConversion: 'none',
+              })
+              if (resources.closed) {
+                bitmap.close?.()
+                throw new Error('The embedded texture was released.')
+              }
+              return { bitmap, image, mimeType, contentKey }
             })
-            if (texture) {
-              texture.userData = { ...image.extras, mimeType }
-              return texture
+            if (shouldEncode) {
+              const texture = await blockTexture(encoder, bitmap, resources, role === 3).catch(error => {
+                if (resources.closed) throw error
+                console.warn('A map colour texture stays uncompressed:', error)
+                return null
+              })
+              if (texture) {
+                texture.userData = { ...image.extras, mimeType }
+                return texture
+              }
             }
+            resources.bitmaps.add(bitmap)
+            const texture = new Texture(bitmap)
+            texture.userData = { ...image.extras, mimeType, ...(contentKey && { contentKey }) }
+            texture.needsUpdate = true
+            return texture
           }
-          resources.bitmaps.add(bitmap)
-          const texture = new Texture(bitmap)
-          texture.userData = { ...image.extras, mimeType }
-          texture.needsUpdate = true
-          return texture
-        })
+          return shouldEncode ? encodeWithLimit(run) : run()
+        })()
         sources.set(index, pending)
         return pending
       }
@@ -258,8 +308,8 @@ export function boundedImageLoader(json, bytes, binaryOffset, budget, { releasab
 
 // A block compressed texture from a decoded bitmap. Its image closes like a bitmap does: closing drops the blocks,
 // which every clone of the texture shares.
-async function blockTexture(encoder, bitmap, resources) {
-  const { alpha, levels } = await encoder.encode(bitmap, { srgb: true })
+async function blockTexture(encoder, bitmap, resources, srgb = true) {
+  const { alpha, levels } = await encoder.encode(bitmap, { srgb })
   const { width, height } = bitmap
   bitmap.close?.()
   if (resources.closed) throw new Error('The embedded texture was released.')
@@ -267,6 +317,12 @@ async function blockTexture(encoder, bitmap, resources) {
   const texture = new CompressedTexture(mipmaps, width, height, alpha ? RGBA_S3TC_DXT5_Format : RGB_S3TC_DXT1_Format)
   texture.image.close = () => { for (const mipmap of mipmaps) mipmap.data = null }
   resources.bitmaps.add(texture.image)
+  texture.needsUpdate = true
+  return texture
+}
+
+function whiteTexel() {
+  const texture = new DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1)
   texture.needsUpdate = true
   return texture
 }
@@ -337,6 +393,18 @@ export function mapTextureSourcesReleased(root) {
   let released = false
   root?.traverse(node => { if (ownedSources.get(node)?.released) released = true })
   return released
+}
+
+// Hands the decoded bitmaps of a loaded model to another owner (asset-textures.mjs), which closes them from then on.
+export function takeTextureSources(root) {
+  const bitmaps = []
+  root?.traverse(node => {
+    const resources = ownedSources.get(node)
+    if (!resources) return
+    bitmaps.push(...resources.bitmaps)
+    ownedSources.delete(node)
+  })
+  return bitmaps
 }
 
 // Keep live bitmaps available until they are uploaded (see above).

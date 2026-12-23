@@ -26,8 +26,8 @@ test('the preview rebuilds only when the keys change and leaves nothing behind',
   assert.equal(scene.children.length, 1);
   const [layer] = scene.children;
   assert.equal(layer.name, 'Camera Path Preview');
-  // The curve, the aim strokes and the key dots.
-  assert.equal(layer.children.length, 3);
+  // The curve, the camera frames, the key dots and the mark of where the film is.
+  assert.equal(layer.children.length, 4);
   assert.equal(preview.show({ keys, interpolation: 'smooth' }), false);
   assert.equal(preview.show({ keys, interpolation: 'linear' }), true);
   // A single key has no curve but still shows where it is.

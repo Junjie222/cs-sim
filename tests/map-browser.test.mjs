@@ -1,0 +1,158 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import prepared from '../src/prepared-catalog.cjs';
+import {
+  MAP_GROUPS, jumpRecordLabel, mapBadgeUrl, mapBrowserView, mapGameName, mapGroup, mapLabels, mapSearchRank, mapSiteLetters, mapTag,
+  moveInGrid, normalizeMapBrowserState, withRecentMap,
+} from '../src/map-browser.mjs';
+
+const map = (id, name, code, rest = {}) => ({ id, name, code, external: true, ...rest });
+const MAPS = [
+  { id: 'v1', name: 'Ascent', code: 'Ascent', region: 'Venice, Italy', sites: '2 Sites · Mechanical Doors' },
+  map('mirage', 'Mirage', 'de_mirage', { pool: 'comp', sites: 'A / B · Mid Window', tagline: 'Window hops' }),
+  map('dust2', 'Dust II', 'de_dust2', { pool: 'comp' }),
+  map('cache', 'Cache', 'de_cache'),
+  map('shoots', 'Shoots', 'ar_shoots'),
+  map('office', 'Office', 'cs_office'),
+  map('baxter', 'KZ Baxter', 'kz_baxter', { pool: 'lj', solo: true, region: 'CS:GO LJ / KZ' }),
+  map('gomirage', 'Mirage', 'csgo_de_mirage'),
+  map('gocbble', 'Cobblestone', 'csgo_de_cbble'),
+  map('goassault', 'Assault', 'csgo_cs_assault', { sites: 'Hostage · Warehouse' }),
+  map('goshoots', 'Shoots', 'csgo_ar_shoots', { region: 'CS:GO' }),
+];
+const all = new Set(MAPS.map(row => row.id));
+const view = options => mapBrowserView({ maps: MAPS, installed: all, ...options });
+const listed = result => result.sections.map(section => [section.id, section.maps.map(row => row.id)]);
+
+test('a map finds its group from its codename, and the catalogue can override it', () => {
+  assert.deepEqual(MAPS.map(mapGroup), ['other', 'active', 'active', 'cs2', 'arms', 'hostage', 'kz', 'csgo', 'csgo', 'hostage', 'arms']);
+  assert.equal(mapGroup(map('x', 'X', 'surf_beginner')), 'kz');
+  assert.equal(mapGroup(map('x', 'X', 'csgo_kz_beginnerblock')), 'kz');
+  assert.equal(mapGroup(map('x', 'X', 'de_cache', { group: 'active' })), 'active');
+  assert.equal(mapGroup(map('x', 'X', 'de_cache', { group: 'nonsense' })), 'cs2');
+  assert.equal(mapGroup(undefined), 'other');
+});
+
+test('every catalogue map has a group, a unique label and a codename that works as a picture name', () => {
+  const groups = new Set(MAP_GROUPS.map(group => group.id));
+  for (const row of prepared.standardMaps) {
+    assert.ok(groups.has(mapGroup(row)), row.id);
+    assert.match(row.code, /^[A-Za-z0-9_-]+$/);
+  }
+  const labels = [...mapLabels(prepared.standardMaps).values()];
+  assert.equal(new Set(labels).size, labels.length);
+  // The names the smoke tools look for (data-map-name) stay on the CS2 maps.
+  for (const [id, name] of [['local-mirage', 'Mirage'], ['local-dust2', 'Dust II'], ['local-train', 'Train']]) {
+    assert.equal(mapLabels(prepared.standardMaps).get(id), name);
+  }
+});
+
+test('the CS:GO and CS2 versions of a map can be told apart', () => {
+  assert.equal(mapLabels(MAPS).get('mirage'), 'Mirage');
+  assert.equal(mapLabels(MAPS).get('gomirage'), 'Mirage (CS:GO)');
+  assert.equal(mapLabels(MAPS).get('goshoots'), 'Shoots (CS:GO)');
+  assert.deepEqual(MAPS.map(mapTag), ['VAL', '', '', '', '', '', 'LJ', 'CS:GO', 'CS:GO', 'CS:GO', 'CS:GO']);
+  assert.equal(mapGameName(MAPS[7]), 'Counter-Strike: Global Offensive');
+  assert.equal(mapGameName(MAPS[1]), 'Counter-Strike 2');
+  // A CS:GO map borrows the badge of its bare codename; a map neither game knows has none.
+  assert.equal(mapBadgeUrl(MAPS[7]), 'assets/map-thumbs/badge-de_mirage.png');
+  assert.equal(mapBadgeUrl(MAPS[6]), null);
+});
+
+test('enemy sites follow the map', () => {
+  assert.deepEqual(mapSiteLetters(MAPS[1]), ['a', 'b']);
+  assert.deepEqual(mapSiteLetters(MAPS[4]), []);
+  assert.deepEqual(mapSiteLetters(MAPS[5]), []);
+  assert.deepEqual(mapSiteLetters(MAPS[6]), []);
+  const site = id => mapSiteLetters(prepared.standardMaps.find(row => row.id === id));
+  assert.deepEqual(site('local-haven'), ['a', 'b', 'c']);
+  assert.deepEqual(site('local-lotus'), ['a', 'b', 'c']);
+  assert.deepEqual(site('local-csgo-lake'), ['a']);
+  assert.deepEqual(mapSiteLetters({ code: 'csgo_gd_cbble', sites: 'B Site · Wingman' }), ['b']);
+});
+
+test('the full list is grouped in order, with only installed maps', () => {
+  assert.deepEqual(listed(view()), [['active', ['mirage', 'dust2']], ['cs2', ['cache']], ['csgo', ['gocbble', 'gomirage']],
+    ['arms', ['shoots', 'goshoots']], ['hostage', ['goassault', 'office']], ['kz', ['baxter']], ['other', ['v1']]]);
+  const some = view({ installed: new Set(['mirage', 'cache']) });
+  assert.deepEqual(listed(some), [['active', ['mirage']], ['cs2', ['cache']]]);
+  assert.deepEqual(some.chips.map(chip => [chip.id, chip.count]), [['all', 2], ['active', 1], ['cs2', 1]]);
+  assert.equal(view({ installed: new Set(['mirage']), showMissing: true }).total, MAPS.length);
+});
+
+test('favourites and recent maps come first and are listed once', () => {
+  const result = view({ favourites: ['gomirage'], recents: ['gone', 'cache', 'gomirage', 'office', 'shoots', 'baxter', 'mirage'] });
+  assert.deepEqual(listed(result).slice(0, 2), [['favourites', ['gomirage']], ['recent', ['cache', 'office', 'shoots', 'baxter']]]);
+  const ids = result.sections.flatMap(section => section.maps.map(row => row.id));
+  assert.equal(new Set(ids).size, MAPS.length);
+  assert.equal(result.first, 'gomirage');
+  const active = view({ group: 'active', recents: ['cache', 'dust2'] });
+  assert.deepEqual(listed(active), [['recent', ['dust2']], ['active', ['mirage']]]);
+});
+
+test('search finds maps by name, codename, spelling and group, best first', () => {
+  const search = (query, options) => view({ query, ...options }).sections.flatMap(section => section.maps.map(row => row.id));
+  assert.deepEqual(search('mir'), ['mirage', 'gomirage']);
+  assert.deepEqual(search('mirage csgo'), ['gomirage']);
+  assert.deepEqual(search('dust 2'), ['dust2']);
+  assert.deepEqual(search('DUST2'), ['dust2']);
+  assert.deepEqual(search('de_cbble'), ['gocbble']);
+  assert.deepEqual(search('cbble'), ['gocbble']);
+  assert.deepEqual(search('window'), ['mirage']);
+  assert.deepEqual(search('warehouse'), ['goassault']);
+  assert.deepEqual(search('hostage').sort(), ['goassault', 'office']);
+  assert.deepEqual(search('shoots csgo'), ['goshoots']);
+  assert.deepEqual(search('mir', { favourites: ['gomirage'] }), ['gomirage', 'mirage']);
+  assert.equal(mapSearchRank(MAPS[1], 'zzz'), null);
+  // A name that starts with the query beats one that only mentions it.
+  assert.ok(mapSearchRank(MAPS[1], 'mir') < mapSearchRank(MAPS[1], 'window'));
+});
+
+test('an empty list says what would fill it', () => {
+  assert.equal(view({ installed: new Set() }).empty, 'nothing-installed');
+  assert.equal(view({ query: 'zzz' }).empty, 'no-match');
+  assert.equal(view({ query: 'mirage', group: 'arms' }).empty, 'other-group');
+  assert.equal(view({ query: 'cache', installed: new Set(['mirage']) }).empty, 'not-installed');
+  assert.equal(view({}).empty, '');
+  // A saved group whose maps are gone falls back to the full list.
+  assert.equal(view({ installed: new Set(['mirage']), group: 'csgo' }).group, 'all');
+});
+
+test('arrow keys follow the tiles as they are drawn', () => {
+  const sections = [{ maps: ['a', 'b', 'c', 'd', 'e'] }, { maps: ['f', 'g'] }].map(section => ({ maps: section.maps.map(id => ({ id })) }));
+  const go = (id, key, columns = 3) => moveInGrid(sections, id, key, columns);
+  assert.equal(go('a', 'ArrowRight'), 'b');
+  assert.equal(go('e', 'ArrowRight'), 'f');
+  assert.equal(go('a', 'ArrowLeft'), 'a');
+  assert.equal(go('g', 'ArrowRight'), 'g');
+  assert.equal(go('b', 'ArrowDown'), 'e');
+  assert.equal(go('c', 'ArrowDown'), 'e', 'a short row keeps the nearest tile');
+  assert.equal(go('e', 'ArrowDown'), 'g', 'the next section starts its own row');
+  assert.equal(go('g', 'ArrowDown'), 'g');
+  assert.equal(go('b', 'ArrowUp'), 'b');
+  assert.equal(go('f', 'ArrowUp'), 'd');
+  assert.equal(go('a', 'PageDown'), 'f');
+  assert.equal(go('f', 'Home'), 'a');
+  assert.equal(go('a', 'End'), 'g');
+  assert.equal(go('gone', 'ArrowDown'), 'a');
+  assert.equal(go('a', 'KeyQ'), null);
+  assert.equal(moveInGrid([], 'a', 'ArrowDown', 3), null);
+  assert.equal(go('a', 'ArrowDown', NaN), 'b');
+});
+
+test('saved picker state survives old and damaged settings', () => {
+  const empty = { favourites: [], recents: [], group: 'all', showMissing: false };
+  for (const value of [undefined, null, 'x', 4, [], { favourites: 'x', recents: 9, group: 'gone', showMissing: 1 }]) {
+    assert.deepEqual(normalizeMapBrowserState(value), empty);
+  }
+  assert.deepEqual(normalizeMapBrowserState({ favourites: ['a', 'a', '<b>', 3], recents: ['b'], group: 'csgo', showMissing: true }),
+    { favourites: ['a'], recents: ['b'], group: 'csgo', showMissing: true });
+  assert.deepEqual(withRecentMap(['a', 'b', 'c'], 'c'), ['c', 'a', 'b']);
+  assert.equal(withRecentMap(Array.from({ length: 30 }, (_, i) => `m${i}`), 'new').length, 12);
+});
+
+test('the best jump of a map is named once', () => {
+  assert.equal(jumpRecordLabel({ BHOP: 300, LJ: 268 }), 'Best LJ 268 u');
+  assert.equal(jumpRecordLabel({ JB: 120 }), 'Best JB 120 u');
+  assert.equal(jumpRecordLabel(undefined), '');
+});

@@ -146,6 +146,21 @@ def push_pull(values, weight):
     return v.astype(np.float32)
 
 
+def area_rgb(bgr, size):
+    """The BGR(A) atlas as RGB, area averaged to size x size. In bands when the scale is whole: the same numbers without
+    a second copy of an 8192 atlas in memory."""
+    height, width = bgr.shape[:2]
+    if height % size or width % size:
+        return cv2.resize(bgr[..., 2::-1].astype(np.float32), (size, size), interpolation=cv2.INTER_AREA)
+    step = height // size
+    out = np.empty((size, size, 3), np.float32)
+    for top in range(0, size, 256):
+        rows = min(256, size - top)
+        out[top:top + rows] = cv2.resize(bgr[top * step:(top + rows) * step, :, 2::-1].astype(np.float32), (size, rows),
+                                         interpolation=cv2.INTER_AREA)
+    return out
+
+
 def dilate_into(values, valid, steps):
     """Grows uint8 chart values into the invalid texels around them, one ring of texels per step (the mean of the
     valid 3x3 neighbours); texels further than `steps` from a chart keep their value."""
@@ -196,10 +211,10 @@ if irradiance is None or irradiance.ndim != 3:
 size = min(SIZE, irradiance.shape[0], irradiance.shape[1])
 source_size = (irradiance.shape[1], irradiance.shape[0])
 print(f'irradiance atlas {irradiance.shape[1]}x{irradiance.shape[0]} ({irradiance_path.suffix}), output {size}x{size}')
-gutter = irradiance[..., :3].max(axis=-1) <= 0
+gutter = np.maximum(np.maximum(irradiance[..., 0], irradiance[..., 1]), irradiance[..., 2]) <= 0
 print(f'chart texels {1 - gutter.mean():.4f} of the atlas')
 # Gutter texels are 0, so the plain area average is the chart sum; dividing by the chart share gives the chart mean.
-rgb = cv2.resize(irradiance[..., 2::-1].astype(np.float32), (size, size), interpolation=cv2.INTER_AREA)
+rgb = area_rgb(irradiance, size)
 del irradiance
 if irradiance_path.suffix.lower() != '.exr':
     rgb = rgb / 255.0 if rgb.max() > 1.5 else rgb

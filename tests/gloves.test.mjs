@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
   Bone, BufferAttribute, BufferGeometry, Group, Matrix4, Mesh, MeshStandardMaterial,
-  NoColorSpace, RepeatWrapping, Skeleton, SkinnedMesh, SRGBColorSpace, Texture,
+  NoColorSpace, RepeatWrapping, Skeleton, SkinnedMesh, SRGBColorSpace, Texture, TextureLoader,
 } from 'three';
 import {
   applyGloveSkinColor,
@@ -14,11 +14,26 @@ import {
   bindTeamSleeves,
   GLOVE_STYLES,
   gloveRigFor,
+  sleeveForStyle,
   gloveSkinColorUrl,
   gloveSkinFor,
   gloveSkinNormalUrl,
   gloveStyleId,
+  onGlovePreviews,
+  releaseGloveTextures,
+  SPARE_GLOVE_BYTES,
 } from '../src/gloves.mjs';
+
+test('T hardknuckle uses the full CT sleeves without changing the T default', () => {
+  const ct = new Group().add(new Group());
+  const t = new Group();
+  const map = { teamModels: new Map([['ct', { sleeves: ct }], ['t', { sleeves: t }]]) };
+  assert.equal(sleeveForStyle(map, 'hardknuckle', 't'), ct);
+  assert.equal(sleeveForStyle(map, 'default', 't'), t);
+  assert.equal(sleeveForStyle(map, 'default', 'ct'), ct);
+  ct.clear();
+  assert.equal(sleeveForStyle(map, 'hardknuckle', 't'), t);
+});
 import {
   GLOVE_EXPORTED_LAYERS,
   GLOVE_FAMILY_MODELS,
@@ -741,4 +756,67 @@ test('the CS2 gloves settings section exposes the picker host and installed-laye
   assert.match(section[1], /source-teams\/ct-hands\.glb/);
   assert.match(section[1], /id="glove-ct"/);
   assert.match(section[1], /id="glove-t"/);
+});
+
+test('glove previews nobody wears are released past a byte limit, least recently worn first', t => {
+  const load = TextureLoader.prototype.load, hadDocument = 'document' in globalThis;
+  const loaded = new Map(), disposed = [];
+  if (!hadDocument) globalThis.document = {};
+  TextureLoader.prototype.load = (url, done) => {
+    const texture = new Texture({ width: 2048, height: 2048 });
+    texture.addEventListener('dispose', () => disposed.push(url));
+    loaded.set(url, (loaded.get(url) ?? 0) + 1);
+    done(texture);
+  };
+  t.after(() => {
+    TextureLoader.prototype.load = load;
+    releaseGloveTextures([], 0);
+    if (!hadDocument) delete globalThis.document;
+  });
+  const urls = skin => [skin.previewColorTexture, skin.previewNormalTexture];
+  // Some pairs share a cloth or normal file; these five have their own, so a count of reads is a count for one pair.
+  const uses = url => GLOVE_SKINS.filter(skin => urls(skin).includes(url)).length;
+  const skins = GLOVE_SKINS.filter(skin => skin.kind !== 'default' && urls(skin).every(url => url && uses(url) === 1)).slice(0, 5);
+  assert.equal(skins.length, 5);
+  const model = new Group().add(new Mesh(new BufferGeometry(), new MeshStandardMaterial({ name: 'glove_sporty_left' })));
+  for (const skin of skins) applyGloveStyle(model, skin.id);
+  // Going back to the first pair makes it the most recent one; the last is worn.
+  applyGloveStyle(model, skins[0].id);
+  applyGloveStyle(model, skins[4].id);
+  const pair = 2 * 2048 * 2048 * 4 * 4 / 3;
+  assert.equal(Math.floor(SPARE_GLOVE_BYTES / pair), 2, 'two spare 2048 pairs fit');
+  releaseGloveTextures([skins[4].id]);
+  assert.deepEqual(new Set(disposed), new Set([skins[1], skins[2]].flatMap(urls)));
+  assert.equal(model.children[0].material.map.image.width, 2048);
+  releaseGloveTextures([skins[4].id], 0);
+  assert.equal(disposed.length, 8, 'an idle lobby keeps only the worn pair');
+  // A released pair decodes again when it is picked once more; the worn one was never read twice.
+  applyGloveStyle(model, skins[1].id);
+  assert.equal(loaded.get(skins[1].previewColorTexture), 2);
+  assert.equal(loaded.get(skins[4].previewColorTexture), 1);
+});
+
+test('a preview that decodes after the gloves were put on asks for another picture', t => {
+  const load = TextureLoader.prototype.load, hadDocument = 'document' in globalThis;
+  const arriving = [];
+  let redraws = 0;
+  if (!hadDocument) globalThis.document = {};
+  TextureLoader.prototype.load = (url, done) => { arriving.push(done); };
+  onGlovePreviews(() => redraws++);
+  t.after(() => {
+    TextureLoader.prototype.load = load;
+    onGlovePreviews(() => {});
+    releaseGloveTextures([], 0);
+    if (!hadDocument) delete globalThis.document;
+  });
+  const skin = GLOVE_SKINS.find(({ kind, previewColorTexture, previewNormalTexture }) => kind !== 'default' && previewColorTexture && previewNormalTexture);
+  const model = new Group().add(new Mesh(new BufferGeometry(), new MeshStandardMaterial({ name: 'glove_sporty_left' })));
+  applyGloveStyle(model, skin.id);
+  assert.equal(model.children[0].material.map, null);
+  const [color, normal] = [new Texture({ width: 8, height: 8 }), new Texture({ width: 8, height: 8 })];
+  arriving[0](color);
+  assert.equal(model.children[0].material.map, color);
+  arriving[1](normal);
+  assert.equal(model.children[0].material.normalMap, normal);
+  assert.equal(redraws, 2, 'each arrival changes the picture');
 });

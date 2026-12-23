@@ -52,7 +52,7 @@ def main():
     ap.add_argument("--previous", type=Path, default=None)
     args = ap.parse_args()
     maps = args.maps
-    packs = sorted(p.name for p in maps.glob("de_*") if all((p / "source-teams" / f"{t}.glb").exists() for t in TEAMS))
+    packs = sorted(p.name for p in maps.glob("*_*") if p.name.startswith(("de_", "cs_", "ar_", "kz_", "csgo_")) and all((p / "source-teams" / f"{t}.glb").exists() for t in TEAMS))
     if "de_mirage" not in packs:
         raise SystemExit(f"{maps}: de_mirage pack with source-teams/ct.glb + t.glb not found")
     packs.remove("de_mirage")

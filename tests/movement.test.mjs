@@ -1,4 +1,5 @@
 import prepared from '../src/prepared-catalog.cjs';
+import { routeSolids } from '../src/calculated-route.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
@@ -78,6 +79,17 @@ test('Mirage uses weapon-limited run and walk speeds and 12 air acceleration', (
   assert.ok(Math.abs(airborne.vx * SOURCE_UNITS_PER_METER - 30) < 1e-9);
 });
 
+test('a bullet that slowed the runner takes that share of the run speed, and nothing without one', () => {
+  const run = tagged => {
+    const player = createPlayer({ x: 0, y: 0, z: 0 });
+    for (let i = 0; i < TICK_RATE; i++) tick(player, { forward: 1, tagged }, [floor], mirageMovement(0));
+    return speed(player) * SOURCE_UNITS_PER_METER;
+  };
+  assert.ok(Math.abs(run(undefined) - 215) < 0.01);
+  assert.equal(run(1), run(undefined));
+  assert.ok(Math.abs(run(0.4) - 86) < 0.01);
+});
+
 test('competitive air strafes gain speed at the 64 Hz rate of CS2', () => {
   const U = SOURCE_UNITS_PER_METER;
   const strafeFor = options => {
@@ -94,6 +106,61 @@ test('competitive air strafes gain speed at the 64 Hz rate of CS2', () => {
   // The same physics stepped at 128 Hz, as KZ servers run it, gains more.
   const uncapped = { physics: mirageMovement(12).physics };
   assert.ok(strafeFor(uncapped) > strafeFor(mirageMovement(12)) + 4);
+});
+
+test('jumping against a low riser follows the same vertical arc as open ground', () => {
+  const riser = { x: 0, y: 0.2, z: -1 - PLAYER_RADIUS, w: 4, h: 0.4, d: 2 };
+  const open = createPlayer({ x: 0, y: 0, z: 0 });
+  open.vz = -6;
+  const blocked = { ...open };
+  for (let i = 0; i < 55; i++) {
+    const input = { forward: 1, jump: i === 0 };
+    tick(open, input, [floor]);
+    tick(blocked, input, [floor, riser]);
+    assert.ok(Math.abs(open.y - blocked.y) < 1e-6, `tick ${i}: ${open.y} vs ${blocked.y}`);
+    if (blocked.y < riser.h) assert.ok(blocked.z >= -1e-6);
+  }
+  assert.ok(blocked.z < -1 && speed(blocked) >= 5.9);
+});
+
+test('JB + pixel surf + jump snaps once per hold, preserves speed and respects overhead collision', () => {
+  const wall = { x: 1 + PLAYER_RADIUS, y: 5, z: 0, w: 2, h: 10, d: 30 };
+  const surf = { pixelSurf: true, pixelSurfMode: 'creative', allowSurfJump: true };
+  const combo = { ...surf, jumpbugAssist: true, jump: true };
+  const p = createPlayer({ x: 0, y: 2, z: 0 });
+  Object.assign(p, { vz: -4, vy: -1 });
+  tick(p, surf, [wall]);
+  assert.ok(p.pixelSurfing);
+  const low = { ...p }, away = { ...p, x: -1 };
+  const start = p.y;
+  for (let i = 0; i < 40; i++) assert.deepEqual(tick(p, combo, [wall]), []);
+  assert.ok(Math.abs(p.y - start - 72 / SOURCE_UNITS_PER_METER) < 1e-6);
+  assert.equal(p.vz, -4);
+  assert.equal(p.vy, 0);
+  tick(p, surf, [wall]);
+  tick(p, combo, [wall]);
+  assert.ok(Math.abs(p.y - start - 144 / SOURCE_UNITS_PER_METER) < 1e-6);
+  const ceiling = { x: 0, y: 2 + STAND_HEIGHT + 1.55, z: 0, w: 6, h: 0.1, d: 6 };
+  const nearby = (x,z,r,min,max) => [wall, ceiling].filter(s => s.y - s.h / 2 <= max);
+  tick(low, combo, routeSolids(low, nearby));
+  assert.ok(Math.abs(low.y - 3.5) < 1e-6);
+  tick(away, combo, [wall]);
+  assert.ok(away.y < 2);
+});
+
+test('creative pixel surf keeps the extra riser lift on a Space jump', () => {
+  const wall = { x: 1 + PLAYER_RADIUS, y: 2, z: 0, w: 2, h: 6, d: 10 };
+  const riser = { x: 0, y: 0.2, z: -1 - PLAYER_RADIUS, w: 4, h: 0.4, d: 2 };
+  const p = createPlayer({ x: 0, y: 0.1, z: 0.04 });
+  Object.assign(p, { vz: -4, vy: -1 });
+  const surf = { pixelSurf: true, pixelSurfMode: 'creative', allowSurfJump: true };
+  const solids = [wall, floor, riser];
+  tick(p, surf, solids);
+  assert.ok(p.pixelSurfing);
+  assert.deepEqual(tick(p, { ...surf, jump: true }, solids), ['jump']);
+  assert.ok(Math.abs(p.y - 0.4) < 1e-6 && p.vy > 7);
+  for (let i = 0; i < 55; i++) tick(p, { ...surf, jump: true }, solids);
+  assert.ok(p.y > 1.65 && !p.surfBoost);
 });
 
 test('a rising jump is not lifted onto a ledge taller than the jump', () => {

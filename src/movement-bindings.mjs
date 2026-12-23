@@ -73,6 +73,32 @@ export function movementKeyPressed(keys, binding, pulses) {
   return false;
 }
 
+const NULLING_ACTIONS = Object.freeze(['forward', 'backward', 'left', 'right']);
+
+export function createNullingState() {
+  return { seq: 0, order: new Map() };
+}
+
+export function noteNullingPress(state, bindings, code) {
+  if (!state || !bindings || !code) return;
+  for (const action of NULLING_ACTIONS) {
+    if (matchesMovementKey(bindings[action], code)) {
+      state.order.set(action, ++state.seq);
+    }
+  }
+}
+
+export function resolveNulledAxis(posHeld, negHeld, nulling, state, posAction, negAction) {
+  if (posHeld && !negHeld) return 1;
+  if (negHeld && !posHeld) return -1;
+  if (!posHeld && !negHeld) return 0;
+  if (!nulling || !state) return 0;
+  const posOrd = state.order.get(posAction) ?? 0;
+  const negOrd = state.order.get(negAction) ?? 0;
+  if (posOrd === negOrd) return 0;
+  return posOrd > negOrd ? 1 : -1;
+}
+
 export function movementActionsForInput(bindings, input) {
   return actions.filter(action => matchesMovementKey(bindings[action], input));
 }

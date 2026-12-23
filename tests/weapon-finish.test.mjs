@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
-import { BufferGeometry, Group, Mesh, MeshStandardMaterial, NoColorSpace, SRGBColorSpace, Texture } from 'three';
+import { BufferAttribute, BufferGeometry, Group, Mesh, MeshStandardMaterial, NoColorSpace, SRGBColorSpace, Texture } from 'three';
+import { createNativeAssets, LOW_MEMORY_ASSET_BUDGET } from '../src/native-assets.mjs';
+import { addToTimeline, createTimeline, groundedBodies, SMOKE } from '../src/utility.mjs';
 import { applyWeaponFinish } from '../src/weapon-finish.mjs';
 
 function makeTexture(colorSpace = NoColorSpace) {
@@ -247,41 +249,84 @@ test('a custom GLB without weapon_* paint names falls back to textured standard 
   assert.equal(root.children[0].material, body);
 });
 
-test('trimming a native armory weapon restores its finish before disposing the asset', () => {
+test('trimming a native armory weapon restores its finish before disposing the asset', async () => {
   const source = readFileSync(new URL('../src/app.mjs', import.meta.url), 'utf8');
-  const start = source.indexOf('function trimNativeMapWeapons()');
-  assert.notEqual(start, -1);
-  const end = source.indexOf('\n}', start);
-  assert.notEqual(end, -1);
-  const trimSource = source.slice(start, end + 2);
+  const extract = signature => {
+    const start = source.indexOf(signature);
+    assert.notEqual(start, -1, `expected ${signature} in src/app.mjs`);
+    return source.slice(start, source.indexOf('\n}', start) + 2);
+  };
 
-  const events = [];
-  const finishHandles = new Map([[70, { asset: { slot: 70 } }]]);
+  const events = [], worns = [];
+  const finishHandles = new Map();
+  const course = { id: 'local-mirage', nativeArmory: { pending: new Map(), sharedRigs: new Map([[90, 44]]) }, weapons: new Map() };
   const context = vm.createContext({
-    map: {
-      nativeArmory: { pending: new Map() },
-      weapons: new Map([[70, { slot: 70 }], [71, { slot: 71 }]]),
-    },
+    map: course,
+    maps: new Map([[course.id, course]]),
     reviewing: false,
-    CS_STARTING_ARMORY: new Set([0, 1, 2]),
+    replay: { slots: [73] },
+    takeArmorySlots: () => [73],
+    actorHost: { slots: () => [] },
+    layer: null,
+    overlay: null,
+    armoryFocusedSlot: 74,
     csKnifeSlot: 12,
     lastWeaponSlot: -1,
-    thrownGrenades: [],
+    thrownGrenades: [{ slot: 34 }],
+    utility: { timeline: createTimeline() },
+    simulated: 20,
+    groundedBodies,
     match: null,
-    practiceLoadout: { weapon: 0, primaryWeapon: 0, sidearmWeapon: 1, meleeWeapon: 12, grenadeWeapon: -1 },
-    CS_SPARE_WEAPON_MODELS: 1,
+    liveReturnSnapshot: null,
+    practiceLoadout: { weapon: 0, primaryWeapon: 0, sidearmWeapon: 90, meleeWeapon: 12, grenadeWeapon: -1 },
     viewFor: () => ({ releaseWeaponAsset: asset => events.push(`release:${asset.slot}`) }),
+    gloveStylesForView: () => ({ ct: 'default', t: 'sport-green' }),
+    releaseGloveTextures: worn => worns.push([...worn]),
     weaponFinishHandles: finishHandles,
     restoreWeaponFinish: slot => {
       events.push(`restore:${slot}`);
       finishHandles.delete(slot);
       return 1;
     },
-    disposeLocalWeapon: asset => events.push(`dispose:${asset.slot}`),
   });
-  vm.runInContext(`${trimSource}\ntrimNativeMapWeapons();`, context);
+  vm.runInContext(`${extract('function detachNativeWeapon(')}\n${extract('function trimNativeMapWeapons()')}`, context);
+  const nativeAssets = createNativeAssets({
+    freeMemory: () => 0,
+    detachWeapon: context.detachNativeWeapon,
+    dispose: asset => events.push(`dispose:${asset.slot}`),
+  });
+  context.nativeAssets = nativeAssets;
+  // Each model fills half of the low-memory budget, so no spare fits beside the loadout.
+  const scene = new Group().add(new Mesh(new BufferGeometry().setAttribute('position',
+    new BufferAttribute(new Uint8Array(LOW_MEMORY_ASSET_BUDGET / 4), 4))));
+  const load = async slot => course.weapons.set(slot, await nativeAssets.loadWeapon(slot, async () => ({ slot, scene, animations: [] })));
+  for (const slot of [70, 0, 12, 34, 44]) await load(slot);
+  finishHandles.set(70, { asset: course.weapons.get(70) });
+  finishHandles.set(0, { asset: course.weapons.get(0) });
+  vm.runInContext('trimNativeMapWeapons();', context);
 
   assert.deepEqual(events, ['restore:70', 'release:70', 'dispose:70']);
-  assert.equal(finishHandles.has(70), false, 'the stale finish handle is removed with the asset');
-  assert.deepEqual([...context.map.weapons.keys()], [71], 'the kept spare model is untouched');
+  assert.deepEqual(worns, [['default', 'sport-green']], 'the chosen gloves keep their previews');
+  assert.deepEqual([...finishHandles.keys()], [0], 'the stale finish handle is removed with the asset');
+  assert.deepEqual([...course.weapons.keys()], [0, 12, 34, 44], 'the loadout, thrown grenades and the rig another slot draws are untouched');
+
+  // A reviewed take and the open armory card keep their weapons too, and give them up when they close.
+  events.length = 0;
+  for (const slot of [73, 74]) await load(slot);
+  Object.assign(context, { reviewing: true, overlay: 'buy' });
+  vm.runInContext('trimNativeMapWeapons();', context);
+  assert.deepEqual(events, []);
+  Object.assign(context, { reviewing: false, overlay: null });
+  vm.runInContext('trimNativeMapWeapons();', context);
+  assert.deepEqual(events, ['release:73', 'dispose:73', 'release:74', 'dispose:74']);
+
+  // A smoke that went off has left the flying grenades, but its body lies there until the smoke is gone.
+  events.length = 0;
+  await load(SMOKE);
+  addToTimeline(context.utility.timeline, { type: 'detonate', pos: [0, 0, 0], data: { id: 1, slot: SMOKE, seed: 1 } }, 19);
+  vm.runInContext('trimNativeMapWeapons();', context);
+  assert.deepEqual(events, []);
+  context.simulated = 60;
+  vm.runInContext('trimNativeMapWeapons();', context);
+  assert.deepEqual(events, [`release:${SMOKE}`, `dispose:${SMOKE}`]);
 });

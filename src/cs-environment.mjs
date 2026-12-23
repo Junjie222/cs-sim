@@ -59,6 +59,13 @@ export function parseVentsValue(raw) {
   return text !== '' && Number.isFinite(number) ? number : text;
 }
 
+// Maps compiled by older tools (Italy, Office, Baggage) write their vectors as quoted strings: angles "50.0 194.0 0.0".
+function parseVentsVector(key, value) {
+  if (typeof value !== 'string' || !/^(?:origin|angles|scales)$/.test(key)) return value;
+  const parts = value.trim().split(/\s+/).map(Number);
+  return parts.length === 3 && parts.every(Number.isFinite) ? parts : value;
+}
+
 /** The entities of a Source2Viewer default_ents.vents dump, each a plain object of its keys. */
 export function parseVentsEntities(text) {
   const entities = [];
@@ -66,7 +73,7 @@ export function parseVentsEntities(text) {
     const entity = {};
     for (const line of block.split('\n')) {
       const match = /^([A-Za-z_][\w.:]*)\s+(.*)$/.exec(line);
-      if (match) entity[match[1]] = parseVentsValue(match[2]);
+      if (match) entity[match[1]] = parseVentsVector(match[1], parseVentsValue(match[2]));
     }
     if (typeof entity.classname === 'string') entities.push(entity);
   }

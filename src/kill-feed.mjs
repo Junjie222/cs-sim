@@ -1,6 +1,7 @@
 // Kills in a take, for the kill feed burned into rendered clips. A kill is the tick a bot's health
 // reaches zero; the weapon is the one the player held then, and the bot's death zone tells headshots.
 
+import { alliedBotCount } from './match.mjs';
 import { NOTICE_LIMIT, noticeOpacity, noticeTotalSeconds } from './kill-notice.mjs';
 
 /** How many ticks before a kill a scope still counts as scoped: a shot unscopes the rifle on the tick it lands. */
@@ -41,6 +42,13 @@ export function killClips(kills, duration, { before = 2, after = 1.2 } = {}) {
  * through a wall first, `scoped` is whether the player had the scope up
  * just before the kill, `inAir` whether they were off the ground. Bots already down when the take starts are not kills.
  */
+/** The tick of the highlight or kill before (-1) or after (1) `tick`, or undefined. Plain jumps are not highlights. */
+export function neighbourHighlight(replay, tick, direction) {
+  const ticks = [...(replay.events ?? []).filter(event => event.type !== 'jump').map(event => event.tick),
+    ...takeKills(replay).map(kill => Math.round(kill.t * replay.tickRate))].sort((a, b) => a - b);
+  return direction > 0 ? ticks.find(t => t > tick) : ticks.findLast(t => t < tick);
+}
+
 export function takeKills(replay) {
   if (!replay?.frames) return [];
   let kills = killsByTake.get(replay);
@@ -51,9 +59,11 @@ export function takeKills(replay) {
   for (const [index, frame] of replay.frames.entries()) {
     if (Number.isInteger(frame.weapon)) weapon = frame.weapon;
     const bots = frame.bots ?? [];
+    // In a round with teammates their deaths are nobody's kill of yours, nor is an enemy one of them shot.
+    const allies = alliedBotCount(frame);
     for (const [bot, row] of bots.entries()) {
       const hp = row[5];
-      if (index > 0 && hp === 0 && health[bot] > 0) {
+      if (index > 0 && hp === 0 && health[bot] > 0 && bot >= allies && (frame.shot || !bots.slice(0, allies).some(ally => ally[6]))) {
         kills.push({ t: index / replay.tickRate, bot, weapon, headshot: frame.botDeathZones?.[bot] === 'head',
           wallbang: frame.botDeathWall?.[bot] === true,
           practice: Boolean(frame.practiceBots),

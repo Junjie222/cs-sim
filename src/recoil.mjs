@@ -215,6 +215,12 @@ export function cameraWithRecoil(pose, state) {
   };
 }
 
+/**
+ * Where a shot goes before the gun's own error. In a game's rules that is above the crosshair during a spray, because the view
+ * follows only part of the recoil; an `exact` shot goes through the crosshair, wherever recoil has moved the view.
+ */
+export const shotWithRecoil = (pose, state, exact) => exact ? cameraWithRecoil(pose, state) : aimWithRecoil(pose, state);
+
 export function aimWithRecoil(pose, state) {
   const yaw = pose.yaw + state.yaw;
   return {

@@ -189,3 +189,33 @@ export function applyWeaponFinish(asset, finish, options = {}) {
     restore,
   };
 }
+
+// original material -> finish texture -> the material that wears it
+const rigPaints = new WeakMap();
+/**
+ * Paints one clone of a gun, for somebody in a film who holds the gun everybody else has in another finish (staged-actors.mjs). `finish`
+ * is what applyWeaponFinish takes, null for the authored gun and undefined to follow the shared asset again. The asset itself and
+ * everybody else's gun stay as they are; guns in the same finish share their materials.
+ */
+export function paintRig(root, finish) {
+  const namedOnly = hasNamedPaintSurface(root);
+  root.traverse(mesh => {
+    if (!mesh.isMesh) return;
+    const shared = mesh.userData.sharedMaterial ??= mesh.material;
+    const paint = given => {
+      const original = patched.get(given)?.original ?? given;
+      if (finish === undefined) return given;
+      if (finish === null || !paintedMaterial(original, namedOnly)) return original;
+      let paints = rigPaints.get(original);
+      if (!paints) rigPaints.set(original, paints = new WeakMap());
+      if (!paints.has(finish.colorTexture)) {
+        const next = original.clone();
+        next.map = asColorTexture(finish.colorTexture);
+        next.normalMap = asNormalTexture(finish.normalTexture);
+        paints.set(finish.colorTexture, next);
+      }
+      return paints.get(finish.colorTexture);
+    };
+    mesh.material = Array.isArray(shared) ? shared.map(paint) : paint(shared);
+  });
+}

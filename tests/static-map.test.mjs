@@ -563,3 +563,37 @@ test('the frustum pass hides exactly the draws none of whose source bounds are i
   }
   assert.equal(wideSeen.size, 2, 'the scattered draw was both in and out of some shots')
 })
+
+test('material dedupe ignores non-rendered vmat metadata but keeps distinct CS2 surface features separate', () => {
+  const root = new Group()
+  const albedo = new Texture()
+  const normal = new Texture()
+  const a = new MeshStandardMaterial({ map: albedo, normalMap: normal, color: 0xffffff })
+  a.userData.vmat = {
+    Name: 'materials/de_train/wall_01.vmat',
+    ShaderName: 'csgo_environment.vfx',
+    FloatParams: { g_fTextureRoughnessContrast1: 1.2, g_flTexCoordRotation: 0 },
+    VectorParams: { g_vAmbientOcclusionLevels1: [0, 0.5, 1], g_vTexCoordOffset: [0, 0] },
+  }
+  const b = new MeshStandardMaterial({ map: albedo, normalMap: normal, color: 0xd0d0c0 })
+  b.userData.vmat = {
+    Name: 'materials/de_train/wall_02.vmat',
+    ShaderName: 'csgo_environment.vfx',
+    FloatParams: { g_fTextureRoughnessContrast1: 1.2, g_flTexCoordRotation: 90 },
+    VectorParams: { g_vAmbientOcclusionLevels1: [0, 0.5, 1], g_vTexCoordOffset: [0.5, 0.25] },
+  }
+  const c = new MeshStandardMaterial({ map: albedo, normalMap: normal, color: 0xffffff })
+  c.userData.vmat = {
+    Name: 'materials/de_train/wall_03.vmat',
+    ShaderName: 'csgo_environment.vfx',
+    FloatParams: { g_fTextureRoughnessContrast1: 2.0 },
+    VectorParams: { g_vAmbientOcclusionLevels1: [0, 0.5, 1] },
+  }
+  place(root, new BoxGeometry(1, 1, 1), a, 0, 0, 0)
+  place(root, new BoxGeometry(1, 1, 1), b, 2, 0, 0)
+  place(root, new BoxGeometry(1, 1, 1), c, 4, 0, 0)
+  batchStaticMap(root, { multiDraw: true, mergeStatic: true })
+  const meshes = []
+  root.traverse(node => { if (node.isMesh) meshes.push(node) })
+  assert.equal(meshes.length, 2, 'a and b merge via tint folding while c keeps its distinct roughness contrast')
+})

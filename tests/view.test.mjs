@@ -209,7 +209,7 @@ test('AWP uses the CS2 40 and 10 degree scope fields of view and CS:GO scope sha
   assert.ok(Math.abs(fovs[1] - sourceVerticalFov(10)) < 1e-10);
 });
 
-test('surface impacts create persistent normal-aligned bullet holes, sparks, and dust/blood puffs', () => {
+test('surface impacts leave persistent normal-aligned marks and throw up debris and blood that goes', () => {
   const world = new THREE.Scene();
   const view = createView(world, map);
   view.draw(renderer, {
@@ -220,17 +220,24 @@ test('surface impacts create persistent normal-aligned bullet holes, sparks, and
       { pos: [0, 1.7, -9], normal: [0, 0, 1], kind: 'headshot', age: 0.04 },
     ],
   }, 'pov', 1);
-  assert.equal(world.getObjectByName('ShotBulletHoles').count, 2);
-  assert.ok(world.getObjectByName('ShotSparks').count > 10);
-  assert.equal(world.getObjectByName('ShotPuffs').count, 9);
-  // Bullet holes persist long after sparks and dust have dissipated.
+  const holes = world.getObjectByName('ShotBulletHoles');
+  assert.equal(holes.count, 2);
+  assert.equal(holes.visible, true);
+  const matrix = new THREE.Matrix4();
+  holes.getMatrixAt(0, matrix);
+  const out = new THREE.Vector3().setFromMatrixColumn(matrix, 2);
+  assert.ok(Math.abs(out.z) > 0.999, 'a mark lies flat on its wall');
+  const debris = world.getObjectByName('ShotDebris');
+  assert.equal(debris.visible, true);
+  assert.ok(debris.geometry.instanceCount > 25, 'dust and chips from both sides of the wall and blood from the head');
+  // Marks persist long after sparks and dust have dissipated.
   view.draw(renderer, {
     ...pose,
     impacts: [{ pos: [0, 1.5, -6], normal: [0, 0, 1], kind: 'wall', age: 12 }],
   }, 'pov', 13);
-  assert.equal(world.getObjectByName('ShotBulletHoles').count, 1);
-  assert.equal(world.getObjectByName('ShotSparks').visible, false);
-  assert.equal(world.getObjectByName('ShotPuffs').visible, false);
+  assert.equal(holes.count, 1);
+  assert.equal(debris.visible, false);
+  assert.equal(debris.geometry.instanceCount, 0);
 });
 
 function localWeapon(name) {
@@ -266,6 +273,22 @@ test('evicting one native armory asset detaches its cached viewmodel clone witho
   course.weapons.delete(0);
   assert.equal(clone.parent, null);
   assert.ok(renderer.viewmodels.getObjectByName(current.scene.name));
+  view.dispose();
+});
+
+test('evicting a grenade takes its body out of the world instead of drawing released buffers', () => {
+  const world = new THREE.Scene();
+  const smoke = localWeapon('smoke-body');
+  const course = { ...map, weapons: new Map([[39, smoke]]) };
+  const view = createView(world, course);
+  const thrown = { ...pose, thrownGrenades: [{ id: 1, slot: 39, age: 0.5, x: 0, y: 1, z: 0 }] };
+  view.draw(renderer, thrown, 'pov', 0);
+  assert.ok(world.getObjectByName('smoke-body'));
+  course.weapons.delete(39);
+  view.releaseWeaponAsset(smoke);
+  assert.equal(world.getObjectByName('smoke-body'), undefined);
+  view.draw(renderer, thrown, 'pov', 0.1);
+  assert.equal(world.getObjectByName('smoke-body'), undefined);
   view.dispose();
 });
 
@@ -427,31 +450,28 @@ test('uses the distinct secondary knife animation and preserves the primary atta
   assert.equal(bolt.position.x, 3.25);
 });
 
-test('draws firearm tracers in the world, including after weapon switches', () => {
+test('draws travelling tracers in the world, including after weapon switches', () => {
   const world = new THREE.Scene();
   const view = createView(world, map);
-  const tracer = { start: [0, 1.4, -1], end: [0, 1.6, -12], age: 0.02, impact: true };
+  const tracer = { start: [0, 1.4, -1], end: [0, 1.6, -61], age: 0.04, impact: true };
   view.draw(renderer, { ...pose, shot: true, tracers: [tracer] }, 'pov', 1);
   const beam = world.getObjectByName('ShotTracers');
-  assert.equal(beam.count, 1);
-  const impact = world.getObjectByName('ShotImpacts');
-  assert.equal(impact.count, 1);
-  const position = new THREE.Vector3();
-  const matrix = new THREE.Matrix4();
-  impact.getMatrixAt(0, matrix);
-  assert.deepEqual(position.setFromMatrixPosition(matrix).toArray().map(n => +n.toFixed(4)), tracer.end);
-  beam.getMatrixAt(0, matrix);
-  const firstCenter = position.setFromMatrixPosition(matrix).clone();
-  const afterSwitch = { ...pose, weapon: FIREFLY_SLOT, tracers: [{ ...tracer, age: 0.09 }] };
-  view.draw(renderer, afterSwitch, 'pov', 1.07);
-  assert.equal(beam.count, 1);
-  assert.equal(impact.count, 1);
-  beam.getMatrixAt(0, matrix);
-  assert.deepEqual(position.setFromMatrixPosition(matrix), firstCenter);
+  assert.equal(beam.visible, true);
+  assert.equal(beam.geometry.instanceCount, 1);
+  const head = () => new THREE.Vector3().fromBufferAttribute(beam.geometry.attributes.head, 0);
+  const first = head();
+  // On the line between the gun and the wall, and past the gun.
+  assert.ok(Math.abs(first.y - (1.4 + 0.2 * (-1 - first.z) / 60)) < 1e-3);
+  assert.ok(first.z < -10 && first.z > -61);
+  const afterSwitch = { ...pose, weapon: FIREFLY_SLOT, tracers: [{ ...tracer, age: 0.08 }] };
+  view.draw(renderer, afterSwitch, 'pov', 1.04);
+  assert.equal(beam.geometry.instanceCount, 1);
+  assert.ok(head().z < first.z - 10, 'it has flown on');
   assert.equal(renderer.viewmodels.getObjectByName('ShotTracers'), undefined);
-  view.draw(renderer, { ...afterSwitch, tracers: [{ ...tracer, age: 0.2 }] }, 'pov', 1.18);
+  // It is gone the moment it arrives.
+  view.draw(renderer, { ...afterSwitch, tracers: [{ ...tracer, age: 0.17 }] }, 'pov', 1.13);
   assert.equal(beam.visible, false);
-  assert.equal(world.getObjectByName('ShotImpacts').visible, false);
+  assert.equal(beam.geometry.instanceCount, 0);
 });
 
 test('firearm flash is mounted on the native muzzle and clears before the shot animation ends', () => {
@@ -680,9 +700,21 @@ test('Counter-Strike uses separate Source world and weapon lenses and restores t
   const firstSunDirection = weaponSun.position.clone();
 
   view.draw(tracker, { ...pose, yaw: Math.PI / 2, viewmodelFov: 54, viewmodelOffset: [-0.1, 0.1, 0.1] }, 'pov', 0);
-  assert.ok(Math.abs(hFov(weaponCamera.fov, 4 / 3) - 60) < 1e-12);
+  assert.ok(Math.abs(hFov(weaponCamera.fov, 4 / 3) - 54) < 1e-12);
   assert.ok(installedAnchor.getWorldPosition(position).distanceTo(new THREE.Vector3(-0.0508, 0.0508, -1.0508)) < 1e-12);
   assert.ok(weaponSun.position.distanceTo(firstSunDirection) > 0.5);
+  // Once sway settles, looking down preserves the authored camera-space framing.
+  for (const viewmodelFree of [false, true]) {
+    view.draw(tracker, { ...pose, pitch: -Math.PI / 4, viewmodelFree,
+      viewmodelOffset: [0.0508, -0.04318, 0.0508], viewmodelFov: 68 }, 'pov', 1);
+    const expected = new THREE.Vector3(0.0508, -0.04318, -1.0508);
+    assert.ok(installedAnchor.getWorldPosition(position).distanceTo(expected) < 1e-10);
+  }
+  // A legacy packing translation must not orbit the camera during recoil.
+  view.draw(tracker, { ...pose, recoilPitch: 0.15, recoilYaw: 0.08, viewmodelOffset: weaponOffset }, 'pov', 2);
+  const wrapper = installedAnchor.parent;
+  assert.ok(wrapper.parent.quaternion.angleTo(new THREE.Quaternion()) > 0.001);
+  assert.ok(wrapper.getWorldPosition(position).distanceTo(wrapper.parent.getWorldPosition(new THREE.Vector3())) < 1e-10);
   assert.equal(source.position.y, -0.1, 'never modify the shared authored source');
 });
 

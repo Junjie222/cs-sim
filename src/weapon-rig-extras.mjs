@@ -1,0 +1,54 @@
+// What a drawn CS2 rig tells the game or takes from it beyond its animation: the capsules on a bot's bones, and a gun's silencer.
+import { CS2_HITBOXES } from './cs2-hitbox-data.mjs';
+import { HITBOX_FLOATS, readHitboxPose } from './cs2-hitboxes.mjs';
+
+/**
+ * The hitboxes of drawn agents. `drawn` is called where a bot is posed and `skipped` where it is not; `read` then gives the
+ * capsules on its bones as they were last drawn, in the agent's own frame, or null. The game asks for `live` ones only: the
+ * bots of a take being watched are not its own. Nothing is worked out until it is asked for, which is when a shot is fired.
+ */
+export function createRigHitboxes() {
+  const rigs = new WeakMap();
+  return {
+    drawn(model, rig, row, live) {
+      let entry = rigs.get(model);
+      if (!entry) rigs.set(model, entry = { rig: null, matrices: null, ends: new Float32Array(HITBOX_FLOATS), actor: { x: 0, y: 0, z: 0, yaw: 0 }, stale: true, shown: false, live: false });
+      if (entry.rig !== rig) {
+        const bones = CS2_HITBOXES.map(({ bone }) => rig.getObjectByName(bone));
+        entry.rig = rig;
+        entry.matrices = bones.every(Boolean) ? bones.map(bone => bone.matrixWorld.elements) : null;
+      }
+      entry.actor.x = row[0]; entry.actor.y = row[1]; entry.actor.z = row[2]; entry.actor.yaw = row[3];
+      entry.stale = entry.shown = true;
+      entry.live = live;
+    },
+    skipped(model) {
+      const entry = rigs.get(model);
+      if (entry) entry.shown = false;
+    },
+    read(model, live = false) {
+      const entry = rigs.get(model);
+      if (!entry?.shown || !entry.matrices || (live && !entry.live)) return null;
+      if (entry.stale) { readHitboxPose(entry.matrices, entry.actor, entry.ends); entry.stale = false; }
+      return entry.ends;
+    },
+  };
+}
+
+/** The silencer of a USP-S or M4A1-S model, with the muzzle flash that moves to the barrel when it is off. */
+export function findSilencer(model, muzzle, flash) {
+  const bone = model.getObjectByName('Weapon_silencer') ?? model.getObjectByName('silencer');
+  return bone?.parent && muzzle ? { bone, muzzle, flash, off: false } : null;
+}
+
+/** Shows or removes the silencer. Call it after the rig's animation, which may write the bone. */
+export function poseSilencer(silencer, off) {
+  if (!silencer) return;
+  const { bone, muzzle, flash } = silencer;
+  // The bone sits on the barrel's thread, so the silencer shrinks into the barrel's end.
+  bone.scale.setScalar(off ? 1e-4 : 1);
+  if (silencer.off === off) return;
+  silencer.off = off;
+  if (!flash) return;
+  if (off) { bone.parent.add(flash); flash.position.copy(bone.position); } else { muzzle.add(flash); flash.position.set(0, 0, 0); }
+}

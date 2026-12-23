@@ -7,12 +7,14 @@ import { CS_SUN_RELIGHT, setMirageColorGrade } from './local-scene.mjs';
 import { aimSunLight, horizonFade, shadowRadiusFor, sunAngles, sunVector } from './sun-placement.mjs';
 import { createLutPass, setCsDebugView, useSceneToneMapping } from './cs-look.mjs';
 import { CROUCH_HEIGHT, SOURCE_UNITS_PER_METER, STAND_HEIGHT } from './movement.mjs';
-import { BOT_FALL_SECONDS, botAgentCodeForSlot, AWP_SLOT, DEAGLE_SLOT, FIREFLY_SLOT, KESTREL_SLOT, OPERATOR_SLOT, P250_SLOT, USP_SLOT, operatorSteady, scopedSpread, usesScope, weaponEquipSeconds, WEAPONS } from './match.mjs';
+import { alliedBotCount, BOT_FALL_SECONDS, botAgentCodeForSlot, AWP_SLOT, DEAGLE_SLOT, FIREFLY_SLOT, KESTREL_SLOT, OPERATOR_SLOT, P250_SLOT, USP_SLOT, operatorSteady, scopedSpread, usesScope, weaponEquipSeconds, weaponFor, WEAPONS } from './match.mjs';
 import { createScopeBlur, scopeBlurHalfWidth, stepScopeBlur } from './scope-blur.mjs';
-import { TRACER_SECONDS } from './replay.mjs';
 import { createDepthOfFieldPass } from './depth-of-field.mjs';
 import { createMotionBlurPass } from './motion-blur.mjs';
 import { createBotEsp } from './bot-esp.mjs';
+import { stanceHitboxes } from './cs2-hitboxes.mjs';
+import { scopeError } from './cs2-accuracy.mjs';
+import { createRigHitboxes, findSilencer, poseSilencer } from './weapon-rig-extras.mjs';
 import { createCustomSky } from './custom-sky.mjs';
 import { CS_EFFECT_TIME } from './cs-effects.mjs';
 import { createCameraPathPreview } from './camera-path-preview.mjs';
@@ -20,27 +22,36 @@ import { createWeather } from './weather.mjs';
 import { createRoutePreview } from './route-preview.mjs';
 import { applySceneLook, DEFAULT_LOOK, worldFxIsNeutral } from './editor-look.mjs';
 import { createLookPost, lookPostIsNeutral } from './look-post.mjs';
+import { createFramePipeline, FRAME_DEFAULTS } from './frame-pipeline.mjs';
+import { createUploadPace } from './upload-pace.mjs';
+import { warmHidden, warmPasses } from './pass-warm.mjs';
+import { imageTarget } from './scene-target.mjs';
+import { createViewPasses, hidesPlayers, isDataPass } from './view-passes.mjs';
+import { createStagedActors } from './staged-actors.mjs';
+import { PLAYER_ENTRY } from './film-actors.mjs';
+import { MAX_STAGED } from './staged-scene.mjs';
+import { createViewLook } from './view-look.mjs';
 import { onScreen } from './screen-target.mjs';
 import { disposeMapTextureSources, disposePreparedMapBitmap, mapTextureSourcesReleased, releaseMapBitmapsInSlices } from './map-textures.mjs';
-import { clampCs2ViewmodelOffset, CS2_VIEWMODEL_FOV, isCounterStrikeMap, sourceVerticalFov, viewmodelMotion, VIEWMODEL_PRESETS, weaponFireKick } from './viewmodel-motion.mjs';
+import { adoptProbeLight, probeLightAtEye, releaseProbeLight, shadeWithSun, sunAtEye, useProbeLight } from './map-probe-light.mjs';
+import { chaseCamera, chaseReach, WIDE_VERTICAL_FOV } from './chase-camera.mjs';
+import { clampCs2ViewmodelOffset, CS_VIEWMODEL_FOV, isCounterStrikeMap, sourceVerticalFov, viewmodelMotion, VIEWMODEL_PRESETS, weaponFireKick } from './viewmodel-motion.mjs';
 import { createGaitTracker, groundBelow } from './anim-gait.mjs';
 import { RAGDOLL_BONES } from './ragdoll.mjs';
 import { createCs2Rig, detectCs2Clips, poseCs2Alive, syntheticAnim } from './actor-anim.mjs';
 import { drawClipNames, poseDraw } from './actor-draw.mjs';
 import { normalizeRagdollTuning } from './ragdoll-tuning.mjs';
 import { poseRagdoll, warmRagdoll } from './actor-ragdoll.mjs';
-import { applyGloveStyle, bindTeamSleeves, gloveRigFor as gloveRigForMap, gloveStyleId } from './gloves.mjs';
+import { applyGloveStyle, bindTeamSleeves, gloveRigFor as gloveRigForMap, gloveStyleId, sleeveForStyle } from './gloves.mjs';
 import { SCOPE_CIRCLE_URL } from './scope-circle.mjs';
 import { SCOPE_LENS_URL } from './scope-lens.mjs';
-import { createBloodDecals, isBloodImpact } from './blood-decals.mjs';
+import { createImpactFx } from './impact-fx.mjs';
+import { createUtilityFx } from './utility-fx.mjs';
 import { LONG_DEAD_SECONDS } from './death-clips.mjs';
 
 const poseRotation = new THREE.Euler(0, 0, 0, 'YXZ');
 const vector = new THREE.Vector3();
 const origin = new THREE.Vector3();
-const hit = new THREE.Vector3();
-const direction = new THREE.Vector3();
-const ray = new THREE.Ray();
 const directorCameraAxes = new THREE.Matrix4().makeRotationY(Math.PI / 2);
 const directorCameraLocal = new THREE.Matrix4();
 const defaultViewmodelFov = 54;
@@ -49,97 +60,24 @@ const viewmodelOffsetLimit = 0.3;
 const defaultViewmodelOffset = [0, 0, 0];
 const povFov = 62;
 const counterStrikePovFov = sourceVerticalFov(90);
+const chaseSpot = {};
 const zoomedFov = (fov, zoom) => THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(fov / 2)) / zoom));
 const equipSettleSeconds = 0.085;
 const actionSettleSeconds = 0.08;
 const fireEntrySeconds = 0.016;
-const maxVisibleTracers = 16;
-const maxBulletHoles = 128;
-const maxImpactSparks = 192;
-const maxImpactPuffs = 96;
 const fallbackInspectSeconds = 1.15;
 const muzzleFlashSeconds = 0.048;
 const suppressedWeapons = new Set(['Ghost', 'Phantom', 'Spectre']);
+// How much of its muzzle flash a gun shows: a CS2 silencer leaves only a spark, and nothing holds back a gun whose silencer is off.
+const flashShare = (slot, unsilenced) => suppressedWeapons.has(WEAPONS[slot]?.name) ? 0.45 : WEAPONS[slot]?.suppressed && !unsilenced ? 0.3 : 1;
 // A placed sun's shadow map covers the whole map (a 4096² depth pass of every caster), so the editor's live preview of a
 // moving sun draws it again at most this often (milliseconds). Exports and stills draw it for every move.
 export const SUN_SHADOW_PREVIEW_MS = 100;
 let muzzleFlareTexture;
-let bulletHoleTex;
-let impactPuffTex;
 let contactShadowTex;
 
 // Three's default 5-tap PCF is deliberate: the 16-tap Vogel upgrade used to be here, but it cost roughly 40% of the
 // frame time on Nuke (142 -> 100 FPS in the same view) for a subtle shadow gain.
-
-function getBulletHoleTexture() {
-  if (bulletHoleTex) return bulletHoleTex;
-  const size = 64;
-  const rgba = new Uint8Array(size * size * 4);
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const u = (2 * x + 1) / size - 1;
-      const v = (2 * y + 1) / size - 1;
-      const r = Math.hypot(u, v);
-      const a = Math.atan2(v, u);
-      const jag = 0.14 * Math.sin(a * 5 + 0.7) + 0.09 * Math.cos(a * 9 - 1.2) + 0.06 * Math.sin(a * 13 + 2.4);
-      const rn = r + jag * Math.min(1, r * 1.6);
-      const cracks = Math.pow(Math.max(0, Math.cos(a * 6 + 0.4)), 14) * Math.max(0, 1 - r * 1.15) * (r > 0.22 ? 1 : 0)
-        + Math.pow(Math.max(0, Math.sin(a * 5 - 0.8)), 16) * Math.max(0, 1 - r * 1.25) * (r > 0.24 ? 1 : 0);
-      let lum = 110;
-      let alpha = 0;
-      if (rn < 0.26) {
-        // Deep charcoal bullet crater core
-        lum = Math.round(10 + (rn / 0.26) * 18);
-        alpha = 1;
-      } else if (rn < 0.44) {
-        // Jagged chipped concrete / scorched inner rim
-        const t = (rn - 0.26) / 0.18;
-        lum = Math.round(40 + t * 125 + Math.sin(a * 11) * 18);
-        alpha = 0.94 - t * 0.22;
-      } else if (rn < 0.82) {
-        // Soft dust/scorch halo + radial micro-cracks
-        const t = (rn - 0.44) / 0.38;
-        lum = Math.round(135 - t * 65 - cracks * 95);
-        alpha = Math.max((1 - t) ** 2 * 0.48, cracks * 0.68);
-      }
-      const i = (y * size + x) * 4;
-      const clamped = Math.max(0, Math.min(255, lum));
-      rgba[i] = clamped;
-      rgba[i + 1] = Math.max(0, Math.min(255, Math.round(clamped * 0.96)));
-      rgba[i + 2] = Math.max(0, Math.min(255, Math.round(clamped * 0.90)));
-      rgba[i + 3] = Math.max(0, Math.min(255, Math.round(alpha * 255)));
-    }
-  }
-  bulletHoleTex = new THREE.DataTexture(rgba, size, size);
-  bulletHoleTex.colorSpace = THREE.SRGBColorSpace;
-  bulletHoleTex.magFilter = bulletHoleTex.minFilter = THREE.LinearFilter;
-  bulletHoleTex.needsUpdate = true;
-  return bulletHoleTex;
-}
-
-function getImpactPuffTexture() {
-  if (impactPuffTex) return impactPuffTex;
-  const size = 64;
-  const rgba = new Uint8Array(size * size * 4);
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const u = (2 * x + 1) / size - 1;
-      const v = (2 * y + 1) / size - 1;
-      const r = Math.hypot(u, v);
-      const a = Math.atan2(v, u);
-      const wobble = 1 + 0.16 * Math.sin(a * 3 + 0.5) + 0.10 * Math.cos(a * 5 - 0.9);
-      const d = Math.min(1, r / wobble);
-      const puff = Math.pow(Math.max(0, 1 - d * d), 1.9);
-      const i = (y * size + x) * 4;
-      rgba[i] = rgba[i + 1] = rgba[i + 2] = 255;
-      rgba[i + 3] = Math.round(puff * 225);
-    }
-  }
-  impactPuffTex = new THREE.DataTexture(rgba, size, size);
-  impactPuffTex.magFilter = impactPuffTex.minFilter = THREE.LinearFilter;
-  impactPuffTex.needsUpdate = true;
-  return impactPuffTex;
-}
 
 function getContactShadowTexture() {
   if (contactShadowTex) return contactShadowTex;
@@ -171,6 +109,7 @@ function singlePassTransparent(root) {
   root?.traverse(node => {
     for (const material of node.material ? [node.material].flat() : []) {
       if (material.transparent && material.side === THREE.DoubleSide && !material.transmission) material.forceSinglePass = true;
+      adoptProbeLight(material);
     }
   });
   return root;
@@ -313,7 +252,7 @@ function attachActorMuzzleFlash(gun) {
   muzzle.add(group);
   const suppressed = /silencer|_silenced|usp_s|m4a1_s/i.test(muzzle.name + ' ' + gun.name) ||
     Boolean(gun.getObjectByName('DirectorSuppressor') || gun.getObjectByName('MuzzlePoint_Silencer'));
-  return { group, star, tongues, spinner, suppressed, muzzle };
+  return { group, star, tongues, spinner, suppressed, muzzle, silencer: findSilencer(gun, muzzle, group) };
 }
 
 /** The flash of the gun an actor holds right now (an armory gun, else the rig's own rifle), made once per gun. */
@@ -333,13 +272,13 @@ function actorGunFlash(state) {
 }
 
 /** Shows a held gun's flash for the first ~50 ms after a shot (`fireAge` seconds), with a new random-looking spin each shot. */
-function poseActorMuzzleFlash(flash, fireAge, seed = 0, damp = 1) {
+function poseActorMuzzleFlash(flash, fireAge, seed = 0, damp = 1, suppressed = flash?.suppressed) {
   if (!flash) return;
   const firing = Number.isFinite(fireAge) && fireAge >= 0 && fireAge < muzzleFlashSeconds;
   flash.group.visible = firing;
   if (!firing) return;
   const strength = 1 - fireAge / muzzleFlashSeconds;
-  const size = (flash.suppressed ? 0.4 : 1) * damp;
+  const size = (suppressed ? 0.4 : 1) * damp;
   const spin = ((Math.floor(seed * 61.7) * 1.6180339) % (Math.PI * 2));
   flash.star.material.rotation = spin;
   flash.star.scale.set((0.3 * strength + 0.12) * size, (0.3 * strength + 0.12) * size, 1);
@@ -366,6 +305,7 @@ const clipNames = {
   reload: /reload/i,
   equip: /equip|draw|deploy|pull.?out/i,
   inspect: /inspect|examine/i,
+  pullpin: /pull.?pin/i,
 };
 
 export function findWeaponClip(animations, name) {
@@ -470,6 +410,11 @@ function useLocalWeapon(weapon, source, firstPerson = false, gloveStyle = 'defau
 
   const asset = (firstPerson && source.firstPerson) || source;
   const model = cloneRig(asset.scene);
+  // Remove the export wrapper's translation in rig space. Compensating on
+  // the parent after rotation makes the eye drift during bob and recoil.
+  if (firstPerson && source.cameraSpace) {
+    model.getObjectByName('CS2_FirstPerson')?.position.set(0, 0, 0);
+  }
   // Older USP-S packs baked a 0.24 rad "level" adjustment around the socket's
   // forward axis. That rolls the mesh out of the animated grip. Restore the
   // authored socket space only on that export, leaving newer rigs alone.
@@ -487,14 +432,22 @@ function useLocalWeapon(weapon, source, firstPerson = false, gloveStyle = 'defau
   if (firstPerson) {
     applyGloveStyle(model, gloveStyle, gloveRig);
     // CS2 draws the team agent's own sleeves over the first-person arms.
-    bindTeamSleeves(model, sleeveSource);
+    const sleeved = bindTeamSleeves(model, sleeveSource);
+    // Full CT cuffs and closed gloves cover the entire forearm. The underlying
+    // bare mesh can otherwise pierce the elbow when the support arm bends.
+    if (sleeved && gloveStyle !== 'bare') {
+      let fullSleeves = false, closedGloves = false;
+      model.traverseVisible(node => {
+        if (node.userData.teamSleeve && /ctm_/i.test(node.name)) fullSleeves = true;
+        if (node.isSkinnedMesh && /glove_hardknuckle/i.test(node.material?.name)) closedGloves = true;
+      });
+      if (fullSleeves && closedGloves) model.traverse(node => {
+        if (node.isSkinnedMesh && /bare_arm/i.test(node.material?.name)) node.visible = false;
+      });
+    }
   }
   const clips = Object.fromEntries(Object.keys(clipNames).map(name => [name, findWeaponClip(asset.animations, name)]));
   const eye = model.name === directorHandsAnchor && model.getObjectByName(directorArmBone('Camera'));
-  // This wrapper shifts the pack's authored eye origin for older renderers.
-  const cameraOffset = firstPerson && source.cameraSpace
-    ? model.getObjectByName('CS2_FirstPerson')?.position.clone().negate()
-    : undefined;
   const mixer = new THREE.AnimationMixer(model);
   if (firstPerson) {
     for (const clip of new Set(Object.values(clips))) if (clip) mixer.clipAction(clip);
@@ -503,11 +456,12 @@ function useLocalWeapon(weapon, source, firstPerson = false, gloveStyle = 'defau
   const muzzle = model.getObjectByName('Muzzle') ?? model.getObjectByName('MuzzlePoint') ?? model.getObjectByName('MuzzlePoint_Silencer');
   const muzzleFlash = muzzle && muzzleFlare();
   if (muzzleFlash) muzzle.add(muzzleFlash);
-  state.local = { source, model, clips, eye, cameraOffset, mixer, reloadMagazine, muzzleFlash, gloveStyle, gloveRig, sleeveSource, action: null };
+  state.local = { source, model, clips, eye, mixer, reloadMagazine, muzzleFlash, silencer: findSilencer(model, muzzle, muzzleFlash),
+    gloveStyle, gloveRig, sleeveSource, action: null };
   weapon.add(singlePassTransparent(model));
 }
 
-function poseWeapon(weapon, { shot, fireAge, reloadAge, equipAge, equipInterrupted, inspectAge, secondaryShot, quickEquip, weapon: slot }, time) {
+function poseWeapon(weapon, { cooking, cookAge, shot, fireAge, reloadAge, equipAge, equipInterrupted, inspectAge, secondaryShot, quickEquip, unsilenced, weapon: slot }, time) {
   const { flash, local, bolt, magazine } = weapon.userData;
   const firing = fireAge === undefined ? Boolean(shot) : fireAge >= 0 && fireAge < muzzleFlashSeconds;
   flash.visible = firing;
@@ -527,16 +481,22 @@ function poseWeapon(weapon, { shot, fireAge, reloadAge, equipAge, equipInterrupt
     muzzleFlash.visible = firing;
     if (firing) {
       const strength = 1 - (fireAge ?? 0) / muzzleFlashSeconds;
-      const damp = suppressedWeapons.has(WEAPONS[slot]?.name) ? 0.45 : 1;
+      const damp = flashShare(slot, unsilenced);
       muzzleFlash.material.rotation = ((Math.floor(time * 37) * 1.6180339) % (Math.PI * 2));
       muzzleFlash.scale.set((0.20 * strength + 0.05) * damp, (0.13 * strength + 0.04) * damp, 1);
     }
   }
   const attack = secondaryShot ? clips.secondary ?? clips.fire : clips.fire;
   const equipDuration = quickEquip ? weaponEquipSeconds(slot, clips.equip?.duration) : clips.equip?.duration;
+  const grenade = WEAPONS[slot]?.category === 'Grenade' && attack;
   let clip = clips.idle;
   let clipTime = clip ? time % clip.duration : 0;
-  if (clips.inspect && inspectAge >= 0 && inspectAge < clips.inspect.duration) {
+  // A cooked grenade plays the real pin-pull clip once and stays on its last frame (ready to throw) until released.
+  const cookingPin = Boolean(grenade && cooking && clips.pullpin);
+  if (cookingPin) {
+    clip = clips.pullpin;
+    clipTime = Math.min(Math.max(cookAge ?? 0, 0), clip.duration - 1e-3);
+  } else if (clips.inspect && inspectAge >= 0 && inspectAge < clips.inspect.duration) {
     clip = clips.inspect;
     clipTime = inspectAge;
   } else if (clips.reload && reloadAge >= 0 && reloadAge < clips.reload.duration) {
@@ -561,7 +521,7 @@ function poseWeapon(weapon, { shot, fireAge, reloadAge, equipAge, equipInterrupt
   local.lastClipTime = clipTime;
   if (local.action) {
     let idleBlend = 0;
-    if (clips.idle && clip && clip !== clips.idle) {
+    if (clips.idle && clip && clip !== clips.idle && !cookingPin) {
       const tailWindow = clip === clips.equip ? equipSettleSeconds : Math.min(actionSettleSeconds, clip.duration * 0.25);
       idleBlend = THREE.MathUtils.smoothstep(clipTime, Math.max(0, clip.duration - tailWindow), clip.duration);
       const firearmShot = clip === attack && !WEAPONS[slot]?.melee;
@@ -584,6 +544,7 @@ function poseWeapon(weapon, { shot, fireAge, reloadAge, equipAge, equipInterrupt
     mixer.update(0);
   }
   if (local.reloadMagazine) local.reloadMagazine.visible = Boolean(clip && clip === clips.reload);
+  poseSilencer(local.silencer, Boolean(unsilenced));
   if (local.eye) {
     local.eye.updateWorldMatrix(true, false);
     directorCameraLocal.copy(local.model.matrixWorld).invert().multiply(local.eye.matrixWorld);
@@ -1302,320 +1263,23 @@ function poseActor(actor, pose, swing, speed, extra) {
   poseWeapon(actor.userData.weapon, pose, swing);
 }
 
-function setBox(box, { x, y, z, w, h, d }) {
-  box.min.set(x - w / 2, y - h / 2, z - d / 2);
-  box.max.set(x + w / 2, y + h / 2, z + d / 2);
-  return box;
-}
-
-function createShotEffects(scene) {
-  const glow = new THREE.MeshBasicMaterial({ toneMapped: false, transparent: true, opacity: 0.72, blending: THREE.AdditiveBlending, depthWrite: false });
-  const beams = new THREE.InstancedMesh(new THREE.CylinderGeometry(1, 1, 1, 5, 1, true), glow, maxVisibleTracers);
-  const flashMat = new THREE.MeshBasicMaterial({
-    map: muzzleFlare().material.map,
-    toneMapped: false,
-    transparent: true,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-  });
-  const impacts = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), flashMat, maxVisibleTracers);
-  const holeMat = new THREE.MeshBasicMaterial({
-    map: getBulletHoleTexture(),
-    transparent: true,
-    depthWrite: false,
-    polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -2,
-    side: THREE.DoubleSide,
-  });
-  const holes = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), holeMat, maxBulletHoles);
-  const sparkMat = new THREE.MeshBasicMaterial({
-    toneMapped: false,
-    transparent: true,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-  const sparks = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), sparkMat, maxImpactSparks);
-  const puffMat = new THREE.MeshBasicMaterial({
-    map: getImpactPuffTexture(),
-    transparent: true,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-  });
-  const puffs = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), puffMat, maxImpactPuffs);
-
-  beams.name = 'ShotTracers';
-  impacts.name = 'ShotImpacts';
-  holes.name = 'ShotBulletHoles';
-  sparks.name = 'ShotSparks';
-  puffs.name = 'ShotPuffs';
-  const meshes = [beams, impacts, holes, sparks, puffs];
-  const white = new THREE.Color(1, 1, 1);
-  for (const mesh of meshes) {
-    mesh.visible = false;
-    mesh.frustumCulled = false;
-    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    // Every effect is tinted per instance. Creating the colour buffer now keeps the shader the map warm-up compiles;
-    // three adds it on the first setColorAt, which used to compile five programs mid-match on the first shot.
-    mesh.setColorAt(0, white);
-    mesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
-    scene.add(mesh);
-  }
-  const transform = new THREE.Object3D();
-  const start = new THREE.Vector3();
-  const end = new THREE.Vector3();
-  const travel = new THREE.Vector3();
-  const normalVec = new THREE.Vector3();
-  const tangent = new THREE.Vector3();
-  const bitangent = new THREE.Vector3();
-  const dirVec = new THREE.Vector3();
-  const zAxis = new THREE.Vector3(0, 0, 1);
-  const spinQuat = new THREE.Quaternion();
-  const color = new THREE.Color();
-  const tracerColor = new THREE.Color(0xffe1b1);
-  const wallFlashColor = new THREE.Color(0xffcf88);
-  const headshotFlashColor = new THREE.Color(0xfff1cc);
-  const bloodFlashColor = new THREE.Color(0x8c1016);
-  const holeEntryColor = new THREE.Color(0xd8d2c8);
-  const holeExitColor = new THREE.Color(0xb8afa2);
-  const sparkHot = new THREE.Color(0xffd27a);
-  const sparkCool = new THREE.Color(0xff6b24);
-  const dinkSpark = new THREE.Color(0xfff3c4);
-  const bloodDrop = new THREE.Color(0x9e1118);
-  const dustColor = new THREE.Color(0xc9c2b6);
-  const bloodMistColor = new THREE.Color(0x7a0b12);
-
-  const hash = n => {
-    const s = Math.sin(n * 127.1 + 311.7) * 43758.5453123;
-    return s - Math.floor(s);
-  };
-
-  function makeBasis(n) {
-    if (Math.abs(n.y) < 0.92) tangent.set(0, 1, 0).cross(n).normalize();
-    else tangent.set(1, 0, 0).cross(n).normalize();
-    bitangent.crossVectors(n, tangent).normalize();
-  }
-
-  let lastHoleCount = 0;
-  let lastHoleStamp = '';
-  let lastHoleHash = NaN;
-  const updateBlood = createBloodDecals(scene);
-  return function update(tracers, allImpacts, camera, muzzleStart) {
-    // CS2 blood splats are decals of their own; every other impact makes holes, sparks and mist below.
-    const blood = allImpacts?.length ? allImpacts.filter(isBloodImpact) : [];
-    const surfaceImpacts = blood.length ? allImpacts.filter(ev => !isBloodImpact(ev)) : allImpacts;
-    const bloodChanging = updateBlood(blood);
-    const hasTracers = Boolean(tracers?.length);
-    const hasImpacts = Boolean(surfaceImpacts?.length);
-    if (!hasTracers && !hasImpacts && meshes.every(m => !m.visible)) return bloodChanging;
-
-    let beamCount = 0;
-    let impactCount = 0;
-    let holeCount = 0;
-    let sparkCount = 0;
-    let puffCount = 0;
-    const camQuat = camera?.quaternion ?? spinQuat.identity();
-
-    if (hasTracers) {
-      for (const { start: from, end: to, age, impact, headshot, hit, shooter } of tracers) {
-        if (age < 0 || age >= TRACER_SECONDS || beamCount === maxVisibleTracers) continue;
-        // A bot's shot leaves its gun's muzzle rather than its eyes when the gun is in view.
-        if (!(shooter !== undefined && muzzleStart?.(shooter, start))) start.fromArray(from);
-        end.fromArray(to);
-        const distance = travel.subVectors(end, start).length();
-        const remaining = 1 - age / TRACER_SECONDS;
-        const length = Math.min(distance, 14);
-        if (length > 0.01) {
-          travel.divideScalar(distance);
-          transform.position.copy(start).addScaledVector(travel, length * 0.5);
-          transform.quaternion.setFromUnitVectors(THREE.Object3D.DEFAULT_UP, travel);
-          const radius = 0.0028 * remaining ** 1.8;
-          transform.scale.set(radius, length, radius);
-          transform.updateMatrix();
-          beams.setMatrixAt(beamCount, transform.matrix);
-          beams.setColorAt(beamCount++, color.copy(tracerColor).multiplyScalar(remaining ** 1.8 * 0.85));
-        }
-        if ((impact || headshot) && impactCount < maxVisibleTracers) {
-          transform.position.copy(end);
-          transform.quaternion.copy(camQuat);
-          const flashLife = Math.max(0, 1 - age / 0.065);
-          const size = (headshot ? 0.16 : hit ? 0.08 : 0.14) * (0.35 + 0.65 * flashLife) * remaining;
-          transform.scale.set(size, size, 1);
-          transform.updateMatrix();
-          impacts.setMatrixAt(impactCount, transform.matrix);
-          const base = headshot ? headshotFlashColor : hit ? bloodFlashColor : wallFlashColor;
-          impacts.setColorAt(impactCount++, color.copy(base).multiplyScalar(0.35 + flashLife * 1.4));
-        }
-      }
-    }
-
-    // Build surface bullet holes, directional sparks, debris chips, dust puffs, and blood mist!
-    const events = hasImpacts
-      ? surfaceImpacts
-      : hasTracers
-        ? tracers.filter(t => (t.impact || t.headshot) && t.age >= 0 && t.age < TRACER_SECONDS).map(t => {
-            const dx = t.start[0] - t.end[0], dy = t.start[1] - t.end[1], dz = t.start[2] - t.end[2];
-            const len = Math.max(1e-5, Math.hypot(dx, dy, dz));
-            return { pos: t.end, normal: t.normal ?? [dx / len, dy / len, dz / len], kind: t.headshot ? 'headshot' : t.hit ? 'flesh' : 'wall', age: t.age };
-          })
-        : [];
-
-    // Check whether persistent bullet holes changed or are fading before rebuilding their 96-instance matrices.
-    let expectedHoles = 0;
-    let holeHash = 0;
-    let anyHoleFading = false;
-    for (let idx = 0; idx < events.length && expectedHoles < maxBulletHoles; idx += 1) {
-      const ev = events[idx];
-      if (!ev.pos || ev.age < 0 || ev.age >= 45 || ev.kind === 'flesh' || ev.kind === 'headshot') continue;
-      expectedHoles += 1;
-      if (ev.age > 38) anyHoleFading = true;
-      holeHash = (holeHash * 31 + ev.pos[0] * 100 + ev.pos[1] * 10 + ev.pos[2] + (ev.kind === 'exit' ? 7 : 0)) % 2147483647;
-    }
-    const rebuildHoles = anyHoleFading || expectedHoles !== lastHoleCount || holeHash !== lastHoleHash;
-
-    for (let idx = 0; idx < events.length; idx += 1) {
-      const ev = events[idx];
-      const age = ev.age;
-      if (age < 0 || !ev.pos) continue;
-      const isFlesh = ev.kind === 'flesh' || ev.kind === 'headshot';
-      const isHeadshot = ev.kind === 'headshot';
-      const isExit = ev.kind === 'exit';
-      const sparkDuration = isFlesh ? 0.24 : 0.26;
-      const puffDuration = isFlesh ? 0.36 : 0.56;
-      const needHole = rebuildHoles && !isFlesh && age < 45 && holeCount < maxBulletHoles;
-      const needSpark = age < sparkDuration && sparkCount < maxImpactSparks;
-      const needPuff = age < puffDuration && puffCount < maxImpactPuffs;
-      if (!needHole && !needSpark && !needPuff) continue;
-
-      const seed = ev.pos[0] * 17.3 + ev.pos[1] * 31.7 + ev.pos[2] * 47.1 + idx * 3.1;
-
-      if (ev.normal) normalVec.fromArray(ev.normal);
-      else normalVec.set(0, 1, 0);
-      if (normalVec.lengthSq() < 1e-6) normalVec.set(0, 1, 0);
-      else normalVec.normalize();
-
-      // 1. Persistent normal-aligned bullet hole crater on walls/floors/exits (up to 45s)
-      if (needHole) {
-        const fade = age > 38 ? Math.max(0, 1 - (age - 38) / 7) : 1;
-        const offset = 0.0045 + (holeCount % 8) * 0.00035;
-        transform.position.set(
-          ev.pos[0] + normalVec.x * offset,
-          ev.pos[1] + normalVec.y * offset,
-          ev.pos[2] + normalVec.z * offset,
-        );
-        transform.quaternion.setFromUnitVectors(zAxis, normalVec);
-        spinQuat.setFromAxisAngle(zAxis, hash(seed) * Math.PI * 2);
-        transform.quaternion.multiply(spinQuat);
-        const holeSize = (isExit ? 0.115 : 0.088) * (0.85 + hash(seed + 1.9) * 0.32);
-        transform.scale.set(holeSize, holeSize, 1);
-        transform.updateMatrix();
-        holes.setMatrixAt(holeCount, transform.matrix);
-        holes.setColorAt(holeCount++, color.copy(isExit ? holeExitColor : holeEntryColor).multiplyScalar(fade));
-      }
-
-      // 2. Directional sparks / concrete chips / headshot dink / blood droplets (0..0.28s)
-      if (needSpark) {
-        makeBasis(normalVec);
-        const count = isHeadshot ? 8 : isFlesh ? 5 : 7;
-        for (let s = 0; s < count && sparkCount < maxImpactSparks; s += 1) {
-          const hs = seed + s * 11.37;
-          const phi = hash(hs) * Math.PI * 2;
-          const spread = (isHeadshot ? 0.85 : 0.62) * (0.25 + hash(hs + 1.1) * 0.75);
-          const speed = (isFlesh ? 2.2 : 3.8) + hash(hs + 2.3) * (isHeadshot ? 4.8 : 4.2);
-          dirVec.copy(normalVec)
-            .addScaledVector(tangent, Math.cos(phi) * spread)
-            .addScaledVector(bitangent, Math.sin(phi) * spread)
-            .normalize();
-          const t = age;
-          const life = 1 - t / sparkDuration;
-          const px = ev.pos[0] + dirVec.x * speed * t;
-          const py = ev.pos[1] + dirVec.y * speed * t - 4.9 * t * t;
-          const pz = ev.pos[2] + dirVec.z * speed * t;
-          const vx = dirVec.x * speed;
-          const vy = dirVec.y * speed - 9.8 * t;
-          const vz = dirVec.z * speed;
-          const vLen = Math.max(0.01, Math.hypot(vx, vy, vz));
-          travel.set(vx / vLen, vy / vLen, vz / vLen);
-          transform.position.set(px, py, pz);
-          transform.quaternion.setFromUnitVectors(THREE.Object3D.DEFAULT_UP, travel);
-          const streak = Math.max(0.012, vLen * 0.016 * life);
-          const thick = (isFlesh ? 0.0085 : 0.0055) * (0.4 + 0.6 * life);
-          transform.scale.set(thick, streak, thick);
-          transform.updateMatrix();
-          sparks.setMatrixAt(sparkCount, transform.matrix);
-          if (isHeadshot && s < 4) {
-            color.copy(dinkSpark).multiplyScalar(1.35 * life);
-          } else if (isFlesh) {
-            color.copy(bloodDrop).multiplyScalar(0.95 * life);
-          } else {
-            color.copy(sparkHot).lerp(sparkCool, 1 - life).multiplyScalar(1.25 * life);
-          }
-          sparks.setColorAt(sparkCount++, color);
-        }
-      }
-
-      // 3. Expanding dusty concrete smoke clouds / blood mist puffs (0..0.55s)
-      if (needPuff) {
-        makeBasis(normalVec);
-        const count = isFlesh ? 3 : 3;
-        for (let p = 0; p < count && puffCount < maxImpactPuffs; p += 1) {
-          const hp = seed + p * 23.17;
-          const t = age / puffDuration;
-          const fade = Math.pow(1 - t, 1.45) * (isFlesh ? 0.85 : 0.58);
-          const drift = 0.04 + t * (isFlesh ? 0.28 : 0.38) * (0.65 + hash(hp) * 0.6);
-          const angle = hash(hp + 1.5) * Math.PI * 2;
-          const lat = (0.02 + t * 0.14) * hash(hp + 2.7);
-          transform.position.set(
-            ev.pos[0] + normalVec.x * drift + (tangent.x * Math.cos(angle) + bitangent.x * Math.sin(angle)) * lat,
-            ev.pos[1] + normalVec.y * drift + (tangent.y * Math.cos(angle) + bitangent.y * Math.sin(angle)) * lat + (isFlesh ? -0.05 * t : 0.14 * t),
-            ev.pos[2] + normalVec.z * drift + (tangent.z * Math.cos(angle) + bitangent.z * Math.sin(angle)) * lat,
-          );
-          transform.quaternion.copy(camQuat);
-          const size = (isHeadshot ? 0.14 : 0.08) + t * (isFlesh ? 0.24 : 0.34) * (0.7 + hash(hp + 3.9) * 0.5);
-          transform.scale.set(size, size, 1);
-          transform.updateMatrix();
-          puffs.setMatrixAt(puffCount, transform.matrix);
-          puffs.setColorAt(puffCount++, color.copy(isFlesh ? bloodMistColor : dustColor).multiplyScalar(fade));
-        }
-      }
-    }
-
-    if (!rebuildHoles) holeCount = expectedHoles;
-    beams.count = beamCount;
-    impacts.count = impactCount;
-    holes.count = holeCount;
-    sparks.count = sparkCount;
-    puffs.count = puffCount;
-    for (let i = 0; i < meshes.length; i += 1) {
-      const mesh = meshes[i];
-      mesh.visible = mesh.count > 0;
-      if (!mesh.visible) continue;
-      if (mesh === holes && !rebuildHoles) continue;
-      mesh.instanceMatrix.needsUpdate = true;
-      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-    }
-    const lastEv = hasImpacts ? surfaceImpacts[surfaceImpacts.length - 1] : null;
-    const holeStamp = lastEv?.pos ? `${holeCount}:${lastEv.pos[0].toFixed(2)},${lastEv.pos[1].toFixed(2)},${lastEv.pos[2].toFixed(2)}` : `${holeCount}`;
-    const changed = beamCount > 0 || impactCount > 0 || sparkCount > 0 || puffCount > 0 ||
-      rebuildHoles || holeCount !== lastHoleCount || holeStamp !== lastHoleStamp;
-    lastHoleCount = holeCount;
-    lastHoleStamp = holeStamp;
-    lastHoleHash = holeHash;
-    return changed || bloodChanging;
-  };
-}
-
 function localOffset(value) {
   return Number.isFinite(value) ? THREE.MathUtils.clamp(value, -viewmodelOffsetLimit, viewmodelOffsetLimit) : 0;
 }
 
+// World draws from one spot before a still image of it is taken: occlusion culling settles over a few frames.
+const STILL_AFTER_FRAMES = 12;
+
+/**
+ * Shows an image of the world while the camera and everything in it stand still, instead of drawing it again. `pipeline` is
+ * the frame pipeline when the frame is drawn into its surface, which copies the image out; other renderers copy the canvas.
+ */
 function createStillView() {
   const scene = new THREE.Scene();
   const material = new THREE.ShaderMaterial({
     uniforms: { image: { value: null } }, depthTest: false, depthWrite: false, toneMapped: false,
-    vertexShader: 'varying vec2 screenUv; void main() { screenUv = uv; gl_Position = vec4(position.xy, 0., 1.); }',
-    fragmentShader: 'uniform sampler2D image; varying vec2 screenUv; void main() { gl_FragColor = texture2D(image, screenUv); }',
+    vertexShader: 'void main() { gl_Position = vec4(position.xy, 0., 1.); }',
+    fragmentShader: 'uniform sampler2D image; void main() { gl_FragColor = texelFetch(image, ivec2(gl_FragCoord.xy), 0); }',
   });
   const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
   quad.frustumCulled = false;
@@ -1625,15 +1289,40 @@ function createStillView() {
   const rotation = new THREE.Euler();
   let sourceRenderer;
   let sourceInfo;
+  // The image: a colour target of the pipeline's surface, or a copy of the canvas.
+  let target;
   let texture;
   let width, height, fov, far;
   let ready = false;
   let still = false;
+  let stillFrames = 0;
 
-  function draw(renderer, world, camera, canReuse) {
-    const canvas = renderer.domElement;
+  function capture(renderer, pipeline) {
+    if (pipeline) {
+      const surface = renderer.getRenderTarget();
+      if (!target || target.width !== surface.width || target.height !== surface.height) {
+        target?.dispose();
+        target = imageTarget(renderer, surface.width, surface.height);
+      }
+      pipeline.capture(renderer, target);
+      material.uniforms.image.value = target.texture;
+      return;
+    }
+    if (!texture || texture.image.width !== width || texture.image.height !== height) {
+      texture?.dispose();
+      texture = new THREE.FramebufferTexture(width, height);
+    }
+    material.uniforms.image.value = texture;
+    renderer.copyFramebufferToTexture(texture);
+  }
+
+  function draw(renderer, world, camera, canReuse, pipeline = null) {
+    // The part of the surface being drawn: a change of the dynamic resolution makes the image useless.
+    const surface = pipeline ? renderer.getRenderTarget().viewport : null;
+    const drawnWidth = surface ? surface.z : renderer.domElement.width;
+    const drawnHeight = surface ? surface.w : renderer.domElement.height;
     const stationary = canReuse && still && sourceRenderer === renderer && sourceInfo === renderer.info &&
-      width === canvas.width && height === canvas.height && fov === camera.fov && far === camera.far &&
+      width === drawnWidth && height === drawnHeight && fov === camera.fov && far === camera.far &&
       position.equals(camera.position) && rotation.equals(camera.rotation);
     if (stationary && ready) {
       renderer.render(scene, screenCamera);
@@ -1642,21 +1331,17 @@ function createStillView() {
 
     renderer.render(world, camera);
     ready = false;
-    if (stationary) {
-      if (!texture || texture.image.width !== width || texture.image.height !== height) {
-        texture?.dispose();
-        texture = new THREE.FramebufferTexture(width, height);
-        material.uniforms.image.value = texture;
-      }
-      renderer.copyFramebufferToTexture(texture);
+    stillFrames = stationary ? stillFrames + 1 : 0;
+    if (stationary && (!pipeline || stillFrames >= STILL_AFTER_FRAMES)) {
+      capture(renderer, pipeline);
       ready = true;
     }
     still = canReuse;
     if (canReuse) {
       sourceRenderer = renderer;
       sourceInfo = renderer.info;
-      width = canvas.width;
-      height = canvas.height;
+      width = drawnWidth;
+      height = drawnHeight;
       fov = camera.fov;
       far = camera.far;
       position.copy(camera.position);
@@ -1664,8 +1349,9 @@ function createStillView() {
     }
     return true;
   }
-  return { draw, invalidate() { still = false; }, dispose() {
+  return { draw, invalidate() { still = false; }, passes: () => [{ scene, camera: screenCamera, screen: true }], dispose() {
     texture?.dispose();
+    target?.dispose();
     quad.geometry.dispose();
     material.dispose();
   } };
@@ -1754,8 +1440,13 @@ function createScopeView() {
   } };
 }
 
-export function createRenderer(canvas, pixelRatio = 1, { antialias = true } = {}) {
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias, alpha: false, stencil: true, powerPreference: 'high-performance' });
+/**
+ * The canvas only ever receives a finished image (frame-pipeline.mjs), so it has no antialiasing, depth or stencil of its
+ * own: a 4x canvas costs 118 MB at 1440p and a second full-screen resolve every frame.
+ */
+export function createRenderer(canvas, pixelRatio = 1) {
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, alpha: false, depth: false, stencil: false,
+    powerPreference: 'high-performance' });
   renderer.setPixelRatio(pixelRatio);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -1870,34 +1561,84 @@ function restoreMapSun(light, authored) {
   }
 }
 
-export function createView(scene, map, { localWeapons = new Map(), localPlayers = new Map(), gloveStyles = {} } = {}) {
+// Yields to the browser event loop without Windows Chromium's 4-15.6 ms nested setTimeout(..., 0) clamp.
+function yieldMacrotask() {
+  if (typeof MessageChannel === 'undefined') return new Promise(resolve => setTimeout(resolve, 0));
+  return new Promise(resolve => {
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => { channel.port1.close(); channel.port2.close(); resolve(); };
+    channel.port2.postMessage(null);
+  });
+}
+
+// Tracks shared CS2 weapon assets already warmed on a renderer so switching between CS2 maps skips re-warming.
+const sharedWarmedHotbar = new WeakMap();
+// Pins compiled WebGLPrograms across CS2 map switches (~1-2 MB total, capped) so switching between CS2 maps
+// reuses already-compiled D3D11/ANGLE PBR+lightmap shaders instead of recompiling 70-100 shaders on every load.
+const pinnedPrograms = new WeakSet();
+const MAX_PINNED_PROGRAMS = 240;
+let ragdollWarmed = false;
+
+function pinCompiledPrograms(renderer) {
+  const list = renderer?.info?.programs;
+  if (!Array.isArray(list)) return;
+  for (let i = 0; i < list.length && i < MAX_PINNED_PROGRAMS; i += 1) {
+    const program = list[i];
+    if (!program || pinnedPrograms.has(program)) continue;
+    if (typeof program.usedTimes === 'number') {
+      program.usedTimes += 1;
+      pinnedPrograms.add(program);
+    }
+  }
+}
+
+export function createView(scene, map, { localWeapons = new Map(), localPlayers = new Map(), gloveStyles = {}, onWeaponsUploaded, onPicturesLoaded } = {}) {
   let gloves = { ct: gloveStyleId(gloveStyles.ct), t: gloveStyleId(gloveStyles.t) };
   const gloveFor = team => gloves[team === 'ct' ? 'ct' : 't'] ?? 'default';
   const gloveRigFor = team => gloveRigForMap(map, gloveFor(team), team);
-  const sleeveFor = team => map.teamModels?.get?.(team === 'ct' ? 'ct' : 't')?.sleeves ?? null;
+  const sleeveFor = team => sleeveForStyle(map, gloveFor(team), team);
   const weaponAt = (slot, recorded) => map.weapons?.get(slot) ?? (slot >= P250_SLOT ? undefined : recorded ?? localWeapons.get(slot));
   const counterStrike = isCounterStrikeMap(map);
+  // Before the rigs join: their materials are patched as they do.
+  if (scene.userData.csToneMapping) shadeWithSun();
+  useProbeLight(scene.userData.worldProbes);
   const worldFov = counterStrike ? counterStrikePovFov : povFov;
   // Weather records the map's meshes as shelter, so it is made before anything else joins the scene.
   const weather = createWeather(scene);
   const camera = new THREE.PerspectiveCamera(62, 1, 0.027, 450);
   scene.add(camera);
-  const updateShotEffects = createShotEffects(scene);
   const grenadeModels = new Map();
   const stillView = scene.userData.staticScenery ? createStillView() : null;
+  let lastSceneExposure;
+  // The map's drifting dust and haze cards (cs-effects.mjs) and CS:GO's water and beach foam (cs-source1.mjs): while one is on
+  // screen the world never stands still.
+  const driftingCards = [];
+  if (stillView) scene.traverse(node => {
+    if (node.isMesh && [node.material].flat().some(material => material?.userData.csEffect?.masks || material?.userData.csMirror || material?.userData.csFoam)) driftingCards.push(node);
+  });
+  // A kept image of the world lacks the marks whose pictures arrive now.
+  const picturesLoaded = () => { stillView?.invalidate(); onPicturesLoaded?.(); };
   const routePreview = createRoutePreview(scene);
   const cameraPathPreview = createCameraPathPreview(scene);
+  // Smoke, fire, explosions and flashes (utility-fx.mjs). `showAll` undoes this frame's culling for a picture from elsewhere.
+  const utilityFx = createUtilityFx({ map, scene, sun: () => sunLight, loaded: picturesLoaded });
+  const showAll = () => staticVisibility?.restore();
   let motionBlur;
   // The editor's World page can swap the map's sky for a procedural one (custom-sky.mjs); made on first use.
   let editorSky;
   const mapSkies = [];
   let depthOfField;
   let botEsp;
+  let viewPasses;
   let gradePass;
+  // The last pass without a grade: the map's LUT, or a plain copy.
   let lutPass;
+  let plainPass;
   const csLut = scene.userData.csToneMapping?.lut;
   let look = DEFAULT_LOOK;
   const lastCamera = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, fov: 90 };
+  // What a zoom on a kill makes of the lens in this frame. A camera that starts from the picture gets the lens without it.
+  let punch = 1;
   const cameraEuler = new THREE.Euler(0, 0, 0, 'YXZ');
   const scopeView = createScopeView();
   const scopeBlur = createScopeBlur();
@@ -1905,9 +1646,11 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
   viewmodelScene.name = 'FirstPersonViewmodels';
   const viewmodelCamera = new THREE.PerspectiveCamera(defaultViewmodelFov, 1, viewmodelNear, 10);
   viewmodelScene.add(viewmodelCamera);
+  // Bullet marks, debris, tracers, casings, barrel smoke and blood (impact-fx.mjs).
+  const impactFx = createImpactFx(scene, { map, viewmodelScene, weaponName: slot => weaponFor(map, slot)?.name, loaded: picturesLoaded });
   const weaponRack = new THREE.Group();
   const viewWeapons = WEAPONS.map(definition => weaponModel(weaponRack, definition, true));
-  const warmedHotbar = new WeakMap();
+  const warmedHotbar = map.sharedNativeAssets ? sharedWarmedHotbar : new WeakMap();
   let held;
   const viewmodelFill = new THREE.AmbientLight(0xffffff, 1.4);
   const viewmodelKey = new THREE.DirectionalLight(0xffffff, 2.0);
@@ -1940,12 +1683,16 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
   let sunShadowDrawnAt = -Infinity;
   const sunShadowDue = () => sunShadowStale && performance.now() - sunShadowDrawnAt >= SUN_SHADOW_PREVIEW_MS;
   const mapSunIntensity = sunLight?.intensity > 0 ? sunLight.intensity : 1;
-  // The frame pipeline (frame-pipeline.mjs), handed over by the app with its settings: upscaling, temporal anti-aliasing and
-  // the World page's screen-space atmosphere run through it.
+  // The frame pipeline (frame-pipeline.mjs) every frame is drawn through, handed over by the app with its settings; a view
+  // drawn without one makes its own.
   let framePipeline = null;
-  let hookedPipeline = null;
-  let frameSettings = { mode: 'off', scale: 1, sharpness: 0 };
+  let ownPipeline = null;
+  // The app's pipeline and the camera monitor's (camera-monitor.mjs): each is hooked once.
+  const hookedPipelines = new WeakSet();
+  let frameSettings = FRAME_DEFAULTS;
   let frameReset = false;
+  // The pipeline of the frame being drawn: null for a renderer or render target that is not ours to manage.
+  let pipeline = null;
   const frameSun = { direction: new THREE.Vector3(0, 1, 0), color: new THREE.Color(1, 1, 1), visible: false };
   /** The sun as the screen-space atmosphere sees it: toward the sun, its colour at the map's strength 1, and whether it shines. */
   function currentSun() {
@@ -1964,12 +1711,20 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
   let shadowRenderInfo;
   const playerModel = actorModel(0xa1ad76);
   const bots = Array.from({ length: 9 }, (_, index) => actorModel(index < 4 ? 0x578785 : 0xb26352, { botGlow: true }));
+  const rigHitboxes = createRigHitboxes();
+  // The boxes through walls enclose the same capsules bullets hit; Valorant agents keep the plain box.
+  let espCrouch = 0;
+  const espHitboxes = map.teamModels ? index => rigHitboxes.read(bots[index]) ?? stanceHitboxes(espCrouch >> index & 1) : null;
+  const drawBotEsp = (renderer, pose) => {
+    espCrouch = pose.botCrouch ?? 0;
+    (botEsp ??= createBotEsp()).draw(renderer, camera, pose, espHitboxes);
+  };
   const contacts = [['pelvis', 0.98], ['spine_2', 0.9], ['head_0', 0.62], ['ankle_L', 0.52], ['ankle_R', 0.52]]
     .map(([name, scale]) => [RAGDOLL_BONES.indexOf(name), scale]);
   const contactShadows = new THREE.InstancedMesh(
     new THREE.PlaneGeometry(1.05, 1.05).rotateX(-Math.PI / 2),
     new THREE.MeshBasicMaterial({ map: getContactShadowTexture(), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1 }),
-    (bots.length + 1) * contacts.length,
+    (bots.length + 1 + MAX_STAGED) * contacts.length,
   );
   contactShadows.name = 'ActorContactShadows';
   contactShadows.frustumCulled = false;
@@ -1978,7 +1733,8 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
   const contactPoint = new THREE.Vector3();
   scene.add(playerModel, ...bots, contactShadows);
   let teammateModel;
-  const blockers = map.nearbySolids ? null : map.solids.map(solid => setBox(new THREE.Box3(), solid));
+  const viewLook = createViewLook({ runner: playerModel, bots, mate: () => teammateModel,
+    staged: { modelOf: who => stagedActors.modelOf(who < 0 ? PLAYER_ENTRY : who), get models() { return stagedActors.models; } } });
   // The boxes corpses fall onto (the same movement solids the players collide with).
   const ragdollWorld = { solids: (x, z, radius, low, high) => map.nearbySolids?.(x, z, radius, low, high)
     ?? (map.solids ?? []).filter(solid => Math.abs(solid.x - x) < radius + solid.w / 2 && Math.abs(solid.z - z) < radius + solid.d / 2 && solid.y + solid.h / 2 >= low && solid.y - solid.h / 2 <= high) };
@@ -2015,15 +1771,33 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
   const staticVisibility = scene.userData.staticVisibility;
   const botPoseScratch = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, shot: false, botDeathAge: null, botDeathZone: null, botIndex: 0 };
   const botFireAges = [];
-  const botMuzzleStart = (index, target) => {
-    const model = bots[index];
+  // The actors of a take's film (staged-scene.mjs), on the same rigs as everybody else.
+  const stagedActors = createStagedActors({ scene, ragdollWorld, weaponAt, finishFor: (slot, id) => stagedFinish?.(slot, id),
+    sourceFor(entry, pose) {
+      const side = entry.team === (pose.team === 'ct' ? 'ct' : 't') ? 'ally' : 'enemy';
+      return { side, source: map.teamModels ? map.teamModels.get(entry.team === 'ct' ? 'ct' : 't') : resolveLocalPlayer(localPlayers, entry.agent ?? entry.agentCode ?? pose.agentCode) };
+    },
+    tools: { actorModel, useLocalActor, setActorHeldWeapon, poseActor, actorGunFlash, poseActorMuzzleFlash, attachActorMuzzleFlash, poseSilencer, flashShare, fillDeath, settle: singlePassTransparent } });
+  let stagedFinish = null;
+  const gunMuzzle = (index, target) => {
+    if (stagedActors.muzzleOf(index, target)) return true;
+    const model = index === undefined ? playerModel : bots[index];
     const flash = model?.visible && model.userData.localActor?.gunFlash;
     if (!flash || !flash.muzzle.parent) return false;
     flash.muzzle.getWorldPosition(target);
     return true;
   };
+  const heldMuzzle = target => {
+    const muzzle = held?.userData.local?.muzzleFlash?.parent;
+    if (!muzzle) return false;
+    muzzle.getWorldPosition(target);
+    return true;
+  };
   let lastCamAspect = NaN, lastCamFov = NaN, lastCamFar = NaN;
   let lastVmWidth = NaN, lastVmHeight = NaN, lastVmShift = NaN, lastVmFov = NaN, lastVmNear = NaN;
+
+  // What the pipeline is asked for each frame; one object, so a frame allocates nothing for it.
+  const frameRequest = { ...FRAME_DEFAULTS, look: null, cameras: [camera, viewmodelCamera], reset: false };
 
   // `mode` is 'pov', 'follow', 'wide', or 'free'. Free mode places the camera at pose.cameraOverride:
   // { x, y, z, yaw, pitch, roll, fov } with fov as a Source (4:3 horizontal) field of view.
@@ -2035,51 +1809,69 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     if (sunShadowStale && (!pose.throttleSunShadow || sunShadowDue())) placeSun();
     // Shared by every baked program, so each view sets it for its own map.
     CS_SUN_RELIGHT.value = sunRelit ? 1 : 0;
-    const piped = Boolean(framePipeline) && !thumbnailSize && renderer.isWebGLRenderer && !renderer.getRenderTarget() &&
-      (frameSettings.mode !== 'off' || frameSettings.scale !== 1 || !worldFxIsNeutral(look));
-    if (piped) {
-      if (hookedPipeline !== framePipeline) {
-        framePipeline.hook(scene);
-        framePipeline.hook(viewmodelScene);
-        hookedPipeline = framePipeline;
+    useProbeLight(scene.userData.worldProbes);
+    pipeline = renderer.isWebGLRenderer && renderer.getRenderTarget?.() === null ? framePipeline ?? (ownPipeline ??= createFramePipeline()) : null;
+    if (pipeline) {
+      if (!hookedPipelines.has(pipeline)) {
+        pipeline.hook(scene);
+        pipeline.hook(viewmodelScene);
+        hookedPipelines.add(pipeline);
       }
-      framePipeline.begin(renderer, { ...frameSettings, cameras: [camera, viewmodelCamera], reset: frameReset || Boolean(pose.motionBlurReset) });
-      frameReset = false;
-    } else if (framePipeline && !thumbnailSize && renderer.isWebGLRenderer && !renderer.getRenderTarget()) framePipeline.idle();
-    const needGrade = !thumbnailSize && !lookPostIsNeutral(look);
-    // The CS2 LUT alone reads the pipeline's finished frame directly instead of copying the canvas back.
-    const lutOnly = !needGrade && Boolean(csLut) && !thumbnailSize;
-    let resolved = null;
+      Object.assign(frameRequest, thumbnailSize ? FRAME_DEFAULTS : frameSettings);
+      frameRequest.look = thumbnailSize ? null : look;
+      // The monitor's small picture has a pipeline of its own and leaves the big one's history alone.
+      frameRequest.reset = Boolean(pose.monitor) || frameReset || Boolean(pose.motionBlurReset);
+      frameRequest.subpixel = pose.subpixel ?? null;
+      pipeline.begin(renderer, frameRequest);
+      if (!pose.monitor) frameReset = false;
+    }
+    const plainPicture = thumbnailSize || isDataPass(pose.pass);
+    const needGrade = !plainPicture && !lookPostIsNeutral(look);
+    const useLut = Boolean(csLut) && !plainPicture;
+    // The finished frame, for the last pass to draw onto the canvas.
+    let image = null;
     const baseExposure = renderer.toneMappingExposure;
     // CS maps with an environment layer use the map's CS2 curve and authored exposure; the rest keep ACES.
-    const sceneExposure = useSceneToneMapping(renderer, scene) ?? baseExposure;
+    const sceneExposure = useSceneToneMapping(renderer, scene, plainPicture ? undefined : pose.eyeExposure) ?? baseExposure;
+    if (sceneExposure !== lastSceneExposure) stillView?.invalidate();
+    lastSceneExposure = sceneExposure;
     renderer.toneMappingExposure = sceneExposure * (thumbnailSize ? 1 : look.exposure);
     try {
       drawScene(renderer, pose, mode, time, thumbnailSize);
+      if (mode === 'pov' && !plainPicture) utilityFx.whiteOut(renderer, camera, pose, showAll, () => { if (held) drawViewmodel(renderer, Boolean(pose.leftHand)); });
     } finally {
       staticVisibility?.restore();
       renderer.toneMappingExposure = baseExposure;
-      // Resolves the internal frame onto the canvas at full size (or, for the LUT, into a texture of that size); the grade
-      // below then runs there as before.
-      if (piped) resolved = framePipeline.end(renderer, { camera, toTexture: lutOnly });
+      // Resolves the frame once and binds the canvas. An upscaled frame that no pass follows is drawn there by the upscaler.
+      if (pipeline) image = pipeline.end(renderer, { camera, toTexture: needGrade || useLut });
+      pipeline = null;
     }
     if (needGrade) {
       // The CS2 LUT, grade and lens effects (look-post.mjs: bloom chain, halation, flare, streak, distortion, grain).
-      (gradePass ??= createLookPost(csLut)).render(renderer, look, time);
-    } else if (lutOnly) {
-      (lutPass ??= createLutPass(csLut)).render(renderer, resolved);
-    }
+      (gradePass ??= createLookPost(csLut)).render(renderer, look, pose.cameraTime ?? time, image, viewLook.moment(look, pose, time));
+    } else if (image) presentPass(useLut).render(renderer, image);
+    utilityFx.end(camera);
     cameraEuler.setFromQuaternion(camera.quaternion, 'YXZ');
     Object.assign(lastCamera, { x: camera.position.x, y: camera.position.y, z: camera.position.z,
       yaw: cameraEuler.y, pitch: cameraEuler.x, roll: cameraEuler.z,
-      fov: THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2) * 4 / 3)) });
+      fov: THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2) / punch * 4 / 3)) });
   }
+
+  // Right after the world is drawn, with the target it was drawn into still bound: occlusion queries test its depth (`target`
+  // is that render target, or null for the canvas), and the pipeline's own hooks run.
+  function worldDrawn(renderer, target, time, test = Boolean(target)) {
+    if (test) staticVisibility?.testOcclusion?.(renderer, camera, target);
+    pipeline?.worldDrawn(renderer, { camera, time });
+  }
+
+  const presentPass = useLut => useLut ? lutPass ??= createLutPass(csLut) : plainPass ??= createLutPass();
 
   function drawScene(renderer, pose, mode, time, thumbnailSize) {
     const propsChanged = map.mapProps?.show(pose.mapProps);
     const showBotEsp = pose.botEsp && pose.bots?.length && !thumbnailSize;
     if (routePreview.show(thumbnailSize ? undefined : pose.routePreview)) stillView?.invalidate();
-    if (cameraPathPreview.show(thumbnailSize ? undefined : pose.cameraPathPreview)) stillView?.invalidate();
+    if (pose.monitor) cameraPathPreview.hide();
+    else if (cameraPathPreview.show(thumbnailSize ? undefined : pose.cameraPathPreview, pose.cameraTime)) stillView?.invalidate();
     if (renderer !== shadowRenderer || renderer.info !== shadowRenderInfo) {
       for (const shadow of staticShadows) shadow.needsUpdate = true;
       shadowRenderer = renderer;
@@ -2088,16 +1880,22 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     const { x, y, z, yaw, pitch, crouched, vx, vz } = pose;
     const speed = Math.hypot(vx, vz);
     const { width, height } = thumbnailSize ?? renderer.domElement;
+    // Smoke, fire and explosions go over the world and read its depth, which a reused still image does not leave.
+    const smoky = !thumbnailSize && utilityFx.active(pose);
+    if (utilityFx.showHelpers(thumbnailSize ? undefined : pose, width, height)) stillView?.invalidate();
     const scopeLevel = mode === 'pov' && usesScope(pose.weapon) && pose.health > 0
       ? pose.scopeLevel ?? Number(Boolean(pose.scoped)) : 0;
     const dead = pose.health === 0;
     const fall = dead ? THREE.MathUtils.smoothstep(pose.deathAge ?? Infinity, 0, 0.48) : 0;
     const nextAspect = width / height;
     const magnification = WEAPONS[pose.weapon]?.zoom?.[scopeLevel - 1];
-    const absoluteZoomFov = WEAPONS[pose.weapon]?.zoomFov?.[scopeLevel - 1];
+    // A CS2 scope states its own FOV. Takes from before that keep the zoom they were made with.
+    const absoluteZoomFov = scopeLevel ? pose.zoomFov || (pose.weapon === AWP_SLOT && WEAPONS[AWP_SLOT].zoomFov[scopeLevel - 1]) : 0;
     const override = mode === 'free' ? pose.cameraOverride : undefined;
-    const nextFov = override ? sourceVerticalFov(override.fov) : mode === 'wide' ? 53 : absoluteZoomFov ? sourceVerticalFov(absoluteZoomFov)
+    const ownFov = override ? sourceVerticalFov(override.fov) : mode === 'wide' ? WIDE_VERTICAL_FOV : absoluteZoomFov ? sourceVerticalFov(absoluteZoomFov)
       : magnification ? zoomedFov(worldFov, magnification) : worldFov;
+    punch = thumbnailSize ? 1 : viewLook.punch(look, pose);
+    const nextFov = punch === 1 ? ownFov : zoomedFov(ownFov, 1 / punch);
     const nextFar = pose.reducedDistance ? 95 : override ? 900 : 450;
     if (nextAspect !== lastCamAspect || nextFov !== lastCamFov || nextFar !== lastCamFar) {
       camera.aspect = lastCamAspect = nextAspect;
@@ -2113,21 +1911,18 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       camera.position.copy(origin);
       camera.position.y = THREE.MathUtils.lerp(origin.y, y + 0.28, fall);
       camera.rotation.copy(poseRotation.set(pitch - fall * 0.24, yaw, fall * 0.9, 'YXZ'));
+      viewLook.feel(camera, look, pose, scopeLevel > 0);
     } else {
-      vector.set(mode === 'wide' ? 5.2 : 0.48, mode === 'wide' ? 2.5 : 0.55, mode === 'wide' ? 7.8 : 3.75);
-      if (mode === 'follow') vector.applyAxisAngle(THREE.Object3D.DEFAULT_UP, yaw);
-      let distance = vector.length();
-      direction.copy(vector).normalize();
-      ray.set(origin, direction);
-      for (const item of map.nearbySolids?.(x, z, distance + 1) ?? blockers) {
-        const blocker = blockers ? item : setBox(scratchBox, item);
-        if (!blocker.containsPoint(origin) && ray.intersectBox(blocker, hit)) distance = Math.min(distance, Math.max(0.14, hit.distanceTo(origin) - 0.13));
-      }
-      camera.position.copy(origin).addScaledVector(direction, distance);
-      camera.lookAt(x, y + (1.12 - 0.85 * fall) * (1 - (pose.stanceBlend ?? Number(Boolean(crouched))) * 0.32), z);
+      const chase = chaseCamera(mode, { x, y, z, eye: origin.y, yaw, stance: pose.stanceBlend ?? Number(Boolean(crouched)), fall }, map.nearbySolids?.(x, z, chaseReach(mode) + 1) ?? map.solids, chaseSpot);
+      camera.position.set(chase.x, chase.y, chase.z);
+      camera.rotation.copy(poseRotation.set(chase.pitch, chase.yaw, 0, 'YXZ'));
     }
-    // A free camera that starts at the player's eyes would sit inside the head, so the model steps aside until it flies off.
-    playerModel.visible = mode !== 'pov' && !(override && camera.position.distanceTo(origin) < 0.5);
+    viewLook.jolt(camera, look, pose, mode);
+    if (!thumbnailSize) viewLook.shake(camera, look, pose);
+    // A free camera that starts at the player's eyes would sit inside the head, so the model steps aside until it flies off. One that
+    // is fixed to the body (camera-rig.mjs) is meant to be that close.
+    playerModel.visible = mode !== 'pov' && !(override && !override.mounted && camera.position.distanceTo(origin) < 0.5) && !hidesPlayers(pose.pass) && !pose.hidePlayer;
+    if (!thumbnailSize) utilityFx.begin(renderer, camera, pose);
     // A hidden rig is not posed, so its ~150 bones need no world matrices: skip them in the scene's per-frame update.
     playerModel.matrixWorldAutoUpdate = playerModel.visible;
     const team = pose.team === 'ct' ? 'ct' : 't';
@@ -2163,7 +1958,9 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       const playerFlash = actorGunFlash(playerModel.userData.localActor);
       if (playerFlash) {
         const fireAge = dead || WEAPONS[pose.weapon]?.melee ? Infinity : pose.fireAge ?? (pose.shot ? 0 : Infinity);
-        poseActorMuzzleFlash(playerFlash, fireAge, time - fireAge, suppressedWeapons.has(WEAPONS[pose.weapon]?.name) ? 0.45 : 1);
+        // The CS2 share already counts the silencer; the others also go by the model's own.
+        poseActorMuzzleFlash(playerFlash, fireAge, time - fireAge, flashShare(pose.weapon, pose.unsilenced), WEAPONS[pose.weapon]?.cs2 ? false : playerFlash.suppressed);
+        poseSilencer(playerFlash.silencer, Boolean(pose.unsilenced));
       }
       if (!playerModel.userData.localActor?.cs2) {
         playerModel.rotation.z = fall * 1.45;
@@ -2179,14 +1976,16 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     // A fresh shadow map also needs geometry behind the camera.
     const blurStrength = Number.isFinite(pose.motionBlur)
       ? THREE.MathUtils.clamp(pose.motionBlur, 0, 1.5) : 0;
-    // The frame pipeline's targets count as the screen (screen-target.mjs).
-    const focusing = look.dof > 0 && renderer.isWebGLRenderer && !thumbnailSize && onScreen(renderer);
-    const canBlur = blurStrength > 0 && renderer.isWebGLRenderer && !thumbnailSize &&
-      mode !== 'wide' && onScreen(renderer);
+    // Both filter the world by itself, through the pipeline's surface.
+    const dataPass = Boolean(pipeline) && isDataPass(pose.pass);
+    const focusing = look.dof > 0 && Boolean(pipeline) && !thumbnailSize && !dataPass;
+    // Colours, lights and outlines on the world itself (view-look.mjs), before the filters.
+    const styled = Boolean(pipeline) && !thumbnailSize && !dataPass && viewLook.styled(look);
+    const canBlur = blurStrength > 0 && Boolean(pipeline) && !thumbnailSize && !dataPass && mode !== 'wide';
     const cameraOnly = renderer.isWebGLRenderer && !dynamicShadows && !staticShadows.some(shadow => shadow.needsUpdate);
     // Occlusion queries also run under camera motion blur: they test the blur pass's world target.
     const useOcclusion = cameraOnly && staticVisibility && !thumbnailSize && !pose.playback &&
-      !focusing && onScreen(renderer);
+      !focusing && !styled && onScreen(renderer);
     const cullActors = cameraOnly && map.teamModels;
     if (cameraOnly && (staticVisibility || cullActors)) {
       camera.updateMatrixWorld();
@@ -2204,16 +2003,16 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     for (let index = 0; index < bots.length; index += 1) {
       const model = bots[index];
       const row = pose.bots?.[index];
-      model.visible = Boolean(row);
+      // Seen through a bot's eyes, his own head is not in the way.
+      model.visible = Boolean(row) && override?.inside !== index && !(pose.hiddenBots >> index & 1);
       model.matrixWorldAutoUpdate = model.visible;
       if (model.visible) {
         const defeated = row[5] === 0;
         const deathAge = defeated ? pose.botDeathAges?.[index] ?? BOT_FALL_SECONDS : null;
-        const enemyOnly = Boolean(pose.practiceBots || (pose.bots?.length ?? 0) <= 5);
-        const isEnemy = Boolean(enemyOnly || index >= 4);
-        const preferred = map.teamModels ? null : botAgentCodeForSlot(index, {
-          practiceBots: Boolean(pose.practiceBots),
-          enemyOnly,
+        const allies = alliedBotCount(pose);
+        const isEnemy = index >= allies;
+        const preferred = map.teamModels ? null : botAgentCodeForSlot(isEnemy ? index - allies : index, {
+          enemyOnly: isEnemy,
           playerAgent: pose.agentCode ?? 'Wushu',
         });
         const localBot = map.teamModels ? map.teamModels.get(isEnemy ? opposingTeam : team) : resolveLocalPlayer(localPlayers, preferred);
@@ -2286,6 +2085,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
             model.visible = viewFrustum.intersectsBox(scratchBox);
             // Keep live gait and falls advancing off camera. A take can reconstruct either on demand.
             // An unposed rig keeps its last bones; leave it out of the scene's world-matrix update until it is back in view.
+            if (!model.visible) rigHitboxes.skipped(model);
             if (!model.visible && (!defeated || pose.botDeathAnim)) { model.matrixWorldAutoUpdate = false; continue; }
           }
         }
@@ -2304,12 +2104,15 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
         botPoseScratch.weapon = botGun ? pose.botWeapon : 0;
         botPoseScratch.equipAge = ud.drawAt == null ? Infinity : time - ud.drawAt;
         poseActor(model, botPoseScratch, defeated ? 0 : time + index * 0.23, botSpeed, extra);
+        if (cs2 && model.visible && !defeated) rigHitboxes.drawn(model, ud.localActor.model, row, !pose.playback);
+        else rigHitboxes.skipped(model);
         // A take keeps only each tick's shot flag: the flash runs from the first frame that shows a firing tick.
         if (row[6] && ud.shotRow !== row) { ud.shotRow = row; ud.shotAt = time; }
         if (!(time >= (ud.shotAt ?? -Infinity))) { ud.shotAt = -Infinity; ud.shotRow = null; }
         const fireAge = defeated ? Infinity : Math.min(botFireAges[index], time - (ud.shotAt ?? -Infinity));
         const gunFlash = actorGunFlash(ud.localActor);
-        if (gunFlash) poseActorMuzzleFlash(gunFlash, fireAge, time - fireAge + index * 0.37);
+        if (gunFlash) poseActorMuzzleFlash(gunFlash, fireAge, time - fireAge + index * 0.37, botGun ? flashShare(pose.botWeapon) : 1,
+          botGun ? false : gunFlash.suppressed);
         // Static appearances and box actors lack a skeletal death animation. Tip them onto their back.
         const hasDeathClip = Boolean(cs2 || pickDeathAction(ud.localActor?.actions, deathZone, index)
           || (ud.localActor?.deathBones?.pelvis && ud.localActor?.mixer));
@@ -2343,7 +2146,13 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       teammateModel.visible = true;
       poseActor(teammateModel, teammate, time, teammate.speed);
     } else if (teammateModel) teammateModel.visible = false;
-    const nextHeld = mode === 'pov' && pose.health > 0 && !scopeLevel && !pose.hideViewmodel ? viewWeapons[pose.weapon] : undefined;
+    if (hidesPlayers(pose.pass)) {
+      for (const model of bots) model.visible = false;
+      if (teammateModel) teammateModel.visible = false;
+    }
+    stagedActors.show(pose, { frustum: cullActors ? viewFrustum : null, inside: override?.inside, eye: override && !override.mounted ? camera.position : null, hide: Boolean(thumbnailSize) || hidesPlayers(pose.pass), time });
+    if (!thumbnailSize) viewLook.hidePlayers(look);
+    const nextHeld = mode === 'pov' && pose.health > 0 && !scopeLevel && !pose.hideViewmodel && !hidesPlayers(pose.pass) && !viewLook.hides(look, 'weapon') ? viewWeapons[pose.weapon] : undefined;
     if (nextHeld !== held) {
       if (held) weaponRack.add(held);
       if (nextHeld) viewmodelScene.add(nextHeld);
@@ -2354,7 +2163,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       const index = pose.weapon;
       const gloveTeam = pose.team === 'ct' || pose.team === 't' ? pose.team : map.team;
       useLocalWeapon(model, weaponAt(index, pose.weaponAsset), true, gloveFor(gloveTeam), gloveRigFor(gloveTeam), sleeveFor(gloveTeam));
-      const motion = viewmodelMotion(pose, time, !counterStrike);
+      const motion = viewmodelMotion(pose, time, true, WEAPONS[index]);
       const melee = WEAPONS[index].category === 'Melee';
       const local = model.userData.local;
       const authored = Boolean(local?.eye || local?.source.cameraSpace);
@@ -2364,9 +2173,9 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       // A take's own viewmodel (editor) may frame past CS2's convar limits; localOffset still bounds it.
       const [offsetX, offsetY, offsetZ] = counterStrike && !pose.viewmodelFree ? clampCs2ViewmodelOffset(offsets) : offsets;
       const [gripX, gripY, gripZ] = local?.source.firstPersonOffset ?? defaultViewmodelOffset;
-      const baseX = authored ? local.cameraOffset?.x ?? 0 : 0.23;
-      const baseY = authored ? local.cameraOffset?.y ?? 0 : melee ? -0.21 : -0.29;
-      const baseZ = authored ? local.cameraOffset?.z ?? 0 : melee ? -0.52 : -0.41;
+      const baseX = authored ? 0 : 0.23;
+      const baseY = authored ? 0 : melee ? -0.21 : -0.29;
+      const baseZ = authored ? 0 : melee ? -0.52 : -0.41;
       model.position.set(baseX + gripX + motion.x + kick.x + localOffset(offsetX),
         baseY + gripY + motion.y + kick.y + localOffset(offsetY),
         baseZ + gripZ + (motion.z ?? 0) + kick.z - localOffset(offsetZ));
@@ -2390,12 +2199,13 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       const row = pose.bots?.[index];
       if (model.visible && row && row[5] <= 0) shadowCount = addFallShadows(model, shadowCount);
     }
+    shadowCount = stagedActors.shadows(pose, shadowCount, addFallShadows);
     contactShadows.count = shadowCount;
     contactShadows.visible = shadowCount > 0;
     if (contactShadows.visible) contactShadows.instanceMatrix.needsUpdate = true;
-    const effectsActive = updateShotEffects(pose.tracers, pose.impacts, camera, botMuzzleStart);
+    const effectsActive = impactFx.update(viewLook.hides(look, 'effects') ? { ...pose, tracers: undefined, impacts: undefined, shots: undefined } : pose, camera, { height, muzzleOf: gunMuzzle, ownMuzzle: heldMuzzle, mirrored: mode === 'pov' && Boolean(pose.leftHand), firstPerson: mode === 'pov' });
     if (effectsActive) stillView?.invalidate();
-    const grenades = pose.thrownGrenades ?? [];
+    const grenades = utilityFx.grenades(pose);
     for (const [id, model] of grenadeModels) {
       if (grenades.some(grenade => grenade.id === id && grenade.slot === model.userData.grenadeSlot && grenade.age >= 0)) continue;
       model.removeFromParent();
@@ -2410,6 +2220,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
         if (!asset) continue;
         model = cloneRig(asset.scene);
         model.userData.grenadeSlot = grenade.slot;
+        model.userData.grenadeAsset = asset;
         grenadeModels.set(grenade.id, model);
         scene.add(model);
       }
@@ -2419,52 +2230,80 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     }
     editorSky?.update(time);
     if (Number.isFinite(time)) CS_EFFECT_TIME.value = time;
-    let blurred = false;
+    pipeline?.beforeWorld(renderer, { camera, time });
+    let filtered = false;
     // Depth of field takes over the world pass (and the camera motion blur with it).
-    if (focusing) {
+    if (dataPass && pose.pass.kind !== 'matte') {
       motionBlur?.release();
-      (depthOfField ??= createDepthOfFieldPass()).renderWorld(renderer, scene, camera, look.dof, look.focus);
-      blurred = true;
+      viewPasses ??= createViewPasses();
+      const drawn = () => worldDrawn(renderer, null, time);
+      if (pose.pass.kind === 'depth') viewPasses.depth(renderer, scene, camera, pipeline.worldSource, pose.pass, drawn);
+      else viewPasses.normal(renderer, scene, camera, pipeline.worldSource, [playerModel, teammateModel, ...bots, ...stagedActors.models], drawn);
+      filtered = true;
     } else {
-      depthOfField?.release();
+      const { worldSource } = pipeline ?? {};
+      const drawn = () => {
+        worldDrawn(renderer, null, time);
+        if (styled) viewLook.style(renderer, { scene, camera, source: worldSource, look, pose, time, sun: currentSun() });
+      };
+      if (focusing) depthOfField ??= createDepthOfFieldPass();
+      const focus = focusing ? viewLook.focus(look, pose, camera, mode === 'pov') : 1;
+      const lens = focusing ? viewLook.lens(look, camera, pose.focusAid) : null;
       if (canBlur) {
         motionBlur ??= createMotionBlurPass();
-        blurred = motionBlur.renderWorld(renderer, scene, camera, blurStrength, time, pose.motionBlurReset,
-          useOcclusion ? (worldRenderer, target) => staticVisibility.testOcclusion?.(worldRenderer, camera, target) : undefined);
-      } else motionBlur?.release();
-    }
-    let renderedWorld = false;
-    if (blurred) stillView?.invalidate();
-    else {
-      if (stillView && renderer.copyFramebufferToTexture) {
-        const stillWorld = !thumbnailSize && mode === 'pov' && !propsChanged && !teammate && !pose.bots?.length && !pose.tracers?.length &&
-          !grenades.length && !weatherActive && !renderer.getRenderTarget();
-        renderedWorld = stillView.draw(renderer, scene, camera, stillWorld);
-      } else {
+        // The focus goes on the world first, in the same surface, and the blur then smears the finished picture.
+        const source = !focusing ? worldSource : { bind: worldSource.bind, resolve(target) {
+          depthOfField.filter(target, camera, worldSource.resolve(target), look.dof, focus, lens);
+          return worldSource.resolve(target);
+        } };
+        filtered = motionBlur.renderWorld(renderer, scene, camera, blurStrength, pose.cameraTime ?? time, pose.motionBlurReset, source,
+          styled ? drawn : (_, target) => worldDrawn(renderer, useOcclusion ? target : null, time));
+      } else if (focusing || !pose.monitor) motionBlur?.release();
+      if (!filtered && (focusing || (styled && !pipeline.native()))) {
+        // Without a focus this only carries the styled world over to the target of the upscaled frame.
+        (depthOfField ??= createDepthOfFieldPass()).renderWorld(renderer, scene, camera, focusing ? look.dof : 0, focus, worldSource, drawn, lens);
+        filtered = true;
+      } else if (!filtered && styled) {
+        worldSource.bind(renderer);
         renderer.render(scene, camera);
-        renderedWorld = true;
+        drawn();
+        filtered = true;
       }
     }
-    if (useOcclusion && renderedWorld) staticVisibility?.testOcclusion?.(renderer, camera);
-    if (framePipeline?.active()) {
-      // The world is drawn: screen-space atmosphere goes on it now, under the scope, viewmodel and overlays. Depth of field
-      // and motion blur drew the world into their own targets, so the world's depth is theirs.
-      const ownDepth = focusing ? depthOfField?.depthTexture() : blurred && canBlur ? motionBlur?.depthTexture() : null;
-      framePipeline.afterWorld(renderer, { camera, look, time, sun: currentSun(), depthTexture: ownDepth ?? null, shelter: weather.shelter() });
+    if (filtered) stillView?.invalidate();
+    else {
+      let renderedWorld = true;
+      // Only a frame drawn straight at the canvas's size is kept: the temporal upscaler gathers a still picture by itself, and
+      // the atmosphere needs the world's depth.
+      if (stillView && (pipeline ? pipeline.native() && worldFxIsNeutral(look) : renderer.copyFramebufferToTexture)) {
+        const stillWorld = !thumbnailSize && !pose.pass && !pose.monitor && !pose.subpixel && mode === 'pov' && !propsChanged && !teammate && !pose.bots?.length && !pose.staged && !pose.tracers?.length &&
+          !grenades.length && !weatherActive && !smoky && !editorSky?.mesh.visible && (pipeline || !renderer.getRenderTarget()) &&
+          !driftingCards.some(card => card.visible && viewFrustum.intersectsObject(card));
+        renderedWorld = stillView.draw(renderer, scene, camera, stillWorld, pipeline);
+      } else renderer.render(scene, camera);
+      if (renderedWorld) worldDrawn(renderer, useOcclusion ? renderer.getRenderTarget() : null, time, useOcclusion);
     }
-    if (scopeLevel) {
+    // The world is drawn: screen-space atmosphere goes on it now, under the scope, viewmodel and overlays.
+    pipeline?.afterWorld(renderer, { camera, look: dataPass ? null : look, time, sun: currentSun(), shelter: weather.shelter() });
+    if (dataPass && pose.pass.kind === 'matte') (viewPasses ??= createViewPasses()).matte(renderer, scene, camera, [playerModel, teammateModel, ...bots, ...stagedActors.models]);
+    // S still holds the world's depth, whatever filtered its colour.
+    if (smoky && !dataPass) utilityFx.render(renderer, camera, pose, pipeline?.worldDepth());
+    if (scopeLevel && !dataPass) {
       const csgoScope = counterStrike || pose.weapon === AWP_SLOT;
       const blur = csgoScope
-        ? stepScopeBlur(scopeBlur, scopeBlurHalfWidth(scopedSpread(pose, pose.weapon), camera.fov), time)
+        ? stepScopeBlur(scopeBlur, scopeBlurHalfWidth(pose.inaccuracy === undefined ? scopedSpread(pose, pose.weapon)
+          : scopeError(WEAPONS[pose.weapon].cs2, pose.inaccuracy), camera.fov), time)
         : 0;
       scopeView.draw(renderer, camera.aspect, pose.weapon === OPERATOR_SLOT || operatorSteady(pose), { csgo: csgoScope, blur });
-    } else scopeBlur.time = null;
+    } else {
+      scopeBlur.width = 0;
+      scopeBlur.time = null;
+    }
     if (!held) {
-      if (showBotEsp) (botEsp ??= createBotEsp()).draw(renderer, camera, pose);
+      if (showBotEsp) drawBotEsp(renderer, pose);
       return;
     }
 
-    const { autoClear } = renderer;
     const authored = Boolean(held.userData.local?.eye);
     const cameraSpace = Boolean(held.userData.local?.source.cameraSpace);
     const leftHand = Boolean(pose.leftHand);
@@ -2474,7 +2313,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     const distance = !counterStrike && authored && category !== 'Pistol' ? 0.1 : 0;
     const nextVmNear = viewmodelNear + distance;
     viewmodelCamera.position.z = distance;
-    const { min, max } = CS2_VIEWMODEL_FOV;
+    const { min, max } = CS_VIEWMODEL_FOV;
     const requestedFov = Number.isFinite(pose.viewmodelFov)
       ? pose.viewmodelFree ? THREE.MathUtils.clamp(pose.viewmodelFov, 40, 110)
         : THREE.MathUtils.clamp(pose.viewmodelFov, counterStrike ? min : 46, max)
@@ -2503,28 +2342,42 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
         viewmodelKey.position.sub(lightTarget).normalize().applyQuaternion(inverseViewRotation);
         if (leftHand) viewmodelKey.position.x *= -1;
         viewmodelKey.color.copy(sceneKey.color);
-        viewmodelKey.intensity = sceneKey.intensity * 0.55;
+        // The whole sun where it reaches the weapon (map-probe-light.mjs), as the game lights it; without its shadow map a share of it.
+        viewmodelKey.intensity = sceneKey.intensity * (scene.userData.csToneMapping && sunAtEye(sceneKey) ? 1 : 0.55);
       }
     }
+    if (dataPass) viewPasses.paintViewmodel(viewmodelScene, pose.pass.kind, () => drawViewmodel(renderer, leftHand));
+    else drawViewmodel(renderer, leftHand);
+    if (showBotEsp) drawBotEsp(renderer, pose);
+  }
+
+  function drawViewmodel(renderer, leftHand) {
+    const { autoClear } = renderer;
     viewmodelScene.scale.x = leftHand ? -1 : 1;
     try {
       renderer.autoClear = false;
       renderer.clearDepth();
+      probeLightAtEye(camera);
       renderer.render(viewmodelScene, viewmodelCamera);
     } finally {
+      probeLightAtEye(null);
+      sunAtEye(null);
       viewmodelScene.scale.x = 1;
       renderer.autoClear = autoClear;
     }
-    if (showBotEsp) (botEsp ??= createBotEsp()).draw(renderer, camera, pose);
   }
 
+  let disposed = false;
   function dispose() {
+    disposed = true;
+    releaseProbeLight(scene.userData.worldProbes);
     for (const model of grenadeModels.values()) {
       model.removeFromParent();
       model.traverse(node => { if (node.isSkinnedMesh) node.skeleton.dispose(); });
     }
     grenadeModels.clear();
     // Detach cloned rigs first. Their geometry, textures and team materials belong to the shared armory.
+    stagedActors.clear();
     for (const weapon of viewWeapons) useLocalWeapon(weapon);
     for (const actor of [playerModel, ...bots, ...(teammateModel ? [teammateModel] : [])]) {
       useLocalWeapon(actor.userData.weapon);
@@ -2534,22 +2387,28 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     staticVisibility?.dispose?.();
     routePreview.dispose();
     cameraPathPreview.dispose();
+    utilityFx.dispose();
+    impactFx.dispose();
     weather.dispose();
     motionBlur?.dispose();
     editorSky?.dispose();
     depthOfField?.dispose();
     gradePass?.dispose();
     lutPass?.dispose();
+    plainPass?.dispose();
+    ownPipeline?.dispose();
     csLut?.dispose();
     botEsp?.dispose();
+    viewPasses?.dispose();
+    viewLook.dispose();
     scopeView.dispose();
     const geometries = new Set();
     const materials = new Set();
     const textures = new Set();
-    const mapWeaponScenes = [...(map.weapons?.values() ?? [])].flatMap(asset => [asset.scene, asset.firstPerson?.scene].filter(Boolean));
-    const teamScenes = [...(map.teamModels?.values() ?? [])].flatMap(asset => [asset.scene, asset.sleeves].filter(Boolean));
-    if (map.ctHands) teamScenes.push(map.ctHands.scene);
-    if (map.gloveLayers) for (const rig of map.gloveLayers.values()) if (rig?.scene) teamScenes.push(rig.scene);
+    const mapWeaponScenes = map.sharedNativeAssets ? [] : [...(map.weapons?.values() ?? [])].flatMap(asset => [asset.scene, asset.firstPerson?.scene].filter(Boolean));
+    const teamScenes = map.sharedNativeAssets ? [] : [...(map.teamModels?.values() ?? [])].flatMap(asset => [asset.scene, asset.sleeves].filter(Boolean));
+    if (!map.sharedNativeAssets && map.ctHands) teamScenes.push(map.ctHands.scene);
+    if (!map.sharedNativeAssets && map.gloveLayers) for (const rig of map.gloveLayers.values()) if (rig?.scene) teamScenes.push(rig.scene);
     for (const root of [scene, viewmodelScene, weaponRack, ...mapWeaponScenes, ...teamScenes]) {
       root.traverse(node => {
         node.shadow?.dispose();
@@ -2563,7 +2422,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       disposeMapTextureSources(root);
       root.clear();
     }
-    const shared = new Set([muzzleFlareTexture, bulletHoleTex, impactPuffTex, contactShadowTex]);
+    const shared = new Set([muzzleFlareTexture, contactShadowTex, ...impactFx.textures]);
     for (const material of materials) {
       for (const value of Object.values(material)) {
         if (value?.isTexture && !shared.has(value)) textures.add(value);
@@ -2589,7 +2448,9 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
 
   // Compiles map shaders on the driver's parallel path and uploads map textures a few at a time,
   // so the first drawn frame doesn't stall on hundreds of uploads. Stops early when cancelled.
-  async function prewarm(renderer, { budgetMs = 6, uploadTextures = true, cancelled = () => false } = {}) {
+  async function prewarm(renderer, { budgetMs = 6, uploadTextures = true, cancelled = () => false, foreground = false } = {}) {
+    const sliceBudget = foreground ? Math.max(budgetMs, 20) : budgetMs;
+    const yieldSlice = () => new Promise(resolve => setTimeout(resolve, 0));
     useSceneToneMapping(renderer, scene)
     // Temporarily mount CS2 team rigs on two bots during compileAsync so SkinnedMesh & contact-shadow
     // shader programs compile up front instead of hitching the first frame an enemy rounds a corner.
@@ -2628,20 +2489,24 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     for (const program of renderer.info?.programs ?? []) {
       if (program.isReady?.() === false) continue
       program.getUniforms?.()
-      if (performance.now() - sliceStart < budgetMs) continue
-      await new Promise(resolve => setTimeout(resolve, 0))
+      if (performance.now() - sliceStart < sliceBudget) continue
+      await yieldSlice()
       if (cancelled()) return false
       sliceStart = performance.now()
     }
-    if (!uploadTextures) return true
+    if (!uploadTextures) {
+      if (map.sharedNativeAssets) pinCompiledPrograms(renderer)
+      return true
+    }
     for (const texture of sceneTextures()) {
       if (texture.isRenderTargetTexture || texture.isVideoTexture) continue
       renderer.initTexture(texture)
-      if (performance.now() - sliceStart < budgetMs) continue
-      await new Promise(resolve => setTimeout(resolve, 0))
+      if (performance.now() - sliceStart < sliceBudget) continue
+      await yieldSlice()
       if (cancelled()) return false
       sliceStart = performance.now()
     }
+    if (map.sharedNativeAssets) pinCompiledPrograms(renderer)
     return true
   }
 
@@ -2664,15 +2529,15 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
   async function releaseTextureSources(renderer, { budgetMs = 2, cancelled = () => false } = {}) {
     const uploaded = texture => renderer.properties.get(texture).__version === texture.version
     const budget = typeof budgetMs === 'function' ? budgetMs : () => budgetMs
-    let sliceStart = performance.now()
+    const pace = createUploadPace({ budget })
     for (const texture of sceneTextures()) {
       if (texture.isRenderTargetTexture || texture.isVideoTexture || uploaded(texture)) continue
-      if (performance.now() - sliceStart >= budget()) {
+      if (pace.full(texture)) {
         await new Promise(resolve => requestAnimationFrame(resolve))
         if (cancelled()) return 0
-        sliceStart = performance.now()
+        pace.nextFrame()
       }
-      renderer.initTexture(texture)
+      pace.upload(texture, () => renderer.initTexture(texture))
     }
     return cancelled() ? 0 : releaseMapBitmapsInSlices(scene, uploaded, budget, cancelled, () => new Promise(resolve => requestAnimationFrame(resolve)))
   }
@@ -2681,15 +2546,19 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
   // parallel path and textures upload a few milliseconds per frame, so the armory and the first
   // draw of the new viewmodel no longer stall on a synchronous link and a burst of uploads.
   let hotbarWarm = Promise.resolve();
-  function warmHotbar(renderer, slots, team = map.team) {
-    hotbarWarm = hotbarWarm.then(() => warmHotbarNow(renderer, slots, team)).catch(error => {
+  function warmHotbar(renderer, slots, team = map.team, options = {}) {
+    hotbarWarm = hotbarWarm.then(() => warmHotbarNow(renderer, slots, team, options)).catch(error => {
       console.warn('Could not prepare weapon graphics.', error);
     });
+    // The owner of the weapons' textures may close their decoded copies now (native-assets.mjs).
+    if (onWeaponsUploaded) void hotbarWarm.then(onWeaponsUploaded);
     return hotbarWarm;
   }
 
-  async function warmHotbarNow(renderer, slots, team) {
+  async function warmHotbarNow(renderer, slots, team, { foreground = false } = {}) {
     if (!renderer.isWebGLRenderer || renderer.getRenderTarget()) return;
+    const texBudgetMs = foreground ? 45 : 4;
+    const yieldTex = foreground ? yieldMacrotask : () => new Promise(resolve => requestAnimationFrame(resolve));
     // A warm-up holds for one renderer and one pair of hands: another glove, glove rig or sleeve brings textures of its own.
     const hands = { info: renderer.info, glove: gloveFor(team), rig: gloveRigFor(team), sleeve: sleeveFor(team) };
     const warmed = asset => {
@@ -2742,14 +2611,16 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
             for (const value of Object.values(material)) if (value?.isTexture) textures.add(value);
           }
         });
-        let sliceStart = performance.now();
+        const pace = createUploadPace({ budget: () => texBudgetMs });
         for (const texture of textures) {
           if (renderer.properties.get(texture).__version === texture.version) continue;
-          if (performance.now() - sliceStart >= 4) {
-            await new Promise(resolve => requestAnimationFrame(resolve));
-            sliceStart = performance.now();
+          if (pace.full(texture)) {
+            await yieldTex();
+            pace.nextFrame();
           }
-          renderer.initTexture(texture);
+          // A weapon released during the wait has closed its images: uploading one would throw.
+          if (weaponAt(slot) !== asset) break;
+          pace.upload(texture, () => renderer.initTexture(texture));
         }
         if (weaponAt(slot) !== asset) continue;
         // One draw in the tiny target finishes uniform discovery and buffer setup.
@@ -2777,6 +2648,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
 
   function releaseWeaponAsset(asset) {
     if (!asset) return;
+    stagedActors.releaseWeapon(asset);
     for (const weapon of viewWeapons) {
       if (weapon.userData.local?.source === asset) useLocalWeapon(weapon);
     }
@@ -2784,6 +2656,12 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       const weapon = actor?.userData.weapon;
       if (weapon?.userData.local?.source === asset) useLocalWeapon(weapon);
       if (actor?.userData.localActor?.heldAsset === asset) setActorHeldWeapon(actor);
+    }
+    for (const [id, model] of grenadeModels) {
+      if (model.userData.grenadeAsset !== asset) continue;
+      model.removeFromParent();
+      model.traverse(node => { if (node.isSkinnedMesh) node.skeleton.dispose(); });
+      grenadeModels.delete(id);
     }
   }
 
@@ -2841,13 +2719,31 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     const passes = [];
     if (blur) passes.push((motionBlur ??= createMotionBlurPass()).warm(renderer));
     if (esp) passes.push((botEsp ??= createBotEsp()).warm(renderer));
+    // The passes that put a finished frame on the canvas: with and without a grade, as a match can switch between them.
+    passes.push(warmPasses(renderer, [...(gradePass ??= createLookPost(csLut)).passes(look), ...presentPass(Boolean(csLut)).passes(),
+      ...(stillView?.passes() ?? [])], { cancelled: () => disposed }));
+    // The smoke off the gun's own barrel is drawn with the gun, under that scene's lights.
+    passes.push(warmHidden(renderer, viewmodelScene, viewmodelCamera, { cancelled: () => disposed }));
     // The first corpse of a session would otherwise build its ragdoll on cold code, on the kill frame.
-    const rigSource = map.teamModels?.values().next().value;
-    if (rigSource?.scene && map.spawn) warmRagdoll(() => cloneSkeleton(rigSource.scene), ragdollWorld, map.spawn);
+    if (!ragdollWarmed) {
+      const rigSource = map.teamModels?.values().next().value;
+      if (rigSource?.scene && map.spawn) {
+        warmRagdoll(() => cloneSkeleton(rigSource.scene), ragdollWorld, map.spawn);
+        ragdollWarmed = true;
+      }
+    }
     staticVisibility?.restore();
     const culled = [];
+    // Tracers, impacts, sparks, blood and corpse shadows are instanced meshes that stay hidden until the first shot: draw one
+    // instance of each, or that shot waits for their shaders and buffers.
+    const hidden = [];
     scene.traverse(node => {
       if (node.isMesh && node.frustumCulled) { culled.push(node); node.frustumCulled = false; }
+      if (node.isInstancedMesh && (!node.visible || !node.count)) {
+        hidden.push([node, node.visible, node.count]);
+        node.visible = true;
+        node.count = Math.max(1, node.count);
+      }
     });
     const target = new THREE.WebGLRenderTarget(8, 8, { colorSpace: renderer.outputColorSpace, internalFormat: 'RGBA8' });
     target.isXRRenderTarget = true;
@@ -2855,10 +2751,12 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     try {
       renderer.setRenderTarget(target);
       renderer.render(scene, camera);
+      if (map.sharedNativeAssets) pinCompiledPrograms(renderer);
       passes.push(scopeView.warm(renderer));
     } finally {
       renderer.setRenderTarget(previousTarget);
       for (const node of culled) node.frustumCulled = true;
+      for (const [node, visible, count] of hidden) { node.visible = visible; node.count = count; }
       target.dispose();
     }
     passes.push(warmWorldModels(renderer, [...map.weapons?.keys() ?? []].filter(slot =>
@@ -2887,13 +2785,13 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     const compiling = [];
     try {
       renderer.setRenderTarget(target);
-      for (const { models } of entries) for (const model of models) compiling.push(renderer.compileAsync(model, camera, scene));
+      for (const { models } of entries) for (const model of models) compiling.push(renderer.compileAsync(singlePassTransparent(model), camera, scene));
     } finally {
       renderer.setRenderTarget(previousTarget);
       target.dispose();
     }
     await Promise.all(compiling);
-    let sliceStart = performance.now();
+    const pace = createUploadPace({ budget: () => 4 });
     for (const { slot, asset, models } of entries) {
       const textures = new Set();
       for (const model of models) model.traverse(node => {
@@ -2902,13 +2800,13 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
         }
       });
       for (const texture of textures) {
-        if (performance.now() - sliceStart >= 4) {
-          await new Promise(resolve => setTimeout(resolve, 0));
-          sliceStart = performance.now();
+        if (pace.full(texture)) {
+          await new Promise(resolve => requestAnimationFrame(resolve));
+          pace.nextFrame();
         }
         // A weapon released meanwhile (another map, a smaller armory) is not uploaded again.
         if (map.weapons?.get(slot) !== asset) break;
-        renderer.initTexture(texture);
+        pace.upload(texture, () => renderer.initTexture(texture));
       }
     }
   }
@@ -2944,18 +2842,67 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       }
       stillView?.invalidate();
     },
+    /** The hitbox capsules on a live bot's drawn bones, in its own frame, or null when it was not drawn (match.mjs hitboxPose). */
+    botHitboxes: index => bots[index] ? rigHitboxes.read(bots[index], true) : null,
+    /**
+     * Where a bone of somebody in a take is, for a camera fixed to it (camera-subject.mjs): { x, y, z, q } in the world, or null on a
+     * body that has none. `index` is a bot, or undefined for the recorded player. The body is posed the way draw() poses it.
+     */
+    bodyPart(pose, index, boneName, time) {
+      const staged = pose.staged?.list.find(entry => entry.index === (index ?? PLAYER_ENTRY));
+      if (staged) {
+        useRagdollTuning(pose.ragdoll);
+        const bone = stagedActors.boneOf(staged, pose, boneName, time);
+        if (!bone) return null;
+        const place = new THREE.Vector3(), turn = new THREE.Quaternion();
+        bone.matrixWorld.decompose(place, turn, new THREE.Vector3());
+        return { x: place.x, y: place.y, z: place.z, q: turn.toArray() };
+      }
+      const row = index === undefined ? null : pose.bots?.[index];
+      const model = index === undefined ? playerModel : bots[index];
+      const team = pose.team === 'ct' ? 'ct' : 't';
+      const enemy = index !== undefined && index >= alliedBotCount(pose);
+      const source = map.teamModels?.get(enemy ? (team === 'ct' ? 't' : 'ct') : team);
+      if (!source || !model || (index !== undefined && !row)) return null;
+      if (index === undefined) useLocalActor(model, source, 'ally');
+      else useLocalActor(model, source, enemy ? 'enemy' : 'ally', { outline: false });
+      const local = model.userData.localActor;
+      const bone = local?.cs2 && local.model.getObjectByName(boneName);
+      if (!bone) return null;
+      useRagdollTuning(pose.ragdoll);
+      const dead = row ? row[5] === 0 : pose.health === 0;
+      const extra = { anim: (row ? pose.botAnim?.[index] : pose.anim) ?? null, death: null, world: ragdollWorld };
+      if (dead) {
+        extra.anim = null;
+        extra.death = row ? fillDeath({}, pose.botDeathElapsed?.[index] ?? LONG_DEAD_SECONDS, pose.botDeathZones?.[index] ?? 'body', pose.botDeathCrouched?.[index], index,
+          pose.botDeathYaws?.[index], pose.botDeathAnim?.[index], pose.botDeathPitches?.[index], pose.botDeathPoints?.[index])
+          : fillDeath({}, pose.deathAge ?? LONG_DEAD_SECONDS, pose.deathZone, pose.deathCrouched ?? pose.crouched, 0, pose.deathYaw, pose.deathAnim, pose.deathPitch, pose.deathPoint);
+      }
+      const speed = row ? pose.botSpeeds?.[index] ?? 0 : Math.hypot(pose.vx, pose.vz);
+      poseActor(model, row ? { x: row[0], y: row[1], z: row[2], yaw: row[3], pitch: row[4], shot: !dead && row[6], botIndex: index } : pose, time, speed, extra);
+      model.matrixWorldAutoUpdate = true;
+      bone.updateWorldMatrix(true, false);
+      const place = new THREE.Vector3(), turn = new THREE.Quaternion();
+      bone.matrixWorld.decompose(place, turn, new THREE.Vector3());
+      return { x: place.x, y: place.y, z: place.z, q: turn.toArray() };
+    },
+    /** `find(slot, id)` is the paint of a gun an actor holds in a finish of his own, or undefined while it loads. */
+    setStagedFinishes(find) { stagedFinish = find; },
+    stagedBodies: () => stagedActors.count,
     /** The camera of the last drawn frame, as a free-camera pose. */
     cameraState: () => ({ ...lastCamera }),
     /** True when a throttled preview frame left the moved sun's shadow behind and the next frame would draw it. */
     sunShadowDue,
     /**
-     * Hands over the frame pipeline (frame-pipeline.mjs) and its settings { mode, scale, sharpness }. Without a pipeline, or
-     * with mode 'off', scale 1 and no screen-space atmosphere, frames draw straight to the canvas as before.
+     * Hands over the frame pipeline (frame-pipeline.mjs) and its settings { mode, scale, sharpness, samples, resolution },
+     * which are kept, not copied. Without a pipeline the view makes one of its own.
      */
-    setFrame(pipeline, settings) {
-      framePipeline = pipeline ?? null;
-      if (settings) frameSettings = { mode: settings.mode ?? 'off', scale: settings.scale ?? 1, sharpness: settings.sharpness ?? 0 };
+    setFrame(shared, settings) {
+      framePipeline = shared ?? null;
+      if (settings) frameSettings = settings;
     },
+    /** Waits until smoke and fire can be drawn: an export must not start without their pictures. */
+    utilityReady: renderer => utilityFx.prepare(renderer, camera),
     /** The next frame starts the temporal history fresh (a cut, a seek, a new take). */
     resetFrame() { frameReset = true; },
     /** The sun for the World page: the map's own direction (degrees) and whether this map has a sun to move. */

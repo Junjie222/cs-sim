@@ -24,12 +24,11 @@ try {
   const bootMs = await app.waitForMenu();
   rows.push({ step: 'boot', ms: bootMs, ...await resources() });
   await app.setValue('render-scale', '1');
-  await click('lobby-game-cs2');
   for (const name of maps) {
-    const tab = `[...document.querySelectorAll('.map-tab')].find(r => r.textContent === '${name}')`;
+    const tab = `[...document.querySelectorAll('.map-tab')].find(r => (r.dataset.mapName || r.textContent.trim()) === '${name}')`;
     await waitFor(`Boolean(${tab})`, 60000, 'map tab');
     await evaluate(`${tab}.click(), true`);
-    const option = `[...document.querySelectorAll('#map-choice option')].find(o => o.value.includes('${name.toLowerCase()}'))`;
+    const option = `[...document.querySelectorAll('#map-choice option')].find(o => o.textContent.trim() === '${name}' || o.value.includes('${name.toLowerCase()}'))`;
     await waitFor(`Boolean(${option})`, 60000, 'map choice');
     await app.setValue('map-choice', await evaluate(`${option}.value`));
     await app.setValue('lobby-mode', 'practice');

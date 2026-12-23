@@ -170,9 +170,9 @@ test('every test-box face winds counter-clockwise seen from outside, so drawing 
 });
 
 test('the query budget grows with the nodes in view, within fixed bounds', () => {
-  assert.equal(queryBudget(0), 72);
-  assert.equal(queryBudget(400), 100);
-  assert.equal(queryBudget(5000), 192);
+  assert.equal(queryBudget(0), 32);
+  assert.equal(queryBudget(400), 50);
+  assert.equal(queryBudget(5000), 96);
 });
 
 // One node per coarse cluster on a 20 m grid in front of a distant camera, all in view.
@@ -205,7 +205,7 @@ test('hidden nodes beyond one frame of budget are all retested, not only the fir
     return state;
   };
   let state = frame();
-  assert.ok(culler.stats().issuedQueries > 72, 'the budget follows the 600 nodes in view');
+  assert.ok(culler.stats().issuedQueries > 32, 'the budget follows the 600 nodes in view');
   // Start from everything hidden, as after walking past a wall: more hidden nodes than one frame can retest.
   state = frame();
   const children = state.clusters.map(c => c.children[0]);
@@ -216,7 +216,7 @@ test('hidden nodes beyond one frame of budget are all retested, not only the fir
   let frames = 0;
   while (late.some(child => child.occluded) && frames < 20) { state = frame(); frames += 1; }
   assert.ok(late.every(child => !child.occluded), 'every node in view comes back');
-  assert.ok(frames <= 4, `came back after ${frames} frames`);
+  assert.ok(frames <= 6, `came back after ${frames} frames`);
   assert.ok(children.slice(0, 200).every(child => child.occluded));
   culler.dispose();
 });

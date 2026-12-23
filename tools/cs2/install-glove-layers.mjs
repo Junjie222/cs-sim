@@ -93,7 +93,7 @@ function packGlove({ layer, glove, source }) {
 if (!fs.existsSync(maps)) throw new Error(`Maps directory not found: ${maps}`);
 const packedLayers = LAYERS.map(packGlove);
 const packs = fs.readdirSync(maps, { withFileTypes: true })
-  .filter(entry => entry.isDirectory() && /^de_\w+$/.test(entry.name))
+  .filter(entry => entry.isDirectory() && /^(?:de|cs|ar|kz|csgo)_\w+$/.test(entry.name))
   .map(entry => entry.name)
   .filter(name => fs.existsSync(path.join(maps, name, 'source-teams/ct.glb')));
 if (!packs.length) throw new Error(`No installed de_* packs with source-teams/ct.glb under ${maps}`);
@@ -112,7 +112,9 @@ for (const pack of packs) {
         if (!force) throw new Error(`Refusing to overwrite a different existing file: ${target} (pass --force)`);
       }
       fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.writeFileSync(target, data);
+      // Rename a new file into place: the old one may be shared with other packs through a hard link.
+      fs.writeFileSync(`${target}.staging`, data);
+      fs.renameSync(`${target}.staging`, target);
       written += 1;
     }
   }

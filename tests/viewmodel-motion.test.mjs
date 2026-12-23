@@ -1,8 +1,20 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createViewmodelState, csgoOffsetToMeters, metersToCsgoOffset, readCustomViewmodel, stepViewmodelState, stepViewmodelSway, viewmodelMotion, VIEWMODEL_PRESETS, weaponFireKick } from '../src/viewmodel-motion.mjs';
+import { sampleCsTurn, createViewmodelState, csgoOffsetToMeters, metersToCsgoOffset, readCustomViewmodel, stepViewmodelState, stepViewmodelSway, viewmodelMotion, VIEWMODEL_PRESETS, weaponFireKick } from '../src/viewmodel-motion.mjs';
 import { FIREFLY_SLOT, WEAPONS } from '../src/match.mjs';
 import { MOVEMENT } from '../src/movement.mjs';
+
+test('custom shift leaves idle centered and visual recoil respects its multiplier', () => {
+  const pose = { csTurn: [0, 0], weapon: 0, grounded: true, viewmodelShiftLeftAmt: 0.5,
+    viewmodelShiftRightAmt: 0.25, viewmodelMotion: [0.1, 0.1, 0.98, 0.15, 5] };
+  const motion = extra => viewmodelMotion({ ...pose, ...extra }, 0, true, WEAPONS[0]);
+  assert.equal(motion({}).x, 0);
+  assert.ok(motion({ stanceBlend: 1 }).x < 0);
+  assert.ok(motion({ lowerBlend: 1 }).x > 0);
+  const kick = extra => weaponFireKick({ recoilYaw: 0.1, recoilPitch: 0.1, ...extra }, WEAPONS[0]);
+  assert.deepEqual(kick({ viewmodelRecoil: 1 }), kick({}));
+  assert.deepEqual(kick({ viewmodelRecoil: 0 }), kick({ recoilYaw: 0, recoilPitch: 0 }));
+});
 
 test('a saved viewmodel owns a copy of its sliders and handedness', () => {
   const controls = { fov: 61, offset: [0.12, -0.06, 0.17], motion: [0, 0.2, 0.98, 0.7], leftHand: true, strafeTilt: 0.2 };
@@ -147,18 +159,61 @@ test('ladders ease viewmodel height smoothly without popping on attach or strafe
   assert.equal(strafeClimb, steadyClimb);
 });
 
-test('a fast turn lags the gun about CS:GO viewmodel lag at sway 1 and the slider scales it up to 4', () => {
+test('a fast turn gives tight, rotation-led CS:GO viewmodel lag at sway 1 and the slider scales it up to 4', () => {
   const state = createViewmodelState();
   const player = { grounded: true, vx: 0, vz: 0 };
   for (let i = 0; i < 32; i++) stepViewmodelState(state, player, 0.08, 0, 1 / 128);
   const pose = { grounded: true, vx: 0, vz: 0, sway: state.sway };
   const at = scale => viewmodelMotion({ ...pose, viewmodelMotion: [0, 0, 0.98, scale, 0] }, 0);
   const one = at(1);
-  // Turning left slides the gun right and points it right, behind the turn.
-  assert.ok(one.x > 0.01 && one.x < 0.02, `lag ${one.x}`);
-  assert.ok(-one.yaw > 0.03 && -one.yaw < 0.06, `turn ${one.yaw}`);
+  // Turning left shifts the gun slightly right and rotates the muzzle right, without sliding the sleeves off-screen.
+  assert.ok(one.x > 0.002 && one.x < 0.005, `lag ${one.x}`);
+  assert.ok(-one.yaw > 0.01 && -one.yaw < 0.025, `turn ${one.yaw}`);
   assert.ok(Math.abs(at(4).x - one.x * 4) < 1e-9);
   assert.equal(at(0).x, 0);
   assert.equal(readCustomViewmodel({ fov: 68, offset: [0, 0, 0], motion: [0.4, 0.25, 0.98, 4, 21], leftHand: false }).motion[3], 4);
   assert.equal(readCustomViewmodel({ fov: 68, offset: [0, 0, 0], motion: [0.4, 0.25, 0.98, 4.5, 21], leftHand: false }), null);
+});
+
+test('CS lag samples the last 100 ms and settles at any pitch', () => {
+  for (const rate of [64, 128]) {
+    const state = createViewmodelState();
+    const step = dx => stepViewmodelState(state, { grounded: true }, dx, 0, 1 / rate, 0.98, true);
+    for (let i = 0; i < rate; i++) step(1 / rate);
+    const pose = { csTurn: state.csTurn, pitch: 0 };
+    const lag = viewmodelMotion(pose, 0);
+    assert.ok(Math.abs(lag.x - 1.6 * 0.0254 * 0.98 * Math.sin(0.1)) < 1e-10);
+    assert.equal(lag.yaw, 0);
+    for (let i = 0; i < Math.ceil(rate / 10); i++) step(0);
+    assert.deepEqual(state.csTurn, [0, 0]);
+    assert.equal(viewmodelMotion({ ...pose, pitch: -Math.PI / 4 }, 1).x, 0);
+  }
+});
+
+test('live CS sway includes the latest mouse preview once and expires the oldest fractional tick', () => {
+  const state = createViewmodelState();
+  for (let i = 0; i < 16; i++) stepViewmodelState(state, { grounded: true }, 1 / 128, -1 / 128, 1 / 128, 0.98, true);
+  const snapshot = structuredClone(state);
+  for (const hz of [144, 240, 360, 540]) {
+    const [yaw, pitch] = sampleCsTurn(state.turnHistory, 1 / hz, 1 / hz - 2 * Math.PI, -1 / hz);
+    assert.ok(Math.abs(yaw - 0.1) < 1e-10);
+    assert.ok(Math.abs(pitch + 0.1) < 1e-10);
+  }
+  assert.deepEqual(state, snapshot);
+});
+
+test('CS bob follows horizontal speed, weapon cadence and a controlled stop', () => {
+  const state = createViewmodelState();
+  const step = vx => stepViewmodelState(state, { grounded: true, vx }, 0, 0, 1 / 128, 0.98, true);
+  step(6);
+  assert.equal(state.csBobSpeed, 5);
+  for (let i = 0; i < 40; i++) step(6);
+  const pose = { ...state, grounded: true, weapon: 43, viewmodelMotion: VIEWMODEL_PRESETS['cs-custom-68'].motion };
+  const awp = viewmodelMotion(pose, 0);
+  assert.notEqual(awp.x, viewmodelMotion({ ...pose, weapon: 36 }, 0).x);
+  assert.ok(awp.y < 0 && awp.z > 0 && awp.pitch < 0);
+  for (let i = 0; i < 41; i++) step(0);
+  assert.equal(state.csBobSpeed, 0);
+  const idle = viewmodelMotion({ ...pose, ...state }, 1);
+  assert.ok(Object.values(idle).every(v => v === 0));
 });

@@ -12,13 +12,15 @@ usage: python pack-cs-map.py <export world.glb> <output scene.glb> [--entities d
 - Drops exporter-specific attributes (_TEXCOORD_4 vertex paint, _COLOR_0) the app does not read; the paint stays
   only on two-layer csgo_lightmappedgeneric blends.
 - Embeds every exported texture. Opaque colour maps become JPEG; normal, occlusion and other data maps
-  are downscaled to 1024 and re-encoded. If the scene is still too large, colour maps step down to 2048,
+  are downscaled to 1024 and re-encoded. If the scene is still too large, colour maps step down to 4096, 2048,
   then 1024 and finally 512, and data maps to 512, 256 and 128.
 """
 import argparse
+import hashlib
 import io
 import json
 import struct
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from PIL import Image, ImageFile
@@ -31,6 +33,7 @@ parser.add_argument('--budget-mib', type=float, default=440)
 parser.add_argument('--entities', type=Path, help='decompiled default_ents.vents; hides disabled brushes and doors')
 parser.add_argument('--keep-lightmap-uv', action='store_true', help='keep baked-lighting atlas coordinates (TEXCOORD_1)')
 parser.add_argument('--float-normals', action='store_true', help='keep 32-bit normals instead of 8-bit quantized ones')
+parser.add_argument('--cache', type=Path, help='folder for the encoded textures: a pack that was stopped goes on from there')
 args = parser.parse_args()
 
 payload = args.source.read_bytes()
@@ -39,6 +42,7 @@ json_size = struct.unpack_from('<I', payload, 12)[0]
 doc = json.loads(payload[20:20 + json_size])
 bin_start = 20 + json_size + 8
 binary = memoryview(payload)[bin_start:]
+del payload
 folder = args.source.parent
 
 # 0. Entities a competitive round never shows: func_brush / func_nav_blocker / func_clip_vphysics / prop_dynamic
@@ -47,24 +51,19 @@ folder = args.source.parent
 removed_nodes = 0
 if args.entities:
     import math
-    import re
-    text = args.entities.read_text(encoding='utf-8', errors='replace')
+    from map_entities import metres, parse_entities, vector
     hidden_models = set()
     hidden_instances = []
-    for block in re.split(r'\n====\d+====\n', text):
-        classname = re.search(r'^classname\s+"([^"]+)"', block, re.M)
-        model = re.search(r'^model\s+resource_name:"([^"]+)"', block, re.M)
-        if not classname or not model:
+    for entity in parse_entities(args.entities.read_text(encoding='utf-8', errors='replace')):
+        classname, model = entity['classname'], entity.get('model')
+        if not isinstance(model, str) or not model:
             continue
-        disabled = re.search(r'^StartDisabled\s+true', block, re.M)
-        stem = Path(model[1]).stem.lower()
-        if (classname[1] in ('func_brush', 'func_nav_blocker', 'func_clip_vphysics') and disabled) or classname[1] == 'prop_door_rotating':
+        disabled = entity.get('StartDisabled') is True
+        stem = Path(model).stem.lower()
+        if (classname in ('func_brush', 'func_nav_blocker', 'func_clip_vphysics') and disabled) or classname == 'prop_door_rotating':
             hidden_models.add(stem)
-        elif classname[1] in ('prop_dynamic', 'prop_dynamic_override') and disabled:
-            origin = re.search(r'^origin\s+\[([^\]]+)\]', block, re.M)
-            if origin:
-                sx, sy, sz = (float(v) for v in origin[1].split(','))
-                hidden_instances.append((stem, (sy * 0.0254, sz * 0.0254, sx * 0.0254)))
+        elif classname in ('prop_dynamic', 'prop_dynamic_override') and disabled:
+            hidden_instances.append((stem, metres(vector(entity, 'origin'))))
     unmatched = list(range(len(hidden_instances)))
     removed_props = 0
     for node in doc['nodes']:
@@ -347,20 +346,36 @@ def collect(value):
 
 
 collect(doc['materials'])
-sources = {}
-for index, image in enumerate(doc['images']):
+def source_bytes(index):
+    """An image as exported. Read when it is needed: a map's textures together are up to 3 GB."""
+    image = doc['images'][index]
     if 'uri' in image:
-        sources[index] = (folder / image['uri']).read_bytes()
-    else:
-        view = doc['bufferViews'][image['bufferView']]
-        start = view.get('byteOffset', 0)
-        sources[index] = bytes(binary[start:start + view['byteLength']])
+        return (folder / image['uri']).read_bytes()
+    view = doc['bufferViews'][image['bufferView']]
+    start = view.get('byteOffset', 0)
+    return bytes(binary[start:start + view['byteLength']])
+
+
+def view_bytes(index):
+    view = doc['bufferViews'][index]
+    start = view.get('byteOffset', 0)
+    return bytes(binary[start:start + view['byteLength']])
+
+
+# The vertex data still needed; the rest of the export makes room for the textures.
+geometry = [view_bytes(index) for index in geometry_views]
+if all('uri' in image for image in doc['images']):
+    binary = None
+
+
+def shows_colour(index):
+    kind = roles.get(index, set())
+    return 'baseColorTexture' in kind or 'emissiveTexture' in kind or not kind
 
 
 def encode(index, colour_limit, data_limit):
-    data = sources[index]
-    kind = roles.get(index, set())
-    is_colour = 'baseColorTexture' in kind or 'emissiveTexture' in kind or not kind
+    data = source_bytes(index)
+    is_colour = shows_colour(index)
     with Image.open(io.BytesIO(data)) as image:
         image.load()
         alpha = 'A' in image.getbands() and image.getchannel('A').getextrema() != (255, 255)
@@ -390,11 +405,51 @@ def encode(index, colour_limit, data_limit):
     return encoded, mime
 
 
-geometry_bytes = sum(doc['bufferViews'][v]['byteLength'] for v in geometry_views)
+def encode_cached(index, colour_limit, data_limit):
+    """encode(), kept in the cache folder under the image's name, size and time and the size limit it was made for."""
+    image = doc['images'][index]
+    if not args.cache or 'uri' not in image:
+        return encode(index, colour_limit, data_limit)
+    source = (folder / image['uri']).stat()
+    is_colour = shows_colour(index)
+    key = f"{image['uri']}|{source.st_size}|{source.st_mtime_ns}|{is_colour}|{colour_limit if is_colour else data_limit}"
+    stem = args.cache / hashlib.sha256(key.encode('utf-8')).hexdigest()[:32]
+    for suffix, mime in (('.jpg', 'image/jpeg'), ('.png', 'image/png')):
+        if stem.with_suffix(suffix).is_file():
+            return stem.with_suffix(suffix).read_bytes(), mime
+    data, mime = encode(index, colour_limit, data_limit)
+    staging = stem.with_name(f'{stem.name}-{index}.staging')
+    staging.write_bytes(data)
+    staging.replace(stem.with_suffix('.png' if mime == 'image/png' else '.jpg'))
+    return data, mime
+
+
+if args.cache:
+    args.cache.mkdir(parents=True, exist_ok=True)
+geometry_bytes = sum(len(data) for data in geometry)
 budget = args.budget_mib * 1024 ** 2
-attempts = [(8192, 1024), (2048, 1024), (2048, 512), (1024, 512), (1024, 256), (512, 256), (512, 128)]
+attempts = [(8192, 1024), (4096, 1024), (2048, 1024), (2048, 512), (1024, 512), (1024, 256), (512, 256), (512, 128)]
+encoded_at = {}  # (image, size limit): what a smaller attempt keeps of the one before
 for colour_limit, data_limit in attempts:
-    images = {index: encode(index, colour_limit, data_limit) for index in sources}
+    limits = {index: colour_limit if shows_colour(index) else data_limit for index in range(len(doc['images']))}
+    encoded_at = {key: value for key, value in encoded_at.items() if limits[key[0]] == key[1]}
+    missing = [index for index in limits if (index, limits[index]) not in encoded_at]
+    # Data maps first: the next attempt keeps them. A total over the budget only grows, so the rest is not encoded then.
+    missing.sort(key=shows_colour)
+    total = geometry_bytes + sum(len(data) for data, _ in encoded_at.values()) + 4 * 1024 ** 2
+    # Pillow encodes outside the interpreter lock; more workers would mostly cost memory (an 8K texture is 256 MB).
+    with ThreadPoolExecutor(4) as pool:
+        waiting = {index: pool.submit(encode_cached, index, colour_limit, data_limit) for index in missing}
+        for index, future in waiting.items():
+            if total > budget:
+                pool.shutdown(cancel_futures=True)
+                break
+            encoded_at[index, limits[index]] = future.result()
+            total += len(encoded_at[index, limits[index]][0])
+    if total > budget:
+        print(f'colour<= {colour_limit}, data<= {data_limit}: over the budget', flush=True)
+        continue
+    images = {index: encoded_at[index, limits[index]] for index in limits}
     total = geometry_bytes + sum(len(data) for data, _ in images.values()) + 4 * 1024 ** 2
     print(f'colour<= {colour_limit}, data<= {data_limit}: {total / 1024 ** 2:.1f} MiB')
     if total <= budget:
@@ -420,10 +475,9 @@ def append(data):
     return start
 
 
-for old in geometry_views:
+for position, old in enumerate(geometry_views):
     view = dict(doc['bufferViews'][old])
-    start = view.get('byteOffset', 0)
-    view['byteOffset'] = append(binary[start:start + view['byteLength']])
+    view['byteOffset'] = append(geometry[position])
     view['buffer'] = 0
     view_map[old] = len(views)
     views.append(view)

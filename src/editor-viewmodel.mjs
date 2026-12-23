@@ -3,7 +3,7 @@ import { csgoOffsetToMeters, DEFAULT_VIEWMODEL_MOTION, metersToCsgoOffset, VIEWM
 /**
  * A take's own viewmodel: the framing its playback, stills and videos use instead of the player's settings.
  * Offsets are CS `viewmodel_offset_x/y/z` units (inches: right, forward, up). A take may go past CS2's convar limits
- * (FOV 60-68, offsets about ±2), since a shot is framed rather than played.
+ * (FOV 54-68, offsets about ±2), since a shot is framed rather than played.
  */
 export const TAKE_VIEWMODEL_LIMITS = Object.freeze({
   fov: Object.freeze([40, 110]),
@@ -14,10 +14,10 @@ export const TAKE_VIEWMODEL_LIMITS = Object.freeze({
 
 /** The framing presets a take can start from (the settings drawer's, in CS units). */
 export const TAKE_VIEWMODEL_PRESETS = Object.freeze({
-  ...Object.fromEntries(['cs-classic', 'cs-desktop', 'cs-pro', 'minimal'].map(id => {
+  ...Object.fromEntries(['cs-classic', 'cs-desktop', 'cs-pro', 'minimal', 'low-idle', 'cs-couch', 'cs-custom-68'].map(id => {
     const preset = VIEWMODEL_PRESETS[id];
     return [id, Object.freeze({
-      name: { 'cs-classic': 'Classic', 'cs-desktop': 'Desktop', 'cs-pro': 'Extended', minimal: 'Low bob' }[id],
+      name: { 'cs-classic': 'Classic', 'cs-desktop': 'Desktop', 'cs-pro': 'Extended', minimal: 'Low bob' }[id] ?? preset.name,
       fov: preset.fov,
       offset: Object.freeze(metersToCsgoOffset(preset.offset)),
       ...(preset.motion && { motion: preset.motion }),

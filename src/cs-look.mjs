@@ -1,5 +1,8 @@
 import * as THREE from 'three';
 import { CS2_DEFAULT_TONEMAP, CS2_PRE_TONEMAP_SCALE, tonemapUniforms } from './cs-environment.mjs';
+import { frameImageShader, frameImageUniforms, setFrameImage } from './frame-image.mjs';
+import { EYE_RATIO, eyeRatio } from './eye-exposure.mjs';
+import { dimFogColor, installWorldFog, setWorldFog } from './map-fog.mjs';
 
 // The CS2 output pipeline for maps with an environment layer: Valve's tone curve as THREE.CustomToneMapping, the
 // map's colour-correction LUT as a screen pass and the debug render modes. Ported from ValveResourceFormat (MIT)
@@ -36,14 +39,21 @@ export function installCsToneMapping() {
   }
 }
 installCsToneMapping();
+installWorldFog();
 
-/** Selects the tone curve for the next frames: the map's CS2 curve, or ACES at the app's exposure otherwise. */
-export function useSceneToneMapping(renderer, scene) {
-  const tone = scene?.userData?.csToneMapping;
+/**
+ * Selects the tone curve for the next frames: the map's CS2 curve, or ACES at the app's exposure otherwise. `eye` is the exposure the
+ * eye has got used to on a CS:GO map (eye-exposure.mjs), undefined for the map's fixed one.
+ */
+export function useSceneToneMapping(renderer, scene, eye) {
+  const tone = scene?.userData?.csToneMapping, ratio = EYE_RATIO.value = tone ? eyeRatio(eye, tone.exposure) : 1;
+  setWorldFog(scene?.userData?.csFog ?? null, ratio);
+  const skyFog = scene?.userData?.csSkyFog;
+  if (skyFog) dimFogColor(skyFog.shown, skyFog.values, ratio);
   if (tone) {
     if (CS_TONE_CURVE.some((value, i) => value !== tone.curve[i])) CS_TONE_CURVE.set(tone.curve);
     renderer.toneMapping = THREE.CustomToneMapping;
-    return tone.exposure;
+    return tone.exposure * ratio;
   }
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   return null;
@@ -74,13 +84,13 @@ export function createLutTexture(lut) {
 const lutVertex = 'varying vec2 screenUv; void main() { screenUv = uv; gl_Position = vec4(position.xy, 0., 1.); }';
 const lutFragment = `
   precision highp sampler3D;
-  uniform sampler2D image;
   uniform sampler3D lut;
   uniform float lutSize;
   varying vec2 screenUv;
+  ${frameImageShader}
   float csHash( vec2 p ) { return fract( sin( dot( p, vec2( 12.9898, 78.233 ) ) ) * 43758.5453 ); }
   void main() {
-    vec3 color = texture2D( image, screenUv ).rgb;
+    vec3 color = frameImage( screenUv );
     // ApplyColorCorrection: the gamma-encoded colour indexes texel centres.
     vec3 coords = clamp( color, 0.0, 1.0 ) * ( ( lutSize - 1.0 ) / lutSize ) + 0.5 / lutSize;
     color = texture( lut, coords ).rgb;
@@ -89,45 +99,44 @@ const lutFragment = `
     gl_FragColor = vec4( color, 1.0 );
   }`;
 
+// Maps without a LUT show the finished frame as it is.
+const plainFragment = `
+  varying vec2 screenUv;
+  ${frameImageShader}
+  void main() { gl_FragColor = vec4( frameImage( screenUv ), 1.0 ); }`;
+
 /**
- * A full-frame pass that applies a CS2 colour-correction LUT to what is on the canvas, or to `source` (a canvas-sized
- * texture of the finished frame, from the frame pipeline) drawn onto the canvas, which skips copying the canvas back.
+ * The last pass of a frame without a grade: draws the finished frame (`image`, frame-pipeline.mjs end()) onto the canvas
+ * through the map's CS2 colour-correction LUT, or as it is when there is no LUT.
  */
-export function createLutPass(texture) {
+export function createLutPass(texture = null) {
   const scene = new THREE.Scene();
+  scene.name = 'FramePresent';
   const camera = new THREE.Camera();
+  const uniforms = frameImageUniforms();
+  if (texture) {
+    uniforms.lut = { value: texture };
+    uniforms.lutSize = { value: texture.image.width };
+  }
   const material = new THREE.ShaderMaterial({
-    uniforms: { image: { value: null }, lut: { value: texture }, lutSize: { value: texture.image.width } },
-    vertexShader: lutVertex, fragmentShader: lutFragment, depthTest: false, depthWrite: false, toneMapped: false,
+    uniforms, vertexShader: lutVertex, fragmentShader: texture ? lutFragment : plainFragment, depthTest: false, depthWrite: false,
+    toneMapped: false,
   });
   const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
   quad.frustumCulled = false;
   scene.add(quad);
-  let frame;
   const size = new THREE.Vector2();
-  function render(renderer, source = null) {
-    if (renderer.getRenderTarget() || (!source && !renderer.copyFramebufferToTexture)) return false;
-    if (source) {
-      material.uniforms.image.value = source;
-      frame?.dispose();
-      frame = undefined;
-    } else {
-      renderer.getDrawingBufferSize(size);
-      if (!frame || frame.image.width !== size.x || frame.image.height !== size.y) {
-        frame?.dispose();
-        frame = new THREE.FramebufferTexture(size.x, size.y);
-        frame.minFilter = frame.magFilter = THREE.NearestFilter;
-      }
-      renderer.copyFramebufferToTexture(frame);
-      material.uniforms.image.value = frame;
-    }
+  function render(renderer, image) {
+    if (!image || renderer.getRenderTarget()) return false;
+    if (renderer.getDrawingBufferSize) renderer.getDrawingBufferSize(size);
+    else size.set(image.targetWidth, image.targetHeight);
+    setFrameImage(uniforms, image, size.x, size.y);
     const { autoClear } = renderer;
     renderer.autoClear = false;
     try { renderer.render(scene, camera); } finally { renderer.autoClear = autoClear; }
     return true;
   }
-  return { render, dispose() {
-    frame?.dispose();
+  return { render, passes: () => [{ scene, camera, screen: true }], dispose() {
     quad.geometry.dispose();
     material.dispose();
   } };

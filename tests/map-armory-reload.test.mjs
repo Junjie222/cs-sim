@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
-import { P250_SLOT, WEAPONS, createPracticeLoadout, stepPracticeLoadout } from '../src/match.mjs';
+import { P250_SLOT, WEAPONS, createPracticeLoadout, selectCourseTeam, stepPracticeLoadout } from '../src/match.mjs';
 import { TICK_RATE } from '../src/movement.mjs';
 import { findWeaponClip } from '../src/view.mjs';
 
@@ -82,6 +82,36 @@ test('loadMapWeapon falls back the same way as the other weapon loaders when no 
   const [, zeroAsset] = await noReload({ external: false },
     { weaponSlot: 0, weaponName: 'Vandal', rawBytes: new ArrayBuffer(8) }, null, []);
   assert.equal(zeroAsset.reloadSeconds, undefined);
+});
+
+test('the starting weapons a map did not wait for load after the spawn, one at a time, until another map is played', async () => {
+  const spawn = { x: 0, y: 0, z: 0 };
+  const course = { id: 'local-mirage', checkpoints: [], teamSpawns: { t: [spawn], ct: [spawn] } };
+  const steps = [];
+  const warmDeferred = (map, onLoad = () => {}) => {
+    const context = vm.createContext({
+      map, maps: new Map([[course.id, course]]), renderer: {},
+      ensureNativeMapWeapon: async (_, slot) => { steps.push(`load ${slot}`); onLoad(context, slot); return slot !== 34; },
+      viewFor: () => ({ warmHotbar: async (_, slots, team) => { steps.push(`warm ${slots} ${team}`); } }),
+    });
+    vm.runInContext(extractFunction('async function warmDeferredWeapons('), context);
+    return context.warmDeferredWeapons(course, [2, 34, 35]);
+  };
+  // A session plays its team's view of the course, never the course object itself.
+  const played = selectCourseTeam(course, 'ct');
+  assert.notEqual(played, course);
+  await warmDeferred(played);
+  assert.deepEqual(steps, ['load 2', 'warm 2 ct', 'load 34', 'load 35', 'warm 35 ct']);
+
+  steps.length = 0;
+  await warmDeferred(played, context => { context.map = { id: 'local-dust2' }; });
+  assert.deepEqual(steps, ['load 2'], 'another map');
+  steps.length = 0;
+  await warmDeferred(played, context => { context.map = null; });
+  assert.deepEqual(steps, ['load 2'], 'the lobby');
+  steps.length = 0;
+  await warmDeferred(played, context => { context.maps.set(course.id, { ...course }); });
+  assert.deepEqual(steps, ['load 2'], 'the same map read again');
 });
 
 test('all weapon loaders assign reloadSeconds through the shared first-person clip helper', () => {

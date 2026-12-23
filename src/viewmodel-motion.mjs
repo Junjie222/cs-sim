@@ -1,4 +1,5 @@
-import { MOVEMENT } from './movement.mjs';
+import { followPace, handPlace, rememberTurn, turnBehind } from './hand-motion.mjs';
+import { MOVEMENT, mirageMovement, SOURCE_UNITS_PER_METER } from './movement.mjs';
 import prepared from './prepared-catalog.cjs';
 
 const clamp = (number, min, max) => Math.max(min, Math.min(max, number));
@@ -14,8 +15,8 @@ export const sourceVerticalFov = degrees => 2 * Math.atan(Math.tan(degrees * Mat
 
 // 1 CS:GO viewmodel_offset unit = 1 Source inch (0.0254 m).
 export const CSGO_OFFSET_UNIT_METERS = 0.0254;
-// CS2's current client convar limits, in degrees and Source units.
-export const CS2_VIEWMODEL_FOV = Object.freeze({ min: 60, max: 68 });
+// The legacy Couch preset uses a 54 degree horizontal lens at 4:3.
+export const CS_VIEWMODEL_FOV = Object.freeze({ min: 54, max: 68 });
 export const CS2_VIEWMODEL_X = Object.freeze({ min: -2, max: 2.5 });
 export const csgoOffsetToMeters = (x, y, z) => [
   x * CSGO_OFFSET_UNIT_METERS,
@@ -35,11 +36,22 @@ export const clampCs2ViewmodelOffset = ([right, up, forward]) => [
 
 // [lateral bob, vertical bob, bob cycle, look sway, running lower amount]
 export const DEFAULT_VIEWMODEL_MOTION = Object.freeze([0.4, 0.25, 0.98, 1, 21]);
-// Look sway 1 lets the gun trail about 6 mm and 1.4 degrees behind a fast turn; 4 is the most.
+// Look sway 1 gives tight, subtle CS:GO-style viewmodel lag (~3.8 mm and ~1.0° max behind a fast turn); 4 is the most.
 export const VIEWMODEL_SWAY_MAX = 4;
 const { runSpeed } = MOVEMENT;
 
 export const VIEWMODEL_PRESETS = Object.freeze({
+  'cs-couch': Object.freeze({
+    name: 'Couch', fov: 54, offset: Object.freeze(csgoOffsetToMeters(0, 0, 0)),
+  }),
+  'cs-custom-68': Object.freeze({
+    name: 'Custom 68', fov: 68, offset: Object.freeze(csgoOffsetToMeters(2, 2, -1.7)),
+    motion: Object.freeze([0.1, 0.1, 0.98, 1, 5]),
+  }),
+  'low-idle': Object.freeze({
+    name: 'Low idle', fov: 68, offset: Object.freeze(csgoOffsetToMeters(2, 0, -2)),
+    motion: Object.freeze([0.1, 0.1, 0.98, 0.15, 5]),
+  }),
   'cs-classic': Object.freeze({
     name: 'CS:GO Classic', fov: 68, offset: Object.freeze(csgoOffsetToMeters(2.5, 0, -1.5)),
   }),
@@ -78,11 +90,15 @@ export function readCustomViewmodel(value) {
 
 export function createViewmodelState() {
   return {
+    turnHistory: [],
+    csTurn: [0, 0],
     sway: [0, 0],
     swayTarget: [0, 0],
     bobBlend: 0,
     lowerBlend: 0,
     bobPhase: 0,
+    csBobSpeed: 0,
+    csBobTime: 0,
     airY: 0,
     airVelocity: 0,
     fallSpeed: 0,
@@ -91,11 +107,14 @@ export function createViewmodelState() {
 }
 
 export function resetViewmodelState(state, grounded = true) {
+  state.turnHistory.length = 0;
+  state.csTurn.fill(0);
   state.sway[0] = state.sway[1] = 0;
   state.swayTarget[0] = state.swayTarget[1] = 0;
   state.bobBlend = 0;
   state.lowerBlend = 0;
   state.bobPhase = 0;
+  state.csBobSpeed = state.csBobTime = 0;
   state.airY = 0;
   state.airVelocity = 0;
   state.fallSpeed = 0;
@@ -103,25 +122,33 @@ export function resetViewmodelState(state, grounded = true) {
 }
 
 export function stepViewmodelSway(sway, yaw, pitch, seconds) {
-  const retention = Math.exp(-seconds / 0.072);
-  sway[0] = clamp(sway[0] * retention + Math.atan2(Math.sin(yaw), Math.cos(yaw)) * 0.48, -0.18, 0.18);
-  sway[1] = clamp(sway[1] * retention + pitch * 0.48, -0.18, 0.18);
+  const retention = Math.exp(-seconds / 0.052);
+  sway[0] = clamp(sway[0] * retention + Math.atan2(Math.sin(yaw), Math.cos(yaw)) * 0.42, -0.12, 0.12);
+  sway[1] = clamp(sway[1] * retention + pitch * 0.42, -0.12, 0.12);
   if (Math.abs(sway[0]) < 1e-4) sway[0] = 0;
   if (Math.abs(sway[1]) < 1e-4) sway[1] = 0;
 }
 
-export function stepViewmodelState(state, player, yawDelta, pitchDelta, seconds, cycle = DEFAULT_VIEWMODEL_MOTION[2]) {
-  // Two-stage damping turns discrete tick mouse deltas into fluid sway without step-velocity snaps.
-  const retention = Math.exp(-seconds / 0.068);
+// The turn of the last 0.1 s. A live camera can already show mouse input newer than the last tick: it is handed in, and only for the
+// frame that is drawn. What a tick records never has it.
+export { turnBehind as sampleCsTurn };
+
+export function stepViewmodelState(state, player, yawDelta, pitchDelta, seconds, cycle = DEFAULT_VIEWMODEL_MOTION[2], counterStrike = false) {
+  // Fast two-stage damping smooths discrete tick mouse deltas into tight, crisp CS:GO viewmodel lag without floaty drift.
+  const retention = Math.exp(-seconds / 0.052);
   const wrappedYaw = Math.atan2(Math.sin(yawDelta), Math.cos(yawDelta));
-  state.swayTarget[0] = clamp(state.swayTarget[0] * retention + wrappedYaw * 0.48, -0.18, 0.18);
-  state.swayTarget[1] = clamp(state.swayTarget[1] * retention + pitchDelta * 0.48, -0.18, 0.18);
+  if (counterStrike && seconds > 0) {
+    rememberTurn(state.turnHistory, wrappedYaw, pitchDelta, seconds);
+    turnBehind(state.turnHistory, 0, 0, 0, state.csTurn);
+  }
+  state.swayTarget[0] = clamp(state.swayTarget[0] * retention + wrappedYaw * 0.42, -0.12, 0.12);
+  state.swayTarget[1] = clamp(state.swayTarget[1] * retention + pitchDelta * 0.42, -0.12, 0.12);
   if (Math.abs(state.swayTarget[0]) < 1e-4) state.swayTarget[0] = 0;
   if (Math.abs(state.swayTarget[1]) < 1e-4) state.swayTarget[1] = 0;
 
-  const swayFollow = 1 - Math.exp(-seconds / 0.028);
-  state.sway[0] = clamp(state.sway[0] + (state.swayTarget[0] - state.sway[0]) * swayFollow, -0.18, 0.18);
-  state.sway[1] = clamp(state.sway[1] + (state.swayTarget[1] - state.sway[1]) * swayFollow, -0.18, 0.18);
+  const swayFollow = 1 - Math.exp(-seconds / 0.016);
+  state.sway[0] = clamp(state.sway[0] + (state.swayTarget[0] - state.sway[0]) * swayFollow, -0.12, 0.12);
+  state.sway[1] = clamp(state.sway[1] + (state.swayTarget[1] - state.sway[1]) * swayFollow, -0.12, 0.12);
   if (state.swayTarget[0] === 0 && Math.abs(state.sway[0]) < 1e-4) state.sway[0] = 0;
   if (state.swayTarget[1] === 0 && Math.abs(state.sway[1]) < 1e-4) state.sway[1] = 0;
 
@@ -137,7 +164,10 @@ export function stepViewmodelState(state, player, yawDelta, pitchDelta, seconds,
 export function stepViewmodelTravel(state, player, seconds) {
   const grounded = Boolean(player?.grounded);
   const onTraversal = Boolean(player?.ladder || player?.ascender);
-  const travel = clamp(Math.hypot(player?.vx ?? 0, player?.vz ?? 0) / runSpeed, 0, 1.15);
+  const horizontalSpeed = Math.hypot(player?.vx ?? 0, player?.vz ?? 0);
+  const travel = clamp(horizontalSpeed / runSpeed, 0, 1.15);
+  // The pace of the swing on Counter-Strike maps. It does not know the gun; the length of a swing does (hand-motion.mjs).
+  followPace(state, onTraversal ? 0 : horizontalSpeed * SOURCE_UNITS_PER_METER, seconds);
   const targetBob = grounded && !onTraversal ? travel : 0;
   const bobFollow = 1 - Math.exp(-seconds / 0.095);
   state.bobBlend += (targetBob - state.bobBlend) * bobFollow;
@@ -171,13 +201,13 @@ export function stepViewmodelTravel(state, player, seconds) {
   state.wasGrounded = grounded;
 }
 
-export function viewmodelMotion(pose, time, cyclicBob = true) {
+export function viewmodelMotion(pose, time, cyclicBob = true, weapon) {
   const raw = pose.viewmodelMotion ?? DEFAULT_VIEWMODEL_MOTION;
   const lateral = raw[0] ?? DEFAULT_VIEWMODEL_MOTION[0];
   const vertical = raw[1] ?? DEFAULT_VIEWMODEL_MOTION[1];
   const cycle = raw[2] ?? DEFAULT_VIEWMODEL_MOTION[2];
   const scale = raw[3] ?? DEFAULT_VIEWMODEL_MOTION[3];
-  // 5th element is CS:GO cl_bob_lower_amt (0..30, default 21); if omitted and all motion is 0, keep 0.
+  // The fifth slider is how far the gun sinks while running; if it is missing and all motion is 0, keep 0.
   const lowerAmt = Number.isFinite(raw[4])
     ? clamp(raw[4], 0, 30)
     : (lateral === 0 && vertical === 0 && scale === 0 ? 0 : DEFAULT_VIEWMODEL_MOTION[4]);
@@ -199,7 +229,24 @@ export function viewmodelMotion(pose, time, cyclicBob = true) {
   // Footstep bob decays in air. The smoothed forward-speed offset holds steady without snapping on ladders.
   const lower = lowerAmt / 21 * 0.021 * lowerTravel;
 
-  // The sway state is the recent turn in radians (at most 0.18, positive turning left and looking up). The gun
+  // Mirroring the whole weapon scene already takes care of a gun in the left hand.
+  if (pose.csTurn) {
+    const leans = weapon && !weapon.melee && !['Grenade', 'Melee'].includes(weapon.category) && pose.weapon !== 71 &&
+      !(pose.reloadAge >= 0 && pose.reloadAge < weapon.reload);
+    const place = handPlace({
+      turn: pose.csTurn[0], tilt: pose.csTurn[1], look: pose.pitch ?? 0, lag: scale,
+      pace: pose.csBobSpeed ?? 0, clock: pose.csBobTime ?? 0, swings: cyclicBob, grounded: pose.grounded,
+      sideways: lateral, upDown: vertical, cycle,
+      gunSpeed: mirageMovement(pose.weapon, false, null, pose.scoped).physics.runSpeed * SOURCE_UNITS_PER_METER,
+      lowering: lowerAmt, scoped: pose.scoped,
+      leans, sniper: weapon?.category === 'Sniper', crouch: clamp(pose.stanceBlend ?? Number(Boolean(pose.crouched)), 0, 1), moving: lowerTravel,
+      leanLeft: pose.viewmodelShiftLeftAmt ?? 0, leanRight: pose.viewmodelShiftRightAmt ?? 0,
+    });
+    place.y += airY;
+    place.pitch += airY * 0.70;
+    return place;
+  }
+  // The sway state is the recent turn in radians (at most 0.12, positive turning left and looking up). The gun
   // stays close to its place and mostly turns, so the sleeves never float off-screen.
   return {
     x: latWave * 0.010 + yaw * scale * 0.032,
@@ -236,8 +283,9 @@ export function weaponFireKick(pose, definition, authoredAttack = false) {
     impulse = rise * decay * authoredScale;
     if (impulse < 1e-4) impulse = 0;
   }
-  const recoilPitch = Number.isFinite(pose.recoilPitch) ? clamp(pose.recoilPitch, 0, 0.35) : 0;
-  const recoilYaw = Number.isFinite(pose.recoilYaw) ? clamp(pose.recoilYaw, -0.15, 0.15) : 0;
+  const scale = clamp(pose.viewmodelRecoil ?? 1, 0, 1);
+  const recoilPitch = Number.isFinite(pose.recoilPitch) ? clamp(pose.recoilPitch, 0, 0.35) * scale : 0;
+  const recoilYaw = Number.isFinite(pose.recoilYaw) ? clamp(pose.recoilYaw, -0.15, 0.15) * scale : 0;
   return {
     x: -recoilYaw * 0.06,
     y: impulse * profile.y + recoilPitch * 0.018,

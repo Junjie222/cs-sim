@@ -1,4 +1,5 @@
 import { NoColorSpace, RepeatWrapping, SRGBColorSpace, TextureLoader } from 'three';
+import { gpuBytes } from './asset-textures.mjs';
 
 // Runtime finish (paint kit) library for the skin menu.
 //
@@ -824,21 +825,25 @@ function loadTexture(url, kind, label) {
   return entry.promise;
 }
 
-// Decoded textures kept beyond the ones in use, for going back to a recent kit: about four finishes' colour and normal.
+// Decoded textures kept beyond the ones in use, for going back to a recent kit: about four finishes' colour and normal,
+// or fewer of the 4096² ones (eight of those would be 680 MB).
 export const SPARE_FINISH_TEXTURES = 8;
+export const SPARE_FINISH_BYTES = 256 * 1024 ** 2;
 
 /**
  * Releases the GPU copies of decoded finish textures nothing uses any more. A finish is 21-85 MB of VRAM per map
  * (4096² kits with mipmaps), and every kit tried in the buy menu stayed resident until quit. `inUse` lists the textures
- * applied or chosen anywhere; those and the SPARE_FINISH_TEXTURES most recently requested others stay. Restore a
- * weapon's materials before its finish is released, so a disposed texture is never drawn again.
+ * applied or chosen anywhere; those stay, and of the others the most recently requested, up to SPARE_FINISH_TEXTURES of
+ * them within `spareBytes`. Restore a weapon's materials before its finish is released, so a disposed texture is never
+ * drawn again.
  */
-export function releaseFinishTextures(inUse = []) {
+export function releaseFinishTextures(inUse = [], spareBytes = SPARE_FINISH_BYTES) {
   const live = new Set(inUse);
-  let spare = 0;
+  let spare = 0, bytes = 0;
   for (const [key, entry] of [...textureCache].reverse()) {
     if (!entry.texture || live.has(entry.texture)) continue;
-    if (spare++ < SPARE_FINISH_TEXTURES) continue;
+    bytes += gpuBytes(entry.texture.image);
+    if (spare++ < SPARE_FINISH_TEXTURES && bytes <= spareBytes && spareBytes > 0) continue;
     textureCache.delete(key);
     entry.texture.dispose();
   }
