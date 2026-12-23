@@ -2696,6 +2696,9 @@ body.screen-review .ed-lane-eye:hover:not(:disabled) { background: var(--ed-hove
 body.screen-review .ed-ruler-head .ed-lane-eye { position: static; flex: none; background: none; opacity: 1; transform: none; }
 body.screen-review .ed-ruler-head .ed-lane-eye:hover:not(:disabled) { background: var(--ed-raised); }
 body.screen-review .ed-ruler-head { display: flex; align-items: center; justify-content: space-between; }
+body.screen-review #ed-tracks-hidden { margin: 0 6px 0 auto; padding: 0 4px; min-height: 0; border: 0; background: none; box-shadow: none; color: var(--ed-accent); font: inherit; }
+body.screen-review #ed-tracks-hidden:empty { display: none; }
+body.screen-review #ed-tracks-hidden:hover { color: var(--ed-text); }
 body.screen-review[data-ed-hide~=highlights] :is(.ed-lane-head[data-lane=highlights], .ed-lane-bg i[data-lane=highlights], .marker:not(.kill), #ed-highlights-section),
 body.screen-review[data-ed-hide~=kills] :is(.ed-lane-head[data-lane=kills], .ed-lane-bg i[data-lane=kills], .marker.kill),
 body.screen-review[data-ed-hide~=path] :is(.ed-lane-head[data-lane=path], .ed-lane-bg i[data-lane=path], .ed-key-lane, .cam-key-marker) { display: none; }

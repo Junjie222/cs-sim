@@ -2,7 +2,7 @@
 // toggles and the timeline's ruler, playhead and lanes. It owns no edit state: every control it adds triggers an
 // existing control (by id) or reads what the editor and the app already show.
 import { aspectValue, editorLayout, rulerStep } from './editor-layout.mjs';
-import { normalizeHiddenTracks, soloTrack, storedTracks, TRACK_IDS, trackLayout, withTrack } from './editor-tracks.mjs';
+import { newlyKeyedTracks, normalizeHiddenTracks, soloTrack, storedTracks, TRACK_IDS, trackLayout, withTrack } from './editor-tracks.mjs';
 import { openContextMenu } from './context-menu.mjs';
 import { createRegistryView } from './editor-registry-view.mjs';
 import { createSeams } from './editor-seams.mjs';
@@ -68,6 +68,7 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, playCineFromHe
     tracks = trackLayout(hiddenTracks, shownIds());
     registered?.placeLanes(tracks.index);
     body.dataset.edHide = tracks.hidden.join(' ');
+    setText($('ed-tracks-hidden'), tracks.hidden.length ? `${tracks.hidden.length} hidden` : '');
     setVar(body, '--ed-lanes', String(tracks.count));
     for (const id of TRACK_IDS) setVar(body, `--ed-i-${id}`, String(tracks.index[id]));
     for (const button of document.querySelectorAll('.ed-lane-eye[data-track]')) button.setAttribute('aria-pressed', String(!hiddenTracks.has(button.dataset.track)));
@@ -712,6 +713,8 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, playCineFromHe
 
   // Going from one of the film's cameras to its shots is no change of view: the label follows at once.
   editor.onView(syncCameraName);
+  // A camera key is never put on a track nobody can see: the track it went to comes back.
+  editor.onFilm((film, before) => { for (const id of newlyKeyedTracks(before, film)) if (hiddenTracks.has(id)) setTrack(id, true); });
   // What features registered: menu items, pages, panels and lanes.
   registered = createRegistryView({ $, editor, trackHidden: id => hiddenTracks.has(id),
     lanesChanged() {

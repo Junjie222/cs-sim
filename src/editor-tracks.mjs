@@ -2,6 +2,8 @@
 // Tracks menu); the choice is kept in localStorage. A hidden track also hides its outliner list. Tracks a feature registers
 // (editor-registry.mjs) come after these, and only while there is something on them: `ids` is the list with them in it.
 
+import { cameraId, camerasOf } from './film-cameras.mjs';
+
 export const TRACKS = Object.freeze([
   Object.freeze({ id: 'highlights', label: 'Highlights' }),
   Object.freeze({ id: 'kills', label: 'Kills' }),
@@ -9,11 +11,29 @@ export const TRACKS = Object.freeze([
   Object.freeze({ id: 'effects', label: 'Effects' }),
 ]);
 export const TRACK_IDS = Object.freeze(TRACKS.map(track => track.id));
+/** Tracks of the old editor. A stored choice that names one was made there, where the camera path could be off without being asked for. */
+const OLD_TRACKS = Object.freeze(['cuts', 'speed']);
 
-/** The set of hidden track ids in a stored value { hidden: [...] }; ids that are no longer tracks (cuts, speed) are dropped. */
+/**
+ * The set of hidden track ids in a stored value { hidden: [...] }; ids that are no longer tracks (cuts, speed) are dropped, and
+ * a choice from when they were tracks shows the camera path again, so its keys are never missing from the timeline.
+ */
 export function normalizeHiddenTracks(stored, ids = TRACK_IDS) {
   if (!stored || typeof stored !== 'object' || !Array.isArray(stored.hidden)) return new Set();
-  return new Set(stored.hidden.filter(id => ids.includes(id)));
+  const old = stored.hidden.some(id => OLD_TRACKS.includes(id));
+  return new Set(stored.hidden.filter(id => ids.includes(id) && !(old && id === 'path')));
+}
+
+/**
+ * The tracks that got a camera key they did not have in `before`: 'path', and 'lens' and 'roll' for keys of their own. A film
+ * that was just loaded (no `before`) and another camera being chosen add nothing.
+ */
+export function newlyKeyedTracks(before, after) {
+  if (!before || (before.camera === after.camera && before.others === after.others)) return [];
+  const old = new Map(camerasOf(before).map(camera => [cameraId(camera), camera]));
+  const grew = keysOf => camerasOf(after).some(camera => (keysOf(camera)?.length ?? 0) > (keysOf(old.get(cameraId(camera)))?.length ?? 0));
+  return [['path', camera => camera?.keys], ['lens', camera => camera?.tracks?.lens], ['roll', camera => camera?.tracks?.roll]]
+    .filter(([, keysOf]) => grew(keysOf)).map(([id]) => id);
 }
 
 /** The stored form of a set of hidden tracks, in timeline order. */

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { TRACK_IDS, normalizeHiddenTracks, storedTracks, trackLayout, withTrack } from '../src/editor-tracks.mjs';
+import { TRACK_IDS, newlyKeyedTracks, normalizeHiddenTracks, storedTracks, trackLayout, withTrack } from '../src/editor-tracks.mjs';
 
 test('the tracks run in timeline order', () => {
   assert.deepEqual(TRACK_IDS, ['highlights', 'kills', 'path', 'effects']);
@@ -44,4 +44,28 @@ test('showing and hiding a track leaves the original alone', () => {
   assert.ok(withTrack(start, 'path', false).has('path'));
   assert.ok(start.has('kills') && !start.has('path'));
   assert.deepEqual([...withTrack(start, 'bogus', false)], ['kills']);
+});
+
+test('a choice from the old editor shows the camera path again, a choice made now is kept', () => {
+  assert.deepEqual([...normalizeHiddenTracks({ hidden: ['path', 'cuts', 'speed'] })], []);
+  assert.deepEqual([...normalizeHiddenTracks({ hidden: ['kills', 'path', 'cuts'] })], ['kills']);
+  assert.deepEqual([...normalizeHiddenTracks({ hidden: ['path'] })], ['path']);
+});
+
+test('a new camera key names the track it is on', () => {
+  const key = t => ({ t });
+  const film = (keys, more = {}, others) => ({ camera: { id: 1, keys: keys.map(key), ...more }, ...(others && { others }) });
+  assert.deepEqual(newlyKeyedTracks(film([]), film([1])), ['path']);
+  assert.deepEqual(newlyKeyedTracks(film([1]), film([1], { tracks: { lens: [key(1)] } })), ['lens']);
+  assert.deepEqual(newlyKeyedTracks(film([1]), film([1], { tracks: { roll: [key(1)] } })), ['roll']);
+  // A camera that comes with keys, as a preset does.
+  assert.deepEqual(newlyKeyedTracks(film([]), { camera: { id: 2, keys: [key(1), key(2)] }, others: [film([]).camera] }), ['path']);
+});
+
+test('nothing comes back for a key that moved or went, another camera or a film just opened', () => {
+  const one = { id: 1, keys: [{ t: 1 }] }, two = { id: 2, keys: [{ t: 1 }, { t: 2 }] };
+  assert.deepEqual(newlyKeyedTracks({ camera: one }, { camera: { id: 1, keys: [{ t: 3 }] } }), []);
+  assert.deepEqual(newlyKeyedTracks({ camera: two }, { camera: { id: 2, keys: [{ t: 1 }] } }), []);
+  assert.deepEqual(newlyKeyedTracks({ camera: one, others: [two] }, { camera: two, others: [one] }), []);
+  assert.deepEqual(newlyKeyedTracks(null, { camera: two }), []);
 });
