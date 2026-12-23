@@ -62,7 +62,7 @@ export function cs2ClipDurations({ legacyDeaths = true } = {}) {
 
 /** Fixture team rig { scene, native, skinned, animations } as the app builds them (`animations` is name -> clip). */
 const { VectorKeyframeTrack, QuaternionKeyframeTrack } = THREE;
-export function cs2Rig(name = 'cs2-fixture', { only, skeleton = false, weapon = false } = {}) {
+export function cs2Rig(name = 'cs2-fixture', { only, skeleton = false, weapon = false, grips = false } = {}) {
   const scene = new THREE.Group();
   scene.name = name;
   const pelvis = new THREE.Bone();
@@ -79,6 +79,19 @@ export function cs2Rig(name = 'cs2-fixture', { only, skeleton = false, weapon = 
     socket.name = 'ThirdPersonWeaponSocket';
     socket.position.set(0, 0, 0.3);
     pivot.add(socket);
+    if (grips) {
+      // Where the hands sit on the gun, as the real rigs carry it since the weapon holds.
+      // (The rest pose is rounded: unit quaternions here, or the grips would be a hair off the hands.)
+      scene.traverse(node => node.quaternion.normalize());
+      scene.add(pivot);
+      scene.updateMatrixWorld(true);
+      for (const side of ['R', 'L']) {
+        const grip = new THREE.Bone();
+        grip.name = `wpnHand_${side}`;
+        socket.matrixWorld.clone().invert().multiply(scene.getObjectByName(`hand_${side}`).matrixWorld).decompose(grip.position, grip.quaternion, grip.scale);
+        socket.add(grip);
+      }
+    }
     scene.add(pivot);
   }
   const animations = {};

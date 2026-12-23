@@ -27,7 +27,8 @@ const DRAWS = {
   ak: 1, aug: 1.167, awp: 1.267, bizon: 1.1, famas: 1, g3sg1: 1, galilar: 1.1, m249: 1.1, m4a1s: 1.133, m4a4: 1.133, mac10: 1, mag7: 1,
   mp5sd: 1, mp7: 1, mp9: 1.1, negev: 1.1, nova: 1, p90: 1, sawedoff: 1, scar20: 1, sg556: 1, ssg08: 1, ump45: 1, xm1014: 1,
 }
-// Deploys are upper-body layers: they never key these (the legs keep the locomotion under them).
+// Deploys are upper-body layers: they never key these (the legs keep the locomotion under them), but for the pelvis turn the deploy
+// was made on, which the app only reads (actor-draw.mjs).
 const LOWER_BODY = /^(pelvis|leg_|ankle_|ball_)/
 
 /** name -> { duration seconds, loop } for every clip the rigs must carry. */
@@ -47,16 +48,22 @@ function expectedClips() {
   for (const side of ['facing', 'back']) for (const kind of ['fast', 'crouch']) for (const suffix of LADDER) {
     clips.set(`ladder_${side}_${kind}${suffix}`, { duration: 1.6, loop: true })
   }
-  // The CS2 knife stance (animation/anims/world/knife/_default_knife): the same moves as the rifle stance, named knife_<clip>.
-  for (const [name, row] of [...clips]) if (/^(run|walk|crouch|jump|inair|ladder)_/.test(name)) clips.set(`knife_${name}`, row)
-  clips.set('knife_idle', { duration: 0.167, loop: true })
-  clips.set('knife_crouch', { duration: 0.167, loop: true })
+  // The CS2 knife and pistol stances (animation/anims/world/{knife/_default_knife,pistol/...}): the same moves as the rifle stance,
+  // named knife_<clip> and pistol_<clip>.
+  const moves = [...clips].filter(([name]) => /^(run|walk|crouch|jump|inair|ladder)_/.test(name))
+  for (const [stance, duration] of [['knife', 0.167], ['pistol', 0.033]]) {
+    for (const [name, row] of moves) clips.set(`${stance}_${name}`, row)
+    clips.set(`${stance}_idle`, { duration, loop: true })
+    clips.set(`${stance}_crouch`, { duration, loop: true })
+  }
   for (const [name, duration] of Object.entries(DEATHS)) clips.set(`death_${name}`, { duration, loop: false })
   for (const name of ['body', 'head', 'crouch_body', 'crouch_head']) clips.set(`death_poses_${name}`, { duration: 0.3, loop: false })
   for (const [name, target] of Object.entries(LEGACY)) clips.set(name, { duration: clips.get(target).duration, loop: false })
   for (const [weapon, duration] of Object.entries(DRAWS)) {
     clips.set(`draw_${weapon}`, { duration, loop: false })
     clips.set({ mp9: 'draw__crouch_mp9', usp: 'draw_crouch_pistol' }[weapon] ?? `draw_crouch_${weapon}`, { duration, loop: false })
+    // How each weapon is held, added on top of its stance. `knife` is only a deploy: every knife has a hold of its own.
+    if (weapon !== 'knife') for (const kind of ['hold', 'hold_crouch']) clips.set(`${kind}_${weapon}`, { duration: 0.033, loop: false })
   }
   return clips
 }
@@ -99,7 +106,7 @@ for (const team of ['ct', 't']) {
     }
   })
 
-  test(`de_mirage ${team}.glb: every new clip keys the same 63 bones and every channel binds to a uniquely named node`, async t => {
+  test(`de_mirage ${team}.glb: every new clip keys the same 65 bones and every channel binds to a uniquely named node`, async t => {
     const rig = await installedRig(team)
     if (rig.skip) return t.skip(rig.skip)
     const { doc } = rig
@@ -120,15 +127,22 @@ for (const team of ['ct', 't']) {
       if (['idle', 'run', 'crouch'].includes(animation.name)) continue
       if (animation.extras?.cs2?.group === 'draw') {
         const bones = new Set([...targets].map(target => target.slice(0, target.lastIndexOf('.'))))
-        for (const bone of bones) assert.ok(!LOWER_BODY.test(bone), `${animation.name}: the deploy layer keys the lower-body bone ${bone}`)
+        for (const bone of bones) assert.ok(bone === 'pelvis' || !LOWER_BODY.test(bone), `${animation.name}: the deploy layer keys the lower-body bone ${bone}`)
+        assert.ok(targets.has('pelvis.rotation') && !targets.has('pelvis.translation'), `${animation.name}: only the turn of the pelvis is its reference`)
         for (const bone of ['spine_3', 'arm_upper_R', 'hand_L', 'ThirdPersonWeaponSocket']) assert.ok(bones.has(bone), `${animation.name}: ${bone} is not keyed`)
         continue
       }
-      assert.equal(animation.channels.length, 126, `${animation.name}: 63 bones x translation + rotation`)
+      if (animation.extras?.cs2?.group === 'hold') {
+        for (const target of targets) assert.ok(!LOWER_BODY.test(target), `${animation.name}: the hold keys ${target}`)
+        assert.equal(animation.extras.cs2.additive, true, animation.name)
+        assert.equal(Boolean(animation.extras.cs2.pieces), ['hold_elite', 'hold_push'].includes(animation.name), `${animation.name}: pieces`)
+        continue
+      }
+      assert.equal(animation.channels.length, 130, `${animation.name}: 65 bones x translation + rotation`)
       if (!reference.size) targets.forEach(target => reference.add(target))
       assert.deepEqual([...targets].sort(), [...reference].sort(), `${animation.name}: keys a different bone set`)
     }
-    for (const bone of ['pelvis', 'spine_3', 'head_0', 'ThirdPersonWeaponSocket', 'ankle_L', 'ankle_R']) assert.ok(reference.has(`${bone}.translation`) || reference.has(`${bone}.rotation`), `${bone} is not animated`)
+    for (const bone of ['pelvis', 'spine_3', 'head_0', 'ThirdPersonWeaponSocket', 'ankle_L', 'ankle_R', 'wpnHand_R', 'wpnHand_L']) assert.ok(reference.has(`${bone}.translation`) || reference.has(`${bone}.rotation`), `${bone} is not animated`)
     assert.ok(!reference.has('root_motion.translation'), 'root_motion must not be keyed')
   })
 
@@ -137,7 +151,7 @@ for (const team of ['ct', 't']) {
     if (rig.skip) return t.skip(rig.skip)
     const byName = new Map(rig.doc.animations.map(animation => [animation.name, animation]))
     const data = animation => JSON.stringify(animation.samplers.map(sampler => [sampler.input, sampler.output]))
-    for (const a of AIR) for (const prefix of ['', 'knife_']) {
+    for (const a of AIR) for (const prefix of ['', 'knife_', 'pistol_']) {
       assert.equal(data(byName.get(`${prefix}inair_${a}`)), data(byName.get(`${prefix}jump_${a}`)), `${prefix}inair_${a} must be the ${prefix}jump_${a} data`)
       assert.equal(data(byName.get(`${prefix}inair_crouch_${a}`)), data(byName.get(`${prefix}jump_crouch_${a}`)))
     }
@@ -146,12 +160,22 @@ for (const team of ['ct', 't']) {
     const backupFile = path.join(teamsDir, `${team}.before-animations.glb`)
     if (!existsSync(backupFile)) return
     const backup = await readGlb(backupFile)
-    assert.deepEqual(rig.doc.animations.slice(0, 3), backup.doc.animations, 'idle/run/crouch definitions changed')
+    // Added to them since: where the hands sit on the weapon (two bones under its socket, standing still in idle and crouch).
+    for (const [i, old] of backup.doc.animations.entries()) {
+      const now = rig.doc.animations[i]
+      for (const key of ['channels', 'samplers']) assert.deepEqual(now[key].slice(0, old[key].length), old[key], `${old.name} ${key} changed`)
+      const added = now.channels.slice(old.channels.length).map(channel => rig.doc.nodes[channel.target.node].name)
+      assert.deepEqual([...new Set(added)].sort(), old.name === 'run' ? [] : ['wpnHand_L', 'wpnHand_R'], old.name)
+    }
+    const { nodes } = backup.doc, socket = nodes.findIndex(node => node.name === 'ThirdPersonWeaponSocket')
+    assert.deepEqual(rig.doc.nodes.slice(nodes.length).map(node => node.name).sort(), ['wpnHand_L', 'wpnHand_R'])
+    assert.deepEqual(rig.doc.nodes[socket].children, [...nodes[socket].children ?? [], nodes.length, nodes.length + 1])
+    assert.deepEqual(rig.doc.nodes.slice(0, nodes.length).map((node, i) => (i === socket ? { ...node, children: nodes[i].children } : node)), nodes)
     assert.deepEqual(rig.doc.accessors.slice(0, backup.doc.accessors.length), backup.doc.accessors)
     assert.deepEqual(rig.doc.bufferViews.slice(0, backup.doc.bufferViews.length), backup.doc.bufferViews)
     assert.ok(Buffer.compare(rig.bin.subarray(0, backup.bin.length), backup.bin) === 0, 'the original binary data must be byte-identical')
     for (const key of Object.keys(backup.doc)) {
-      if (!['animations', 'accessors', 'bufferViews', 'buffers'].includes(key)) assert.deepEqual(rig.doc[key], backup.doc[key], `doc.${key} changed`)
+      if (!['animations', 'accessors', 'bufferViews', 'buffers', 'nodes'].includes(key)) assert.deepEqual(rig.doc[key], backup.doc[key], `doc.${key} changed`)
     }
   })
 

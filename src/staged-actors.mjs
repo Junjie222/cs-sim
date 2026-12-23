@@ -52,7 +52,7 @@ export function createStagedActors({ scene, tools, sourceFor, weaponAt, finishFo
     if (local) {
       // The rig carries its own rifle; any other gun, and one that was chosen for him, is the armory's.
       const asset = Number.isInteger(entry.weapon) && (melee || entry.weapon >= P250_SLOT || entry.weapon === AWP_SLOT || entry.armed || entry.finish !== undefined) ? weaponAt(entry.weapon) : undefined;
-      setActorHeldWeapon(model, asset, melee);
+      setActorHeldWeapon(model, asset, melee, entry.weapon);
       paint(local, entry);
     }
     const extra = model.userData.poseExtra ??= { anim: null, death: null, world: ragdollWorld };

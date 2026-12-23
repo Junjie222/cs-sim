@@ -9,6 +9,10 @@
 // forward = (-sin yaw, -cos yaw) on (x, z), right = (cos yaw, -sin yaw). Directions follow the DMX clip names:
 // n = forward, e = right, s = back, w = left.
 
+import { climbShare, clipClimbed, easeClimb } from './climb-pace.mjs';
+
+export { LADDER_CYCLE_FAST, LADDER_CYCLE_SLOW, LADDER_FAST_U } from './climb-pace.mjs';
+
 /** Metres per Source unit. */
 export const U = 0.0254;
 /** Ring speeds in Source units per second. */
@@ -30,8 +34,8 @@ export const PHASE_OFFSET = Object.freeze({
   walk: Object.freeze({ n: 0.29, nw: 0.25, w: 0.20, sw: 0.23, s: 0.23, se: 0.29, e: 0.34, ne: 0.30 }),
   crouch: Object.freeze({ n: 0.38, nw: 0.51, w: 0.45, sw: 0.38, s: 0.35, se: 0.36, e: 0.43, ne: 0.41 }),
 });
-/** Body rise in metres per 0..1 `ladder_cycle` (the clips hold two limb cycles; tunable). */
-export const LADDER_CYCLE_M = 1.14;
+/** Seconds a ladder grab or release blends over (the graph's Ground and InAir transitions), and the turn of the hips between front and back. */
+export const LADDER_FADE = 0.1, LADDER_TURN = 0.2;
 /** `ladderBlend` keys (degrees) and the matching clip-name suffixes. */
 export const LADDER_KEYS = Object.freeze([-135, -90, -45, 0, 45, 90, 135]);
 export const LADDER_SUFFIXES = Object.freeze(['neg135', 'neg90', 'neg45', '', '45', '90', '135']);
@@ -199,19 +203,20 @@ function ladderKeyWeights(angle, suffixes) {
 
 /**
  * Ladder clip selection. `angleDeg` is the view yaw relative to the direction that faces INTO
- * the ladder (+ = turned left). `crouch` 0..1 splits the weights between the `ladder_<branch>_fast_<suffix>` set
+ * the ladder (+ = turned left). The clips are made in the VIEW's frame: head, chest and gun point along the view in all of them
+ * and the hips and feet turn to where the ladder is, so the body keeps the view yaw and a view turned left (ladder on
+ * the right) takes the clips that turn the hips right: neg45, neg90, neg135. `crouch` 0..1 splits the weights between the `ladder_<branch>_fast_<suffix>` set
  * (`stand`) and the `ladder_<branch>_crouch_<suffix>` set (`crouch`); lists hold only non-zero weights and all
  * weights together sum to 1. `back` (optional) forces the branch (pass `anim.ladderBack`, which keeps the
- * branch a track is on); without it the branch is `back` when |angle| > 125. The back branch is keyed by the yaw
- * relative to the direction facing away from the ladder, and its clip suffix has the opposite sign (suffix 45 yaws
- * the body right, verified on the baked rig).
+ * branch a track is on); without it the branch is `back` when |angle| > 125. The back branch is keyed by the direction
+ * facing away from the ladder and its suffixes run the other way (back 45 turns the hips right: the ladder is behind on the left).
  */
 export function ladderBlend(angleDeg, crouch = 0, back) {
   const angle = wrapDegrees(finite(angleDeg));
   const branchBack = back === undefined ? Math.abs(angle) > LADDER_FRONT_LIMIT : Boolean(back);
   const c = clamp(finite(Number(crouch)), 0, 1);
   const suffixes = branchBack ? [...LADDER_SUFFIXES].reverse() : LADDER_SUFFIXES;
-  const key = branchBack ? wrapDegrees(angle + 180) : angle;
+  const key = branchBack ? wrapDegrees(180 - angle) : -angle;
   const weights = ladderKeyWeights(key, suffixes);
   const scaled = factor => (factor > 0 ? weights.map(([suffix, weight]) => [suffix, weight * factor]) : []);
   return { branch: branchBack ? 'back' : 'front', stand: scaled(1 - c), crouch: scaled(c) };
@@ -233,11 +238,15 @@ export function groundBelow(solids, x, y, z, radius = 0.32) {
   return floor;
 }
 
+/** What of an anim object the ground and air poses read (the pose held under a ladder grab). */
+export const UNDER_FIELDS = Object.freeze(['fwd', 'left', 'walk', 'crouch', 'phase', 'air', 'jumped', 'airTime', 'height', 'landAge', 'riding', 'ladderExit']);
+
 function freshState() {
   return {
     started: false, phase: 0, crouch: 0, yaw: 0, yawRate: 0, vy: 0,
     air: false, jumped: false, airTime: 0, landAge: MAX_LAND_AGE, riding: false, ridingScore: 0, groundedY: 0,
     ladder: false, ladderBack: false, ladderYaw: 0, ladderSin: 0, ladderCos: 0,
+    y: 0, ladderWeight: 0, ladderTurn: 0, ladderSpeed: 0, ladderPhase: 0, ladderUnder: null, ladderExit: false, ladderHeld: 0, ladderSide: 0, ladderAngle: 0,
   };
 }
 
@@ -268,7 +277,7 @@ export function createGaitTracker() {
       const keys = Number.isInteger(sample.keys) ? sample.keys : 0;
       const walking = sample.walk !== undefined ? Boolean(sample.walk) : (keys & KEY_WALK) !== 0;
       if (reset) {
-        s = { ...freshState(), started: true, phase: s.phase };
+        s = { ...freshState(), started: true, phase: s.phase, ladderPhase: s.ladderPhase };
         s.yaw = yaw;
         s.vy = vy;
         s.groundedY = y;
@@ -287,11 +296,17 @@ export function createGaitTracker() {
       const jumpEvent = sample.jump === true;
       const kick = s.air && air && !reset && vy - s.vy > 3;
       const takeoff = air && (!s.air || reset || jumpEvent || kick);
+      // The pose under a fresh ladder grab: what the body was doing on the last tick before it, held still while the ladder fades in.
+      if (onLadder && !s.ladder) {
+        s.ladderUnder = reset ? null : { ...s.last };
+        s.ladderHeld = 1;
+      }
       if (takeoff) {
         s.airTime = 0;
         s.jumped = jumpEvent || kick || ((keys & KEY_JUMP) !== 0 && (vy > 0.5 || s.ladder));
         s.ridingScore = 0;
         s.riding = false;
+        s.ladderExit = s.ladder && !reset;
       } else if (air) {
         s.airTime += step;
         if (step > 0) {
@@ -335,9 +350,19 @@ export function createGaitTracker() {
       out.height = height;
       out.landAge = s.landAge;
       out.riding = air && s.riding;
+      out.ladderExit = air && s.ladderExit;
       if (sample.ladder !== undefined) {
-        let angle = 0, back = false;
+        let angle = 0, back = s.ladderBack;
+        const before = s.ladderWeight;
+        if (reset) s.ladderWeight = Number(onLadder);
+        else s.ladderWeight = onLadder ? Math.min(1, before + step / LADDER_FADE) : Math.max(0, before - step / LADDER_FADE);
         if (onLadder) {
+          const climbing = climbShare(vy / U);
+          if (!s.ladder || reset) s.ladderSpeed = climbing;
+          else {
+            s.ladderSpeed = easeClimb(s.ladderSpeed, climbing, step);
+            s.ladderPhase += clipClimbed((y - s.y) / U, s.ladderSpeed);
+          }
           if (Number.isFinite(sample.ladderYaw)) s.ladderYaw = sample.ladderYaw;
           else {
             // No recorded ladder direction: assume the climber faces the ladder (running circular mean of the yaw).
@@ -348,17 +373,38 @@ export function createGaitTracker() {
           }
           angle = wrapDegrees((yaw - s.ladderYaw) * DEGREES);
           if (!s.ladder) back = Math.abs(angle) > LADDER_FRONT_LIMIT;
-          else if (s.ladderBack) back = !(angle >= -LADDER_FRONT_LIMIT && angle <= LADDER_BACK_RETURN);
+          else if (s.ladderBack) back = !(angle >= -LADDER_BACK_RETURN && angle <= LADDER_FRONT_LIMIT);
           else back = Math.abs(angle) >= LADDER_FRONT_LIMIT;
-        }
+          // The side the climber turned from, for the clips of the branch on its way out.
+          if (s.ladder && back !== s.ladderBack) s.ladderSide = Math.sign(s.ladderAngle);
+          const turn = Number(back);
+          if (!s.ladder && before <= 0) s.ladderTurn = turn;
+          else s.ladderTurn += clamp(turn - s.ladderTurn, -step / LADDER_TURN, step / LADDER_TURN);
+        } else if (s.ladderWeight > 0) angle = wrapDegrees((yaw - s.ladderYaw) * DEGREES);
+        else back = false;
         s.ladderBack = back;
+        s.ladderAngle = angle;
+        // How much of the body the pose from before the grab still has: what the ladder left it, fading out after an early release.
+        s.ladderHeld = !s.ladderUnder ? 0 : onLadder ? Math.min(s.ladderHeld, 1 - s.ladderWeight) : Math.max(0, s.ladderHeld - step / LADDER_FADE);
+        const shown = s.ladderWeight > 0;
         out.ladder = onLadder;
-        out.ladderPhase = onLadder ? y / LADDER_CYCLE_M : 0;
+        out.ladderWeight = s.ladderWeight;
+        out.ladderPhase = shown ? s.ladderPhase : 0;
         out.ladderAngle = angle;
+        out.ladderYaw = s.ladderYaw;
         out.ladderBack = back;
+        out.ladderTurn = shown ? s.ladderTurn : 0;
+        out.ladderSide = s.ladderSide;
+        out.ladderHeld = s.ladderHeld;
+        out.ladderUnder = s.ladderHeld > 0 ? s.ladderUnder : null;
       }
       out.yawRate = s.yawRate;
 
+      if (!onLadder) {
+        const last = s.last ??= {};
+        for (const field of UNDER_FIELDS) last[field] = out[field];
+      }
+      s.y = y;
       s.ladder = onLadder;
       s.air = air;
       s.vy = vy;

@@ -39,6 +39,14 @@ Retarget convention (identical to the idle/run/crouch clips already on the rigs,
   * `clip.duration` is the last key time; looping clips have last key == first key (checked: < 1 deg, < 1 cm), so the
     duration IS the loop period. The DMX data of a few tracks misses that by more (walk_s ankle_R 1.5 deg, ladder_facing_crouch_45
     ankle_L 7 deg); such a track is repaired by fading the error out over its last 8 frames (reported in the contract)
+The grip bones: CS2's skeleton has `wpnHand_R` and `wpnHand_L` under `wpn`: where the hands sit on the gun. In every CS2 clip the right
+hand is exactly on `wpnHand_R`, whatever the pelvis does, because the game snaps the gun to it last. The rigs get both as plain nodes
+and every clip carries their tracks, so src/actor-hold.mjs can do that snap (wpn = hand_R * inverse(wpnHand_R)).
+Weapon holds (hold_<weapon>, hold_crouch_<weapon>, from --hold-root, exported per weapon folder like the deploys, filter `idle_`): CS2's
+idle_<weapon> clips are additive poses over the stance's idle. The export's `+non_additive` DMX is that sum, so the delta stored here
+is inverse(stance idle) * sum, in each bone's own frame (rotation) and as a difference (position); a bone with no delta has no track.
+Deploys also keep the pelvis ROTATION as a reference (never written to the pelvis): the game layers them in model space, so the
+upper body points where the clip says although the legs turn the pelvis under it.
 Size: one `times` accessor per distinct time array per clip, one bufferView per clip, and aliases (inair_* == jump_*, the
 legacy death names) reuse the same accessors, so only the sampler/channel JSON is repeated.
 Every added animation carries extras {"cs2": {source, fps, frames, duration, loop, group[, aliasOf]}} which GLTFLoader exposes
@@ -103,6 +111,14 @@ for _name, _stem, _group, _loop in [c for c in CLIPS if not c[0].startswith("dea
 # m_sourceFilename names the DMX (several weapons share one, e.g. draw_m4a1s -> _default_rifle/draw_rifle.dmx: stored once).
 # They are upper-body layers: the pelvis and leg tracks are dropped, so the legs keep the locomotion pose under them.
 DRAW_GROUP = "draw"
+# The pistol stance (_default_pistol, --pistol-root): pistols and the C4 move in it (worldmodel.vnmgraph `locomotion_pistol`), and
+# grenades in the knife stance (`locomotion_knife`).
+PISTOL_CLIPS = [(name.replace("knife_", "pistol_", 1), stem[:-len("_knife")] + "_pistol", group.replace("knife_", "pistol_", 1), loop)
+                for name, stem, group, loop in KNIFE_CLIPS]
+HOLD_GROUP = "hold"
+HOLD_STANCES = {"pistol": "pistol", "knife": "knife", "grenade": "knife", "rifle": "rifle"}     # world/<class>/ folder -> its stance
+# Grip bones added under the weapon socket (rest: the rifle idle).
+GRIP_BONES = ("wpnHand_R", "wpnHand_L")
 LOWER_BODY = ("pelvis", "leg_", "ankle_", "ball_", "attachFoot_")
 
 
@@ -120,6 +136,12 @@ def parse_args():
     ap.add_argument("--contract", type=Path, default=None)
     ap.add_argument("--knife-root", type=Path, default=REPO / "build" / "counter-strike-export" / "knife-stance-dmx",
                     help="Source2Viewer export of animation/anims/world/knife/_default_knife/ (phase2 DMX); '' skips the knife stance")
+    ap.add_argument("--pistol-root", type=Path, default=REPO / "build" / "counter-strike-export" / "pistol-stance-dmx",
+                    help="Source2Viewer export of animation/anims/world/pistol/_default_pistol/; '' skips the pistol stance")
+    ap.add_argument("--idle-root", type=Path, default=REPO / "build" / "counter-strike-export" / "team-anim-dmx-idle",
+                    help="Source2Viewer export of animation/anims/world/rifle/_default_rifle/idle_ (grip bones of idle and crouch)")
+    ap.add_argument("--hold-root", type=Path, default=REPO / "build" / "counter-strike-export" / "hold-anim-dmx",
+                    help="Source2Viewer export of animation/anims/world/*/*/idle_ (vnmclip + DMX); '' skips the weapon holds")
     ap.add_argument("--draw-root", type=Path, default=REPO / "build" / "counter-strike-export" / "draw-anim-dmx",
                     help="Source2Viewer export of animation/anims/world/*/*/draw* (vnmclip + phase2 DMX); '' skips the draw clips")
     return ap.parse_args()
@@ -246,6 +268,99 @@ def draw_clips(root):
     return out
 
 
+def hold_clips(root):
+    """-> [(clip name, summed-pose dmx, stance, crouched)] for every additive idle_<weapon>.vnmclip under `root`."""
+    out = []
+    for dmx in sorted(Path(root).glob("animation/anims/world/*/*/idle_*.vnmclip+non_additive.dmx")):
+        stem = dmx.name.split(".", 1)[0]
+        stance = HOLD_STANCES.get(dmx.parent.parent.name)
+        if stance is None and stem.endswith("_c4"):
+            stance = "pistol"
+        if stance is None:
+            continue
+        crouched = stem.startswith("idle_crouch_")
+        weapon = stem[len("idle_crouch_" if crouched else "idle_"):]
+        out.append((f"hold_crouch_{weapon}" if crouched else f"hold_{weapon}", dmx, stance, crouched))
+    names = [row[0] for row in out]
+    if len(set(names)) != len(names):
+        raise SystemExit(f"duplicate hold clip names under {root}")
+    return out
+
+
+def add_grip_bones(doc, idle):
+    """Adds the grip bones under the weapon socket (the pose of the rifle idle) and their tracks to the existing static clips."""
+    nodes = doc["nodes"]
+    socket = next(i for i, n in enumerate(nodes) if n.get("name") == BONE_ALIAS["wpn"])
+    for name in GRIP_BONES:
+        if any(n.get("name") == name for n in nodes):
+            raise SystemExit(f"the rig already has {name}")
+        t, r = (idle[name][k][1][0] for k in ("position", "orientation"))
+        nodes.append(dict(name=name, translation=[float(v) for v in t * INCH], rotation=[float(v) for v in r / np.linalg.norm(r)]))
+        nodes[socket].setdefault("children", []).append(len(nodes) - 1)
+
+
+def add_static_tracks(doc, binary, animation, tracks, duration):
+    """Adds constant tracks [(node, 'translation'|'rotation', value)] to an animation."""
+    accessors, views = doc["accessors"], doc["bufferViews"]
+    base, blob = len(binary), np.array([0.0, duration], dtype="<f4").tobytes()
+    offsets = []
+    for _, _, value in tracks:
+        offsets.append(len(blob))
+        blob += np.array([value, value], dtype="<f4").tobytes()
+    binary.extend(blob)
+    binary.extend(b"\0" * (-len(binary) % 4))
+    views.append(dict(buffer=0, byteOffset=base, byteLength=len(blob)))
+    accessors.append(dict(bufferView=len(views) - 1, byteOffset=0, componentType=5126, count=2, type="SCALAR", min=[0.0],
+                          max=[float(np.float32(duration))]))
+    times = len(accessors) - 1
+    for (node, path, _), offset in zip(tracks, offsets):
+        accessors.append(dict(bufferView=len(views) - 1, byteOffset=offset, componentType=5126, count=2,
+                              type="VEC3" if path == "translation" else "VEC4"))
+        animation["channels"].append(dict(sampler=len(animation["samplers"]), target=dict(node=node, path=path)))
+        animation["samplers"].append(dict(input=times, output=len(accessors) - 1, interpolation="LINEAR"))
+
+
+def hold_tracks(total, base, by_name):
+    """The additive tracks of a weapon hold: what must be added to the stance's idle `base` to get the pose `total`."""
+    tracks = []
+    for bone, props in total.items():
+        node = BONE_ALIAS.get(bone, bone)
+        if bone in SKIP_BONES or bone.startswith(LOWER_BODY) or bone in ("wpn", "wpnPivot") or node not in by_name or bone not in base:
+            continue                                                     # the snap places wpn, so its own delta has no use
+        move = (props["position"][1][0] - base[bone]["position"][1][0]) * INCH
+        if np.abs(move).max() > 1e-4:
+            tracks.append((by_name[node], "translation", move))
+        a, b = (v / np.linalg.norm(v) for v in (base[bone]["orientation"][1][0], props["orientation"][1][0]))
+        turn = qmul(np.array([-a[0], -a[1], -a[2], a[3]]), b)
+        turn = turn if turn[3] >= 0 else -turn
+        if np.linalg.norm(turn[:3]) > 1e-3:                              # 0.1 degree
+            tracks.append((by_name[node], "rotation", turn))
+    return tracks
+
+
+def matrix(bone):
+    """4x4 of a DMX bone's first key, in metres."""
+    x, y, z, w = bone["orientation"][1][0] / np.linalg.norm(bone["orientation"][1][0])
+    m = np.eye(4)
+    m[:3, :3] = [[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)], [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                 [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]]
+    m[:3, 3] = bone["position"][1][0] * INCH
+    return m
+
+
+def hold_pieces(total):
+    """A weapon in two pieces (Dual Berettas, Shadow Daggers): the clip poses the weapon's own bones as well. -> column-major 4x4 of the
+    right piece (weapon_r) in the `weapon` bone and of the left piece (weapon_l) in the left hand, or None."""
+    if any(name not in total for name in ("weapon", "weapon_hand_l", "weapon_hand_r", "weapon_l", "weapon_r")):
+        return None
+    weapon = matrix(total["weapon"])
+    if np.abs(weapon - np.eye(4)).max() > 1e-3:
+        raise SystemExit("a two-piece weapon whose weapon bone is not on the socket")
+    left = np.linalg.inv(matrix(total["wpnHand_L"])) @ matrix(total["weapon_hand_l"]) @ matrix(total["weapon_l"])
+    right = matrix(total["weapon_hand_r"]) @ matrix(total["weapon_r"])
+    return {"right": [round(float(v), 6) for v in right.T.ravel()], "left": [round(float(v), 6) for v in left.T.ravel()]}
+
+
 def append_clip(doc, binary, by_name, dmx_path, datamodel_v2, loop, upper_body=False):
     """Writes one DMX clip's keyframes into `binary`; -> dict(rows=[(node, path, time acc, value acc)], frames, duration, seam)."""
     accessors, views = doc["accessors"], doc["bufferViews"]
@@ -267,10 +382,10 @@ def append_clip(doc, binary, by_name, dmx_path, datamodel_v2, loop, upper_body=F
         node_name = BONE_ALIAS.get(dmx_bone, dmx_bone)
         if dmx_bone in SKIP_BONES or node_name not in by_name:
             continue
-        if upper_body and dmx_bone.startswith(LOWER_BODY):
+        if upper_body and dmx_bone.startswith(LOWER_BODY) and dmx_bone != "pelvis":
             continue
         for prop, gl in (("position", "translation"), ("orientation", "rotation")):
-            if prop not in props:
+            if prop not in props or (upper_body and dmx_bone == "pelvis" and prop == "position"):
                 continue
             t, v = props[prop]
             t = t - t0
@@ -329,15 +444,23 @@ def append_clip(doc, binary, by_name, dmx_path, datamodel_v2, loop, upper_body=F
                 seam_deg=max(rot_seam or [0.0]), seam_cm=max(pos_seam or [0.0]), repaired=repaired)
 
 
-def build_team(team, source, dmx_root, index, out_path, datamodel_v2, draws=(), knife=None):
+def build_team(team, source, dmx_root, index, out_path, datamodel_v2, draws=(), knife=None, pistol=None, holds=(), idles=None):
     doc, binary = read_glb(source)
     names = [a.get("name") for a in doc.get("animations", [])]
     if names != list(EXISTING):
         raise SystemExit(f"{source} already has clips {names}; build from the un-animated rig ({team}.before-animations.glb)")
     nodes = doc["nodes"]
+    if idles:
+        add_grip_bones(doc, idles["rifle"][0])
     by_name = {n["name"]: i for i, n in enumerate(nodes) if n.get("name")}
+    if idles:
+        for name, pose in zip(("idle", "crouch"), idles["rifle"]):
+            anim = doc["animations"][names.index(name)]
+            end = max(doc["accessors"][s["input"]]["max"][0] for s in anim["samplers"])
+            add_static_tracks(doc, binary, anim, [(by_name[bone], gl, pose[bone][key][1][0] * (INCH if key == "position" else 1))
+                                                  for bone in GRIP_BONES for key, gl in (("position", "translation"), ("orientation", "rotation"))], end)
     cache, contract = {}, []
-    for name in EXISTING:                                                # the three existing clips stay byte-for-byte
+    for name in EXISTING:                                                # the body tracks of the three existing clips stay byte-for-byte
         anim = doc["animations"][names.index(name)]
         end = max(doc["accessors"][s["input"]]["max"][0] for s in anim["samplers"])
         keys = max(doc["accessors"][s["input"]]["count"] for s in anim["samplers"])      # idle/crouch: 2-key static poses
@@ -347,6 +470,8 @@ def build_team(team, source, dmx_root, index, out_path, datamodel_v2, draws=(), 
     jobs += [(name, path, DRAW_GROUP, False, draws.root) for name, path in draws]
     if knife:
         jobs += [(name, pick(knife["index"], knife["root"], stem), group, loop, knife["root"]) for name, stem, group, loop in KNIFE_CLIPS]
+    if pistol:
+        jobs += [(name, pick(pistol["index"], pistol["root"], stem), group, loop, pistol["root"]) for name, stem, group, loop in PISTOL_CLIPS]
     for name, path, group, loop, root in jobs:
         key = path.as_posix()
         if key not in cache:
@@ -370,6 +495,20 @@ def build_team(team, source, dmx_root, index, out_path, datamodel_v2, draws=(), 
         contract.append(dict(name=name, duration=cs2["duration"], loop=loop, frames=data["frames"], group=group, source=rel,
                              aliasOf=alias_of, seamDeg=round(data["seam_deg"], 4) if loop else None,
                              seamCm=round(data["seam_cm"], 4) if loop else None, seamRepairedTracks=data["repaired"] if loop else []))
+    for name, path, stance, crouched in holds:
+        total = read_dmx(datamodel_v2, path)[1]
+        tracks = hold_tracks(total, idles[stance][int(crouched)], by_name)
+        cs2 = dict(source=path.relative_to(holds.root).as_posix(), fps=30, frames=1, duration=round(1 / 30, 4), loop=False, group=HOLD_GROUP, additive=True, stance=stance)
+        pieces = None if crouched else hold_pieces(total)               # the pieces sit in the hands the same way crouched
+        if pieces:
+            cs2["pieces"] = pieces
+        anim = dict(name=name, samplers=[], channels=[], extras=dict(cs2=cs2))
+        if not tracks:                                                   # the class default: a zero delta keeps the clip valid
+            tracks = [(by_name[GRIP_BONES[0]], "rotation", np.array([0.0, 0.0, 0.0, 1.0]))]
+        add_static_tracks(doc, binary, anim, tracks, 1 / 30)
+        doc["animations"].append(anim)
+        contract.append(dict(name=name, duration=cs2["duration"], loop=False, frames=1, group=HOLD_GROUP, source=cs2["source"], aliasOf=None,
+                             seamDeg=None, seamCm=None, seamRepairedTracks=[]))
     write_glb(out_path, doc, binary)
     return doc, contract
 
@@ -391,12 +530,25 @@ def main():
     if str(args.knife_root) not in ("", ".") and args.knife_root.exists():
         knife = dict(root=args.knife_root, index=index_dmx(args.knife_root))
         print(f"{len(KNIFE_CLIPS)} knife stance clips from {args.knife_root}")
+    pistol = holds = idles = None
+    if str(args.pistol_root) not in ("", ".") and args.pistol_root.exists():
+        pistol = dict(root=args.pistol_root, index=index_dmx(args.pistol_root))
+        print(f"{len(PISTOL_CLIPS)} pistol stance clips from {args.pistol_root}")
+    if knife and pistol and args.idle_root.exists():
+        pose = lambda index, root, stem: read_dmx(datamodel_v2, pick(index, root, stem))[1]
+        rifle = index_dmx(args.idle_root)
+        idles = {"rifle": [pose(rifle, args.idle_root, f"idle{c}_rifle") for c in ("", "_crouch")],
+                 "knife": [pose(knife["index"], knife["root"], f"idle{c}_knife") for c in ("", "_crouch")],
+                 "pistol": [pose(pistol["index"], pistol["root"], f"idle{c}_pistol") for c in ("", "_crouch")]}
+    holds = DrawList(hold_clips(args.hold_root) if idles and str(args.hold_root) not in ("", ".") and args.hold_root.exists() else [])
+    holds.root = args.hold_root
+    print(f"{len(holds)} weapon holds from {args.hold_root}")
     for team in args.team:
         source = args.source_dir / f"{team}.before-animations.glb"
         if not source.exists():
             source = args.source_dir / f"{team}.glb"
         out_path = out_dir / f"{team}.glb"
-        doc, contract = build_team(team, source, args.dmx_root, index, out_path, datamodel_v2, draws, knife)
+        doc, contract = build_team(team, source, args.dmx_root, index, out_path, datamodel_v2, draws, knife, pistol, holds, idles)
         data = out_path.read_bytes()
         contracts[team] = contract
         elements = sum(a["count"] * {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}.get(a["type"], 1) for a in doc["accessors"])

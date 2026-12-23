@@ -3340,6 +3340,7 @@ function openReplay(take, { saved = false, edit: savedEdit = take.edit } = {}) {
   elements['take-summary'].replaceChildren(...stats.map(text =>
     Object.assign(document.createElement('span'), { textContent: text })));
   placeTakeMarks();
+  momentsPanel.refresh(); // first drawn as the edit loaded, before this map gave the guns their names
   replayEditor.refreshKeys();
   replayEditor.refreshLookKeys();
   takeAutosaveName = autosaveName(take, replayDuration(take));
@@ -5826,6 +5827,25 @@ async function openTakeText(text) {
   openReplay(parsed, { saved: true });
 }
 
+// Started with a take (take-files.cjs launchTake): straight into its editor, at the time and camera asked for.
+async function openLaunchTake() {
+  try {
+    const start = await window.studio?.launchTake?.();
+    if (!start || !atMenu || busy) return;
+    await openTakeText(start.text);
+    elements['review-take'].onclick();
+    if (start.seconds !== null) seekReview(start.seconds);
+    // The free cam starts behind the player: its usual start is the picture before it, and there is none yet.
+    const pose = start.camera === 'free' && replayEditor.gameView('follow', time);
+    if (pose) replayEditor.flyFrom(pose);
+    else if (start.camera) replayEditor.setMode(start.camera);
+  } catch (error) {
+    tell(error.message);
+    startupError = error.message;
+    refresh();
+  }
+}
+
 let takeLibraryRequest = 0;
 async function refreshTakeLibrary() {
   const list = $('take-library');
@@ -7775,6 +7795,7 @@ async function bootstrapAssets() {
   // The menu does not wait on the Valorant cosmetic and audio folder scans, and a map is only read when it is played.
   restoringLibrary = false;
   refresh();
+  void openLaunchTake();
   // Pre-decode the 4 shared core CS2 weapons quietly if the user pauses on the lobby before clicking Play.
   setTimeout(() => { if (atMenu && !busy) preloadSharedCs2Weapons(chosenMap()); }, 800);
 

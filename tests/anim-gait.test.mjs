@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   airBlend, CADENCE, createGaitTracker, CROUCH_U, DIRECTIONS, gaitClipTime, gaitRate, GRAVITY, groundBelow, KEY_JUMP, KEY_WALK,
-  ladderBlend, LADDER_CYCLE_M, landingScrub, localVelocity, locomotionBlend, PHASE_OFFSET, RUN_U, slowInAirWeight, U, WALK_U, wrapDegrees,
+  ladderBlend, LADDER_CYCLE_FAST, LADDER_CYCLE_SLOW, LADDER_FADE, landingScrub, localVelocity, locomotionBlend, PHASE_OFFSET, RUN_U, slowInAirWeight, U, WALK_U, wrapDegrees,
 } from '../src/anim-gait.mjs';
 import { KEY_BITS, keyBits } from '../src/clip-hud.mjs';
 import { createPlayer, stepPlayer, TICK, TICK_RATE } from '../src/movement.mjs';
@@ -26,7 +26,6 @@ test('constants follow the CS2 graph numbers and the replay key bits', () => {
   assert.equal(KEY_JUMP, KEY_BITS.jump);
   assert.equal(KEY_WALK, KEY_BITS.walk);
   near(GRAVITY, 800 * 0.0254);
-  near(LADDER_CYCLE_M, 1.14);
   near(gaitClipTime('run', 'n', 0.8), 0.15);
   near(gaitClipTime('walk', 'e', -0.5), 0.84);
 });
@@ -201,16 +200,16 @@ test('landing scrub follows the CS2 height curves in Source units', () => {
 test('ladder clips are chosen from the view yaw relative to the ladder', () => {
   const sumOf = blend => [...blend.stand, ...blend.crouch].reduce((sum, [, weight]) => sum + weight, 0);
   assert.deepEqual(ladderBlend(0, 0), { branch: 'front', stand: [['', 1]], crouch: [] });
-  assert.deepEqual(ladderBlend(45, 0).stand, [['45', 1]]);
-  assert.deepEqual(ladderBlend(-90, 0).stand, [['neg90', 1]]);
-  assert.deepEqual(ladderBlend(135, 1, false).crouch, [['135', 1]]);
+  assert.deepEqual(ladderBlend(45, 0).stand, [['neg45', 1]]); // turned left: the ladder is on the right, so are the hips
+  assert.deepEqual(ladderBlend(-90, 0).stand, [['90', 1]]);
+  assert.deepEqual(ladderBlend(135, 1, false).crouch, [['neg135', 1]]);
   assert.deepEqual(ladderBlend(135, 1, false).stand, []);
   const between = ladderBlend(22.5, 0);
-  assert.deepEqual(between.stand.map(([suffix]) => suffix), ['', '45']);
+  assert.deepEqual(between.stand.map(([suffix]) => suffix), ['neg45', '']);
   near(between.stand[0][1], 0.5);
   const mixed = ladderBlend(-67.5, 0.25);
-  assert.deepEqual(mixed.stand.map(([suffix]) => suffix), ['neg90', 'neg45']);
-  assert.deepEqual(mixed.crouch.map(([suffix]) => suffix), ['neg90', 'neg45']);
+  assert.deepEqual(mixed.stand.map(([suffix]) => suffix), ['45', '90']);
+  assert.deepEqual(mixed.crouch.map(([suffix]) => suffix), ['45', '90']);
   near(sumOf(mixed), 1);
   for (const angle of [-180, -170, -125, -60, 0, 33, 90, 124, 130, 180]) {
     for (const crouch of [0, 0.3, 1]) near(sumOf(ladderBlend(angle, crouch)), 1);
@@ -221,15 +220,15 @@ test('ladder clips are chosen from the view yaw relative to the ladder', () => {
   assert.equal(ladderBlend(126, 0).branch, 'back');
   assert.deepEqual(ladderBlend(180, 0), { branch: 'back', stand: [['', 1]], crouch: [] });
   assert.deepEqual(ladderBlend(-180, 0).stand, [['', 1]]);
-  assert.deepEqual(ladderBlend(135, 0).stand, [['45', 1]]); // 45 degrees to the right of straight away
-  assert.deepEqual(ladderBlend(-135, 0).stand, [['neg45', 1]]);
+  assert.deepEqual(ladderBlend(135, 0).stand, [['neg45', 1]]); // the ladder is behind on the right
+  assert.deepEqual(ladderBlend(-135, 0).stand, [['45', 1]]);
   const backMix = ladderBlend(-170, 0);
-  assert.deepEqual(backMix.stand.map(([suffix]) => suffix), ['', 'neg45']);
-  near(backMix.stand[0][1], 1 - 10 / 45);
+  assert.deepEqual(backMix.stand.map(([suffix]) => suffix), ['45', '']);
+  near(backMix.stand[1][1], 1 - 10 / 45);
   // The engine's hysteresis (from the track) can hold either branch.
   assert.equal(ladderBlend(100, 0, true).branch, 'back');
   assert.equal(ladderBlend(170, 0, false).branch, 'front');
-  assert.deepEqual(ladderBlend(170, 0, false).stand.map(([suffix]) => suffix), ['135']);
+  assert.deepEqual(ladderBlend(170, 0, false).stand.map(([suffix]) => suffix), ['neg135']);
   assert.equal(wrapDegrees(190), -170);
   assert.equal(wrapDegrees(-180), 180);
 });
@@ -378,10 +377,10 @@ test('ladder angle, branch hysteresis, phase and the circular-mean fallback', ()
   near(anims[11].ladderAngle, -80, 1e-6);
   assert.ok(anims.every(anim => anim.ladder));
   const back = anims.map(anim => anim.ladderBack);
-  // Front leaves at |a| >= 125; back returns to front only for a in [-125, 67.5] (the graph's asymmetric hysteresis).
-  //                      0      30     100    130   170   100   80    60     20     -100   -130  -80    -60
-  assert.deepEqual(back, [false, false, false, true, true, true, true, false, false, false, true, false, false]);
-  near(anims[0].ladderPhase, 3 / LADDER_CYCLE_M);
+  // Front leaves at |a| >= 125; back returns to front only for a in [-67.5, 125] (the graph's asymmetric hysteresis, whose own
+  // angle is the ladder seen from the view: the other sign).
+  //                      0      30     100    130   170   100    80     60     20     -100   -130  -80   -60
+  assert.deepEqual(back, [false, false, false, true, true, false, false, false, false, false, true, true, false]);
   // Facing away when mounting starts on the back branch.
   assert.equal(runTracker([climb(160)])[0].ladderBack, true);
   assert.equal(runTracker([climb(125)])[0].ladderBack, false);
@@ -391,8 +390,38 @@ test('ladder angle, branch hysteresis, phase and the circular-mean fallback', ()
   near(guessed[1].ladderAngle, 5, 0.05);
   near(guessed[2].ladderAngle, -10, 0.05);
   // Off the ladder every ladder field is neutral.
-  const off = runTracker([climb(40), { vx: 0, vz: 0, yaw: 1, y: 3, grounded: true, ladder: false }]);
-  assert.deepEqual([off[1].ladder, off[1].ladderPhase, off[1].ladderAngle, off[1].ladderBack], [false, 0, 0, false]);
+  const ground = { vx: 0, vz: 0, yaw: 1, y: 3, grounded: true, ladder: false };
+  const off = runTracker([climb(40), ...Array(Math.ceil(LADDER_FADE / TICK) + 1).fill(ground)]).at(-1);
+  assert.deepEqual([off.ladder, off.ladderWeight, off.ladderPhase, off.ladderAngle, off.ladderBack], [false, 0, 0, 0, false]);
+});
+
+test('a ladder grab and release fade over a few ticks, holding the pose from before the grab', () => {
+  const into = 0.8, n = Math.round(LADDER_FADE / TICK) + 2;
+  const air = { vx: 0, vz: -4, vy: 1, yaw: into, y: 3, grounded: false, ladder: false };
+  const climb = { vx: 0, vz: 0, vy: 5, yaw: into, y: 3, ladder: true, ladderYaw: into, grounded: false };
+  const anims = runTracker([air, air, air, ...Array.from({ length: 40 }, (_, i) => ({ ...climb, y: 3 + i * 5 * TICK })), ...Array(n).fill({ ...air, y: 5 })]);
+  const grab = anims.slice(3, 43), before = anims[2];
+  near(grab[0].ladderWeight, TICK / LADDER_FADE);
+  for (let i = 1; i < grab.length; i += 1) assert.ok(grab[i].ladderWeight >= grab[i - 1].ladderWeight && grab[i].ladderWeight - grab[i - 1].ladderWeight < 0.1);
+  assert.equal(grab.at(-1).ladderWeight, 1);
+  assert.deepEqual([grab[0].ladderUnder.air, grab[0].ladderUnder.airTime, grab[0].ladderUnder.fwd], [true, before.airTime, before.fwd]);
+  assert.equal(grab.at(-1).ladderUnder, null, 'nothing shows under a full climb');
+  const release = anims.slice(43);
+  assert.equal(release[0].ladder, false);
+  near(release[0].ladderWeight, 1 - TICK / LADDER_FADE);
+  assert.equal(release.at(-1).ladderWeight, 0);
+  assert.ok(release.every(anim => anim.air && anim.ladderExit), 'the air pose takes over at once, without the ground pose in between');
+});
+
+test('the climb cycle takes longer steps the faster the climb (CS:GO\'s own rates), so a fast ladder is no blur of legs', () => {
+  const cycles = speed => {
+    const anims = runTracker(Array.from({ length: 129 }, (_, i) => ({ vx: 0, vz: 0, vy: speed, yaw: 0, y: i * speed * TICK, ladder: true, ladderYaw: 0, grounded: false })));
+    return (anims.at(-1).ladderPhase - anims[0].ladderPhase) / (128 * speed * TICK / U);
+  };
+  near(cycles(150 * U), LADDER_CYCLE_FAST, 1e-9);
+  near(cycles(300 * U), LADDER_CYCLE_FAST, 1e-9);
+  near(cycles(1e-6), LADDER_CYCLE_SLOW, 1e-6);
+  near(cycles(-150 * U), LADDER_CYCLE_FAST, 1e-9); // downwards it runs backwards at the same rate
 });
 
 test('a teleport resets the air, landing and turn state', () => {
@@ -406,4 +435,25 @@ test('a teleport resets the air, landing and turn state', () => {
   assert.equal(respawn.yawRate, 0);
   assert.equal(respawn.air, false);
   assert.equal(respawn.crouch, 0);
+});
+
+test('a ladder let go of before its fade-in is done hands the held pose over gradually', () => {
+  const run = { vx: 0, vz: -5.7, yaw: 0, y: 3, grounded: true, ladder: false };
+  const climb = { vx: 0, vz: 0, vy: 2, yaw: 0, y: 3, ladder: true, ladderYaw: 0, grounded: false };
+  const n = Math.ceil(LADDER_FADE / TICK) + 1;
+  for (const ticks of [1, 3, 8]) {
+    const anims = runTracker([...Array(20).fill(run), ...Array(ticks).fill(climb), ...Array(n).fill({ ...run, vy: -1, grounded: false })]);
+    const release = anims.slice(20 + ticks);
+    near(release[0].ladderHeld, 1 - ticks * TICK / LADDER_FADE - TICK / LADDER_FADE);
+    near(release[0].ladderUnder.fwd, 5.7);
+    for (let i = 1; i < release.length; i += 1) assert.ok(release[i].ladderHeld <= release[i - 1].ladderHeld);
+    assert.deepEqual([release.at(-1).ladderHeld, release.at(-1).ladderUnder], [0, null]);
+  }
+});
+
+test('turning past straight away from the ladder keeps the side the climber turned from', () => {
+  const into = angle => ({ vx: 0, vz: 0, vy: 2, yaw: angle * Math.PI / 180, y: 3, ladder: true, ladderYaw: 0, grounded: false });
+  const turn = degrees => runTracker(degrees.map(into)).at(-1);
+  assert.deepEqual([turn([100, 130, 175, 190]).ladderSide, turn([-100, -130, -175, -190]).ladderSide], [1, -1]);
+  assert.equal(turn([180, 100, 20, -10]).ladderSide, 1);
 });

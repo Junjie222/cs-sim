@@ -4,7 +4,7 @@ import { keyBits } from '../src/clip-hud.mjs';
 import { BOT_FALL_SECONDS } from '../src/match.mjs';
 import { createPlayer, stepPlayer, TICK_RATE } from '../src/movement.mjs';
 import { createRecorder, parseReplay, sampleReplay } from '../src/replay.mjs';
-import { CADENCE, GRAVITY, LADDER_CYCLE_M, locomotionBlend } from '../src/anim-gait.mjs';
+import { CADENCE, GRAVITY, LADDER_CYCLE_FAST, LADDER_CYCLE_SLOW, locomotionBlend, U } from '../src/anim-gait.mjs';
 
 const MAPS = ['harbor'];
 const floor = { x: 0, y: -0.5, z: 0, w: 160, h: 1, d: 160 };
@@ -143,7 +143,8 @@ test('ladder fields come from the recorded ladder yaw, with a fallback for older
   assert.equal(front.ladder, true);
   assert.equal(front.air, false);
   near(front.ladderAngle, 0.3 * 180 / Math.PI, 0.001);
-  near(sampleReplay(withYaw, secondsOf(10)).anim.ladderPhase, 0.2 / LADDER_CYCLE_M, 1e-4);
+  const cycles = (sampleReplay(withYaw, secondsOf(29)).anim.ladderPhase - sampleReplay(withYaw, secondsOf(20)).anim.ladderPhase) / (9 * 0.02 / U);
+  assert.ok(cycles >= LADDER_CYCLE_FAST - 1e-6 && cycles <= LADDER_CYCLE_SLOW + 1e-6, `${cycles}`);
   assert.equal(front.ladderBack, false);
   const back = sampleReplay(withYaw, secondsOf(50)).anim;
   assert.equal(back.ladderBack, true);
@@ -158,6 +159,35 @@ test('ladder fields come from the recorded ladder yaw, with a fallback for older
   // Off the ladder the ladder fields are neutral.
   const idle = sampleReplay(recordFrames([stand, stand]), 0).anim;
   assert.deepEqual([idle.ladder, idle.ladderPhase, idle.ladderAngle, idle.ladderBack], [false, 0, 0, false]);
+});
+
+test('a ladder grab in a take fades in between ticks too, over the pose of the last tick before it, the same from any seek', () => {
+  const replay = recordFrames(frames(80, i => (i < 30 ? { y: 5 + i * 0.01, vy: 1.2, vz: -4, grounded: false }
+    : i < 60 ? { y: 5.3 + i * 0.03, vy: 4, grounded: false, ladder: true, ladderYaw: 0.4, yaw: 0.4 } : { y: 7, vy: -1, grounded: false, yaw: 0.4 })));
+  const animAt = tick => sampleReplay(replay, secondsOf(tick)).anim;
+  let last = 0;
+  for (let tick = 29; tick <= 45; tick += 0.25) {
+    const { ladderWeight } = animAt(tick);
+    assert.ok(ladderWeight >= last - 1e-6 && ladderWeight - last < 0.05, `${tick}: ${last} -> ${ladderWeight}`);
+    last = ladderWeight;
+  }
+  near(last, 1);
+  const under = animAt(32).ladderUnder, before = animAt(29);
+  near(under.airTime, before.airTime, 1e-6);
+  near(under.height, before.height, 1e-6);
+  near(under.fwd, before.fwd, 1e-6);
+  assert.deepEqual(animAt(32), animAt(32));
+  near(animAt(29.5).ladderAngle, (sampleReplay(replay, secondsOf(29.5)).yaw - 0.4) * 180 / Math.PI, 1e-3); // already on its way in
+  assert.ok(animAt(62).ladderWeight > 0 && animAt(62).ladderExit);
+  // Just before a tick the body is where it is on the tick: held as it was before the grab, and already in the air at the release.
+  const grab = animAt(29.98);
+  near(grab.ladderUnder.fwd, before.fwd, 1e-6);
+  near(grab.ladderHeld, 1 - grab.ladderWeight, 1e-6);
+  const off = animAt(59.98), on = animAt(60);
+  assert.deepEqual([off.air, off.ladderExit, on.air, on.ladderExit], [true, true, true, true]);
+  near(off.height, on.height, 1e-6);
+  near(off.airTime, on.airTime, 1e-6);
+  assert.equal(animAt(78).ladderWeight, 0);
 });
 
 test('a teleport cuts every continuous value instead of blending through it', () => {

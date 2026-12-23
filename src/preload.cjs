@@ -53,6 +53,7 @@ contextBridge.exposeInMainWorld('studio', {
   listTakes: () => ipcRenderer.invoke('list-takes'),
   readTake: id => ipcRenderer.invoke('read-take', id),
   openTake: () => ipcRenderer.invoke('open-take'),
+  launchTake: () => ipcRenderer.invoke('launch-take'),
   takeManager: {
     list: () => ipcRenderer.invoke('take-manager-list'),
     read: id => ipcRenderer.invoke('take-manager-read', id),

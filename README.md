@@ -8,6 +8,8 @@ cs-sim is an unofficial fan project. It reads your local map and weapon packs an
 
 Double-click `launch.bat` in the project folder. It builds and runs the current source when the project tools are installed (`npm install`), and otherwise opens the packaged Windows release. It looks for maps in `Documents\cs-sim\maps\<codename>\map-manifest.json`. Older takes can still open when their map pack is installed.
 
+To start straight in a take, run `node_modules\electron\dist\electron.exe . --open-take=<file> --at=<seconds> --camera=free` (`--at` and `--camera=pov|free` can be left out).
+
 ### Choose a map
 
 The lobby lists every installed map with its picture, in groups: Active duty, CS2, CS:GO, Arms race, Hostage, KZ and surf, and Other. Arms race and Hostage hold the maps of both games; a CS:GO map carries a CS:GO mark. Your favourites (the star on a tile) and the last four maps you played come first. Type anywhere to search by name, codename or what the tile says (`dust`, `de_cache`, `wingman`), use the arrow keys to move, press Enter to pick a map and Enter again, or double-click, to play it; Escape clears the search. **Not installed** also lists the maps without a pack; picking one shows the folder its pack belongs in. **Check again** in that message finds a pack you just added. While a map loads, the screen shows its picture, the current step and how much has been read. If a map cannot start, the lobby says why and offers **Try again**, **Open maps folder** or **Check again** where they help.

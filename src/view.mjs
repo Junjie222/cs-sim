@@ -40,6 +40,7 @@ import { createGaitTracker, groundBelow } from './anim-gait.mjs';
 import { RAGDOLL_BONES } from './ragdoll.mjs';
 import { createCs2Rig, detectCs2Clips, poseCs2Alive, syntheticAnim } from './actor-anim.mjs';
 import { drawClipNames, poseDraw } from './actor-draw.mjs';
+import { followPieces, gripRig, holdClipNames, holdStance, reachLeftHand, restoreLeftHand, snapWeapon, weaponPieces } from './actor-hold.mjs';
 import { normalizeRagdollTuning } from './ragdoll-tuning.mjs';
 import { poseRagdoll, warmRagdoll } from './actor-ragdoll.mjs';
 import { applyGloveStyle, bindTeamSleeves, gloveRigFor as gloveRigForMap, gloveStyleId, sleeveForStyle } from './gloves.mjs';
@@ -646,15 +647,19 @@ function useLocalActor(actor, source, team, { outline = false } = {}) {
     }
     return bones;
   })() : null;
-  state.localActor = { source, team, outline, model, mixer, actions, cs2, deathBones, weaponSocket: model.getObjectByName('ThirdPersonWeaponSocket'),
+  state.localActor = { source, team, outline, model, mixer, actions, cs2, deathBones, grip: cs2 ? gripRig(model) : null, heldSlot: 0, weaponSocket: model.getObjectByName('ThirdPersonWeaponSocket'),
     knifeSocket: model.getObjectByName('ThirdPersonKnifeSocket'), offhandSocket: model.getObjectByName('ThirdPersonOffhandSocket'),
     leftPalm: model.getObjectByName('L_Middle1') ?? model.getObjectByName('L_Hand') };
+  const { grip } = state.localActor, rifle = grip?.socket.getObjectByName('Weapon_HeldModel'), rifleBone = rifle?.getObjectByName('Weapon_weapon');
+  if (rifleBone) seatGun(rifle, rifleBone);
   actor.add(singlePassTransparent(model));
 }
 
 
-function setActorHeldWeapon(actor, asset, melee = true) {
+/** `slot` is the armory slot of `asset`: it picks the stance and the hold of a CS2 rig. Without an asset the rig's own rifle shows. */
+function setActorHeldWeapon(actor, asset, melee = true, slot = 0) {
   const state = actor.userData.localActor;
+  if (state) state.heldSlot = asset && Number.isInteger(slot) ? slot : 0;
   const socket = melee ? state?.knifeSocket ?? state?.weaponSocket : state?.weaponSocket;
   if (!state || state.heldAsset === asset || (asset && !socket)) return;
   const knifeAsset = melee ? asset : undefined;
@@ -705,10 +710,23 @@ function setActorHeldWeapon(actor, asset, melee = true) {
     const holder = asset.actorPrimaryMount?.socket && mountCosmeticPart(state.model, asset.actorPrimaryMount, state.knife);
     if (holder) state.actorParts.push(holder);
     else {
-      if (!melee) alignHeldGun(state.knife, socket);
+      if (!melee || state.grip) alignHeldGun(state.knife, socket, state.grip);
       socket.add(state.knife);
     }
   }
+}
+
+/** With the weapon's own hold (actor-hold.mjs) CS2 puts the weapon's bone right on the socket: moves `gun`, the socket's child, there. */
+function seatGun(gun, bone) {
+  gun.updateMatrix();
+  const seat = new THREE.Matrix4();
+  for (let node = bone; node && node !== gun; node = node.parent) {
+    node.updateMatrix();
+    seat.premultiply(node.matrix);
+  }
+  gun.matrixAutoUpdate = false;
+  gun.matrix.copy(seat).invert();
+  gun.matrixWorldNeedsUpdate = true;
 }
 
 /**
@@ -717,10 +735,14 @@ function setActorHeldWeapon(actor, asset, melee = true) {
  * socket, posed to match the clips: giving the armory gun the same transform for its own `weapon` bone (the common
  * reference of every CS2 world model) holds it exactly like the rifle, in every clip (ground, air, ladder).
  */
-function alignHeldGun(gun, socket) {
+function alignHeldGun(gun, socket, grip = null) {
   const baked = socket.getObjectByName('Weapon_weapon');
   const bone = gun.getObjectByName('weapon');
   if (!baked || !bone) return;
+  if (grip) {
+    seatGun(gun, bone);
+    return;
+  }
   gun.updateMatrixWorld(true);
   const held = new THREE.Matrix4();
   for (let node = baked; node && node !== socket; node = node.parent) {
@@ -1062,9 +1084,6 @@ function setActorWeaponsVisible(local, visible) {
 // CS2 aims the third-person body with code, not clips: the view pitch bends the spine around the body's right axis, and the
 // weapon bone (wpnPivot, which hangs off root_motion rather than the hand) moves with the right hand so the gun stays gripped.
 const AIM_SPINE = [['spine_0', 0.15], ['spine_1', 0.25], ['spine_2', 0.3], ['spine_3', 0.3]];
-// On a ladder the hands stay on the rungs: the climb clips already turn the body toward the view yaw, and the view
-// pitch tilts only the neck and head.
-const AIM_LADDER = [['neck_0', 0.4], ['head_0', 0.6]];
 const _aimAxis = new THREE.Vector3();
 const _aimLocalAxis = new THREE.Vector3();
 const _aimParentQ = new THREE.Quaternion();
@@ -1073,13 +1092,13 @@ const _aimHandBefore = new THREE.Matrix4();
 const _aimDelta = new THREE.Matrix4();
 const _aimPivot = new THREE.Matrix4();
 
-function aimRig(local, ladder) {
-  const key = ladder ? 'aimLadder' : 'aim';
+function aimRig(local) {
+  const key = 'aim';
   if (local[key] !== undefined) return local[key];
-  const chain = ladder ? AIM_LADDER : AIM_SPINE;
+  const chain = AIM_SPINE;
   const bones = chain.map(([name]) => local.model.getObjectByName(name));
   const hand = local.model.getObjectByName('hand_R');
-  const pivot = ladder ? null : local.weaponSocket?.parent ?? null;
+  const pivot = local.grip ? null : local.weaponSocket?.parent ?? null; // a rig with grip bones snaps the gun to the hand afterwards
   local[key] = bones.every(Boolean) && hand ? {
     chain, bones, hand, pivot,
     // What the mixer last wrote, put back before it runs: it skips bones whose blended value did not change.
@@ -1090,18 +1109,18 @@ function aimRig(local, ladder) {
 
 /** Undoes last frame's aim bend so an unchanged mixer frame does not stack bends. */
 function restoreCs2Aim(local) {
-  for (const aim of [local.aim, local.aimLadder]) {
-    if (!aim?.saved) continue;
-    aim.bones.forEach((bone, i) => bone.quaternion.copy(aim.quats[i]));
-    if (aim.pivot) { aim.pivot.position.copy(aim.pivotPos); aim.pivot.quaternion.copy(aim.pivotQuat); }
-    aim.saved = false;
-  }
+  restoreLeftHand(local.grip);
+  const { aim } = local;
+  if (!aim?.saved) return;
+  aim.bones.forEach((bone, i) => bone.quaternion.copy(aim.quats[i]));
+  if (aim.pivot) { aim.pivot.position.copy(aim.pivotPos); aim.pivot.quaternion.copy(aim.pivotQuat); }
+  aim.saved = false;
 }
 
 function applyCs2Aim(actor, local, pose) {
   const pitch = Math.max(-1.45, Math.min(1.45, pose.pitch ?? 0));
   if (Math.abs(pitch) < 1e-4) return;
-  const aim = aimRig(local, pose.anim?.ladder === true);
+  const aim = aimRig(local);
   if (!aim) return;
   aim.bones.forEach((bone, i) => aim.quats[i].copy(bone.quaternion));
   if (aim.pivot) { aim.pivotPos.copy(aim.pivot.position); aim.pivotQuat.copy(aim.pivot.quaternion); }
@@ -1131,8 +1150,15 @@ function applyCs2Aim(actor, local, pose) {
 function poseCs2Actor(actor, local, pose, stance, swing, speed, extra) {
   const rig = local.cs2;
   restoreCs2Aim(local);
-  // Holding a knife moves the body in the CS2 knife stance (its knife_* clips), as the game does.
-  rig.stance = local.knifeAsset ? 'knife' : 'rifle';
+  // The held weapon picks the CS2 stance the body moves in and adds its own hold on top.
+  const category = WEAPONS[local.heldSlot]?.category;
+  rig.stance = local.knifeAsset ? 'knife' : local.grip ? holdStance(category) : 'rifle';
+  if (local.holdSlot !== local.heldSlot || local.holdGun !== local.knife) {
+    local.holdSlot = local.heldSlot;
+    local.holdGun = local.knife;
+    rig.hold = local.grip ? holdClipNames(local.source.animations, local.heldSlot) : null;
+    local.pieces = rig.hold && local.knife ? weaponPieces(local.knife, local.source.animations[rig.hold.stand]) : null;
+  }
   const death = extra?.death;
   if (local.weaponSocket) local.weaponSocket.visible = !death;
   setActorWeaponsVisible(local, !death);
@@ -1140,11 +1166,9 @@ function poseCs2Actor(actor, local, pose, stance, swing, speed, extra) {
     // The corpse is a ragdoll that starts from the pose of the last living moment; the actor itself stays where it died.
     death.yaw = pose.yaw;
     death.x = pose.x; death.y = pose.y; death.z = pose.z;
-    // Preserve the body's ladder alignment, including when seeking directly into a fall.
-    actor.rotation.set(0, pose.yaw + rig.bodyYaw, 0);
+    actor.rotation.set(0, pose.yaw, 0);
     const posed = poseRagdoll(local, death, extra.world, anim => {
       poseCs2Alive(rig, anim ?? syntheticAnim(local.synthAnim ??= {}, 0, death.crouched ? 1 : 0, 0));
-      actor.rotation.y = pose.yaw + rig.bodyYaw;
     });
     if (posed) rig.invalidate(); // the bones now hold the ragdoll: the mixer must rewrite them when the actor lives again
     else if (posed === null) {
@@ -1158,27 +1182,37 @@ function poseCs2Actor(actor, local, pose, stance, swing, speed, extra) {
   }
   local.ragdoll = null;
   poseCs2Alive(rig, extra?.anim ?? syntheticAnim(local.synthAnim ??= {}, speed, stance, swing));
-  actor.rotation.set(0, pose.yaw + rig.bodyYaw, 0);
-  poseActorDraw(local, pose, extra?.anim?.crouch ?? stance);
+  actor.rotation.set(0, pose.yaw, 0);
+  const drawing = poseActorDraw(local, pose, extra?.anim?.crouch ?? stance);
   applyCs2Aim(actor, local, pose);
+  if (!local.grip && local.knife) local.knife.matrixWorldNeedsUpdate = true; // see snapWeapon
+  if (local.grip) {
+    snapWeapon(local.grip);
+    // Both hands belong on a gun; a knife or a grenade leaves the left hand free, and a deploy moves it itself.
+    if (local.pieces) followPieces(local.grip, local.pieces);
+    else if (rig.stance !== 'knife') reachLeftHand(local.grip, 1 - drawing);
+  }
   followLeftPalm(local);
 }
 
 /**
  * The CS2 third-person deploy of the held weapon over the upper body while `pose.equipAge` (seconds since the switch) is
- * inside the clip; ladders keep their own arm pose. The bones then hold more than the mixer wrote, so the rig rewrites
+ * inside the clip. Returns the weight of the clip. The bones then hold more than the mixer wrote, so the rig rewrites
  * them all on its next commit.
  */
 function poseActorDraw(local, pose, stance) {
-  const age = pose.equipInterrupted || pose.anim?.ladder || local.cs2.bodyYaw ? NaN : pose.equipAge;
-  if (!(age >= 0 && age < 3)) return;
+  // An older rig (no grips) has no hold to bring the gun back into the hand on a ladder: there it keeps the climb's own arms.
+  const age = pose.equipInterrupted || (!local.grip && pose.anim?.ladder) ? NaN : pose.equipAge;
+  if (!(age >= 0 && age < 3)) return 0;
   const animations = local.source.animations;
   const slot = Number.isInteger(pose.weapon) ? pose.weapon : 0;
   if (local.drawSlot !== slot) {
     local.drawSlot = slot;
     local.drawNames = drawClipNames(animations, slot, WEAPONS[slot]?.category);
   }
-  if (local.drawNames && poseDraw(local.drawState ??= {}, local.model, animations, local.drawNames, age, stance) > 0) local.cs2.invalidate();
+  const weight = local.drawNames ? poseDraw(local.drawState ??= {}, local.model, animations, local.drawNames, age, stance) : 0;
+  if (weight > 0) local.cs2.invalidate();
+  return weight;
 }
 
 function poseActor(actor, pose, swing, speed, extra) {
@@ -1598,6 +1632,19 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
   const gloveRigFor = team => gloveRigForMap(map, gloveFor(team), team);
   const sleeveFor = team => sleeveForStyle(map, gloveFor(team), team);
   const weaponAt = (slot, recorded) => map.weapons?.get(slot) ?? (slot >= P250_SLOT ? undefined : recorded ?? localWeapons.get(slot));
+  /** Puts what `pose` holds in the hands of the runner's body, which stance and hold follow. */
+  const holdRunnerWeapon = pose => {
+    const melee = Boolean(WEAPONS[pose.weapon]?.melee);
+    // A rig with weapon holds takes the exact gun for the first two slots as well, with its finish; else the rig's own rifle stands in.
+    const useArmoryAsset = melee || pose.weapon >= P250_SLOT || Boolean(playerModel.userData.localActor.grip && map.weapons?.get(pose.weapon));
+    setActorHeldWeapon(playerModel, useArmoryAsset ? weaponAt(pose.weapon, pose.weaponAsset) : undefined, melee, pose.weapon);
+  };
+  /** A pistol round puts the team pistol in every bot's hand; other rounds keep the rig's own rifle. Returns the pistol, if any. */
+  const holdBotWeapon = (model, pose) => {
+    const gun = Number.isInteger(pose.botWeapon) ? weaponAt(pose.botWeapon) : undefined;
+    setActorHeldWeapon(model, gun, false, pose.botWeapon);
+    return gun;
+  };
   const counterStrike = isCounterStrikeMap(map);
   // Before the rigs join: their materials are patched as they do.
   if (scene.userData.csToneMapping) shadeWithSun();
@@ -1944,9 +1991,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
         useLocalWeapon(playerModel.userData.weapon, weaponAt(pose.weapon, pose.weaponAsset));
         playerModel.userData.weapon.visible = Number.isInteger(pose.weapon);
       } else {
-        const melee = Boolean(WEAPONS[pose.weapon]?.melee);
-        const useArmoryAsset = melee || pose.weapon >= P250_SLOT;
-        setActorHeldWeapon(playerModel, useArmoryAsset ? weaponAt(pose.weapon, pose.weaponAsset) : undefined, melee);
+        holdRunnerWeapon(pose);
         playerModel.userData.weapon.visible = false;
       }
       // CS2 team rigs fall as a ragdoll (the runner only dies in imported takes); other rigs keep the tip-over.
@@ -2098,9 +2143,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
         botPoseScratch.botDeathAge = deathAge;
         botPoseScratch.botDeathZone = deathZone;
         botPoseScratch.botIndex = index;
-        // A pistol round puts the team pistol in every bot's hand; other rounds keep the rig's own rifle.
-        const botGun = Number.isInteger(pose.botWeapon) && cs2 ? weaponAt(pose.botWeapon) : undefined;
-        if (cs2) setActorHeldWeapon(model, botGun, false);
+        const botGun = cs2 ? holdBotWeapon(model, pose) : undefined;
         botPoseScratch.weapon = botGun ? pose.botWeapon : 0;
         botPoseScratch.equipAge = ud.drawAt == null ? Infinity : time - ud.drawAt;
         poseActor(model, botPoseScratch, defeated ? 0 : time + index * 0.23, botSpeed, extra);
@@ -2141,7 +2184,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       const source = map.teamModels ? map.teamModels.get(team) : resolveLocalPlayer(localPlayers, allyCode);
       useLocalActor(teammateModel, source, 'ally');
       // The runboost teammate runs with the knife out, as players do.
-      if (source) setActorHeldWeapon(teammateModel, weaponAt(FIREFLY_SLOT), true);
+      if (source) setActorHeldWeapon(teammateModel, weaponAt(FIREFLY_SLOT), true, FIREFLY_SLOT);
       teammateModel.userData.weapon.visible = !source;
       teammateModel.visible = true;
       poseActor(teammateModel, teammate, time, teammate.speed);
@@ -2869,6 +2912,8 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       const local = model.userData.localActor;
       const bone = local?.cs2 && local.model.getObjectByName(boneName);
       if (!bone) return null;
+      if (row) holdBotWeapon(model, pose);
+      else holdRunnerWeapon(pose);
       useRagdollTuning(pose.ragdoll);
       const dead = row ? row[5] === 0 : pose.health === 0;
       const extra = { anim: (row ? pose.botAnim?.[index] : pose.anim) ?? null, death: null, world: ragdollWorld };

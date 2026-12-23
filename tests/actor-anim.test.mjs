@@ -185,33 +185,87 @@ test('ladders blend the facing / back clips from the view yaw relative to the la
   let used = weights();
   assert.deepEqual(Object.keys(used), ['ladder_facing_fast']);
   near(used.ladder_facing_fast[1], 0.25 * 1.6, 1e-3);
-  near(rig.bodyYaw, 0);
   poseCs2Alive(rig, { ...climb, ladderPhase: -0.75 });
   near(weights().ladder_facing_fast[1], 0.25 * 1.6, 1e-3); // negative phase (climbing down) wraps
   poseCs2Alive(rig, { ...climb, ladderAngle: 45 });
-  assert.deepEqual(Object.keys(weights()), ['ladder_facing_fast_45']);
+  assert.deepEqual(Object.keys(weights()), ['ladder_facing_fast_neg45']);
   poseCs2Alive(rig, { ...climb, ladderAngle: -67.5 });
   used = weights();
-  assert.deepEqual(Object.keys(used).sort(), ['ladder_facing_fast_neg45', 'ladder_facing_fast_neg90']);
-  near(used.ladder_facing_fast_neg45[0], 0.5);
+  assert.deepEqual(Object.keys(used).sort(), ['ladder_facing_fast_45', 'ladder_facing_fast_90']);
+  near(used.ladder_facing_fast_45[0], 0.5);
   poseCs2Alive(rig, { ...climb, crouch: 1 });
   assert.deepEqual(Object.keys(weights()), ['ladder_facing_crouch']);
   poseCs2Alive(rig, { ...climb, crouch: 0.25 });
   near(total(weights()), 1);
-  // The body is aligned with the ladder: the view yaw minus the angle is the ladder direction.
-  poseCs2Alive(rig, { ...climb, ladderAngle: 90 });
-  near(rig.bodyYaw, -Math.PI / 2);
-  // Facing away: the back clips, with the suffix sign flip (turned 45 degrees right of straight-away needs the 45 suffix).
+  // Facing away: the back clips, whose suffixes run the other way.
   poseCs2Alive(rig, { ...climb, ladderAngle: 135, ladderBack: true });
-  assert.deepEqual(Object.keys(weights()), ['ladder_back_fast_45']);
-  near(rig.bodyYaw, -135 * Math.PI / 180 + Math.PI);
-  poseCs2Alive(rig, { ...climb, ladderAngle: -135, ladderBack: true });
   assert.deepEqual(Object.keys(weights()), ['ladder_back_fast_neg45']);
+  poseCs2Alive(rig, { ...climb, ladderAngle: -135, ladderBack: true });
+  assert.deepEqual(Object.keys(weights()), ['ladder_back_fast_45']);
   poseCs2Alive(rig, { ...climb, ladderAngle: 180, ladderBack: true, crouch: 1 });
   assert.deepEqual(Object.keys(weights()), ['ladder_back_crouch']);
-  // Leaving the ladder resets the body yaw.
-  poseCs2Alive(rig, anim());
-  assert.equal(rig.bodyYaw, 0);
+  // Turning round on the ladder blends the two sides.
+  poseCs2Alive(rig, { ...climb, ladderAngle: 180, ladderBack: true, ladderTurn: 0.25 });
+  used = weights();
+  near(used.ladder_back_fast[0], 0.25);
+  near(total(used), 1);
+});
+
+test('a ladder fades over the pose from before the grab, and hands over to the air pose on release', () => {
+  const { rig, weights } = setup();
+  const under = anim({ air: true, jumped: true, airTime: 0.5, height: 2 });
+  poseCs2Alive(rig, under);
+  const air = weights();
+  poseCs2Alive(rig, anim({ ladder: true, ladderWeight: 0.25, ladderUnder: under }));
+  let used = weights();
+  near(used.ladder_facing_fast[0], 0.25);
+  for (const [name, [weight, time]] of Object.entries(air)) { near(used[name][0], weight * 0.75); near(used[name][1], time); }
+  poseCs2Alive(rig, anim({ air: true, airTime: 0, height: 2, ladderExit: true, ladderWeight: 0.9 }));
+  used = weights();
+  near(used.ladder_facing_fast[0], 0.9);
+  assert.ok(!Object.keys(used).some(name => /^(idle|run|walk)/.test(name)), 'no ground pose in mid-air: ' + JSON.stringify(used));
+  near(total(used), 1);
+});
+
+test('the outgoing side of a fast turn on a ladder never swaps left for right', () => {
+  const { rig, weights } = setup();
+  const turning = { ladder: true, ladderBack: true, ladderTurn: 0.25, ladderSide: 1 };
+  for (const angle of [140, 179, -179, -160]) {
+    poseCs2Alive(rig, anim({ ...turning, ladderAngle: angle }));
+    near(weights().ladder_facing_fast_neg135[0], 0.75);
+  }
+  poseCs2Alive(rig, anim({ ...turning, ladderBack: false, ladderTurn: 0.75, ladderAngle: -10 }));
+  assert.ok(weights().ladder_back_fast_neg135[0] > 0.74, JSON.stringify(weights()));
+});
+
+test('after an early release the held pose, the ladder and the air pose share the body', () => {
+  const { rig, weights } = setup();
+  const under = anim({ fwd: RUN });
+  poseCs2Alive(rig, under);
+  const run = weights().run_n[0];
+  poseCs2Alive(rig, anim({ air: true, height: 2, ladderExit: true, ladderWeight: 0.2, ladderHeld: 0.7, ladderUnder: under }));
+  const used = weights();
+  near(used.run_n[0], run * 0.7);
+  near(used.ladder_facing_fast[0], 0.2);
+  near(total(used), 1);
+});
+
+test('a weapon hold is added on top of the stance pose with its whole weight, and leaves with the weapon', () => {
+  const { rig, pelvis, animations } = setup();
+  const lift = (name, z) => { animations[name] = new THREE.AnimationClip(name, 1 / 30, [new THREE.NumberKeyframeTrack('pelvis.position[x]', [0, 1 / 30], [z, z])]); };
+  lift('hold_m9', 100);
+  lift('hold_crouch_m9', 200);
+  const pose = anim({ fwd: RUN, phase: 1.1, crouch: 0.25 });
+  poseCs2Alive(rig, pose);
+  const plain = pelvis.position.x;
+  rig.hold = { stand: 'hold_m9', crouch: 'hold_crouch_m9' };
+  poseCs2Alive(rig, pose);
+  near(pelvis.position.x - plain, 125, 1e-3);
+  poseCs2Alive(rig, pose);
+  near(pelvis.position.x - plain, 125, 1e-3); // never stacks
+  rig.hold = null;
+  poseCs2Alive(rig, pose);
+  near(pelvis.position.x, plain, 1e-3);
 });
 
 test('poses are pure: A, B, A gives the identical pelvis and weights, whatever happened in between', () => {

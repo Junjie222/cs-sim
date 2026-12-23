@@ -110,14 +110,14 @@ test('crouch-walking and idle-crouch come from the stance blend of the sample', 
   assert.deepEqual(Object.keys(weightsOf(runner())), ['crouch']);
 });
 
-test('ladders: the climb pose follows the replay ladder fields and the body faces the ladder', () => {
+test('ladders: the climb pose follows the replay ladder fields and the body keeps facing along the view', () => {
   const sample = { ...base, y: 3.4, ladder: true, anim: { ...fakeAnim(), ladder: true, ladderPhase: 2.25, ladderAngle: 45, ladderBack: false, crouch: 0 }, yaw: 1.2 };
   const { runner, draw } = createCs2View();
   draw(sample, 1);
   const used = weightsOf(runner());
-  assert.deepEqual(Object.keys(used), ['ladder_facing_fast_45']);
-  near(used.ladder_facing_fast_45[1], 0.25 * 1.6, 1e-3);
-  near(runner().rotation.y, 1.2 - 45 * Math.PI / 180, 1e-9);
+  assert.deepEqual(Object.keys(used), ['ladder_facing_fast_neg45']);
+  near(used.ladder_facing_fast_neg45[1], 0.25 * 1.6, 1e-3);
+  near(runner().rotation.y, 1.2, 1e-9);
   draw({ ...base, anim: fakeAnim() }, 2);
   assert.equal(runner().rotation.y, 0);
 });
@@ -357,7 +357,7 @@ test('a runner falling from a ladder keeps the body facing and airborne momentum
   const ladder = fakeAnim({ ladder: true, ladderAngle: 45, ladderPhase: 0.15, ladderBack: false });
   draw({ ...base, anim: ladder }, 1);
   const yaw = runner().rotation.y;
-  near(yaw, -Math.PI / 4);
+  near(yaw, base.yaw);
   draw({ ...base, health: 0, deathAge: 0, deathAnim: ladder }, 1.1);
   near(runner().rotation.y, yaw);
   const airborne = vy => {

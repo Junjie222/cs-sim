@@ -41,4 +41,16 @@ function validTakeName(name) {
     !/[. ]$/.test(trimmed) && !RESERVED.test(trimmed) && trimmed !== '.' && trimmed !== '..';
 }
 
-module.exports = { describeTakeText, takeDetails, validTakeName };
+// The camera the editor can start in; the film's own cameras need nothing said.
+const LAUNCH_CAMERAS = ['pov', 'free'];
+
+/** The take the app was started with (`--open-take=<file> [--at=<seconds>] [--camera=pov|free]`), or null. */
+function launchTake(argv) {
+  const value = name => argv.find(word => word.startsWith(`--${name}=`))?.slice(name.length + 3);
+  const file = value('open-take');
+  if (!file || !/\.json$/i.test(file)) return null;
+  const seconds = Number(value('at') || NaN), camera = value('camera');
+  return { file, seconds: seconds >= 0 && Number.isFinite(seconds) ? seconds : null, camera: LAUNCH_CAMERAS.includes(camera) ? camera : null };
+}
+
+module.exports = { describeTakeText, launchTake, takeDetails, validTakeName };

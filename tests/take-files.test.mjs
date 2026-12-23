@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import test from 'node:test';
 
 const require = createRequire(import.meta.url);
-const { describeTakeText, validTakeName } = require('../src/take-files.cjs');
+const { describeTakeText, launchTake, validTakeName } = require('../src/take-files.cjs');
 
 test('a take is described by its map, tick rate and length without a full parse', () => {
   const frame = { x: 1, y: 0, z: 2, boostTeammate: { x: 4, y: 0, z: 1 }, bots: [[0, 0, 0, 0, 0, 100, false]] };
@@ -18,4 +18,14 @@ test('take names must be ones Windows can keep', () => {
   for (const name of ['', '   ', 'a/b', 'a\\b', 'what?', 'x:y', 'trailing.', 'CON', 'nul.txt', '..', 'x'.repeat(101), 3]) {
     assert.equal(validTakeName(name), false, String(name));
   }
+});
+
+test('the app can be started with a take, at a time and in a camera', () => {
+  const start = (...words) => launchTake(['electron.exe', '.', ...words]);
+  assert.deepEqual(start('--open-take=C:\\My takes\\Scene1.json', '--at=24.29', '--camera=free'), { file: 'C:\\My takes\\Scene1.json', seconds: 24.29, camera: 'free' });
+  assert.deepEqual(start('--open-take=a.json', '--at=0'), { file: 'a.json', seconds: 0, camera: null });
+  assert.deepEqual(start('--open-take=a.json', '--at=soon', '--camera=roof'), { file: 'a.json', seconds: null, camera: null });
+  assert.deepEqual(start('--open-take=a.json', '--at=-3'), { file: 'a.json', seconds: null, camera: null });
+  assert.equal(start('--open-take=notes.txt'), null);
+  assert.equal(start(), null);
 });

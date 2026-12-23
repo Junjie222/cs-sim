@@ -2,6 +2,7 @@
 // ladder) into AnimationMixer weights and times. Everything is a pure function of its arguments: every action
 // is paused, time and weight are set explicitly and the mixer is advanced by 0, so scrubbing backwards, seeking and
 // export sub-frames give identical poses (the same contract as poseActor in view.mjs).
+import { AdditiveAnimationBlendMode } from 'three';
 import { airBlend, CROUCH_U, DIRECTIONS, gaitClipTime, gaitRate, ladderBlend, landingScrub, locomotionBlend, slowInAirWeight } from './anim-gait.mjs';
 import { DEATH_CLIP_NAMES } from './death-clips.mjs';
 
@@ -84,11 +85,26 @@ export function createCs2Rig(mixer, animations, flags) {
   let stamp = 0;
   let total = 0;
   let stale = false;
-  // The stance swaps a clip for its knife_<clip> twin (the CS2 knife stance) when the rig carries one.
+  let holdCrouch = 0;
+  const layer = (name, weight, scale) => {
+    const entry = weight > EPS ? entryFor(name) : null;
+    if (!entry) return;
+    entry.stamp = stamp;
+    entry.weight = weight * scale; // commit divides every weight by the blend's total
+    entry.time = 0;
+  };
+  // The stance swaps a clip for its knife_<clip> or pistol_<clip> twin (the CS2 stances) when the rig carries one. A swapped
+  // name is built once: this runs for every clip of every frame.
+  const swaps = { knife: new Map(), pistol: new Map() };
   const stanced = name => {
-    if (rig.stance !== 'knife') return name;
-    const base = name.endsWith(SLOW_SUFFIX) ? name.slice(0, -SLOW_SUFFIX.length) : name;
-    return animations[`knife_${base}`] ? `knife_${name}` : name;
+    const known = swaps[rig.stance];
+    if (!known) return name;
+    let swapped = known.get(name);
+    if (swapped === undefined) {
+      const base = name.endsWith(SLOW_SUFFIX) ? name.slice(0, -SLOW_SUFFIX.length) : name;
+      known.set(name, swapped = animations[`${rig.stance}_${base}`] ? `${rig.stance}_${name}` : name);
+    }
+    return swapped;
   };
   const entryFor = name => {
     let entry = entries.get(name);
@@ -96,6 +112,7 @@ export function createCs2Rig(mixer, animations, flags) {
     const clip = animations[name] ?? (name.endsWith(SLOW_SUFFIX) && animations[name.slice(0, -SLOW_SUFFIX.length)]
       ? slowClipFor(animations, name.slice(0, -SLOW_SUFFIX.length)) : null);
     if (!clip) return null;
+    if (name.startsWith('hold_')) clip.blendMode = AdditiveAnimationBlendMode;
     const action = mixer.clipAction(clip);
     action.play();
     action.paused = true;
@@ -107,12 +124,12 @@ export function createCs2Rig(mixer, animations, flags) {
   };
   const rig = {
     flags,
-    /** 'rifle' (the rig's own clips) or 'knife': while an actor holds a knife it moves in the CS2 knife stance. */
+    /** 'rifle' (the rig's own clips), 'knife' or 'pistol': the CS2 stance of the held weapon (actor-hold.mjs holdStance). */
     stance: 'rifle',
+    /** The held weapon's additive hold clips { stand, crouch } (actor-hold.mjs holdClipNames), or null. */
+    hold: null,
     /** Clip name -> { action, duration, weight, time, ... } of every clip used so far (read-only, for tests and tools). */
     entries,
-    /** Radians added to the view yaw for the actor's body (ladders align the body with the ladder, not the camera). */
-    bodyYaw: 0,
     duration: name => entryFor(stanced(name))?.duration ?? 1,
     /**
      * Call after the bones were posed from outside the mixer (the corpse ragdoll): the mixer skips writing a bone whose
@@ -121,8 +138,9 @@ export function createCs2Rig(mixer, animations, flags) {
     invalidate() {
       stale = true;
     },
-    begin() {
+    begin(crouch = 0) {
       stamp += 1;
+      holdCrouch = clamp01(crouch);
       total = 0;
     },
     /** Adds `weight` of clip `name` at a normalised time `u` (0..1 of its duration). */
@@ -149,6 +167,12 @@ export function createCs2Rig(mixer, animations, flags) {
     commit() {
       if (total <= 0) rig.addSeconds('idle', 1, 0);
       const scale = 1 / total;
+      if (rig.hold) {
+        // On top of the blend, not part of it: an additive action adds its whole weight.
+        const { stand, crouch } = rig.hold;
+        layer(stand, crouch === stand ? 1 : 1 - holdCrouch, total);
+        if (crouch !== stand) layer(crouch, holdCrouch, total);
+      }
       let changed = stale;
       for (const entry of list) {
         if (entry.stamp === stamp) {
@@ -194,6 +218,7 @@ function addGround(rig, anim, weight) {
 }
 
 function addAir(rig, anim, weight, landing) {
+  if (weight <= EPS) return;
   const crouch = clamp01(anim.crouch);
   const riding = !landing && anim.riding === true;
   const height = landing || riding ? 0 : Math.max(0, anim.height || 0);
@@ -229,16 +254,22 @@ function addAir(rig, anim, weight, landing) {
   }
 }
 
-function addLadder(rig, anim) {
-  const blend = ladderBlend(anim.ladderAngle || 0, anim.crouch, anim.ladderBack);
-  const names = LADDER[blend.branch];
+// The body keeps facing along the view: the clips themselves turn the hips and feet to the ladder (see ladderBlend).
+function addLadder(rig, anim, weight) {
   const u = fract(anim.ladderPhase || 0);
-  for (const [suffix, weight] of blend.stand) rig.add(names.fast[suffix], weight, u);
-  for (const [suffix, weight] of blend.crouch) rig.add(names.crouch[suffix], weight, u);
-  // The graph keys the clips by the view yaw relative to the ladder, so the body itself is aligned with the ladder
-  // (facing into it, or away from it for the back branch) and the clip carries the partial twist towards the view.
-  const angle = (anim.ladderAngle || 0) * Math.PI / 180;
-  rig.bodyYaw = -angle + (blend.branch === 'back' ? Math.PI : 0);
+  const turn = anim.ladderTurn ?? Number(anim.ladderBack === true);
+  for (const back of [false, true]) {
+    const share = weight * (back ? turn : 1 - turn);
+    if (share <= EPS) continue;
+    // The branch on its way out stays on the side it was left from: past straight away (or straight at the ladder) its clips
+    // would swap left for right.
+    let angle = anim.ladderAngle || 0;
+    if (back !== (anim.ladderBack === true) && angle * (anim.ladderSide || 0) < 0) angle = (back ? 0.1 : 179.9) * anim.ladderSide;
+    const blend = ladderBlend(angle, anim.crouch, back);
+    const names = LADDER[blend.branch];
+    for (const [suffix, part] of blend.stand) rig.add(names.fast[suffix], part * share, u);
+    for (const [suffix, part] of blend.crouch) rig.add(names.crouch[suffix], part * share, u);
+  }
 }
 
 /** An anim object for callers without gait data (teammates, old callers): forward motion at `speed`, stance `crouch`. */
@@ -260,21 +291,38 @@ export function syntheticAnim(out, speed, crouch, time) {
   out.ladderPhase = 0;
   out.ladderAngle = 0;
   out.ladderBack = false;
+  out.ladderWeight = 0;
+  out.ladderTurn = 0;
+  out.ladderUnder = null;
+  out.ladderHeld = 0;
+  out.ladderSide = 0;
+  out.ladderExit = false;
   return out;
 }
 
-/** Poses a living actor from gait data: ground grid, jump / in-air / landing, or ladder. */
+// The body off the ladder: ground grid, jump, in-air and landing.
+function addBody(rig, anim, weight) {
+  if (weight <= EPS) return;
+  if (!rig.flags.air || (anim.air !== true && !(anim.landAge < LAND_FADE))) {
+    addGround(rig, anim, weight);
+    return;
+  }
+  const landing = anim.air !== true;
+  // Off a ladder there is no step on the ground to come from: the ladder pose itself hands over to the air pose.
+  const airWeight = landing ? 1 - anim.landAge / LAND_FADE
+    : anim.riding === true || anim.ladderExit === true ? 1 : clamp01(anim.airTime / (anim.jumped === true ? JUMP_FADE_IN : FALL_FADE_IN));
+  addGround(rig, anim, weight * (1 - airWeight));
+  addAir(rig, anim, weight * airWeight, landing);
+}
+
+/** Poses a living actor from gait data: the body on the ground or in the air, and the ladder over it while it fades in or out. */
 export function poseCs2Alive(rig, anim) {
-  rig.begin();
-  rig.bodyYaw = 0;
-  const { flags } = rig;
-  if (anim.ladder === true && flags.ladder) addLadder(rig, anim);
-  else if (flags.air && (anim.air === true || anim.landAge < LAND_FADE)) {
-    const landing = anim.air !== true;
-    const airWeight = landing ? 1 - anim.landAge / LAND_FADE
-      : anim.riding === true ? 1 : clamp01(anim.airTime / (anim.jumped === true ? JUMP_FADE_IN : FALL_FADE_IN));
-    addGround(rig, anim, 1 - airWeight);
-    addAir(rig, anim, airWeight, landing);
-  } else addGround(rig, anim, 1);
+  rig.begin(anim.crouch);
+  const ladder = rig.flags.ladder ? clamp01(anim.ladderWeight ?? Number(anim.ladder === true)) : 0;
+  addLadder(rig, anim, ladder);
+  // Under a fresh grab the body holds what it was doing before it.
+  const held = anim.ladderUnder ? Math.min(1 - ladder, anim.ladderHeld ?? 1) : 0;
+  if (held > 0) addBody(rig, anim.ladderUnder, held);
+  addBody(rig, anim, 1 - ladder - held);
   rig.commit();
 }

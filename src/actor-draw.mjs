@@ -30,6 +30,9 @@ const RIFLE_DRAWS = Object.freeze(['rifle', 'ak']);
 // Crouch deploys Valve named off the pattern.
 const CROUCH_NAMES = Object.freeze({ mp9: 'draw__crouch_mp9', usp: 'draw_crouch_pistol' });
 
+/** The CS2 clip suffix of an armory slot's weapon (draw_<suffix>, hold_<suffix>), or undefined. */
+export const weaponClipSuffix = slot => SLOT_DRAWS[slot];
+
 /** The deploy clip names for an armory slot ({ stand, crouch }), falling back to the class default; null without clips. */
 export function drawClipNames(animations, slot, type) {
   if (!animations) return null;
@@ -69,9 +72,12 @@ function samplersFor(clip) {
 
 const standQ = new THREE.Quaternion(), crouchQ = new THREE.Quaternion();
 const standV = new THREE.Vector3(), crouchV = new THREE.Vector3();
+const hips = new THREE.Quaternion(), hipsCrouch = new THREE.Quaternion();
+const REFERENCE_KEY = 'pelvis.quaternion', TORSO = 'spine_0';
 
 /**
- * Writes the deploy pose over the bones of `model`. `state` is per actor scratch (bone lookup cache). Returns the weight
+ * Writes the deploy pose over the bones of `model`. A clip that carries the pelvis's turn is layered in the model's space, as CS2
+ * does: the torso points where the clip has it although the legs (a strafe, a ladder) turn the pelvis under it. `state` is per actor scratch (bone lookup cache). Returns the weight
  * used (0 = nothing written).
  */
 export function poseDraw(state, model, animations, names, seconds, stance, weightScale = 1) {
@@ -89,7 +95,17 @@ export function poseDraw(state, model, animations, names, seconds, stance, weigh
   const crouchSamplers = crouchAmount > 1e-3 ? new Map(samplersFor(crouchClip).map(s => [s.key, s])) : null;
   const standTime = Math.min(seconds, stand.duration);
   const crouchTime = crouchAmount > 1e-3 ? Math.min(seconds, crouchClip.duration) : 0;
+  let turned = false;
+  const reference = samplersFor(stand).find(sampler => sampler.key === REFERENCE_KEY), pelvis = reference && boneFor('pelvis');
+  if (pelvis) {
+    hips.fromArray(reference.interpolant.evaluate(standTime));
+    const other = crouchSamplers?.get(REFERENCE_KEY);
+    if (other) hips.slerp(hipsCrouch.fromArray(other.interpolant.evaluate(crouchTime)), crouchAmount);
+    hips.premultiply(hipsCrouch.copy(pelvis.quaternion).invert());
+    turned = true;
+  }
   for (const sampler of samplersFor(stand)) {
+    if (sampler.key === REFERENCE_KEY) continue;
     const bone = boneFor(sampler.node);
     if (!bone) continue;
     const other = crouchSamplers?.get(sampler.key);
@@ -97,6 +113,7 @@ export function poseDraw(state, model, animations, names, seconds, stance, weigh
     if (sampler.property === 'quaternion') {
       standQ.fromArray(a);
       if (other) standQ.slerp(crouchQ.fromArray(other.interpolant.evaluate(crouchTime)), crouchAmount);
+      if (turned && sampler.node === TORSO) standQ.premultiply(hips);
       bone.quaternion.slerp(standQ, weight);
     } else {
       standV.fromArray(a);

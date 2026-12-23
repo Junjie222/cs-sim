@@ -88,12 +88,12 @@ const rigId = rig => {
 function keyOf(input, rig) {
   const a = input.anim;
   const gait = a ? [a.fwd, a.left, a.speed, a.vy, a.crouch, a.phase, a.walk, a.air, a.jumped, a.airTime, a.height,
-    a.landAge, a.riding, a.ladder, a.ladderPhase, a.ladderAngle, a.ladderBack].join(',') : '-';
+    a.landAge, a.riding, a.ladder, a.ladderPhase, a.ladderAngle, a.ladderBack, a.ladderWeight, a.ladderTurn, a.ladderExit, a.ladderHeld, a.ladderSide].join(',') : '-';
   return [rigId(rig), input.x, input.y, input.z, input.yaw, input.zone, input.crouched ? 1 : 0, input.bulletYaw, input.bulletPitch, input.hitPoint, input.index, gait, ragdollTuningKey(input.tuning)].join('|');
 }
 
 const GAIT_FIELDS = ['fwd', 'left', 'speed', 'vy', 'crouch', 'phase', 'walk', 'air', 'jumped', 'airTime', 'height', 'landAge',
-  'riding', 'ladder', 'ladderPhase', 'ladderAngle', 'ladderBack'];
+  'riding', 'ladder', 'ladderPhase', 'ladderAngle', 'ladderBack', 'ladderWeight', 'ladderTurn', 'ladderExit', 'ladderHeld', 'ladderSide'];
 /**
  * The values keyOf is built from, in a reused array. A corpse is drawn every frame with the same death, so comparing
  * these spares building its key string each frame; equal values always give the equal key.

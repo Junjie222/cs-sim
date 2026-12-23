@@ -7,7 +7,7 @@ import { BOT_FALL_SECONDS, WEAPONS } from './match.mjs';
 import { checkedMapProps, createMapPropRecorder, sampledMapProps } from './map-prop-replay.mjs';
 import { TICK_RATE } from './movement.mjs';
 import { createViewmodelState, resetViewmodelState, stepViewmodelTravel } from './viewmodel-motion.mjs';
-import { createGaitTracker, KEY_WALK, LADDER_CYCLE_M, wrapDegrees } from './anim-gait.mjs';
+import { createGaitTracker, KEY_WALK, UNDER_FIELDS, wrapDegrees } from './anim-gait.mjs';
 import { IMPACT_SECONDS, MAX_IMPACTS, shotsUntil, takeShots } from './shot-log.mjs';
 import { createTakeEventLog, normalizeTakeEvents } from './take-events.mjs';
 
@@ -750,7 +750,10 @@ function animTrackFor(replay) {
     fwd: new Float32Array(count), left: new Float32Array(count), phase: new Float64Array(count),
     air: new Uint8Array(count), jumped: new Uint8Array(count), airTime: new Float32Array(count),
     height: new Float32Array(count), landAge: new Float32Array(count), riding: new Uint8Array(count),
-    ladderBack: new Uint8Array(count), ladderYaw, yawRate: new Float32Array(count),
+    ladderBack: new Uint8Array(count), ladderYaw: new Float32Array(count), yawRate: new Float32Array(count),
+    // `ladderFrom` is the last tick before the grab whose fade-in this tick is part of (-1: none): the pose under it.
+    ladderWeight: new Float32Array(count), ladderTurn: new Float32Array(count), ladderPhase: new Float32Array(count),
+    ladderExit: new Uint8Array(count), ladderFrom: new Int32Array(count).fill(-1), ladderHeld: new Float32Array(count), ladderSide: new Int8Array(count),
   };
   const tracker = createGaitTracker();
   const out = {};
@@ -771,6 +774,14 @@ function animTrackFor(replay) {
     track.landAge[i] = out.landAge;
     track.riding[i] = Number(out.riding);
     track.ladderBack[i] = Number(out.ladderBack);
+    track.ladderYaw[i] = out.ladderYaw;
+    track.ladderWeight[i] = out.ladderWeight;
+    track.ladderTurn[i] = out.ladderTurn;
+    track.ladderPhase[i] = out.ladderPhase;
+    track.ladderExit[i] = Number(out.ladderExit);
+    track.ladderHeld[i] = out.ladderHeld;
+    track.ladderSide[i] = out.ladderSide;
+    if (out.ladderUnder) track.ladderFrom[i] = frame.ladder && !frames[i - 1].ladder ? i - 1 : track.ladderFrom[i - 1];
     track.yawRate[i] = out.yawRate;
   }
   const { air, airTime, riding, height } = track;
@@ -796,6 +807,18 @@ function animTrackFor(replay) {
     }
     start = end;
   }
+  // The held pose under a grab, one object per grab (there are only a few in a take).
+  const held = new Map();
+  track.under = tick => {
+    let under = held.get(tick);
+    if (!under) {
+      const frame = frames[tick];
+      under = { crouch: frame.stanceBlend ?? Number(frame.crouched), walk: ((frame.keys ?? 0) & KEY_WALK) !== 0 };
+      for (const field of UNDER_FIELDS) if (!(field in under)) under[field] = track[field] instanceof Uint8Array ? track[field][tick] === 1 : track[field][tick];
+      held.set(tick, under);
+    }
+    return under;
+  };
   animTracks.set(replay, track);
   return track;
 }
@@ -927,9 +950,18 @@ function runnerAnimAt(replay, tick, index, blend, next, a, sample) {
   const track = animTrackFor(replay);
   const mix = array => array[index] + (array[next] - array[index]) * blend;
   const since = blend / replay.tickRate;
-  const air = track.air[index] === 1;
-  const ladder = Boolean(a.ladder);
-  const ladderYaw = track.ladderYaw[index];
+  const ladder = Boolean(a.ladder), onNext = Boolean(replay.frames[next].ladder);
+  // Between the last tick before a grab and the first on the ladder the body already holds the pose of the former; between the last
+  // tick on a ladder and the first off it, what comes under the fading ladder is the pose of the latter.
+  const grab = onNext && !ladder && next !== index, off = ladder && !onNext;
+  const at = off ? next : index;
+  const air = track.air[at] === 1;
+  const ladderWeight = mix(track.ladderWeight);
+  // Off the ladder at one end of the step only: the climb's own values are the ones at the other end.
+  const climb = array => (track.ladderWeight[index] > 0 ? track.ladderWeight[next] > 0 ? mix(array) : array[index] : array[next]);
+  const ladderYaw = track.ladderYaw[track.ladderWeight[index] > 0 ? index : next];
+  const from = grab ? index : track.ladderFrom[index];
+  const side = track.ladderWeight[next] > 0 ? next : index;
   const fwd = mix(track.fwd), left = mix(track.left);
   return {
     fwd, left, speed: Math.hypot(fwd, left),
@@ -937,15 +969,21 @@ function runnerAnimAt(replay, tick, index, blend, next, a, sample) {
     crouch: sample.stanceBlend ?? Number(a.crouched),
     phase: mix(track.phase),
     air,
-    jumped: track.jumped[index] === 1,
-    airTime: air ? track.airTime[index] + since : 0,
-    height: air ? mix(track.height) : 0,
+    jumped: track.jumped[at] === 1,
+    airTime: air ? track.airTime[at] + (off ? 0 : since) : 0,
+    height: air ? (off ? track.height[next] : mix(track.height)) : 0,
     landAge: Math.min(MAX_ANIM_AGE, track.landAge[index] + since),
-    riding: air && track.riding[index] === 1,
+    riding: air && track.riding[at] === 1,
     ladder,
-    ladderPhase: ladder ? sample.y / LADDER_CYCLE_M : 0,
-    ladderAngle: ladder && Number.isFinite(ladderYaw) ? wrapDegrees((sample.yaw - ladderYaw) * 180 / Math.PI) : 0,
-    ladderBack: ladder && track.ladderBack[index] === 1,
+    ladderWeight,
+    ladderPhase: ladderWeight > 0 ? climb(track.ladderPhase) : 0,
+    ladderAngle: ladderWeight > 0 ? wrapDegrees((sample.yaw - ladderYaw) * 180 / Math.PI) : 0,
+    ladderBack: ladderWeight > 0 && track.ladderBack[side] === 1,
+    ladderTurn: ladderWeight > 0 ? climb(track.ladderTurn) : 0,
+    ladderSide: track.ladderSide[side],
+    ladderHeld: grab ? 1 - ladderWeight : mix(track.ladderHeld),
+    ladderUnder: from >= 0 ? track.under(from) : null,
+    ladderExit: air && track.ladderExit[at] === 1,
     yawRate: mix(track.yawRate),
   };
 }

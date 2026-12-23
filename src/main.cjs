@@ -19,7 +19,7 @@ const {
 } = require('./located-pack.cjs');
 const { createCursorGuard } = require('./cursor-guard.cjs');
 const { listTakeFiles, validRecentName, writeRecentTake } = require('./recent-takes.cjs');
-const { takeDetails, validTakeName } = require('./take-files.cjs');
+const { launchTake, takeDetails, validTakeName } = require('./take-files.cjs');
 const { outputFolder, registerExportFiles } = require('./export-files.cjs');
 const { validExportName } = require('./export-name.cjs');
 const { registerFfmpegExport } = require('./ffmpeg-export.cjs');
@@ -267,6 +267,14 @@ app.whenReady().then(() => {
     const job = recentTakeWrites.then(() => writeRecentTake(recentTakeFolder(), name, text)).then(() => true);
     recentTakeWrites = job.catch(() => {});
     return job;
+  });
+  // Started with a take to go on with; asked once, so a reloaded page does not open it again.
+  let startTake = launchTake(process.argv);
+  ipcMain.handle('launch-take', async event => {
+    if (!fromStudio(event) || !startTake) return null;
+    const { file, seconds, camera } = startTake;
+    startTake = null;
+    return { text: await readJsonText(path.resolve(file), 128 * 1024 ** 2), seconds, camera };
   });
   ipcMain.handle('open-take', async event => {
     if (!fromStudio(event)) throw new Error('The take library is unavailable.');

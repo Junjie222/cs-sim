@@ -92,7 +92,8 @@ def main():
             if sha256(live) not in (old_sha[t], new_sha[t], prev_sha.get(t)):
                 problems.append(f"{pack}: {live} is neither the original nor the animated rig")
             backup = maps / pack / "source-teams" / f"{t}.before-animations.glb"
-            if backup.exists() and sha256(backup) != old_sha[t]:
+            # A backup of an earlier animated rig (this tool once made those in packs that never held the original) is replaced below.
+            if backup.exists() and sha256(backup) not in (old_sha[t], prev_sha.get(t)):
                 problems.append(f"{pack}: {backup} is not the original rig")
             if args.rollback and not backup.exists():
                 problems.append(f"{pack}: no backup {backup.name} to roll back to")
@@ -112,8 +113,11 @@ def main():
         for t in TEAMS:
             live = maps / pack / "source-teams" / f"{t}.glb"
             backup = maps / pack / "source-teams" / f"{t}.before-animations.glb"
-            if not backup.exists():
-                os.link(live, backup)
+            if backup.exists() and sha256(backup) == old_sha[t]:
+                continue
+            # A pack made after the animated rigs never held the original one: its backup is de_mirage's.
+            origin = live if sha256(live) == old_sha[t] else maps / "de_mirage" / "source-teams" / f"{t}.before-animations.glb"
+            staged(backup, lambda tmp: os.link(origin, tmp))
 
     for t in TEAMS:                                                    # the rig files
         if args.rollback:
