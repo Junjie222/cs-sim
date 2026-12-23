@@ -26,6 +26,12 @@ export function motionBlurTileSize(height) {
   return Math.min(MOTION_BLUR_MAX_TILE_SIZE, Math.max(8, 2 * Math.ceil(maxBlurRadiusPixels(height) / 2)));
 }
 
+/**
+ * How much of a frame's camera movement the shutter sees. It is open for the same time whatever the frame took, a sixtieth of a
+ * second at strength 1, so `elapsed` has to be the time in which the camera really moved that far.
+ */
+export const shutterShare = (strength, elapsed) => strength / (60 * Math.max(elapsed, 1 / 1000));
+
 const QUAD_VERTEX = 'void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }';
 
 // Screen velocity of a pixel from its depth: where the surface it shows was on screen last frame. `resolution` is the size
@@ -418,7 +424,7 @@ export function createMotionBlurPass() {
     if (drawBlur) {
       motion.inverseViewProjection.value.copy(viewProjection).invert();
       motion.cameraRange.value.set(camera.near, camera.far);
-      motion.exposure.value = strength / (60 * Math.max(elapsed, 1 / 1000));
+      motion.exposure.value = shutterShare(strength, elapsed);
       gatherPass.material.uniforms.frameIndex.value = frameCounter;
       frameCounter = (frameCounter + 1) % 64;
 

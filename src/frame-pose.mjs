@@ -46,7 +46,7 @@ export const FRAME_KINDS = Object.freeze({
  * (utility-fx.mjs), which are drawn from what is on their timeline at `time`.
  * `staged` is the film's scene (staged-scene.mjs) or null: its actors and cues are put on a playback frame here.
  * `time` is the take time of a playback frame and `cameraTime` its film second, when a film runs on another clock than its take:
- * the camera's blur and the film grain go on through a freeze. `cut` says the frame does not follow the last one drawn, so motion blur
+ * the camera's blur and the film grain go on through a freeze. In play it is the real clock the frame began at. `cut` says the frame does not follow the last one drawn, so motion blur
  * starts afresh.
  */
 export function finishFramePose(pose, frameKind, settings, { time, cameraTime, cut = false } = {}) {
@@ -74,6 +74,9 @@ export function finishFramePose(pose, frameKind, settings, { time, cameraTime, c
   if (picture) {
     pose.health = 100;
     pose.weapon = 0;
+  } else if (live) {
+    // The real clock: the game's own time stands still or jumps on a frame that took long, while the mouse turned on.
+    if (cameraTime !== undefined) pose.cameraTime = cameraTime;
   } else if (playback) {
     pose.replayTime = time;
     // What the look's effects go by: the take and its kills (look-cues.mjs), and the editor's focus overlay.

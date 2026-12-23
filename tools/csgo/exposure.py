@@ -214,6 +214,24 @@ ROOM = 1_000_000
 SOLID, SKY, CUT_OUT = 0, 1, 2
 
 
+def window_glow(files, source, color):
+    """The windows that shine by the alpha of a mask (windows.py): (the share of the light on them that a texel still gives back, the
+    light it has of its own), or None for all others."""
+    if not source.flag('$selfillum_envmapmask_alpha') or not source.texture('$envmapmask'):
+        return None
+    from windows import glow_mask
+    glow = glow_mask(files, source) / 255.0 * 8
+    return np.maximum(1 - glow, 0), glow[..., None] * color * np.array(source.color('$selfillumtint'))
+
+
+def texels(corners, shape):
+    """The rows and columns of a picture under 15 points of every triangle (n, 3, 2) of texture coordinates."""
+    # Panes shine and the bars between them do not: a triangle's share of either decides whether an eye takes it for a lamp.
+    shares = np.array([(a + 1 / 3, b + 1 / 3, 13 / 3 - a - b) for a in range(5) for b in range(5 - a)]) / 5
+    u, v = np.moveaxis(np.einsum('sk,nkd->nsd', shares, corners), -1, 0)
+    return (v % 1 * shape[0]).astype(int) % shape[0], (u % 1 * shape[1]).astype(int) % shape[1]
+
+
 class Scene:
     """Everything a view of the map sees as triangles that know their light: world faces, displacements and static props."""
 
@@ -283,7 +301,7 @@ class Scene:
         return self.painted[index]
 
     def color(self, model, skin, index):
-        """(what a prop material sends back, its kind), or None for one that is looked through."""
+        """(what a prop material sends back, its kind, how it glows (window_glow) or None), or None for one that is looked through."""
         import vmt
         from vtf import Vtf
         for path in model.material_paths(model.skin_material(skin, index)):
@@ -301,8 +319,9 @@ class Scene:
             data = self.files.read(f'materials/{second.lower().removesuffix(".vtf")}.vtf') if second else None
             if data:
                 color = color * np.array(Vtf(data).reflectivity)
-            return color * np.array(source.color('$color2')) ** 2.2, CUT_OUT if source.flag('$alphatest') else SOLID
-        return np.full(3, 0.2), SOLID
+            color = color * np.array(source.color('$color2')) ** 2.2
+            return color, CUT_OUT if source.flag('$alphatest') else SOLID, window_glow(self.files, source, color)
+        return np.full(3, 0.2), SOLID, None
 
     def props(self):
         import environment
@@ -346,7 +365,7 @@ class Scene:
                     colors[key] = self.color(model, int(row['skin']), mesh.material)
                 if colors[key] is None:
                     continue
-                color, kind = colors[key]
+                color, kind, glow = colors[key]
                 own = baked.get((0, mesh.light_mesh)) if baked else None
                 if own is not None and len(own) == len(mesh.positions):
                     light, share = vhv_light(own)
@@ -356,7 +375,11 @@ class Scene:
                 back = light @ (color * tint * LUMINANCE * GRID_CONTRAST)
                 triangles = np.asarray(mesh.indices).reshape(-1, 3)
                 points = mesh.positions @ turn.T * float(row['scale']) + row['origin']
-                self.add(points[triangles], -1, back[triangles].mean(1), kind)
+                back = back[triangles].mean(1)
+                if glow:
+                    own, shine = (part[tuple(texels(mesh.uvs[triangles], part.shape))].mean(1) for part in glow)
+                    back = back * own + shine @ (tint * LUMINANCE * GRID_CONTRAST)
+                self.add(points[triangles], -1, back, kind)
 
     def write(self, folder):
         for name, rows, kind in (('corners', self.corners, np.float32), ('owner', self.owner, np.int32), ('plain', self.plain, np.float32),

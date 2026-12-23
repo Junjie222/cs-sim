@@ -61,7 +61,7 @@ try {
   await idle(200_000, 'frames');
   results.framesStatus = await status();
   assert.match(results.framesStatus, /Saved/);
-  const folder = (await fs.readdir(saveDir)).find(name => name.includes('-frames-'));
+  const folder = (await fs.readdir(saveDir)).find(name => /[- ]frames\b/.test(name) && !name.includes('.'));
   const timing = JSON.parse(await fs.readFile(path.join(saveDir, folder, 'timing.json'), 'utf8'));
   results.timing = { ...timing, timing: [timing.timing[0], timing.timing.at(-1)] };
   results.folder = await Promise.all((await fs.readdir(path.join(saveDir, folder))).map(async name => name));

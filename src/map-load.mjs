@@ -21,6 +21,7 @@ import { readAmbientCubes } from './map-ambient.mjs';
 import { readEyeGrid } from './eye-exposure.mjs';
 import { lightPropsWithLamps } from './prop-lamps.mjs';
 import { paintProps } from './prop-paint.mjs';
+import { readWindows } from './cs-windows.mjs';
 import {
   authoredExposure, CS_BAKED_LIGHTING_FILE, CS_BAKED_LIGHTING_LIMITS, CS_ENVIRONMENT_FILE, CS_ENVIRONMENT_MAX_BYTES, validateBakedLighting,
   validateEnvironment,
@@ -34,7 +35,9 @@ export async function loadMapEnvironment(file, code) {
   const cubes = await readAmbientCubes(environment).catch(() => undefined);
   // What its picture adapts to; without it the exposure stays at the one of the whole map.
   const eyeGrid = await readEyeGrid(environment, authoredExposure(environment)).catch(() => undefined);
-  return cubes || eyeGrid ? { ...environment, eye: undefined, eyeGrid, ...(cubes && { ambient: undefined, ambientCubes: cubes }) } : environment;
+  // What its glass mirrors and which windows glow; without it they are plain sheets.
+  const windows = await readWindows(environment).catch(() => undefined);
+  return cubes || eyeGrid || environment?.windows ? { ...environment, windows, eye: undefined, eyeGrid, ...(cubes && { ambient: undefined, ambientCubes: cubes }) } : environment;
 }
 
 // The baked lighting of a CS map: the CS2-fidelity layers (sun shadow and RGBM irradiance, install-baked-lighting.py)

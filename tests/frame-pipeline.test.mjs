@@ -4,6 +4,7 @@ import test from 'node:test';
 import {
   createFramePipeline, IDLE_RELEASE_FRAMES, MAX_SUPERSAMPLE_PIXELS, needsInternalSize, normalizeFrameSettings, safeFrameScale,
 } from '../src/frame-pipeline.mjs';
+import { canvasSide } from '../src/scene-target.mjs';
 import { isScreenTarget, onScreen, screenSize } from '../src/screen-target.mjs';
 import { DEFAULT_LOOK, worldFxIsNeutral } from '../src/editor-look.mjs';
 import { FRAME_UNIFORMS } from '../src/frame-uniforms.mjs';
@@ -204,7 +205,7 @@ test('a normal frame draws everything into one surface and resolves it once', ()
   assert.deepEqual(web.live, { framebuffers: 0, renderbuffers: 0 });
 });
 
-test('dynamic resolution changes the viewport and never the targets, and leaves atmosphere looks at full size', () => {
+test('dynamic resolution changes the viewport and never the surface, and leaves atmosphere looks at full size', () => {
   const web = fakeWebGL({ width: 1600, height: 900 });
   const { renderer } = web;
   const camera = new THREE.PerspectiveCamera();
@@ -216,10 +217,10 @@ test('dynamic resolution changes the viewport and never the targets, and leaves 
     assert.deepEqual(size, { width: 1600 * resolution, height: 900 * resolution });
     assert.deepEqual(screenSize(renderer), size, 'weather and overlays size themselves by what is drawn');
     assert.equal(FRAME_UNIFORMS.frameScale.value, resolution);
-    const image = pipeline.end(renderer, { camera });
-    assert.deepEqual([image.width, image.height, image.targetWidth, image.targetHeight], [size.width, size.height, 1600, 900]);
-    texture ??= image.texture;
-    assert.equal(image.texture, texture);
+    const image = pipeline.end(renderer, { camera, toTexture: true });
+    assert.deepEqual([image.width, image.height, image.targetWidth, image.targetHeight], [1600, 900, 1600, 900], 'the last pass gets a full frame');
+    if (resolution === 1) texture ??= image.texture;
+    assert.equal(image.texture === texture, resolution === 1, 'a full frame is handed over as it was drawn');
     assert.equal(allocated(), 2, 'one colour and one depth buffer, once');
   }
   // A blit of a multisampled surface may not be scaled, and always covers all of it.
@@ -232,6 +233,50 @@ test('dynamic resolution changes the viewport and never the targets, and leaves 
   assert.equal(allocated(), 4, 'a new canvas size does allocate');
   assert.deepEqual(web.live, { framebuffers: 1, renderbuffers: 2 }, 'and frees the old surface');
   pipeline.dispose();
+});
+
+test('a frame drawn at a lower dynamic resolution is rebuilt at full size; a full one costs no pass more', () => {
+  const web = fakeWebGL({ width: 1600, height: 900 });
+  const { renderer } = web;
+  const camera = new THREE.PerspectiveCamera();
+  const pipeline = createFramePipeline();
+  const drawn = (request, options) => {
+    web.clearLog();
+    pipeline.begin(renderer, request);
+    const image = pipeline.end(renderer, { camera, ...options });
+    assert.equal(renderer.getRenderTarget(), null);
+    return { image, passes: web.draws() };
+  };
+  assert.deepEqual(drawn({ resolution: 1, sharpness: 1 }).passes, [], 'only the resolve');
+  const straight = drawn({ resolution: 0.7, sharpness: 1 });
+  assert.deepEqual(straight.passes, [['UpscalePost', 'data'], ['UpscalePost', 'canvas']]);
+  assert.equal(straight.image, null, 'with no last pass it is on the canvas already');
+  const graded = drawn({ resolution: 0.7 }, { toTexture: true });
+  assert.deepEqual(graded.passes, [['UpscalePost', 'data'], ['UpscalePost', 'screen']]);
+  assert.equal(graded.image.width, 1600);
+  let freed = 0;
+  graded.image.texture.addEventListener('dispose', () => { freed += 1; });
+  const target = web.log.findLast(entry => entry.on === 'screen').target;
+  target.addEventListener('dispose', () => { freed += 1; });
+  for (let i = 0; i < IDLE_RELEASE_FRAMES; i++) drawn({ resolution: 1 }, { toTexture: true });
+  assert.equal(freed, 1, 'its target goes once frames have been full for a while');
+  // The camera monitor's picture is drawn, and shown, at a third of the size.
+  const small = drawn({ resolution: 0.35 });
+  assert.deepEqual(small.passes, []);
+  assert.equal(small.image.width, 560);
+  pipeline.dispose();
+});
+
+test('the canvas covers the stage in whole screen pixels at every Windows scaling', () => {
+  const pixels = (client, device, ratio) => Math.floor(canvasSide(client, device, ratio) * ratio);
+  for (const ratio of [1, 1.1, 1.25, 1.5, 1.75, 2]) {
+    for (const device of [1920, 1919, 1080, 1030, 1367]) {
+      assert.equal(pixels(Math.round(device / ratio), device, ratio), device, `${device} at ${ratio}`);
+    }
+  }
+  assert.equal(canvasSide(1920, 1920, 1), 1920);
+  assert.equal(canvasSide(1097, undefined, 1.75), 1097);
+  assert.equal(canvasSide(800, 1920, 1), 800, 'a measure from before the last layout does not fit');
 });
 
 test('the sample count follows the setting, the GPU and the size of the frame', () => {

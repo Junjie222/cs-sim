@@ -29,6 +29,17 @@ export function safeSamples(samples, width, height, maxSamples = DEFAULT_SAMPLES
 export const scaledSide = (side, scale) => Math.max(1, Math.min(side, Math.round(side * scale)));
 
 /**
+ * A side of the canvas in CSS pixels, for a pixel ratio, that gives it exactly the `device` pixels it covers on the screen. At a
+ * Windows scaling like 175% an element is 1097.14 CSS pixels wide and says 1097: a canvas made from that is a pixel short, and
+ * the browser stretches the whole picture over it, softening all of it a little. `client` is the side the page knows now; a
+ * `device` side measured before the last layout does not fit it and is left alone.
+ */
+export function canvasSide(client, device, ratio) {
+  if (!(device > 0) || Math.abs(device - client * ratio) > ratio + 1 || Math.floor(client * ratio) === device) return client;
+  return (device + 0.01) / ratio;
+}
+
+/**
  * A target three draws into exactly as it draws onto the canvas: every material tone maps and sRGB-encodes the same way
  * (no program recompiles), and passes that only draw "to the screen" also draw here.
  */

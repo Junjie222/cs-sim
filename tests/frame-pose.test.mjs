@@ -71,6 +71,7 @@ test('live play uses the live choices and ignores the ones of the take', () => {
   assert.equal(pose.motionBlurReset, true);
   assert.deepEqual(pose.routePreview, { route: 1 });
   assert.equal(pose.cameraPathPreview, undefined);
+  assert.equal(finishFramePose({}, 'live', settings(), { time: 3, cameraTime: 900.5 }).cameraTime, 900.5, 'the motion blur goes by the real clock');
 });
 
 test('a thumbnail is the map alone', () => {

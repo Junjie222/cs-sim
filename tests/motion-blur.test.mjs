@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { OPERATOR_SLOT } from '../src/match.mjs';
 import { lookForMotionBlur, lookForPreset, normalizeLook } from '../src/editor-look.mjs';
 import { FRAME_DEFAULTS } from '../src/frame-pipeline.mjs';
-import { maxBlurRadiusPixels, motionBlurTileSize } from '../src/motion-blur.mjs';
+import { maxBlurRadiusPixels, motionBlurTileSize, shutterShare } from '../src/motion-blur.mjs';
 import { createView } from '../src/view.mjs';
 import { fakeWebGL } from './fake-webgl.mjs';
 
@@ -55,6 +55,20 @@ test('gameplay blur uses camera history and draws the viewmodel on top', () => {
     [['World', 'data'], ['FirstPersonViewmodels', 'data']]);
   assert.equal(renderer.getRenderTarget(), target);
   view.dispose();
+});
+
+test('the blur of a frame goes by the clock of its camera, not by game time that a slow frame held back', () => {
+  const { draw, view } = fixture();
+  draw({ motionBlur: 1, cameraTime: 10 }, 0);
+  assert.deepEqual(draw({ motionBlur: 1, yaw: 0.02, cameraTime: 10.01 }, 0.01), blurred);
+  // 20 ms went by, but the simulation ran out of time and stood still.
+  assert.deepEqual(draw({ motionBlur: 1, yaw: 0.06, cameraTime: 10.03 }, 0.01), blurred);
+  assert.deepEqual(draw({ motionBlur: 1, yaw: 0.26, cameraTime: 10.13 }, 0.03), normal, 'a real stall is a cut');
+  view.dispose();
+});
+
+test('the shutter is open for the same time however long frames take', () => {
+  for (const elapsed of [0.002, 0.004, 0.0083, 0.016, 0.05]) assert.ok(Math.abs(shutterShare(0.7, elapsed) * elapsed - 0.7 / 60) < 1e-12);
 });
 
 test('blur history clears after camera cuts, long stalls, disabling and resizing', () => {
@@ -162,7 +176,7 @@ test('a change of the dynamic resolution keeps the blur running in the same targ
   const velocity = () => web.log.find(entry => entry.draw === 'MotionBlurVelocity')?.target;
   const first = velocity();
   view.setFrame(null, { ...FRAME_DEFAULTS, resolution: 0.75 });
-  assert.deepEqual(draw({ motionBlur: 1, yaw: 0.1 }, 2 / 60), blurred, 'no frame without blur in between');
+  assert.deepEqual(draw({ motionBlur: 1, yaw: 0.1 }, 2 / 60).slice(0, -2), blurred.slice(0, -1), 'no frame without blur in between');
   assert.equal(velocity(), first);
   assert.deepEqual(first.viewport.toArray(), [0, 0, 480, 270]);
   assert.equal(web.allocations.length, 2);

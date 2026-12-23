@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
 import {
-  UPSCALERS, UPSCALE_QUALITIES, createUpscaler, haltonJitter, historyWeightLimit, internalSize, jitterCamera, motionPenalty, rcasStops,
+  UPSCALERS, UPSCALE_QUALITIES, createUpscaler, haltonJitter, historyWeightLimit, internalSize, jitterCamera, motionPenalty, rcasStops, rebuildStrength,
   upscalePasses,
 } from '../src/upscale.mjs';
 
@@ -145,11 +145,20 @@ test('sharpness 0-1 maps linearly onto RCAS stops 2-0', () => {
   assert.equal(rcasStops(undefined), 2);
 });
 
+test('a rebuilt frame is sharpened as much as it lost', () => {
+  assert.equal(rebuildStrength(1, 1), 0, 'nothing at full size');
+  for (const [less, more] of [[1, 0.95], [0.95, 0.85], [0.85, 0.7]]) assert.ok(rebuildStrength(less, 1) < rebuildStrength(more, 1));
+  close(rebuildStrength(0.5, 1), rebuildStrength(0.7, 1));
+  assert.ok(rebuildStrength(0.7, 1) < 0.7, 'the full strength of RCAS makes edges crisper than they were');
+  close(rebuildStrength(0.8, 0), rebuildStrength(0.8, 1) / 2, 1e-12);
+});
+
 test('each mode picks the right passes for upscaling, native and supersampled frames', () => {
   const frame = (mode, width, height, sharpness = 0) => upscalePasses({ mode, width, height, outputWidth: 1920, outputHeight: 1080, sharpness });
   assert.deepEqual(frame('off', 960, 540), { fxaa: false, temporal: false, spatial: 'bilinear', rcas: false });
   assert.deepEqual(frame('fsr1', 960, 540, 0.35), { fxaa: true, temporal: false, spatial: 'easu', rcas: true });
   assert.deepEqual(frame('temporal', 960, 540, 0.35), { fxaa: false, temporal: true, spatial: 'none', rcas: true });
+  assert.deepEqual(frame('rebuild', 1344, 756), { fxaa: false, temporal: false, spatial: 'easu', rcas: true });
   // At or above the output size nothing is stretched: a copy, or an area filter in linear light.
   assert.deepEqual(frame('off', 1920, 1080), { fxaa: false, temporal: false, spatial: 'copy', rcas: false });
   assert.deepEqual(frame('off', 3840, 2160), { fxaa: false, temporal: false, spatial: 'downsample', rcas: false });

@@ -107,7 +107,7 @@ import { autosaveName, createAutosaver, createTakeTextCache, parseAutosaveName }
 import { createFrameScheduler, createGpuQueue, createTaskPost, validFrameRateLimit, validGpuQueue } from './frame-pacing.mjs';
 import { createLiveResolution, validMinimumScale, validResolutionMode } from './dynamic-resolution.mjs';
 import { setDecodeGate } from './map-textures.mjs';
-import { DEFAULT_SAMPLES, validSamples } from './scene-target.mjs';
+import { canvasSide, DEFAULT_SAMPLES, validSamples } from './scene-target.mjs';
 import { createTakeManager } from './take-manager.mjs';
 import { DEFAULT_LOOK, lookForMotionBlur, normalizeLook } from './editor-look.mjs';
 import { normalizeUserLooks } from './look-preset.mjs';
@@ -946,6 +946,8 @@ window.__strafePerf = () => {
     setPlayerLook: (yaw, pitch = 0) => { if (player) { player.yaw = yaw; player.pitch = pitch; } return Boolean(player); },
     // Dev: tilt the view (aim checks).
     pitch: value => { if (player) { player.pitch = value; needsDraw = true; } },
+    // Dev: draw live frames at this share of the resolution, or as the settings say (picture checks).
+    holdResolution: scale => { liveResolution.hold(scale); needsDraw = true; },
     // Dev preview of an editor look (sky checks); the next applyLook puts the session's own look back.
     previewLook: values => { view?.setLook?.(normalizeLook({ ...DEFAULT_LOOK, ...values })); if (view) appliedLooks.delete(view); } };
 };
@@ -5194,6 +5196,7 @@ function refreshDynamicResolution() {
 refreshDynamicResolution();
 $('dynamic-resolution').onchange = () => {
   liveResolution.reset();
+  if ($('dynamic-resolution').value === 'auto') void framePipeline?.warmRebuild(renderer);
   needsDraw = true;
   refreshDynamicResolution();
   saveSettings();
@@ -7641,6 +7644,7 @@ function prepareMapGraphics(course) {
     applyLook(view, motionBlurControl.valueAsNumber);
     applyFrame(view);
     view.draw(renderer, { ...spawn, weapon, health: 100 }, 'pov', 0);
+    if ($('dynamic-resolution').value === 'auto') void framePipeline.warmRebuild(renderer);
     view.warmWorld?.(renderer, { motionBlur: motionBlurControl.valueAsNumber > 0, botEsp: prefs.botEsp })
       .catch(error => console.warn(`${course.name} pass warm-up failed.`, error));
     warmedMapCourses.add(course);
@@ -7824,7 +7828,12 @@ let lastCameraCut;
 let lastViewTime;
 let fpsWasRunning = false;
 let stageWidth = 0, stageHeight = 0;
-new ResizeObserver(() => { resized = true; }).observe(stage);
+// The stage in real screen pixels, which its size in CSS pixels does not say exactly when Windows scales the desktop.
+let stageDevice = null;
+new ResizeObserver(([entry]) => {
+  stageDevice = entry.devicePixelContentBoxSize?.[0] ?? null;
+  resized = true;
+}).observe(stage, { box: 'device-pixel-content-box' });
 // Dynamic resolution (dynamic-resolution.mjs), and the scale the last frame was drawn at.
 const liveResolution = createLiveResolution();
 let lastResolution = 1;
@@ -8263,8 +8272,10 @@ function runFrame(now, callbackAge) {
     // With an engine upscaler the canvas stays full size and the frame pipeline draws inside it at the render scale;
     // without one the canvas itself is drawn smaller and stretched.
     const scale = upscalerMode() === 'off' ? Number($('render-scale').value) : 1;
-    renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
-    renderer.setSize(Math.max(1, Math.round(stageWidth * scale)), Math.max(1, Math.round(stageHeight * scale)), false);
+    const screenRatio = window.devicePixelRatio || 1, ratio = Math.min(2, screenRatio);
+    const side = (client, device) => scale === 1 && ratio === screenRatio ? canvasSide(client, device, ratio) : Math.max(1, Math.round(client * scale));
+    renderer.setPixelRatio(ratio);
+    renderer.setSize(side(stageWidth, stageDevice?.inlineSize), side(stageHeight, stageDevice?.blockSize), false);
     resized = false;
     needsDraw = true;
     // A crosshair from a share code has sizes that follow the picture's height.
@@ -8381,7 +8392,7 @@ function runFrame(now, callbackAge) {
     if (counterStrike) pose.csTurn = sampleCsTurn(viewmodelState.turnHistory, accumulator,
       pose.yaw - yaw, pose.pitch - pitch);
   }
-  finishFramePose(pose, reviewing ? 'review' : 'live', frameSettings(), { time: sceneTime, cameraTime: viewTime, cut: reviewing
+  finishFramePose(pose, reviewing ? 'review' : 'live', frameSettings(), { time: sceneTime, cameraTime: reviewing ? viewTime : now / 1000, cut: reviewing
     ? motionBlurCut || !reviewBlurConsecutive
     : motionBlurCut || !consecutiveFrame || frameMs >= 100 });
   // The people of the take he plays along with.
@@ -8434,7 +8445,7 @@ function runFrame(now, callbackAge) {
       window.__strafeTrace.push({ now, callbackAge, frameMs, simulationMs, renderMs: performance.now() - renderStart, calls, triangles,
         programs: renderer.info.programs?.length ?? 0, textures: renderer.info.memory.textures, geometries: renderer.info.memory.geometries,
         resolves: framePipeline.resolves, resolution, queued: gpuQueue.pending, gpuDoneMs: gpuQueue.completionMs(), gpuMs: liveResolution.gpuMs(),
-        overlay, weapon: (match ?? practiceLoadout)?.weapon });
+        overlay, weapon: (match ?? practiceLoadout)?.weapon, viewTime, cameraTime: pose.cameraTime, yaw: pose.yaw, x: pose.x, z: pose.z, cut: pose.motionBlurReset });
     }
     motionBlurCut = false;
     lastReviewDrawTime = reviewing ? viewTime : null;

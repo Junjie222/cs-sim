@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { FRAME_UNIFORMS } from './frame-uniforms.mjs';
 import { asScreen, createSceneTarget, DEFAULT_SAMPLES, imageTarget, validSamples } from './scene-target.mjs';
 import { screenSize } from './screen-target.mjs';
-import { createUpscaler, haltonJitter, internalSize, jitterCamera } from './upscale.mjs';
+import { createUpscaler, haltonJitter, internalSize, jitterCamera, rebuildStrength } from './upscale.mjs';
 import { createWorldEffects, worldFxActive } from './world-fx.mjs';
 import { createScreenReflections, reflectionsActive } from './ssr.mjs';
 
@@ -13,6 +13,8 @@ import { createScreenReflections, reflectionsActive } from './ssr.mjs';
 //   begin() binds the one multisampled surface S (scene-target.mjs) -> the view draws the world into S -> afterWorld() puts
 //   the reflections and world effects over it, when the look has any -> the view draws the scope, viewmodel and overlays into S
 //   -> end() resolves S once and returns the image, which the grade (look-post.mjs) or the map's LUT draws onto the canvas.
+//      A frame the dynamic resolution drew smaller is first rebuilt at the canvas's size (upscale.mjs 'rebuild'); a stretch
+//      would leave it soft.
 // So a normal frame, scoped or not, is resolved exactly once. Only something that filters the world by itself (motion blur,
 // depth of field, atmosphere) needs one more resolve, of the world, before it draws the filtered world back into S.
 //
@@ -120,6 +122,8 @@ export function createFramePipeline() {
   // Frames in a row that left the internal targets, or S, unused.
   let internalIdle = 0;
   let surfaceIdle = 0;
+  // Frames since one was rebuilt from a lower dynamic resolution.
+  let rebuildIdle = 0;
   let previousCamera = false;
   // The frame being drawn: null between frames, else the one state object, reused so a frame allocates nothing.
   let frame = null;
@@ -159,6 +163,7 @@ export function createFramePipeline() {
       target?.dispose();
     }
     world = overlay = reflected = output = undefined;
+    upscaler?.release();
     rebuilt.texture = null;
     sizeKey = '';
     internalIdle = 0;
@@ -215,8 +220,10 @@ export function createFramePipeline() {
         width = target.viewport.z;
         height = target.viewport.w;
         surfaceIdle = 0;
-        internalIdle += 1;
-        if (internalIdle >= IDLE_RELEASE_FRAMES && (world || output || (reflected && !filtered))) releaseInternal();
+        rebuildIdle += 1;
+        // The frames the dynamic resolution rebuilds use the internal path's output.
+        internalIdle = Math.min(internalIdle + 1, rebuildIdle);
+        if (internalIdle >= IDLE_RELEASE_FRAMES && (world || output || (reflected && !filtered) || rebuildIdle === IDLE_RELEASE_FRAMES)) releaseInternal();
       } else {
         ({ width, height } = internalSize(outputWidth, outputHeight,
           safeFrameScale(scale, outputWidth, outputHeight, renderer.capabilities?.maxTextureSize)));
@@ -388,17 +395,20 @@ export function createFramePipeline() {
       for (const [cam, restore] of restores) { restore(); restores.delete(cam); }
       if (current.native) {
         const image = surface.resolve(renderer);
-        renderer.setRenderTarget(null);
-        return image;
-      }
-      if (toTexture) {
-        if (output && (output.width !== current.outputWidth || output.height !== current.outputHeight)) {
-          output.dispose();
-          output = undefined;
+        // EASU is made for up to twice the size; the camera monitor's picture is smaller, and is shown small.
+        if (image.width >= current.outputWidth || image.width * 2 < current.outputWidth) {
+          renderer.setRenderTarget(null);
+          return image;
         }
-        output ??= asScreen(imageTarget(renderer, current.outputWidth, current.outputHeight));
+        rebuildIdle = 0;
+        bindOutput(renderer, current, toTexture);
+        (upscaler ??= createUpscaler()).render(renderer, {
+          mode: 'rebuild', color: image.texture, width: image.width, height: image.height, outputWidth: current.outputWidth,
+          outputHeight: current.outputHeight, strength: rebuildStrength(image.width / current.outputWidth, current.sharpness),
+        });
+        return toTexture ? rebuiltImage(renderer, current) : null;
       }
-      renderer.setRenderTarget(toTexture ? output : null);
+      bindOutput(renderer, current, toTexture);
       (upscaler ??= createUpscaler()).render(renderer, {
         mode: current.mode,
         color: current.overlaid ? overlay.texture : world.texture,
@@ -409,13 +419,11 @@ export function createFramePipeline() {
         outputWidth: current.outputWidth, outputHeight: current.outputHeight,
         sharpness: current.sharpness, reset: current.reset,
       });
-      if (!toTexture) return null;
-      renderer.setRenderTarget(null);
-      rebuilt.texture = output.texture;
-      rebuilt.width = rebuilt.targetWidth = current.outputWidth;
-      rebuilt.height = rebuilt.targetHeight = current.outputHeight;
-      return rebuilt;
+      return toTexture ? rebuiltImage(renderer, current) : null;
     },
+
+    /** Prepares the passes that rebuild a frame drawn at a lower dynamic resolution, before the first one needs them. */
+    warmRebuild: renderer => (upscaler ??= createUpscaler()).warm(renderer),
 
     /** Drops the temporal history: the next frame starts clean. */
     reset() { lastMode = ''; },
@@ -434,6 +442,26 @@ export function createFramePipeline() {
       afterWorldHooks.clear();
     },
   };
+
+  // Where the upscaler draws the frame at full size: the canvas, or the texture the last pass reads.
+  function bindOutput(renderer, { outputWidth, outputHeight }, toTexture) {
+    if (toTexture) {
+      if (output && (output.width !== outputWidth || output.height !== outputHeight)) {
+        output.dispose();
+        output = undefined;
+      }
+      output ??= asScreen(imageTarget(renderer, outputWidth, outputHeight));
+    }
+    renderer.setRenderTarget(toTexture ? output : null);
+  }
+
+  function rebuiltImage(renderer, { outputWidth, outputHeight }) {
+    renderer.setRenderTarget(null);
+    rebuilt.texture = output.texture;
+    rebuilt.width = rebuilt.targetWidth = outputWidth;
+    rebuilt.height = rebuilt.targetHeight = outputHeight;
+    return rebuilt;
+  }
 
   function runHooks(hooks, renderer, camera, time) {
     const details = { camera, time, width: frame.width, height: frame.height };

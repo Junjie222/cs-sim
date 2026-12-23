@@ -190,6 +190,8 @@ function materialContentKey(material, { ignoreColor = false } = {}) {
       parts.push(`vmat:${JSON.stringify(vmat, (key, value) => typeof value === 'function' ? String(value) : value)}`)
     }
   }
+  // CS:GO glass (cs-windows.mjs): the same picture may mirror another place.
+  if (material.userData?.csWindow) parts.push(`window:${material.userData.csWindow}`)
   const key = parts.join('|')
   cache.set(material, key)
   return key

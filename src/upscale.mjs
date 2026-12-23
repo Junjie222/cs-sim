@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { warmPasses } from './pass-warm.mjs';
 
 // In-engine upscaling for the game view, the replay editor and video export, in the spirit of AMD FSR 1, FSR 2 and DLSS.
 // The frame pipeline (frame-pipeline.mjs) draws the world and the viewmodel into an internal target at the render scale,
@@ -10,6 +11,8 @@ import * as THREE from 'three';
 //   temporal  temporal anti-aliasing and upscaling: each frame's jittered samples are weighted by how close their true
 //             positions fall to each output pixel and gathered into an output-sized history, which is reprojected through
 //             the depth buffer and clipped to the current frame's neighbourhood
+//   rebuild   EASU, then RCAS: a frame the dynamic resolution drew smaller. It has MSAA, so FXAA would only soften it, and it
+//             fills part of a texture that keeps its size. Not a setting: the frame pipeline picks it
 //
 // A frame drawn above the output size (supersampled exports) is never stretched or run through EASU: every mode
 // area-filters it down in linear light (the temporal mode before its resolve). A frame drawn at the output size is copied
@@ -106,6 +109,16 @@ export function rcasStops(sharpness) {
 }
 
 /**
+ * How strongly RCAS sharpens a frame rebuilt from this share of the resolution (0-1, linear): about as much as the frame lost,
+ * so the picture neither goes soft nor visibly changes as the resolution moves. Fitted at sharpness 1 to the mean gradient of
+ * full frames of CS:GO Nuke; RCAS at its own full strength overshot it by half and more. The setting takes off up to half.
+ */
+export function rebuildStrength(scale, sharpness) {
+  const lost = Math.min(1, Math.max(0, (1 - scale) / 0.3));
+  return 0.6 * lost ** 0.4 * (0.5 + 0.5 * Math.min(1, Math.max(0, sharpness)));
+}
+
+/**
  * Which passes a frame runs: { fxaa, spatial, temporal, rcas }. `spatial` is the resize from the internal frame:
  * 'bilinear' or 'easu' to upscale, 'downsample' (area filter in linear light) for a frame larger than the output, 'copy'
  * for one the same size, or 'none'. The temporal mode resolves straight from the internal frame, or after the downsample
@@ -114,13 +127,14 @@ export function rcasStops(sharpness) {
 export function upscalePasses({ mode, width, height, outputWidth, outputHeight, sharpness }, out = {}) {
   const temporal = mode === 'temporal';
   const fsr1 = mode === 'fsr1';
+  const edges = fsr1 || mode === 'rebuild';
   const upscale = width < outputWidth || height < outputHeight;
   const same = width === outputWidth && height === outputHeight;
   out.fxaa = fsr1;
   out.temporal = temporal;
   if (temporal) out.spatial = upscale || same ? 'none' : 'downsample';
-  else out.spatial = same ? 'copy' : upscale ? (fsr1 ? 'easu' : 'bilinear') : 'downsample';
-  out.rcas = sharpness > 0;
+  else out.spatial = same ? 'copy' : upscale ? (edges ? 'easu' : 'bilinear') : 'downsample';
+  out.rcas = sharpness > 0 || mode === 'rebuild';
   return out;
 }
 
@@ -747,10 +761,13 @@ export function createUpscaler() {
     temporal.uniforms.historyColor.value = null;
   }
 
-  /** Draws `color` (width x height) at outputWidth x outputHeight into the target bound when called. */
+  /**
+   * Draws `color` (width x height) at outputWidth x outputHeight into the target bound when called. `strength`, when given, is
+   * RCAS's own strength instead of the one `sharpness` stands for.
+   */
   function render(renderer, options) {
     const { mode, color, width, height, depth = null, viewmodelDepth = null, camera = null, outputWidth, outputHeight,
-      sharpness = 0, reset = false } = options;
+      sharpness = 0, strength = 2 ** -rcasStops(sharpness), reset = false } = options;
     const jitter = options.jitter ?? NO_JITTER;
     if (!color || !(width > 0) || !(height > 0) || !(outputWidth > 0) || !(outputHeight > 0)) return;
     upscalePasses(options, plan);
@@ -852,7 +869,7 @@ export function createUpscaler() {
       if (plan.rcas) {
         rcas.uniforms.image.value = finalImage;
         rcas.uniforms.imageSize.value.set(outputWidth, outputHeight);
-        rcas.uniforms.strength.value = 2 ** -rcasStops(sharpness);
+        rcas.uniforms.strength.value = strength;
         rcas.uniforms.inputLinear.value = finalLinear;
         draw(renderer, rcas, bound, face, level);
       } else if (plan.temporal) {
@@ -878,11 +895,20 @@ export function createUpscaler() {
     }
   }
 
-  return { render, dispose() {
+  /** Frees the targets and keeps the passes; the next frame allocates what it needs. */
+  function release() {
     releaseHistory();
     fxaaTarget?.dispose();
     stage?.dispose();
     fxaaTarget = stage = null;
+  }
+
+  // The dynamic resolution first uses these in the middle of play, at a moment the GPU is late already.
+  const warm = renderer => warmPasses(renderer, [easu, rcas].map(material => ({ scene, camera: screenCamera, screen: true,
+    use: () => { quad.material = material; } })));
+
+  return { render, release, warm, dispose() {
+    release();
     for (const material of materials) {
       for (const uniform of Object.values(material.uniforms)) if (uniform.value?.isTexture) uniform.value = null;
       material.dispose();

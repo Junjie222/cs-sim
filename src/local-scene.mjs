@@ -6,6 +6,7 @@ import { patchCsEffectCard } from './cs-effects.mjs'
 import { collectPieces } from './map-breakables.mjs'
 import { restoreMirageMaterialLayers } from './mirage-materials.mjs'
 import { addGlow, addSource1Fog, beachFoam, hasVertexLight, liftOverlay, lightFromVertices, mirrorSky, skyboxFog, skyboxMaterial } from './cs-source1.mjs'
+import { patchWindow, windowMaterials } from './cs-windows.mjs'
 import { sortOpaqueDraws } from './static-map-materials.mjs'
 import { boundedImageLoader, decodePreparedMapBitmap, disposePreparedMapBitmap } from './map-textures.mjs'
 import prepared from './prepared-catalog.cjs'
@@ -2042,6 +2043,8 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
     }
     return bakedMaterials.get(key)
   }
+  // CS:GO glass and windows: what they mirror and how they glow (cs-windows.mjs).
+  const windows = csLighting && environment.windows?.rows ? environment.windows : undefined, windowMaterial = windows && windowMaterials(windows)
   const vertexLitMaterials = new Map(), skyMaterials = new Map(), clearMaterials = new Map()
   // Materials the map takes out of its fog: Nuke's sky dome and clouds are models, and its haze buried them.
   const clearMaterial = material => {
@@ -2090,6 +2093,8 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
           shadeCsSurface(material)
           liftOverlay(material) || addGlow(material)
         }
+        if (windowMaterial) node.material = Array.isArray(node.material)
+          ? node.material.map(material => windowMaterial(node, material)) : windowMaterial(node, node.material)
       }
       const materials = [node.material].flat().filter(Boolean)
       const forceUv2 = materials.some(material => Boolean(material.userData?.vmat?.IntParams?.F_FORCE_UV2))
@@ -2164,7 +2169,8 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
     const cubes = csLighting && environment.ambientCubes ? ambientProbeSource(environment.ambientCubes) : undefined
     if (cubes) scene.userData.worldLight = cubes.source
     scene.userData.worldProbes = cubes?.source ?? (batches && world.probes)
-    scene.userData.ownedTextures = cubes?.textures
+    scene.userData.ownedTextures = [...(cubes?.textures ?? []), ...(windows?.textures ?? [])]
+    if (windows) scene.userData.windowTint = windows.tint
     scene.userData.mapPieces = collectPieces(model, batches?.pieces, scene.userData.staticVisibility.pieces)
     scene.userData.geometrySources = releaseGeometryAfterUpload(model)
     // CS2 dust and haze cards (csgo_effects) fade edge-on and drift; drawn plain they hang in the sky as flat slabs.
@@ -2174,7 +2180,10 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
     if (csLighting) {
       // CS2 material inputs (roughness, specular flags, occlusion, overlay blend modes), then the debug views over them.
       model.traverse(node => {
-        if (node.isMesh) for (const material of [node.material].flat()) if (!mirrorSky(material, skyPanorama, csLighting.exposure) && !beachFoam(material)) patchCsSurface(material, csLighting.sun)
+        if (node.isMesh) for (const material of [node.material].flat()) if (!mirrorSky(material, skyPanorama, csLighting.exposure) && !beachFoam(material)) {
+          patchCsSurface(material, csLighting.sun)
+          patchWindow(material, windows)
+        }
       })
       model.traverse(node => {
         if (node.isMesh) for (const material of [node.material].flat()) patchCsDebugViews(material)

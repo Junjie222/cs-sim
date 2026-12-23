@@ -30,7 +30,7 @@ const isOverlay = ({ userData: { vmat }, blending }) => vmat.IntParams?.F_OVERLA
 export function source1Light(node) {
   const { material, geometry } = node
   if (!batchableMesh(node) || !material.isMeshStandardMaterial || !material.userData.vmat?.Source1 || material.transmission > 0 ||
-      (material.transparent || material.polygonOffset) && !isOverlay(material) || material.emissiveMap || material.emissive.getHex() !== 0 || material.alphaMap || material.aoMap || material.roughnessMap ||
+      material.userData.csWindow || (material.transparent || material.polygonOffset) && !isOverlay(material) || material.emissiveMap || material.emissive.getHex() !== 0 || material.alphaMap || material.aoMap || material.roughnessMap ||
       material.metalnessMap || material.envMap || material.userData.csSurfaceShaded || node.receiveShadow || !plain(material.map) ||
       material.normalMap && !plain(material.normalMap) || material.mirageLayerMap && !plain(material.mirageLayerMap)) return undefined
   // Both of a blend's pictures stand in one array.

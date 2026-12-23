@@ -1383,12 +1383,12 @@
             <label class="look setting-select" for="upscaler" title="How a frame drawn below full resolution is rebuilt. FSR 1 sharpens edges from one frame. Temporal gathers detail over several jittered frames (like FSR 2 / DLSS) and also anti-aliases at 100%."><span>Upscaling</span><select id="upscaler">
               <option value="off" selected>Off (stretch)</option><option value="fsr1">FSR 1 · spatial</option><option value="temporal">Temporal · TAAU</option>
             </select></label>
-            <label class="look" for="upscale-sharpness" title="Contrast-adaptive sharpening after the upscaler (AMD RCAS)."><span>Upscale sharpness</span><input id="upscale-sharpness" type="range" min="0" max="1" step="0.05" value="0.35"><output id="upscale-sharpness-val">35%</output></label>
+            <label class="look" for="upscale-sharpness" title="Contrast-adaptive sharpening after the upscaler (AMD RCAS). Also used on frames that dynamic resolution draws smaller, as far as they need it. A frame drawn at full resolution is never sharpened."><span>Upscale sharpness</span><input id="upscale-sharpness" type="range" min="0" max="1" step="0.05" value="0.35"><output id="upscale-sharpness-val">35%</output></label>
             <label class="look setting-select" for="msaa" title="Smooths edges by drawing them with several samples a pixel (MSAA). More samples cost graphics memory and GPU time. Exports always use at least 4x. The upscalers smooth edges their own way."><span>Anti-aliasing</span><select id="msaa">
               <option value="0">Off</option><option value="2">2x</option><option value="4" selected>4x</option><option value="8">8x</option>
             </select></label>
-            <label class="look setting-select" for="dynamic-resolution" title="Auto lowers the resolution of play and playback while the GPU cannot keep up with the FPS limit (120 FPS without one) and raises it again when it can. Pausing, stills and exports are always full resolution. Not used with an upscaler."><span>Dynamic resolution</span><select id="dynamic-resolution">
-              <option value="off" selected>Off</option><option value="auto">Auto</option>
+            <label class="look setting-select" for="dynamic-resolution" title="Off always draws every pixel: the sharpest picture. Auto draws fewer while the graphics card alone keeps play under 120 FPS (or under a lower FPS limit), rebuilds the frame at full size, and goes back to full resolution when there is room. Pausing, stills and exports are always full resolution. Not used with an upscaler."><span>Dynamic resolution</span><select id="dynamic-resolution">
+              <option value="off" selected>Off (always full)</option><option value="auto">Auto (for 120 FPS)</option>
             </select></label>
             <label class="look setting-select" for="dynamic-resolution-min" title="The lowest share of the resolution that dynamic resolution may draw at."><span>Minimum resolution</span><select id="dynamic-resolution-min">
               <option value="0.5">50%</option><option value="0.6">60%</option><option value="0.7" selected>70%</option><option value="0.8">80%</option>

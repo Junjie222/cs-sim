@@ -226,6 +226,8 @@ export function applySceneLook(scene, look) {
     }
   }
   base.probeLight?.value.copy(ambientColor).multiplyScalar(look.ambient);
+  // The daylight in and on the glass of a CS:GO map (cs-windows.mjs).
+  scene.userData.windowTint?.copy(ambientColor).multiplyScalar(look.ambient);
   // Baked lightmaps hold both sun and bounce light.
   const baked = look.sun * 0.55 + look.ambient * 0.45;
   for (const row of base.lightmaps) {

@@ -35,10 +35,12 @@ test('the settings drop junk, and off is the default', () => {
   assert.equal(validMinimumScale(undefined), DEFAULT_MINIMUM_SCALE);
 });
 
-test('the budget follows the frame rate limit, and is 120 frames a second without one', () => {
+test('the budget is 120 frames a second, or a lower frame rate limit, and never more', () => {
   assert.ok(gpuBudgetMs(0) < 1000 / 120 && gpuBudgetMs(0) > 7);
   assert.equal(gpuBudgetMs(0), gpuBudgetMs(120));
-  assert.ok(gpuBudgetMs(240) < 1000 / 240);
+  assert.ok(gpuBudgetMs(60) > 14 && gpuBudgetMs(60) < 1000 / 60);
+  // A limit of 240 is a ceiling: the picture is not made softer to reach it.
+  assert.equal(gpuBudgetMs(240), gpuBudgetMs(120));
 });
 
 test('a GPU with room keeps full resolution', () => {
@@ -46,22 +48,66 @@ test('a GPU with room keeps full resolution', () => {
   assert.deepEqual(changes, []);
 });
 
-test('a GPU that is too slow is brought under the budget within a few frames and stays there', () => {
+test('a GPU that is too slow is brought under the budget within a second and stays there', () => {
   const { changes, times, scale } = play(createDynamicResolution(), { seconds: 20, cost: () => 11, budgetMs: 7.5 });
-  assert.ok(changes[0][0] < 100, `first change after ${changes[0][0]} ms`);
+  assert.ok(changes[0][0] < 400, `first change after ${changes[0][0]} ms`);
   assert.ok(scale < 0.85 && scale >= 0.5);
-  assert.ok(times.filter(([at]) => at > 200).every(([, ms]) => ms <= 7.5), 'the budget holds');
+  assert.ok(times.filter(([at]) => at > 1000).every(([, ms]) => ms <= 7.5), 'the budget holds');
   assert.ok(changes.length <= 3, `${changes.length} changes in 20 s of the same load`);
 });
 
-test('one long frame, or two, changes nothing', () => {
-  const spikes = new Set([40, 41, 200]);
+test('a GPU that is far too slow does not have to draw a whole window first', () => {
+  const { changes } = play(createDynamicResolution(), { seconds: 5, cost: () => 150, budgetMs: 7.5 });
+  assert.ok(changes[0][0] < 2000, `first change after ${changes[0][0]} ms`);
+});
+
+test('a GPU just over the budget loses only a little resolution', () => {
+  const { scale } = play(createDynamicResolution(), { seconds: 10, cost: () => 7.6, budgetMs: 7.5 });
+  assert.ok(scale >= 0.85 && scale < 1, `${scale}`);
+});
+
+test('a few long frames change nothing: a smoke going up, a texture arriving', () => {
+  const spikes = new Set([40, 41, 200, 300, 301, 302, 303, 304, 305]);
   let frame = 0;
-  const { changes } = play(createDynamicResolution(), { seconds: 4, cost: () => spikes.has(frame++) ? 60 : 6, budgetMs: 7.5 });
+  const { changes } = play(createDynamicResolution(), { seconds: 6, cost: () => spikes.has(frame++) ? 60 : 6, budgetMs: 7.5 });
   assert.deepEqual(changes, []);
 });
 
-test('the resolution goes back up a step at a time once there is room', () => {
+test('the first slow frames after a map has loaded change nothing', () => {
+  let frame = 0;
+  const { changes } = play(createDynamicResolution(), { seconds: 4, cost: () => frame++ < 7 ? 40 : 5, budgetMs: 7.5, from: 100_000 });
+  assert.deepEqual(changes, []);
+});
+
+test('time another program has the GPU for does not lower the resolution', () => {
+  // As measured beside a game: most frames take 1 to 6 ms, every third is held up for 9 to 16 ms.
+  let frame = 0;
+  const { changes } = play(createDynamicResolution(), { seconds: 30, cost: () => ++frame % 3 ? 5 : 9 + frame * 5 % 8, budgetMs: 7.5 });
+  assert.deepEqual(changes, []);
+});
+
+test('frames that wait for the CPU, or that already come at the target, keep full resolution', () => {
+  const run = (ms, frameMs, budgetMs = 7.5) => {
+    const controller = createDynamicResolution();
+    for (let now = 0; now < 20_000; now += frameMs) controller.sample(predictGpuMs(ms, 1, controller.scale), controller.scale, { now, budgetMs, minScale: 0.7, frameMs });
+    return controller.scale;
+  };
+  assert.equal(run(9, 16), 1, 'the CPU takes 16 ms');
+  assert.equal(run(7.4, 8.2), 1, '122 frames a second');
+  assert.equal(run(14.6, 1000 / 60, 15), 1, 'held at a limit of 60');
+  assert.ok(run(15, 15.2) < 1, 'the GPU is the limit');
+});
+
+test('the resolution comes back when the CPU has become the limit', () => {
+  const controller = createDynamicResolution();
+  const busy = play(controller, { seconds: 3, cost: () => 14, budgetMs: 7.5 });
+  assert.ok(busy.scale < 0.75);
+  let { now } = busy;
+  for (const end = now + 5000; now < end; now += 20) controller.sample(predictGpuMs(11, 1, controller.scale), controller.scale, { now, budgetMs: 7.5, minScale: 0.5, frameMs: 20 });
+  assert.equal(controller.scale, 1);
+});
+
+test('the resolution goes back up soon after there is room, in few changes', () => {
   const controller = createDynamicResolution();
   const busy = play(controller, { seconds: 3, cost: () => 14, budgetMs: 7.5 });
   assert.ok(busy.scale < 0.75);
@@ -69,7 +115,7 @@ test('the resolution goes back up a step at a time once there is room', () => {
   assert.equal(calm.scale, 1);
   const gaps = calm.changes.map(([at], i) => i ? at - calm.changes[i - 1][0] : at - busy.now);
   assert.ok(gaps.every(gap => gap >= 490), `never faster than twice a second: ${gaps.map(Math.round)}`);
-  for (let i = 1; i < calm.changes.length; i++) assert.ok(Math.abs(calm.changes[i][1] - calm.changes[i - 1][1] - 0.05) < 1e-9);
+  assert.ok(calm.changes.length <= 2 && calm.changes.at(-1)[0] - busy.now < 1500, `full again after ${calm.changes.at(-1)[0] - busy.now} ms`);
 });
 
 test('a load between two steps does not make the resolution swing', () => {
@@ -107,24 +153,24 @@ test('when fewer pixels do not make frames faster, the resolution goes back up a
     }
   };
   run(60_000, () => 10);
-  assert.ok(firstLow < 300, 'it is tried');
-  assert.ok(lowMs < 60_000 * 0.05, `${lowMs} ms of a minute at a low resolution for nothing`);
-  // A load that pixels do make a difference to is met at once all the same.
+  assert.ok(firstLow < 500, 'it is tried');
+  assert.ok(lowMs < 60_000 * 0.03, `${lowMs} ms of a minute at a low resolution for nothing`);
+  // A load that pixels do make a difference to is met soon all the same.
   firstLow = Infinity;
   const before = now;
-  run(now + 2000, share => predictGpuMs(20, 1, share));
-  assert.ok(firstLow < before + 500 && scale < 0.7, `after ${firstLow - before} ms, ${scale}`);
+  run(now + 3000, share => predictGpuMs(20, 1, share));
+  assert.ok(firstLow < before + 1000 && scale < 0.7, `after ${firstLow - before} ms, ${scale}`);
 });
 
 test('a resolution that helps but is not enough is kept, and compared less and less often', () => {
-  const { changes, scale } = play(createDynamicResolution(), { seconds: 120, cost: () => 20, budgetMs: 7.5 });
+  const { changes, scale } = play(createDynamicResolution(), { seconds: 240, cost: () => 20, budgetMs: 7.5 });
   assert.equal(scale, 0.5);
   const comparisons = changes.filter(([, to]) => to === 0.75).map(([at]) => at);
-  assert.ok(comparisons.length >= 2 && comparisons.length <= 5, `${comparisons.length} comparisons in two minutes`);
+  assert.ok(comparisons.length >= 2 && comparisons.length <= 5, `${comparisons.length} comparisons in four minutes`);
   assert.ok(comparisons[2] - comparisons[1] > (comparisons[1] - comparisons[0]) * 1.8);
   // Each lasts a fraction of a second.
   const back = changes.filter(([, to]) => to === 0.5).map(([at]) => at).slice(1);
-  comparisons.forEach((at, i) => assert.ok(back[i] - at < 500));
+  comparisons.forEach((at, i) => assert.ok(back[i] - at < 700));
 });
 
 test('the minimum holds, whatever the load, and a raised minimum applies at once', () => {
@@ -139,10 +185,10 @@ test('the minimum holds, whatever the load, and a raised minimum applies at once
 test('frames drawn before the last change do not count toward the next', () => {
   const controller = createDynamicResolution();
   const options = { now: 0, budgetMs: 7.5, minScale: 0.5 };
-  for (let i = 0; i < 3; i++) controller.sample(12, 1, { ...options, now: i * 12 });
+  for (let i = 0; i < 24; i++) controller.sample(12, 1, { ...options, now: i * 12 });
   const { scale } = controller;
   assert.ok(scale < 1);
-  for (let i = 3; i < 9; i++) controller.sample(12, 1, { ...options, now: i * 12 });
+  for (let i = 24; i < 60; i++) controller.sample(12, 1, { ...options, now: i * 12 });
   assert.equal(controller.scale, scale);
 });
 
@@ -212,8 +258,8 @@ test('live resolution is 1 unless it may adapt, and falls back to fence times wi
   const live = createLiveResolution();
   const adaptive = { adaptive: true, limit: 0, minScale: 0.5 };
   let now = 0;
-  const frame = (ms, options) => {
-    const scale = live.next(now, options);
+  const frame = (full, options) => {
+    const scale = live.next(now, options), ms = predictGpuMs(full, 1, scale);
     if (live.begin(gl)) { live.end(); gl.queries.at(-1).ns ??= ms * 1e6; }
     for (const query of gl.queries) query.ns ??= ms * 1e6;
     now += ms;
@@ -221,19 +267,27 @@ test('live resolution is 1 unless it may adapt, and falls back to fence times wi
   };
   for (let i = 0; i < 10; i++) assert.equal(frame(20, { adaptive: false }), 1);
   assert.equal(gl.queries.length, 0, 'nothing is timed while it is off');
-  for (let i = 0; i < 10; i++) frame(20, adaptive);
+  for (let i = 0; i < 80; i++) frame(20, adaptive);
   assert.ok(live.scale < 0.8);
   assert.equal(live.needsFences(), false);
   assert.equal(frame(20, { adaptive: false }), 1, 'a paused or exported frame is whole');
   assert.ok(frame(20, adaptive) < 0.8, 'and play goes on where it was');
+  now += 5000;
+  assert.equal(frame(20, adaptive), 1, 'play after a long pause starts at full resolution');
+  for (let i = 0; i < 80; i++) frame(20, adaptive);
+  assert.ok(live.scale < 0.8);
   live.reset();
   assert.equal(frame(3, adaptive), 1);
+  live.hold(0.9);
+  assert.equal(frame(3, { adaptive: false }), 0.9, 'held for a picture check');
+  live.hold();
+  assert.equal(frame(3, { adaptive: false }), 1);
 
   const bare = timerGl({ extension: false });
   const fenced = createLiveResolution();
   fenced.next(0, adaptive);
   assert.equal(fenced.begin(bare), false);
   assert.equal(fenced.needsFences(), true);
-  for (let i = 1; i < 10; i++) { fenced.finished(20, fenced.scale); fenced.next(i * 20, adaptive); }
+  for (let i = 1; i < 90; i++) { fenced.finished(predictGpuMs(20, 1, fenced.scale), fenced.scale); fenced.next(i * 20, adaptive); }
   assert.ok(fenced.scale < 0.8);
 });

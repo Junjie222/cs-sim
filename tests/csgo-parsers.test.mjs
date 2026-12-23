@@ -465,3 +465,89 @@ answer([vmat['IntParams'], row['emissiveTexture'], row['pbrMetallicRoughness']['
   assert.deepEqual(found, [{ F_BEACHFOAM: 1, F_ADDITIVE: 1 }, { index: 0 }, [0, 0, 0, 1], 'BLEND', 1, 'image/jpeg',
     [[1, 1], [1, 1], [1, 1]], [4, 4]])
 })
+
+test('glass and windows are told from metal, with the numbers of the game shaders', t => {
+  const found = run(t, String.raw`
+import vmt, windows
+files = Files({'materials/' + name + '.vmt': text for name, text in {
+    'a/window_row': '"VertexLitGeneric" { "$envmap" "env_cubemap" "$envmapmask" "a/mask" "$selfillum_envmapmask_alpha" "1" "$selfillumtint" "[1 .9 .8]" "$envmaptint" "[.5 1 1.25]" "$envmapfresnel" "1" "$envmapfresnelminmaxexp" "[.1 1 1.5]" }',
+    'a/pane': '"LightmappedGeneric" { "$translucent" "1" "$surfaceprop" "glass" "$envmap" "env_cubemap" "$envmaptint" "[.5 .5 .5]" "$fresnelreflection" ".3" "$envmaplightscale" "1" "$envmaplightscaleminmax" "[0 300]" }',
+    'a/pipe': '"VertexLitGeneric" { "$surfaceprop" "metal" "$envmap" "env_cubemap" }',
+    'a/grate': '"LightmappedGeneric" { "$translucent" "1" "$surfaceprop" "metalgrate" "$envmap" "env_cubemap" }',
+    'a/plain_window': '"LightmappedGeneric" { "$basetexture" "a/window" }',
+}.items()})
+load = lambda name: vmt.load(files, name)
+answer([[name for name in ('a/window_row', 'a/pane', 'a/pipe', 'a/grate', 'a/plain_window') if windows.wanted(name, load(name))],
+    windows.describe(load('a/window_row'), 'model'), windows.describe(load('a/pane'), 'world'),
+    windows.shown(load('a/pane'), 'world') == windows.shown(load('a/grate'), 'world')])
+`)
+  assert.deepEqual(found, [['a/window_row', 'a/pane'],
+    { env: { tint: [0.2176, 1, 1.25], contrast: 0, saturation: 1, fresnel: [0.1, 0.9, 1.5] }, glow: { tint: [1, 0.9, 0.8] } },
+    { env: { tint: [0.5, 0.5, 0.5], contrast: 0, saturation: 1, fresnel: [0.3, 0.7, 4], light: [1, 0, 300], clamp: 1 }, blend: 1 }, false])
+})
+
+test('the glass of $phong models mirrors by its own rim, and only where it is clear when the mask is turned round', t => {
+  const found = run(t, String.raw`
+import types, vmt, vtf, windows
+glass = '"VertexLitGeneric" { "$basetexture" "a/car" "$bumpmap" "a/flat" "$translucent" "1" "$envmap" "env_cubemap" "$envmaptint" "[.8 .8 .8]" "$envmapcontrast" "1" "$phong" "1" "$phongfresnelranges" "[.3 .6 4]" %s }'
+files = Files({'materials/a/car.vtf': b'car', 'materials/a/flat.vtf': b'flat', **{'materials/a/' + name + '.vmt': glass % more for name, more in {
+    'glass': '"$envmapfresnel" "1" "$invertphongmask" "1"', 'half': '"$envmapfresnel" "0.5"', 'plain': '', 'normal': '"$normalmapalphaenvmapmask" "1"'}.items()}})
+alpha = {b'car': [255, 184], b'flat': [255, 255]}
+vtf.Vtf = lambda data: types.SimpleNamespace(mip_for=lambda side: 0, pixels=lambda mip: np.array([[[0, 0, 0, a] for a in alpha[data]]], np.uint8))
+load = lambda name: vmt.load(files, 'a/' + name)
+answer([[windows.describe(load(name), 'model')['env'] for name in ('glass', 'half', 'plain')],
+    [windows.reflection_mask(files, load(name), 'model')[0] for name in ('glass', 'plain', 'normal')]])
+`)
+  const env = { tint: [0.8, 0.8, 0.8], contrast: 0, saturation: 1 }
+  assert.deepEqual(found, [[{ ...env, rim: [0.3, 0.6, 4] }, { ...env, rim: [0.65, 0.8, 2.5] }, env], [[0, 71], [255, 184], [255, 255]]])
+})
+
+test('a cube map is held as one picture of six faces with its range', t => {
+  const found = run(t, String.raw`
+import base64, io
+from PIL import Image
+from windows import cube_row, room_in
+faces = np.zeros((6, 16, 16, 3), np.float32)
+for i in range(6): faces[i] = 0.5 * (i + 1)
+side, reach, text = cube_row(faces)
+picture = np.asarray(Image.open(io.BytesIO(base64.b64decode(text)))).astype(float)
+back = (picture.reshape(6, 16, 16, 3).mean((1, 2, 3)) / 255) ** 2.2 * reach
+answer([side, reach, picture.shape, bool(np.abs(back - 0.5 * np.arange(1, 7)).max() < 0.03), room_in({}), room_in({'windows': 'x' * 900000}),
+    room_in({'paint': 'x' * 1000000}) < 40000])
+`)
+  assert.deepEqual(found, [16, 3, [96, 16, 3], true, 200000, 200000, true])
+})
+
+test('the exposure grid sees the panes that glow and not the bars between them', t => {
+  const found = run(t, String.raw`
+import vmt, windows
+from exposure import texels, window_glow
+files = Files({'materials/w.vmt': '"VertexLitGeneric" { "$envmapmask" "m" "$selfillum_envmapmask_alpha" "1" "$selfillumtint" "[2 1 1]" }', 'materials/p.vmt': '"VertexLitGeneric" { "$envmapmask" "m" }'})
+windows.glow_mask = lambda files, source: np.repeat(np.array([[0, 255]], np.uint8), 2, 0)
+own, shine = window_glow(files, vmt.load(files, 'w'), np.full(3, 0.5))
+bar, pane = np.array([[0, 0], [0.4, 0], [0, 0.9]]), np.array([[1.6, 0], [1.9, 0], [1.6, -0.9]])
+at = texels(np.stack([bar, pane]), own.shape)
+answer([window_glow(files, vmt.load(files, 'p'), np.ones(3)) is None, own[at].mean(1), shine[at].mean(1)])
+`)
+  assert.deepEqual(found, [true, [1, 0], [[0, 0, 0], [8, 4, 4]]])
+})
+
+test('a cube map is read from its .hdr file, as the plain one the compiler leaves is black', t => {
+  const found = run(t, String.raw`
+import struct, windows
+def cube(code, texel):
+    head = bytearray(88)
+    head[:16] = b'VTF\0' + struct.pack('<III', 7, 5, 88)
+    struct.pack_into('<HHIHH', head, 16, 4, 4, 0x4000, 1, 0)
+    struct.pack_into('<fiB', head, 48, 1.0, code, 1)
+    struct.pack_into('<iBB', head, 57, -1, 0, 0)
+    struct.pack_into('<HxxxI', head, 63, 1, 1)
+    struct.pack_into('<II', head, 80, 0x30, 88)
+    return bytes(head) + b''.join(texel(face) * 16 for face in range(6))
+black = cube(12, lambda face: bytes(4))
+light = cube(24, lambda face: np.array([face / 2, 0.25, 4, 1], '<f2').tobytes())
+both = Files({'materials/maps/a/c1_2_3.vtf': black, 'materials/maps/a/c1_2_3.hdr.vtf': light, 'materials/old.vtf': black})
+answer([windows.cube_faces(both, 'maps/a/c1_2_3', 64)[:, 0, 0], windows.cube_faces(both, 'old', 64).max(), windows.cube_faces(both, 'none', 64) is None])
+`)
+  assert.deepEqual(found, [[0, 1, 2, 3, 4, 5].map(face => [face / 2, 0.25, 4]), 0, true])
+})

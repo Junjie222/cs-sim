@@ -19,6 +19,7 @@ import numpy as np
 
 import environment
 import vbsp
+import windows
 from ambient import ambient_grid
 from breakables import write_breakables
 from collision import SOLID_ENTITIES, Collision
@@ -117,6 +118,10 @@ def prefetch(vpk, bsp, files, materials):
             texture = source.texture(key)
             if texture and f'materials/{texture}.vtf' not in bsp.pak:
                 textures.add(f'materials/{texture}.vtf')
+        if windows.wanted(name, source):
+            shown = [source.texture(key) for key in ('$envmap', '$envmapmask')]
+            textures.update(file for file in (f'materials/{texture}{end}' for texture in shown if texture for end in ('.vtf', '.hdr.vtf'))
+                            if file not in bsp.pak and file in files)
     return missing + vpk.prefetch(textures)
 
 
@@ -227,6 +232,9 @@ def main():
     eye = exposure_grid(bsp, files, limits, light, nav.read_bytes() if nav.exists() else None, ROOM - len(json.dumps(document, separators=(',', ':'))))
     if eye:
         document['eye'] = eye
+    glass = windows.windows(bsp, files, args.prepared / 'scene.glb', windows.room_in(document), log)
+    if glass:
+        document['windows'] = glass
     (args.prepared / 'environment.json').write_text(json.dumps(document, separators=(',', ':')), encoding='utf-8')
     picture = environment.panorama(light, exposure or 1.0, environment.color_correction(bsp.entities, files)) if light is not None else None
     target = args.prepared / 'sky-panorama.png'
