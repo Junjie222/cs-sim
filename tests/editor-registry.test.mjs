@@ -26,8 +26,8 @@ test('a command gets its key, its row in Settings and its handler from one call'
 });
 test('ids are used once, and a command without run is refused', () => {
   const { registry } = setup();
-  registry.pages.add({ id: 'time', label: 'Time' });
-  assert.throws(() => registry.pages.add({ id: 'time', label: 'Again' }), /already registered/);
+  registry.panels.add({ id: 'speed', page: 'time' });
+  assert.throws(() => registry.panels.add({ id: 'speed', page: 'time' }), /already registered/);
   assert.throws(() => registry.commands.add({ id: 'x', label: 'X' }), /run/);
   assert.throws(() => registry.panels.add({ id: 'p' }), /page/);
   assert.throws(() => registry.lanes.add({ id: '2bad' }), /id/);

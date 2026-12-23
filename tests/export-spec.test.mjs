@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { exportBlocked, exportSpan, memoryWarning, fpsRatio, frameCount, frameFile, normalizeExportMore, parseFps, parseSize, progressText, sizeText, stillDraws,
+import { exportBand, exportBlocked, exportSpan, memoryWarning, fpsRatio, frameCount, frameFile, normalizeExportMore, parseFps, parseSize, progressText, sizeText, stillDraws,
   stillPlan, timingFile, weave } from '../src/export-spec.mjs';
 
 test('settings from older versions and junk come out plain: one MP4 of the marks', () => {
@@ -109,4 +109,12 @@ test('low memory names one setting to lower, the one that helps most first', () 
   const last = memoryWarning({ width: 1920, height: 1080, supersample: 1, layers: [] }, 0.4e9);
   assert.equal(last.patch, undefined);
   assert.match(last.text, /Close other programs/);
+});
+test('the timeline shows what a render covers when that is not simply the marks', () => {
+  const span = { start: 2, end: 3.5 };
+  assert.equal(exportBand('marks', span), null, 'the marks show themselves');
+  assert.deepEqual(exportBand('marks', span, { open: true }), { start: 2, end: 3.5, label: 'In to out · 1.50 s' });
+  assert.deepEqual(exportBand('path', span), { start: 2, end: 3.5, label: 'Camera path · 1.50 s' });
+  assert.equal(exportBand('path', span, { speed: 0.5 }).label, 'Camera path · 3.00 s', 'a slowed down video is longer');
+  assert.equal(exportBand('path', { start: 0, end: 0, error: 'The camera path needs two keys.' }), null);
 });

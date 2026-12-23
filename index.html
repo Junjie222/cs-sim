@@ -166,21 +166,6 @@
     </div>
   </section>
 
-  <!-- Recorded take -->
-  <main id="take-ready" class="take-ready" hidden aria-labelledby="take-ready-heading">
-    <div class="take-ready-panel">
-      <h1 id="take-ready-heading">Recorded take</h1>
-      <p id="take-summary" class="take-meta"></p>
-      <div class="take-ready-actions">
-        <button id="review-take" type="button" disabled>Edit and render</button>
-        <button id="save" type="button" disabled>Save take</button>
-        <button id="resume-take" type="button" disabled>Back to sandbox</button>
-        <button id="take-discard" type="button" hidden title="Leave the recording and move its kept copy to the Recycle Bin">Discard take</button>
-      </div>
-      <p id="take-status" role="status" class="status-note"></p>
-    </div>
-  </main>
-
   <!-- Replay editor: top bar with menus, search and panel toggles -->
   <header class="topbar">
     <div class="brand-lockup compact ed-sr"><h1>Replay editor</h1></div>
@@ -206,27 +191,29 @@
       <button id="cam-toggle" class="ed-tb-button" type="button" aria-pressed="false" title="Camera path or free cam (V)" disabled>
         <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><rect x="1.5" y="4.5" width="9" height="7" rx="1.5" fill="currentColor"/><path d="M11.5 7l3-1.8v5.6l-3-1.8z" fill="currentColor"/></svg><span>Camera</span><kbd>V</kbd></button>
       <div class="ed-group" role="group" aria-label="Panels">
-        <button id="ed-toggle-left" class="ed-icon" type="button" aria-pressed="true" title="Outliner" aria-label="Outliner"><svg viewBox="0 0 16 16" width="14" height="12" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><rect x="2.2" y="3.2" width="4.3" height="9.6" fill="currentColor"/></svg></button>
+        <button id="ed-toggle-left" class="ed-icon" type="button" aria-pressed="true" title="Cameras and moments" aria-label="Cameras and moments"><svg viewBox="0 0 16 16" width="14" height="12" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><rect x="2.2" y="3.2" width="4.3" height="9.6" fill="currentColor"/></svg></button>
         <button id="ed-toggle-timeline" class="ed-icon" type="button" aria-pressed="true" title="Timeline" aria-label="Timeline"><svg viewBox="0 0 16 16" width="14" height="12" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><rect x="2.2" y="8.8" width="11.6" height="4" fill="currentColor"/></svg></button>
-        <button id="ed-toggle-right" class="ed-icon" type="button" aria-pressed="true" title="Properties" aria-label="Properties"><svg viewBox="0 0 16 16" width="14" height="12" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><rect x="9.5" y="3.2" width="4.3" height="9.6" fill="currentColor"/></svg></button>
+        <button id="ed-toggle-right" class="ed-icon" type="button" aria-pressed="true" title="Settings of the film" aria-label="Settings of the film"><svg viewBox="0 0 16 16" width="14" height="12" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><rect x="9.5" y="3.2" width="4.3" height="9.6" fill="currentColor"/></svg></button>
       </div>
       <div class="ed-group" role="group" aria-label="History">
         <button id="ed-undo" class="ed-icon" type="button" title="Undo (Ctrl+Z)" aria-label="Undo" disabled><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M5.5 3L2.5 6l3 3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 6h6.5a3.5 3.5 0 010 7H7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
         <button id="ed-redo" class="ed-icon" type="button" title="Redo (Ctrl+Shift+Z)" aria-label="Redo" disabled><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M10.5 3l3 3-3 3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M13 6H6.5a3.5 3.5 0 000 7H9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
       </div>
+      <button id="ed-export" class="ed-tb-button ed-export-button" type="button" aria-pressed="false" title="Make the video (Ctrl+E)">Export</button>
     </div>
 
     <div id="ed-menu-file" class="ed-menu" popover role="menu" aria-label="File">
-      <button id="review-open-take" type="button" class="ed-menu-item" role="menuitem">Load take…</button>
-      <button id="review-takes" type="button" class="ed-menu-item" role="menuitem">Take manager…</button>
+      <button id="review-takes" type="button" class="ed-menu-item" role="menuitem">Open a take…</button>
+      <button id="review-open-take" type="button" class="ed-menu-item" role="menuitem">Open a take file…</button>
       <button type="button" class="ed-menu-item" role="menuitem" data-proxy="review-save">Save take</button>
       <hr>
       <button type="button" class="ed-menu-item" role="menuitem" data-proxy="video">Render video</button>
       <button type="button" class="ed-menu-item" role="menuitem" data-proxy="video-still">Save frame (PNG)</button>
       <button type="button" class="ed-menu-item" role="menuitem" data-proxy="video-reveal">Show in folder</button>
       <hr>
-      <button id="live" type="button" class="ed-menu-item" role="menuitem" disabled>Back to sandbox</button>
+      <button id="live" type="button" class="ed-menu-item" role="menuitem" disabled>Back to the game</button>
       <button id="review-menu" type="button" class="ed-menu-item" role="menuitem">Main menu</button>
+      <button id="take-discard" type="button" class="ed-menu-item" role="menuitem" hidden title="Leave the recording and move its kept copy to the Recycle Bin">Discard take</button>
     </div>
     <div id="ed-menu-edit" class="ed-menu" popover role="menu" aria-label="Edit">
       <button type="button" class="ed-menu-item" role="menuitem" data-proxy="ed-undo">Undo<kbd>Ctrl+Z</kbd></button>
@@ -238,9 +225,9 @@
       <button type="button" class="ed-menu-item" role="menuitem" data-proxy="cam-key-clear">Clear camera path</button>
     </div>
     <div id="ed-menu-view" class="ed-menu" popover role="menu" aria-label="View">
-      <button type="button" class="ed-menu-item" role="menuitemcheckbox" data-proxy="ed-toggle-left">Outliner</button>
+      <button type="button" class="ed-menu-item" role="menuitemcheckbox" data-proxy="ed-toggle-left">Cameras and moments</button>
       <button type="button" class="ed-menu-item" role="menuitemcheckbox" data-proxy="ed-toggle-timeline">Timeline</button>
-      <button type="button" class="ed-menu-item" role="menuitemcheckbox" data-proxy="ed-toggle-right">Properties</button>
+      <button type="button" class="ed-menu-item" role="menuitemcheckbox" data-proxy="ed-toggle-right">Settings of the film</button>
       <hr>
       <button type="button" class="ed-menu-item" role="menuitemradio" data-camera="pov">First person<kbd>1</kbd></button>
       <button type="button" class="ed-menu-item" role="menuitemradio" data-camera="free">Free cam<kbd>2</kbd></button>
@@ -252,10 +239,11 @@
       <hr>
       <button type="button" class="ed-menu-item" role="menuitemcheckbox" data-proxy="review-bot-esp">Bot ESP in replay</button>
       <hr>
-      <button type="button" class="ed-menu-item" role="menuitemradio" data-tab="camera">Camera page</button>
-      <button type="button" class="ed-menu-item" role="menuitemradio" data-tab="look">Look page</button>
-      <button type="button" class="ed-menu-item" role="menuitemradio" data-tab="world">World page</button>
-      <button type="button" class="ed-menu-item" role="menuitemradio" data-tab="export">Export page</button>
+      <button type="button" class="ed-menu-item" role="menuitemradio" data-tab="camera">Camera settings</button>
+      <button type="button" class="ed-menu-item" role="menuitemradio" data-tab="scene">Scene settings</button>
+      <button type="button" class="ed-menu-item" role="menuitemradio" data-tab="look">Look settings</button>
+      <button type="button" class="ed-menu-item" role="menuitemradio" data-tab="time">Time settings</button>
+      <button type="button" class="ed-menu-item" role="menuitemradio" data-tab="export">Export</button>
     </div>
     <div id="ed-menu-timeline" class="ed-menu" popover role="menu" aria-label="Timeline">
       <button type="button" class="ed-menu-item" role="menuitem" data-proxy="play">Play or pause<kbd>Space</kbd></button>
@@ -353,7 +341,7 @@
 
   <!-- Stage + Replay Workspace -->
   <main class="workspace">
-    <aside class="ed-outliner" aria-label="Outliner">
+    <aside class="ed-outliner" aria-label="Cameras and moments">
       <details class="ed-ol-section" data-fold="cameras" open>
         <summary><span class="ed-ol-title">Cameras</span></summary>
         <div class="ed-cam-rows" role="group" aria-label="Replay camera">
@@ -361,30 +349,10 @@
           <button type="button" class="ed-cam-row" data-camera="free" title="Free cam (2)"><i class="ed-tape tape-free"></i><svg class="ed-cam-glyph" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="1.5" y="4.5" width="9" height="7" rx="1.5" fill="currentColor"/><path d="M11 7.2l3.5-2v5.6L11 8.8z" fill="currentColor"/></svg><span class="ed-cam-name">Free cam</span><span class="ed-cam-sub">Fly it yourself</span><span class="ed-cam-key">2</span></button>
         </div>
       </details>
-      <details class="ed-ol-section" data-fold="keys" open>
-        <summary><span class="ed-ol-title">Camera keys</span><span class="ed-ol-actions"><output id="cam-key-count" class="ed-ol-count">0 keys</output><button type="button" class="ed-ol-icon" data-proxy="cam-key-add" title="Add a camera key at the playhead (K)" aria-label="Add camera key"><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></span></summary>
-        <ol id="cam-key-list" class="cam-key-list ed-ol-list ed-keys-path"></ol>
-        <p class="ed-ol-empty">None. Press K in Free cam.</p>
-      </details>
       <details id="ed-moments-section" class="ed-ol-section moments" data-fold="moments" open>
         <summary><span class="ed-ol-title">Moments</span><span class="ed-ol-actions"><output id="ed-moment-count" class="ed-ol-count"></output></span></summary>
       </details>
-      <details class="ed-ol-section" data-fold="marks" open>
-        <summary><span class="ed-ol-title">Marks</span></summary>
-        <div class="ed-ol-list">
-          <button id="ed-mark-in-row" type="button" class="ed-ol-row ed-mark-row" data-proxy="ed-to-in" title="Go to the in mark (Home)"><i class="ed-flag" aria-hidden="true"></i><span>In</span><span class="ed-ol-time">00:00.00</span></button>
-          <button id="ed-mark-out-row" type="button" class="ed-ol-row ed-mark-row" data-proxy="ed-to-out" title="Go to the out mark (End)"><i class="ed-flag" aria-hidden="true"></i><span>Out</span><span class="ed-ol-time">00:00.00</span></button>
-        </div>
-      </details>
-      <details id="ed-highlights-section" class="ed-ol-section" data-fold="highlights" open>
-        <summary><span class="ed-ol-title">Highlights</span><span class="ed-ol-actions"><output id="ed-highlight-count" class="ed-ol-count"></output></span></summary>
-        <ol id="ed-highlights" class="ed-ol-list ed-highlights"></ol>
-        <p class="ed-ol-empty">None</p>
-      </details>
-      <details class="ed-ol-section library" data-fold="library" open>
-        <summary><span class="ed-ol-title">Take library</span><span class="ed-ol-actions"><button type="button" class="ed-ol-text" data-proxy="review-takes" title="See every take: open, rename, keep or delete">Manage</button><button type="button" class="ed-ol-text" data-proxy="review-open-take" title="Open a take file">Open…</button><button id="take-library-refresh" type="button" class="ed-ol-icon" title="Refresh the take library" aria-label="Refresh"><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M13 8.5A5 5 0 113 7.5 5 5 0 0111.6 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M12.5 1.8v3.4H9.1" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button></span></summary>
-        <div id="take-library" class="take-library"></div>
-      </details>
+      <div class="ed-ol-foot"><button type="button" data-proxy="review-takes" title="See every take: open, rename, keep or delete">Takes</button></div>
     </aside>
 
     <section class="stage-column" aria-label="Viewport">
@@ -606,30 +574,44 @@
     </section>
 
     <aside class="inspector" aria-label="Replay editor">
-      <div class="ed-tabs" role="tablist" aria-label="Properties">
+      <div class="ed-tabs" role="tablist" aria-label="Settings of the film">
         <i class="ed-tab-plate" aria-hidden="true"></i>
         <button id="ed-tab-camera" type="button" role="tab" data-tab="camera" aria-controls="editor-camera" aria-selected="true">Camera</button>
+        <button id="ed-tab-scene" type="button" role="tab" data-tab="scene" aria-controls="editor-scene" aria-selected="false" tabindex="-1">Scene</button>
         <button id="ed-tab-look" type="button" role="tab" data-tab="look" aria-controls="editor-look" aria-selected="false" tabindex="-1">Look</button>
-        <button id="ed-tab-world" type="button" role="tab" data-tab="world" aria-controls="editor-world" aria-selected="false" tabindex="-1">World</button>
-        <button id="ed-tab-viewmodel" type="button" role="tab" data-tab="viewmodel" aria-controls="editor-viewmodel" aria-selected="false" tabindex="-1">Weapon</button>
-        <button id="ed-tab-export" type="button" role="tab" data-tab="export" aria-controls="editor-export" aria-selected="false" tabindex="-1">Export</button>
+        <button id="ed-tab-time" type="button" role="tab" data-tab="time" aria-controls="editor-time" aria-selected="false" tabindex="-1">Time</button>
+      </div>
+      <div class="ed-export-head">
+        <button id="ed-export-back" type="button" class="ed-icon" title="Back to the settings" aria-label="Back to the settings"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M10 3L5 8l5 5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+        <span class="ed-title-main">Export</span>
+      </div>
+      <!-- What the folds say that the film does not know; the rooms' headers read these (editor-shell.mjs). -->
+      <div hidden>
+        <span id="cam-mode-label"></span><span id="look-preset-label">Map default</span><span id="vm-take-label"></span>
+        <button id="review-save" type="button" disabled>Save take</button>
       </div>
       <div class="ed-pages">
-        <div class="ed-page" id="editor-camera" data-page="camera" role="tabpanel" aria-labelledby="ed-tab-camera">
-          <div class="ed-title"><i class="ed-tape ed-title-tape"></i><div><span id="cam-mode-label" class="ed-title-main"></span><span class="ed-title-sub">Replay camera</span></div></div>
-          <section class="ed-sec">
+        <!-- Every section by its name: editor-rooms.mjs says which tab and fold each one goes in. -->
+        <div id="ed-sections" hidden>
+          <section class="ed-sec" data-panel="view">
             <div class="ed-sec-head"><span>View</span></div>
             <div class="ed-row"><span class="ed-row-label">Camera</span><div class="ed-seg" data-seg-for="cam-view" role="radiogroup" aria-label="Camera"></div><select id="cam-view" class="ed-seg-select" aria-label="Camera" disabled><option value="pov">First person</option><option value="free">Free cam</option><option value="follow">Follow</option><option value="wide">Wide</option></select></div>
             <label class="look" for="cam-rig"><span>Track player</span><select id="cam-rig" aria-label="Track player" disabled><option value="own">Own path</option><option value="watch">Watch player</option><option value="follow">Follow player</option><option value="orbit">Orbit around</option><option value="eyes">Out of the eyes</option><option value="mount">Fixed to the body</option></select></label>
           </section>
-          <section class="ed-sec">
+          <section class="ed-sec" data-panel="lensView">
             <div class="ed-sec-head"><span>Lens</span></div>
             <label class="look" for="cam-fov"><span>Field of view</span><input id="cam-fov" type="range" min="8" max="150" step="1" value="90" disabled><output id="cam-fov-val">90°</output></label>
+          </section>
+          <section class="ed-sec" data-panel="handheld">
+            <div class="ed-sec-head"><span>Handheld</span></div>
             <label class="look" for="cam-handheld"><span>Handheld amount</span><input id="cam-handheld" type="range" min="0" max="1" step="0.01" value="0" disabled><output id="cam-handheld-val">Off</output></label>
             <label class="look" for="cam-handheld-pace"><span>Handheld pace</span><input id="cam-handheld-pace" type="range" min="0.25" max="4" step="0.05" value="1" disabled><output id="cam-handheld-pace-val">1.00×</output></label>
+          </section>
+          <section class="ed-sec" data-panel="flySpeed">
+            <div class="ed-sec-head"><span>Fly speed</span></div>
             <label class="look" for="cam-speed"><span>Fly speed</span><input id="cam-speed" type="range" min="0.25" max="40" step="0.25" value="6" disabled><output id="cam-speed-val">6 m/s</output></label>
           </section>
-          <section class="ed-sec">
+          <section class="ed-sec" data-panel="keys">
             <div class="ed-sec-head"><span>Keys</span><output id="cam-pick-count" class="ed-ol-count"></output></div>
             <div class="row ed-buttons">
               <button id="cam-key-add" type="button" title="Key the camera at the playhead (K)" disabled>Add key<kbd>K</kbd></button>
@@ -646,18 +628,19 @@
               <div class="row ed-buttons"><button id="cam-motion-upgrade" type="button" title="Smoother speed through the keys and a handheld shake closer to a real hand. Ctrl+Z goes back." disabled>Use the new motion</button></div>
             </div>
           </section>
-        </div>
-
-        <div class="ed-page" id="editor-look" data-page="look" role="tabpanel" aria-labelledby="ed-tab-look" hidden>
-          <div class="ed-title"><i class="ed-tape tape-look"></i><div><span class="ed-title-main">Look</span><span id="look-preset-label" class="ed-title-sub">Map default</span></div></div>
-          <section class="ed-sec">
+          <section class="ed-sec" data-panel="keyList">
+            <div class="ed-sec-head"><span>Every key</span><output id="cam-key-count" class="ed-ol-count"></output></div>
+            <ol id="cam-key-list" class="cam-key-list ed-ol-list ed-keys-path"></ol>
+            <p class="ed-ol-empty">None yet. Press K in Free cam.</p>
+          </section>
+          <section class="ed-sec" data-panel="preset">
             <div class="ed-sec-head"><span>Preset</span><button id="look-reset" type="button" class="ed-reset" title="Back to the map's look and drop every keyframe" disabled>Reset</button></div>
             <label class="look" for="look-preset"><span>Preset</span><select id="look-preset" aria-label="Look preset" disabled></select></label>
             <details class="ed-more">
               <summary>Save and share</summary>
               <div class="row ed-buttons look-preset-save">
                 <input id="look-preset-name" type="text" maxlength="40" placeholder="Name this look" aria-label="Preset name" spellcheck="false" disabled>
-                <button id="look-preset-save" type="button" title="Keep the Look and World settings as a preset" disabled>Save</button>
+                <button id="look-preset-save" type="button" title="Keep the look, the light and the weather as a preset" disabled>Save</button>
                 <button id="look-preset-delete" type="button" class="ed-remove" title="Delete the selected saved preset" disabled>Delete</button>
               </div>
               <div class="row ed-buttons">
@@ -667,34 +650,30 @@
               </div>
             </details>
           </section>
-          <section id="take-shading-row" class="ed-sec" hidden>
+          <section id="take-shading-row" class="ed-sec" data-panel="takeShading" hidden>
             <label class="check" title="The shading from Settings this take was edited with. Off shows the map's own picture under the look."><input id="take-shading" type="checkbox" disabled> Extra shading this take was saved with</label>
           </section>
-          <div id="look-controls" class="look-controls"></div>
-          <section class="ed-sec">
+          <div id="look-controls"></div>
+          <section class="ed-sec" data-panel="letterbox">
             <div class="ed-sec-head"><span>Frame</span></div>
             <div class="ed-row"><span class="ed-row-label">Letterbox</span><div class="ed-seg" data-seg-for="look-letterbox" role="radiogroup" aria-label="Letterbox"></div><select id="look-letterbox" class="ed-seg-select" aria-label="Letterbox" disabled><option value="0">Off</option><option value="1.85">1.85:1</option><option value="2">2:1</option><option value="2.39">2.39:1</option></select></div>
           </section>
-          <section class="ed-sec">
-            <div class="ed-sec-head"><span>Motion</span></div>
+          <section class="ed-sec" data-panel="motionBlur">
+            <div class="ed-sec-head"><span>Motion blur</span></div>
             <label class="look" for="review-motion-blur"><span>Motion blur</span><input id="review-motion-blur" type="range" min="0" max="1.5" step="0.05" value="0" disabled><output id="review-motion-blur-val">Off</output></label>
           </section>
-        </div>
-
-        <div class="ed-page" id="editor-world" data-page="world" role="tabpanel" aria-labelledby="ed-tab-world" hidden>
-          <div class="ed-title"><i class="ed-tape tape-world"></i><div><span class="ed-title-main">World</span><span class="ed-title-sub">Light and weather</span></div></div>
-          <section class="ed-sec">
+          <section class="ed-sec" data-panel="sky">
             <div class="ed-sec-head"><span>Sky</span></div>
             <label class="look" for="look-skybox"><span>Sky</span><select id="look-skybox" aria-label="Sky" disabled></select></label>
           </section>
-          <div id="world-controls" class="look-controls"></div>
-          <section class="ed-sec">
+          <div id="world-controls"></div>
+          <section class="ed-sec" data-panel="lightColour">
             <div class="ed-sec-head"><span>Light colour</span></div>
             <label class="look ed-swatch" for="look-sunColor"><span>Sun colour</span><input id="look-sunColor" type="color" value="#ffffff" disabled></label>
             <label class="look ed-swatch" for="look-ambientColor"><span>Ambient colour</span><input id="look-ambientColor" type="color" value="#ffffff" disabled></label>
             <label class="look ed-swatch" for="look-fogColor"><span>Fog colour</span><input id="look-fogColor" type="color" value="#9ba8b5" disabled></label>
           </section>
-          <section class="ed-sec">
+          <section class="ed-sec" data-panel="ragdoll">
             <div class="ed-sec-head"><span>Ragdoll physics</span><button id="rd-reset" type="button" class="ed-reset" title="Back to the stock ragdoll" disabled>Reset</button></div>
             <p class="fine-print">How this take's corpses fall, in playback, stills and videos. 1× is the stock CS2-style ragdoll.</p>
             <div class="row ed-buttons rd-presets">
@@ -709,11 +688,7 @@
             <label class="look" for="rd-friction"><span>Floor grip</span><input id="rd-friction" type="range" min="0" max="4" step="0.05" value="1" disabled><output id="rd-friction-val">1.00×</output></label>
             <label class="look" for="rd-speed"><span>Fall speed</span><input id="rd-speed" type="range" min="0.1" max="1.5" step="0.05" value="1" disabled><output id="rd-speed-val">1.00×</output></label>
           </section>
-        </div>
-
-        <div class="ed-page" id="editor-viewmodel" data-page="viewmodel" role="tabpanel" aria-labelledby="ed-tab-viewmodel" hidden>
-          <div class="ed-title"><i class="ed-tape tape-viewmodel"></i><div><span class="ed-title-main">Weapon</span><span id="vm-take-label" class="ed-title-sub">Your viewmodel</span></div></div>
-          <section class="ed-sec">
+          <section class="ed-sec" data-panel="weapon">
             <div class="ed-sec-head"><span>Viewmodel</span><button id="vm-take-reset" type="button" class="ed-reset" title="Back to your viewmodel settings" disabled>Reset</button></div>
             <label class="check"><input id="vm-take-own" type="checkbox" disabled> Own viewmodel for this take</label>
             <p class="fine-print">Off, the take shows your viewmodel settings. On, it keeps this framing in playback, stills and videos, and may go past CS2's limits.</p>
@@ -723,15 +698,13 @@
               <button type="button" data-vm-take-preset="cs-pro" disabled>Extended</button>
               <button type="button" data-vm-take-preset="minimal" disabled>Low bob</button>
               <button type="button" data-vm-take-preset="close" disabled title="FOV 64, right 2.5, forward -1.6, up -0.4">Close</button>
-            </div>
-            <div class="row ed-buttons">
               <button type="button" data-vm-take-preset="cs-couch" disabled>Couch</button>
               <button type="button" data-vm-take-preset="cs-custom-68" title="FOV 68, right 2, forward 2, up -1.7" disabled>Custom 68</button>
               <button type="button" data-vm-take-preset="low-idle" title="FOV 68, right 2, forward 0, up -2" disabled>Low idle</button>
             </div>
             <div class="row ed-buttons"><button id="vm-take-mine" type="button" title="Copy your current viewmodel settings into this take" disabled>Use my settings</button></div>
           </section>
-          <section class="ed-sec">
+          <section class="ed-sec" data-panel="weaponFraming">
             <div class="ed-sec-head"><span>Framing</span></div>
             <label class="look" for="vm-take-fov"><span>Field of view</span><input id="vm-take-fov" type="range" min="40" max="110" step="1" value="68" disabled><output id="vm-take-fov-val">68°</output></label>
             <label class="look" for="vm-take-x"><span>Right (offset_x)</span><input id="vm-take-x" type="range" min="-8" max="8" step="0.1" value="2.5" disabled><output id="vm-take-x-val">2.5</output></label>
@@ -739,12 +712,12 @@
             <label class="look" for="vm-take-z"><span>Up (offset_z)</span><input id="vm-take-z" type="range" min="-8" max="8" step="0.1" value="-1.5" disabled><output id="vm-take-z-val">-1.5</output></label>
             <label class="check"><input id="vm-take-left" type="checkbox" disabled> Left-handed</label>
           </section>
-          <section class="ed-sec">
+          <section class="ed-sec" data-panel="weaponSkins">
             <div class="ed-sec-head"><span>Skins</span><button id="skin-take-reset" type="button" class="ed-reset" title="Show your own skins again" disabled>Reset</button></div>
             <p id="skin-take-note" class="fine-print">Give each weapon in this take its own finish for playback, stills and videos.</p>
             <div id="skin-take-list" class="skin-take-list"></div>
           </section>
-          <section class="ed-sec">
+          <section class="ed-sec" data-panel="weaponMovement">
             <div class="ed-sec-head"><span>Movement</span></div>
             <label class="look" for="vm-take-lat"><span>Lateral bob</span><input id="vm-take-lat" type="range" min="0" max="2" step="0.05" value="0.4" disabled><output id="vm-take-lat-val">0.40</output></label>
             <label class="look" for="vm-take-vert"><span>Vertical bob</span><input id="vm-take-vert" type="range" min="0" max="2" step="0.05" value="0.25" disabled><output id="vm-take-vert-val">0.25</output></label>
@@ -752,22 +725,23 @@
             <label class="look" for="vm-take-sway" title="How far the gun trails behind turns of the camera."><span>Look sway</span><input id="vm-take-sway" type="range" min="0" max="4" step="0.05" value="1" disabled><output id="vm-take-sway-val">1.00</output></label>
             <label class="look" for="vm-take-lower"><span>Run lowering</span><input id="vm-take-lower" type="range" min="0" max="30" step="1" value="21" disabled><output id="vm-take-lower-val">21</output></label>
           </section>
-        </div>
-
-        <div class="ed-page exports" id="editor-export" data-page="export" role="tabpanel" aria-labelledby="ed-tab-export" hidden>
-          <div class="ed-title"><i class="ed-tape tape-export"></i><div><span class="ed-title-main">Export</span><p id="video-summary" class="ed-title-sub"></p></div></div>
-          <section class="ed-sec">
-            <div class="ed-sec-head"><span>Preset</span></div>
+          <section class="ed-sec" data-panel="highlightList">
+            <div class="ed-sec-head"><span>Highlights in the take</span><output id="ed-highlight-count" class="ed-ol-count"></output></div>
+            <ol id="ed-highlights" class="ed-ol-list ed-highlights"></ol>
+            <p class="ed-ol-empty">None</p>
+          </section>
+          <section class="ed-sec" data-panel="exportRange">
+            <div class="ed-sec-head"><span>What to film</span></div>
+          </section>
+          <section class="ed-sec" data-panel="exportPicture">
+            <div class="ed-sec-head"><span>Picture</span></div>
             <label class="look video-settings" for="video-preset"><span>Preset</span><select id="video-preset">
               <option value="custom">Custom</option>
             </select></label>
-          </section>
-          <section class="ed-sec">
-            <div class="ed-sec-head"><span>Picture</span></div>
-            <label class="look video-settings" for="video-resolution"><span>Resolution</span><select id="video-resolution">
+            <label class="look video-settings" for="video-resolution"><span>Size</span><select id="video-resolution">
               <option value="720">720p</option><option value="1080" selected>1080p</option><option value="1440">1440p</option><option value="2160">4K</option><option value="custom">Custom…</option>
             </select></label>
-            <label class="look video-settings" for="video-aspect"><span>Aspect</span><select id="video-aspect">
+            <label class="look video-settings" for="video-aspect"><span>Shape</span><select id="video-aspect">
               <option value="16:9" selected>16:9</option><option value="21:9">21:9</option><option value="4:3">4:3</option><option value="1:1">1:1</option><option value="4:5">4:5</option><option value="9:16">9:16 vertical</option>
             </select></label>
             <label class="look video-settings" for="video-fps"><span>Frame rate</span><select id="video-fps">
@@ -786,9 +760,9 @@
               <option value="standard">Standard</option><option value="high" selected>High</option><option value="max">Max</option><option value="size-10">Fit 10 MB (Discord)</option><option value="size-50">Fit 50 MB</option>
             </select></label>
           </section>
-          <section class="ed-sec">
+          <section class="ed-sec" data-panel="exportMotion">
             <div class="ed-sec-head"><span>Motion</span></div>
-            <label class="look video-settings" for="video-blend" title="Averages sub-frames. Replaces the Look motion blur."><span>Frame blending</span><select id="video-blend">
+            <label class="look video-settings" for="video-blend" title="Averages sub-frames. Replaces the motion blur of the Look tab."><span>Frame blending</span><select id="video-blend">
               <option value="1" selected>Off</option><option value="4">4 samples</option><option value="8">8 samples</option><option value="16">16 samples</option><option value="32">32 samples</option>
             </select></label>
             <label class="look video-settings" for="video-shutter"><span>Shutter</span><select id="video-shutter">
@@ -806,16 +780,16 @@
             <p class="fine-print">Fades are in the file and in Preview (P), not in the picture you edit.</p>
             <details id="video-more" class="ed-more">
               <summary>More</summary>
-              <label class="look video-settings" for="video-speed" title="Plays the whole video faster or slower. The film's own slow motion is on the Time page."><span>Whole video speed</span><select id="video-speed">
+              <label class="look video-settings" for="video-speed" title="Plays the whole video faster or slower. The film's own slow motion is in the Time tab."><span>Whole video speed</span><select id="video-speed">
               <option value="0.1">0.1x slow motion</option><option value="0.25">0.25x slow motion</option><option value="0.5">0.5x slow motion</option><option value="1" selected>1x</option><option value="2">2x</option>
             </select></label>
             </details>
           </section>
-          <section class="ed-sec">
+          <section class="ed-sec" data-panel="exportSound">
             <div class="ed-sec-head"><span>Sound</span></div>
             <label class="check"><input id="video-audio" type="checkbox" checked> Game sound in the video</label>
           </section>
-          <section class="ed-sec">
+          <section class="ed-sec" data-panel="exportOverlays">
             <div class="ed-sec-head"><span>Overlays</span></div>
             <label class="check"><input id="video-speedo" type="checkbox"> Speed counter in the video</label>
             <label class="check"><input id="video-keys" type="checkbox"> Key overlay in the video (WASD, jump, duck)</label>
@@ -824,14 +798,20 @@
             <label class="check"><input id="video-hide-viewmodel" type="checkbox"> Hide the weapon in first person</label>
             <label class="check"><input id="review-bot-esp" type="checkbox"> Bot ESP in replay</label>
           </section>
-          <section class="ed-sec">
+          <section class="ed-sec" data-panel="exportSaving">
             <div class="ed-sec-head"><span>Saving</span></div>
           </section>
+        </div>
+        <div class="ed-page" id="editor-camera" data-page="camera" role="tabpanel" aria-labelledby="ed-tab-camera"></div>
+        <div class="ed-page" id="editor-scene" data-page="scene" role="tabpanel" aria-labelledby="ed-tab-scene" hidden></div>
+        <div class="ed-page" id="editor-look" data-page="look" role="tabpanel" aria-labelledby="ed-tab-look" hidden></div>
+        <div class="ed-page" id="editor-time" data-page="time" role="tabpanel" aria-labelledby="ed-tab-time" hidden></div>
+        <div class="ed-page exports" id="editor-export" data-page="export" role="tabpanel" aria-label="Export" hidden>
           <div class="ed-export-foot">
-            <button id="video" class="primary ed-render" type="button" disabled><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4.5 2.5v11L13 8z" fill="currentColor"/></svg>Render video</button>
+            <p id="video-summary" class="fine-print"></p>
+            <button id="video" class="primary ed-render" type="button" disabled><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4.5 2.5v11L13 8z" fill="currentColor"/></svg><span class="ed-render-text">Render video</span></button>
             <div class="row ed-buttons">
               <button id="video-still" type="button" title="Save the frame at the playhead as a PNG" aria-label="Save frame" disabled><svg class="ed-btn-glyph" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="1.8" y="2.8" width="12.4" height="10.4" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M3.5 11.5l3.2-3.6 2.2 2.3 1.5-1.5 2.1 2.8z" fill="currentColor"/><circle cx="10.6" cy="5.9" r="1.2" fill="currentColor"/></svg><span class="ed-btn-label">Frame</span></button>
-              <button id="review-save" type="button" title="Save the take with its edit" aria-label="Save take" disabled><svg class="ed-btn-glyph" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M2.5 3.6c0-.6.5-1.1 1.1-1.1h7.2l2.7 2.7v7.2c0 .6-.5 1.1-1.1 1.1H3.6c-.6 0-1.1-.5-1.1-1.1z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M5 2.8v3h5.2v-3M5 13.2V9.4h6v3.8" fill="none" stroke="currentColor" stroke-width="1.3"/></svg><span class="ed-btn-label">Save take</span></button>
               <button id="video-open" type="button" class="ed-icon-text" title="Open video" aria-label="Open video" hidden><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="1.8" y="3" width="12.4" height="10" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M6.6 5.6v4.8L10.6 8z" fill="currentColor"/></svg></button>
               <button id="video-reveal" type="button" class="ed-icon-text" title="Show in folder" aria-label="Show in folder" hidden><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M1.8 4.2c0-.7.5-1.2 1.2-1.2h3.2l1.5 1.6H13c.7 0 1.2.5 1.2 1.2v6.2c0 .7-.5 1.2-1.2 1.2H3c-.7 0-1.2-.5-1.2-1.2z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg></button>
             </div>
@@ -890,6 +870,7 @@
                 <div id="trim-cut-in" class="trim-cut trim-cut-in"></div>
                 <div id="trim-range" class="trim-range"></div>
                 <div id="trim-cut-out" class="trim-cut trim-cut-out"></div>
+                <div id="export-band" class="export-band" hidden><span></span></div>
                 <button id="trim-in-handle" class="trim-handle trim-handle-in" type="button" title="Mark in" aria-label="Drag mark in" disabled><span>In</span></button>
                 <button id="trim-out-handle" class="trim-handle trim-handle-out" type="button" title="Mark out" aria-label="Drag mark out" disabled><span>Out</span></button>
               </div>

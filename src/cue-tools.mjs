@@ -32,7 +32,7 @@ export function createCueTools({ editor, shell, host, actors }) {
   function place(kind) {
     if ((film().cues?.length ?? 0) >= MAX_CUES) return notify(`A film has at most ${MAX_CUES} cues.`);
     lastKind = kind;
-    shell.openPage('actors');
+    shell.openPage('cues');
     stageThings.pickPoint({ hint: `Click ${PLACES[kind]}`, done({ x, y, z, normal }) {
       const id = freeCueId(film()), { position } = host.camera(), flat = normal?.[1] > 0.6;
       const cue = { id, t: now(), kind, x, y: y + (flat ? LIFT[kind] ?? 0.05 : 0), z,
@@ -56,7 +56,7 @@ export function createCueTools({ editor, shell, host, actors }) {
   // ── The lane ──
   const clockOf = next => next === film() ? editor.clock : createFilmClock(next.time, editor.clock.takeSeconds);
   let keyHost, lane;
-  const menuOf = cue => [{ label: 'Go to it', run: () => pick(cue.id, { go: true }) }, { label: 'Change it', run: () => { pick(cue.id); shell.openPage('actors'); } }, null, { label: 'Remove', run: () => remove(cue.id) }];
+  const menuOf = cue => [{ label: 'Go to it', run: () => pick(cue.id, { go: true }) }, { label: 'Change it', run: () => { pick(cue.id); shell.openPage('cues'); } }, null, { label: 'Remove', run: () => remove(cue.id) }];
   const near = t => (film().cues ?? []).find(cue => { const f = editor.clock.filmAt(cue.t); return f !== null && Math.abs(f - t) <= 1e-3; });
   registry.lanes.add({ id: 'cues', label: 'Cues', order: 58, tape: '#ff8a4c', keys: cueLaneKeys(clockOf), shown: next => Boolean(next.cues), count: () => String(film().cues?.length ?? ''),
     build(box) {
@@ -75,7 +75,7 @@ export function createCueTools({ editor, shell, host, actors }) {
       node.style.setProperty('--tape', CUE_TAPES[cue.kind]);
       node.style.left = `${100 * f / duration}%`;
       node.title = `${cueName(cue)} at ${formatTime(f)} (click to select, drag to move, double click to change)`;
-      node.addEventListener('dblclick', () => { pick(cue.id); shell.openPage('actors'); });
+      node.addEventListener('dblclick', () => { pick(cue.id); shell.openPage('cues'); });
       lane.bind(node, f);
       drawn.push(node);
     }
@@ -83,7 +83,7 @@ export function createCueTools({ editor, shell, host, actors }) {
   }
 
   // ── In the picture: those around the playhead, and the picked one ──
-  const shown = () => shell.page === 'actors';
+  const shown = () => shell.showing('cues');
   stageThings.add({ id: 'cues', shown, picked: () => picked === null ? [] : [String(picked)], pick: key => pick(Number(key)),
     things() {
       if (!shown() || !film().cues) return [];
@@ -127,7 +127,7 @@ export function createCueTools({ editor, shell, host, actors }) {
             input: value => change(picked, label, { [name]: value }, { gesture: `cue-${name}` }) })])),
         silent: check({ label: 'Without sound', change: on => change(picked, 'Cue sound', { silent: on }) }),
       };
-      noLight = note('All four film lights are on then, so this flash has none to use. Turn one off on the World page.');
+      noLight = note('All four film lights are on then, so this flash has none to use. Turn one off under Scene, Film lights.');
       details.append(...Object.values(controls).map(({ el }) => el), noLight, buttons([{ text: 'Move it here in time', run: () => { if (editor.enabled()) change(picked, 'Move cue', { t: now() }); } }, { text: 'Remove', danger: true, run: () => { if (editor.enabled()) remove(); } }], { columns: 2 }));
       box.append(buttons(Object.keys(CUE_KINDS).filter(kind => kind !== 'decoy').map(kind => ({ text: CUE_KINDS[kind], command: `cue-${kind}`, title: `Click ${PLACES[kind]}, at the moment the playhead is on` })), { columns: 2 }), list, details,
         note('They go off at the playhead, drawn and heard like the ones in the game.'));

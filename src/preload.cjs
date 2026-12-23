@@ -55,7 +55,10 @@ contextBridge.exposeInMainWorld('studio', {
   openTake: () => ipcRenderer.invoke('open-take'),
   launchTake: () => ipcRenderer.invoke('launch-take'),
   takeManager: {
-    list: () => ipcRenderer.invoke('take-manager-list'),
+    // `quick` answers at once: a take not read before is `pending` and its details() are asked for one by one.
+    list: quick => ipcRenderer.invoke('take-manager-list', quick === true),
+    details: id => ipcRenderer.invoke('take-manager-details', id),
+    picture: id => ipcRenderer.invoke('take-manager-picture', id),
     read: id => ipcRenderer.invoke('take-manager-read', id),
     rename: (id, name) => ipcRenderer.invoke('take-manager-rename', id, name),
     keep: (id, name) => ipcRenderer.invoke('take-manager-keep', id, name),
@@ -64,4 +67,5 @@ contextBridge.exposeInMainWorld('studio', {
     openFolder: () => ipcRenderer.invoke('take-manager-folder'),
   },
   autosaveTake: (name, text) => ipcRenderer.invoke('autosave-take', name, text),
+  saveTakePicture: (name, bytes, replace) => ipcRenderer.invoke('take-picture-save', name, bytes, replace === true),
 });

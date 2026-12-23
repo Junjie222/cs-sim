@@ -146,8 +146,7 @@ h3 { font-size: 14px; margin-bottom: 9px; }
 body:not(.screen-menu) .lobby,
 .screen-menu .topbar, .screen-menu .workspace,
 .screen-live .topbar, .screen-live .take, .screen-live .inspector, .screen-live .stage-bar,
-.screen-live .ed-outliner, .screen-live .ed-status,
-.screen-handoff .topbar, .screen-handoff .workspace { display: none; }
+.screen-live .ed-outliner, .screen-live .ed-status { display: none; }
 
 /* ── Lobby (CS2 Movement & Clip Studio) ── */
 .lobby {
@@ -580,35 +579,6 @@ body:not(.screen-menu) .lobby,
 }
 .loading-bar { height: 4px; border-radius: 999px; overflow: hidden; background: rgba(226, 232, 240, 0.18); }
 .loading-bar span { display: block; height: 100%; background: var(--accent-ink); transform: scaleX(0); transform-origin: left; transition: transform .2s ease; }
-
-/* ── Recorded take ── */
-.take-ready {
-  min-height: 100vh;
-  display: grid;
-  place-items: center;
-  padding: 24px;
-  background: var(--bg);
-}
-.take-ready-panel {
-  width: min(100%, 480px);
-  padding: 28px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-panel);
-}
-.take-ready-panel h1 { font-size: 26px; font-stretch: 87.5%; }
-.take-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px 18px;
-  margin: 8px 0 12px;
-  font: 500 14.5px var(--font-display);
-  font-variant-numeric: tabular-nums;
-  color: var(--teal);
-}
-.take-ready-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
-.take-ready-panel .status-note { margin-top: 12px; }
-.take-ready-panel .status-note:empty { display: none; }
 
 /* The HUDs inside the stage keep their red accent and their own text face. */
 #stage { --accent: #ff4655; font-family: var(--font-hud-ui); }
@@ -1488,7 +1458,7 @@ body:not(.screen-menu) .lobby,
 .row > h3 { margin-bottom: 0; }
 .drawer-status { margin: 0; padding: 8px 16px; border-top: 1px solid var(--border); }
 .drawer-status:empty { display: none; }
-.drawer-scroll, .map-strip, .inspector, .take-library, .bot-list, .map-grid {
+.drawer-scroll, .map-strip, .inspector, .bot-list, .map-grid {
   scrollbar-width: thin;
   scrollbar-color: var(--surface-3) transparent;
 }
@@ -1568,7 +1538,7 @@ body:not(.screen-menu) .lobby,
 .review-hud { position: absolute; top: 0; left: 50%; height: 100%; transform: translateX(-50%); pointer-events: none; z-index: 4; }
 /* The editor is a director's desk: neutral grey surfaces stacked by height, one amber accent for "where you
    are", red only for removing, and raised or recessed faces instead of outlines. Everything here is scoped to
-   the review screen; the menu, the sandbox and the take-ready screen keep their own look. */
+   the review screen; the menu and the sandbox keep their own look. */
 @property --face-top { syntax: '<color>'; inherits: false; initial-value: #434343; }
 @property --face-bottom { syntax: '<color>'; inherits: false; initial-value: #323232; }
 
@@ -1661,7 +1631,7 @@ body.screen-review .ed-sr {
   position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0;
 }
 body.screen-review .workspace { display: contents; }
-body.screen-review :where(.ed-outliner, .ed-pages, .ed-lanes, .take-library, .ed-palette-list) {
+body.screen-review :where(.ed-outliner, .ed-pages, .ed-lanes, .ed-palette-list) {
   scrollbar-width: thin;
   scrollbar-color: var(--ed-line) transparent;
 }
@@ -1788,9 +1758,8 @@ body.screen-review .ed-tabs [role=tab]:hover { background: none; color: var(--ed
 body.screen-review .ed-seg button[aria-checked=true],
 body.screen-review .ed-tabs [role=tab][aria-selected=true] { color: var(--ed-accent); }
 body.screen-review .inspector .ed-seg { grid-auto-columns: minmax(0, 1fr); }
-/* Five property tabs share the inspector's width: their equal cells keep a small fixed gutter around the label. */
 body.screen-review .inspector .ed-tabs [role=tab] { padding: 0 5px; }
-body.screen-review .inspector .ed-seg button { min-width: 0; padding: 0 8px; }
+body.screen-review .inspector .ed-seg button { min-width: 0; padding: 0 4px; }
 /* A segmented row takes the panel's full width under its label, so its equal cells always clear their text. */
 body.screen-review .inspector .ed-row:has(> .ed-seg) { grid-template-columns: minmax(0, 1fr); row-gap: 4px; }
 body.screen-review .ed-seg.is-disabled { opacity: .4; }
@@ -1809,7 +1778,7 @@ body.screen-review :is(.ed-seg-plate, .ed-tab-plate) {
   pointer-events: none;
 }
 
-/* Toggles: a recessed pill whose knob slides right and lights amber. */
+/* Toggles: a recessed pill whose knob slides right and lights in the accent colour. */
 body.screen-review :where(.inspector) input[type=checkbox] {
   -webkit-appearance: none;
   appearance: none;
@@ -1832,8 +1801,8 @@ body.screen-review :where(.inspector) input[type=checkbox]:hover:not(:disabled) 
 body.screen-review :where(.inspector) input[type=checkbox]:checked {
   background:
     radial-gradient(circle 7px at calc(100% - 9px) 50%, #ececec 0 6.5px, transparent 7px),
-    linear-gradient(#ffb224, #e09a12);
-  box-shadow: 0 0 0 1px var(--ed-seam), 0 0 6px rgb(255 178 36 / .35);
+    linear-gradient(var(--ed-accent), color-mix(in srgb, var(--ed-accent) 86%, black));
+  box-shadow: 0 0 0 1px var(--ed-seam);
 }
 
 /* Range rows: a recessed well with the value on the left and a fill line from the left edge to the value along
@@ -2308,27 +2277,6 @@ body.screen-review .ed-hl-kill .ed-hl-glyph { height: 14px; }
 body.screen-review .ed-hl.headshot .ed-hl-glyph { border-radius: 0; box-shadow: 0 0 0 1px var(--ed-seam), 0 -3px 0 -1px var(--ed-text); }
 
 /* Take library */
-body.screen-review .take-library { display: grid; gap: 1px; padding: 0 6px; }
-body.screen-review .take-library button {
-  flex-direction: column;
-  align-items: flex-start;
-  justify-content: center;
-  gap: 2px;
-  height: auto;
-  min-height: 40px;
-  padding: 4px 8px;
-  border-radius: 4px;
-  background: none;
-  box-shadow: none;
-  text-align: left;
-  white-space: normal;
-  line-height: var(--ed-lh);
-}
-body.screen-review .take-library button:hover:not(:disabled) { background: var(--ed-raised); }
-body.screen-review .take-library button > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-body.screen-review .take-library button small { color: var(--ed-text-faint); font-size: var(--ed-fs-cap); line-height: var(--ed-lh-cap); font-variant-numeric: tabular-nums; }
-body.screen-review .take-library button.recent span::before { content: ''; display: inline-block; width: 6px; height: 6px; margin: 0 7px 1px 0; border-radius: 50%; background: var(--ed-go); }
-body.screen-review .take-library .empty { margin: 0 6px 6px; color: var(--ed-text-faint); font-size: var(--ed-fs-cap); }
 
 /* Tape colours */
 body.screen-review .tape-pov { --tape: var(--tape-pov); }
@@ -2442,7 +2390,7 @@ body.screen-review .ed-tabs {
   flex: none;
   display: grid;
   grid-auto-flow: column;
-  grid-auto-columns: minmax(max-content, 1fr);
+  grid-auto-columns: minmax(0, 1fr);
   height: 32px;
   margin: var(--ed-panel-pad) var(--ed-panel-pad) 0;
   padding: 3px;
@@ -2451,26 +2399,12 @@ body.screen-review .ed-tabs {
   box-shadow: var(--ed-recess);
 }
 body.screen-review[data-ed-density=compact] .ed-tabs, body.screen-review[data-ed-density=tight] .ed-tabs { height: 30px; }
-body.screen-review .ed-pages { flex: 1; min-height: 0; overflow: hidden auto; padding: 14px var(--ed-panel-pad) 0; }
+body.screen-review .ed-pages { flex: 1; min-height: 0; overflow: hidden auto; padding: 8px var(--ed-panel-pad) 0; }
 body.screen-review .ed-page { padding-bottom: 14px; }
 body.screen-review .ed-page.ed-page-in { animation: ed-page-in .15s ease-out; }
 @keyframes ed-page-in { from { opacity: 0; translate: 8px 0; } }
-body.screen-review .ed-title { display: flex; align-items: center; gap: 10px; padding: 0 0 10px; }
-body.screen-review .ed-title > .ed-tape { flex: none; align-self: stretch; width: 4px; min-height: 42px; border-radius: 1px; background: var(--tape); }
-body.screen-review .ed-title-tape { --tape: var(--cam-tape); }
-body.screen-review .ed-title > div { min-width: 0; }
 body.screen-review .ed-title-main { display: block; font-size: var(--ed-fs-title); line-height: var(--ed-lh-title); }
-body.screen-review .ed-title-sub {
-  display: block;
-  margin: 1px 0 0;
-  color: var(--ed-text-dim);
-  font-size: var(--ed-fs-cap);
-  line-height: var(--ed-lh-cap);
-  font-variant-numeric: tabular-nums;
-}
-body.screen-review .ed-sec, body.screen-review .look-group { margin-top: 0; padding-top: 10px; border-top: 1px solid var(--ed-line); }
-body.screen-review .ed-sec { padding-bottom: 6px; }
-body.screen-review .look-group:not(:first-child) { margin-top: 6px; }
+body.screen-review .ed-sec { padding: 10px 0 6px; border-top: 1px solid var(--ed-line); }
 body.screen-review .ed-sec-head {
   display: flex;
   align-items: center;
@@ -2583,15 +2517,11 @@ body.screen-review .ed-pages { container: ed-pages / size; }
 @container ed-pages (max-height: 180px) {
   body.screen-review .ed-export-foot { position: static; box-shadow: 0 -1px 0 var(--ed-seam); }
 }
-body.screen-review .ed-export-foot .ed-buttons { margin: 0; grid-auto-columns: auto; grid-template-columns: repeat(3, minmax(0, 1fr)); }
-body.screen-review .ed-export-foot .ed-buttons:has(#video-reveal:not([hidden])) { grid-template-columns: repeat(3, minmax(0, 1fr)) 32px; }
-/* Five in a row: the words take the room they need. */
-body.screen-review .ed-export-foot .ed-buttons:has(#video-open:not([hidden])) { grid-template-columns: repeat(3, auto) 26px 26px; }
-body.screen-review:not([data-ed-density=tight]) .ed-export-foot .ed-buttons:has(#video-open:not([hidden])) > button { padding: 0 3px; }
+body.screen-review .ed-export-foot .ed-buttons { margin: 0; }
+body.screen-review:not([data-ed-density=tight]) .ed-export-foot .ed-buttons { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-columns: 34px; }
 body.screen-review #video-open, body.screen-review #video-reveal { width: auto; min-width: 26px; padding: 0; color: var(--ed-text-dim); }
 body.screen-review .ed-render { height: 32px; font-weight: 400; }
 body.screen-review .ed-render svg { color: var(--ed-go); }
-body.screen-review #editor-export > .ed-sec:last-of-type { padding-bottom: 4px; }
 
 /* ── Timeline ── */
 body.screen-review .take {
@@ -3250,57 +3180,88 @@ body.screen-review .ed-more > summary { padding: 4px 0; color: var(--ed-text-fai
 body.screen-review .ed-more > summary:hover { color: var(--ed-text-dim); }
 body.screen-review .ed-more[open] > summary { margin-bottom: 6px; }
 
-/* Take manager: one modal list of every saved and recent take, the same in the lobby, the pause menu and the editor. */
+/* Take menu: every saved and recent take as a card, the same in the lobby, the pause menu and the editor. In the editor it
+   takes the editor's greys, elsewhere the menu's; the accent is the editor's everywhere. */
 .take-manager {
-  width: min(1080px, calc(100vw - 48px)); height: min(720px, calc(100vh - 48px)); max-width: none; max-height: none;
-  padding: 0; border: 1px solid var(--border-hi); border-radius: var(--radius-panel); background: var(--surface); color: var(--ink);
-  font: 13px/1.35 var(--font-ui); box-shadow: 0 18px 60px rgb(0 0 0 / .55);
+  --tm-bg: var(--ed-base, #1a1a1a); --tm-raised: var(--ed-raised, #2d2d2d); --tm-hover: #3a3a3a; --tm-well: var(--ed-inset, #141414);
+  --tm-line: var(--ed-line, #363636); --tm-ink: var(--ed-text, #ececec); --tm-dim: #b4b4b4; --tm-accent: var(--ed-accent, #3cc8e0);
+  --tm-accent-ink: var(--ed-accent-ink, #141414); --tm-red: #ff8a8d;
+  width: min(calc(100vw - 48px), max(1240px, 68vw)); height: min(calc(100vh - 48px), max(820px, 80vh)); max-width: none; max-height: none;
+  padding: 0; border: 1px solid var(--tm-line); border-radius: 10px; background: var(--tm-bg); color: var(--tm-ink);
+  font: 400 clamp(14px, .35vw + 8px, 20px)/1.4 var(--ed-font, var(--font-ui)); box-shadow: 0 18px 60px rgb(0 0 0 / .55);
 }
 .take-manager[open] { display: flex; flex-direction: column; }
-.take-manager::backdrop { background: rgb(0 0 0 / .55); }
-.take-manager button, .take-manager select, .take-manager input {
-  min-height: 28px; padding: 3px 10px; border: 1px solid var(--border); border-radius: var(--radius);
-  background-color: var(--surface-2); color: var(--ink); font: inherit;
+.take-manager::backdrop { background: rgb(0 0 0 / .6); }
+.take-manager :is(button, select, input) {
+  min-height: 2.4em; padding: 0 1em; border: 1px solid transparent; border-radius: 6px;
+  background-color: var(--tm-raised); color: var(--tm-ink); font: inherit;
 }
-.take-manager button:hover:not(:disabled) { border-color: var(--border-hi); background-color: var(--surface-3); }
-.take-manager button.primary { border-color: var(--accent); background-color: var(--accent); color: #fff; font-weight: 600; }
-.take-manager button.primary:hover:not(:disabled) { border-color: var(--accent-hi); background-color: var(--accent-hi); }
-.take-manager button:disabled { opacity: .45; cursor: default; }
-.take-manager .tm-danger:hover:not(:disabled) { border-color: var(--out); color: var(--out); }
-.take-manager .tm-confirm .tm-danger { border-color: var(--out); background-color: rgb(255 107 118 / .16); color: var(--out); }
-.tm-head { display: flex; align-items: baseline; gap: 14px; padding: 16px 18px 10px; }
-.tm-head h2 { margin: 0; font: 600 20px/1 var(--font-display); letter-spacing: .01em; }
-.tm-summary { color: var(--muted); }
-.tm-head .tm-close { margin-left: auto; }
-.tm-tools { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 18px 12px; border-bottom: 1px solid var(--border); }
-.tm-search { flex: 1 1 220px; min-width: 160px; }
-.tm-columns, .tm-row {
-  display: grid; grid-template-columns: minmax(180px, 1fr) 110px 62px 150px 70px 268px; align-items: center; gap: 12px;
+.take-manager select { display: inline-flex; align-items: center; padding-right: 2.2em; }
+.take-manager input { border-color: var(--tm-line); background-color: var(--tm-well); }
+.take-manager input::placeholder { color: var(--tm-dim); }
+.take-manager button:hover:not(:disabled) { background-color: var(--tm-hover); }
+.take-manager :is(button, select, input):focus-visible { outline: 2px solid var(--tm-accent); outline-offset: 2px; }
+.take-manager .tm-main, .take-manager .tm-main:hover:not(:disabled) { background-color: var(--tm-accent); color: var(--tm-accent-ink); font-weight: 600; }
+.tm-head { display: flex; align-items: center; gap: 12px; padding: 20px 24px 14px; }
+.tm-head h2 { flex: 1; margin: 0; outline: none; font: 600 1.6em/1.2 var(--ed-font, var(--font-ui)); }
+.take-manager .tm-search { flex: 0 1 22em; min-width: 8em; }
+.take-manager .tm-icon { display: inline-grid; flex: none; place-items: center; width: 2.4em; padding: 0; background-color: transparent; color: var(--tm-dim); }
+.tm-icon svg { width: 1.15em; height: 1.15em; fill: currentColor; }
+.take-manager .tm-icon:hover:not(:disabled), .take-manager .tm-icon[aria-expanded=true] { background-color: var(--tm-hover); color: var(--tm-ink); }
+.tm-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 0 24px 16px; }
+.tm-kinds { display: flex; gap: 4px; }
+.take-manager .tm-kinds button { background-color: transparent; color: var(--tm-dim); }
+.take-manager .tm-kinds button:hover { color: var(--tm-ink); }
+.take-manager .tm-kinds button[aria-pressed=true] { background-color: var(--tm-raised); color: var(--tm-ink); }
+.tm-count { min-width: 0; margin-left: auto; color: var(--tm-dim); }
+.tm-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 24px 24px; scrollbar-color: var(--tm-line) transparent; }
+.tm-grid { position: relative; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, clamp(230px, 17vw, 460px)), 1fr)); gap: 24px 20px; }
+.tm-card { position: relative; min-width: 0; content-visibility: auto; contain-intrinsic-size: auto 250px; }
+.take-manager .tm-open { display: block; width: 100%; height: auto; padding: 0; border: 0; border-radius: 8px; background: none; text-align: left; }
+.take-manager .tm-open:hover:not(:disabled) { background: none; }
+.tm-picture { position: relative; display: block; aspect-ratio: 16 / 9; overflow: hidden; border-radius: 8px; background: var(--tm-raised); }
+.tm-picture img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.tm-plate { position: absolute; inset: 0; display: grid; place-items: center; padding: 12px; color: var(--tm-dim); font-size: 1.15em; text-align: center; }
+/* The ring lies inside the picture, where the scroll area cannot cut it off. */
+.tm-picture::after { content: ''; position: absolute; inset: 0; border-radius: 8px; box-shadow: inset 0 0 0 1px rgb(255 255 255 / .07); }
+.tm-open:hover .tm-picture::after { box-shadow: inset 0 0 0 2px rgb(255 255 255 / .4); }
+.take-manager .tm-open:focus-visible { outline: none; }
+.tm-open:focus-visible .tm-picture::after { box-shadow: inset 0 0 0 3px var(--tm-accent), inset 0 0 0 4px rgb(0 0 0 / .55); }
+.tm-text { display: block; padding: 10px 2.8em 2px 2px; }
+.tm-title, .tm-line { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.tm-title { font-size: 1.1em; font-weight: 600; }
+.tm-line { min-height: 1.4em; color: var(--tm-dim); font-variant-numeric: tabular-nums; }
+.take-manager .tm-more { position: absolute; right: 0; bottom: .35em; }
+.tm-card.is-bad .tm-picture { opacity: .45; }
+.tm-card.is-covered .tm-more { visibility: hidden; }
+/* Over the picture only: the name and the line under it still say which take is meant. */
+.tm-cover { position: absolute; inset: 0 0 auto; display: flex; flex-direction: column; justify-content: center; gap: 12px; aspect-ratio: 16 / 9; padding: 12px 16px; border-radius: 8px; background: rgb(20 20 20 / .92); box-shadow: inset 0 0 0 1px var(--tm-line); }
+.tm-cover p { margin: 0; text-align: center; }
+.tm-cover input { width: 100%; }
+.tm-cover-row { display: flex; justify-content: center; gap: 8px; }
+.take-manager .tm-danger { color: var(--tm-red); }
+.take-manager .tm-cover .tm-danger { background-color: #b3363b; color: #fff; }
+.take-manager .tm-cover .tm-danger:hover:not(:disabled) { background-color: #c4444a; }
+.tm-empty { display: grid; justify-items: center; gap: 8px; padding: 14vh 16px; text-align: center; }
+.tm-empty h3 { margin: 0; font: 600 1.4em/1.3 var(--ed-font, var(--font-ui)); }
+.tm-empty p { margin: 0 0 12px; color: var(--tm-dim); }
+.tm-message { margin: 0; padding: 12px 24px; border-top: 1px solid var(--tm-line); }
+.tm-message:empty { padding: 0; border: 0; }
+.tm-menu { position: fixed; inset: auto; min-width: 15em; margin: 0; padding: 6px; border: 1px solid var(--tm-line); border-radius: 8px; background: var(--ed-popup, #2b2b2b); color: var(--tm-ink); font: inherit; box-shadow: 0 10px 30px rgb(0 0 0 / .5); }
+.take-manager .tm-menu button { display: flex; align-items: center; gap: 1.5em; width: 100%; padding: 0 .8em; background-color: transparent; text-align: left; }
+.take-manager .tm-menu button:is(:hover, :focus-visible) { outline: none; background-color: var(--tm-hover); }
+.take-manager .tm-menu button[aria-checked=true] { color: var(--tm-accent); }
+.tm-menu kbd { margin-left: auto; color: var(--tm-dim); font: inherit; }
+.tm-menu hr { height: 1px; margin: 6px 4px; border: 0; background: var(--tm-line); }
+.tm-menu .tm-about { max-width: 24em; margin: 0; padding: .4em .8em .6em; color: var(--tm-dim); }
+@media (prefers-reduced-motion: no-preference) {
+  body:not([data-ed-animations=off]) .tm-picture::after { transition: box-shadow .12s ease; }
 }
-.tm-columns { padding: 8px 18px 6px; color: var(--muted); font-size: 11px; text-transform: none; }
-.tm-columns > :nth-child(3), .tm-columns > :nth-child(5) { text-align: right; }
-.tm-list { flex: 1; min-height: 0; overflow: auto; padding: 0 8px; }
-.tm-row { min-height: 44px; padding: 6px 10px; border-radius: var(--radius); }
-.tm-row:nth-child(odd) { background: rgb(255 255 255 / .025); }
-.tm-row:hover { background: var(--surface-2); }
-.tm-name { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.tm-title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; }
-.tm-badge { flex: none; padding: 1px 6px; border: 1px solid var(--border-hi); border-radius: 999px; color: var(--muted); font-size: 11px; }
-.tm-badge.tm-bad { border-color: var(--out); color: var(--out); }
-.tm-map, .tm-when { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); }
-.tm-num { color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; }
-.tm-actions { display: flex; justify-content: flex-end; gap: 6px; }
-.tm-confirm > span { align-self: center; color: var(--out); white-space: nowrap; }
-.tm-edit { display: flex; gap: 6px; min-width: 0; }
-.tm-edit .tm-name-input { flex: 1; min-width: 0; }
-.tm-empty { margin: 48px 0; color: var(--muted); text-align: center; }
-.tm-message { min-height: 1.35em; margin: 0; padding: 8px 18px 0; border-top: 1px solid var(--border); color: var(--accent-ink); }
-.tm-message:empty { color: transparent; }
-.tm-foot { margin: 0; padding: 4px 18px 14px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
-@media (max-width: 900px) {
-  .tm-columns { display: none; }
-  .tm-row { grid-template-columns: 1fr auto; }
-  .tm-row > .tm-map, .tm-row > .tm-num, .tm-row > .tm-when { display: none; }
+body[data-ed-animations=off] .take-manager * { transition: none; }
+@media (max-width: 760px) {
+  .tm-head { padding: 14px 16px 12px; }
+  .tm-filters { padding: 0 16px 12px; }
+  .tm-scroll { padding: 4px 16px 16px; }
 }
 
 /* Sun placement (World page): Valorant-style camera-relative sky pad. */
@@ -3484,10 +3445,7 @@ body.screen-review .ed-buttons.sun-buttons > button { padding: 0 4px; font-size:
 /* ── The editor's time tools and what features register (editor-registry.mjs) ── */
 body.screen-review { --tape-time: #5fb4d9; }
 body.screen-review kbd:empty { display: none; }
-body.screen-review :is(.ed-lane-head, .ed-lane-bg i, .ed-lane-host, .ed-sec, .moments-chips, .moments-slow, .time-loop, .ed-snap-guide)[hidden] { display: none; }
-/* Six property tabs fit side by side in slightly smaller type; more of them scroll. */
-body.screen-review .inspector .ed-tabs { overflow: auto hidden; scrollbar-width: none; }
-body.screen-review .inspector .ed-tabs [role=tab] { padding: 0 3px; font-size: calc(var(--ed-fs) - 1.5px); }
+body.screen-review :is(.ed-lane-head, .ed-lane-bg i, .ed-lane-host, .ed-sec, .moments-chips, .time-loop, .ed-snap-guide)[hidden] { display: none; }
 body.screen-review .ed-buttons > button > kbd { margin-left: 6px; }
 body.screen-review[data-ed-density=tight] .ed-panel-body .ed-buttons > button { padding: 0 4px; }
 body.screen-review[data-ed-density=tight] .ed-panel-body .ed-buttons > button > kbd { display: none; }
@@ -3674,8 +3632,114 @@ body.screen-review .moments-row.is-out .moments-go { opacity: .55; }
 body.screen-review .moments-do { height: 20px; min-height: 0; padding: 0 7px; font-size: var(--ed-fs-cap); }
 body.screen-review .moments-more { width: 20px; padding: 0; color: var(--ed-text-dim); }
 body.screen-review .moments-acts .moments-more { margin-left: -2px; }
-body.screen-review .moments-slow input { accent-color: var(--ed-accent); }
-body.screen-review .moments-slow { gap: 8px; margin: 4px 12px 8px; color: var(--ed-text-dim); font-size: var(--ed-fs-cap); }
+
+/* ── Rooms: folds that say what they hold (editor-rooms-view.mjs) ── */
+body.screen-review .ed-fold[hidden] { display: none; }
+body.screen-review .ed-fold + .ed-fold { border-top: 1px solid var(--ed-line); }
+body.screen-review .ed-fold > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  margin: 0 calc(-1 * var(--ed-panel-pad));
+  padding: 0 var(--ed-panel-pad);
+  list-style: none;
+  color: var(--ed-text);
+  cursor: default;
+  user-select: none;
+}
+body.screen-review[data-ed-density=tight] .ed-fold > summary { height: 30px; }
+body.screen-review .ed-fold > summary::-webkit-details-marker { display: none; }
+body.screen-review .ed-fold > summary::before {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin: 0 2px 0 1px;
+  border: solid var(--ed-text-faint);
+  border-width: 0 1.5px 1.5px 0;
+  rotate: -45deg;
+  transition: rotate .12s ease;
+}
+body.screen-review .ed-fold[open] > summary::before { rotate: 45deg; translate: 0 -2px; }
+body.screen-review .ed-fold > summary:hover { background: var(--ed-raised); }
+body.screen-review .ed-fold > summary:hover::before { border-color: var(--ed-text); }
+body.screen-review .ed-fold-title { flex: none; }
+body.screen-review .ed-fold-value { flex: 1; min-width: 0; overflow: hidden; color: var(--ed-text-dim); font-size: var(--ed-fs-cap); font-variant-numeric: tabular-nums; text-align: right; text-overflow: ellipsis; white-space: nowrap; }
+body.screen-review .ed-fold-body { padding: 2px 0 8px; }
+/* The fold's own name is the title of its first section. */
+body.screen-review .ed-fold-body > .ed-sec.is-lead { padding-top: 0; border-top: 0; }
+body.screen-review .ed-fold-body > .ed-sec:first-child { border-top: 0; padding-top: 2px; }
+body.screen-review .ed-sec.is-lead > .ed-sec-head > span { visibility: hidden; }
+body.screen-review .ed-sec.is-lead > .ed-sec-head:not(:has(> :is(button:not(:disabled), output:not(:empty)))), body.screen-review .ed-fold.is-plain .ed-sec-head { display: none; }
+body.screen-review [data-panel=keyList] > .ed-sec-head > output { display: none; }
+body.screen-review :is([data-panel=length], [data-panel=loop]) .ed-buttons kbd { display: none; }
+body.screen-review :is([data-panel=length], [data-panel=loop]) .ed-buttons > button { padding: 0 4px; }
+body.screen-review .ed-buttons.vm-take-presets { grid-auto-flow: row; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+body.screen-review .ed-fold :is(.cam-key-list, .ed-highlights) { max-height: 170px; margin: 0 -6px; overflow: hidden auto; }
+body.screen-review .ed-flash { animation: ed-flash 1.4s ease-out; }
+@keyframes ed-flash { 0%, 40% { border-radius: 4px; box-shadow: 0 0 0 2px var(--ed-accent); } 100% { border-radius: 4px; box-shadow: 0 0 0 2px transparent; } }
+
+/* ── The left side: cameras, moments, and the way to the takes ── */
+body.screen-review .ed-outliner { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+/* Many cameras scroll by themselves before they push the moments off the side. */
+body.screen-review .ed-ol-section { flex: 0 1 auto; min-height: 0; overflow: hidden auto; }
+body.screen-review .ed-ol-section.moments[open] { flex: 1 1 0; min-height: min(150px, 45%); }
+body.screen-review .ed-ol-section:not([open]) { flex: none; }
+body.screen-review .ed-ol-foot { flex: none; margin-top: auto; padding: 8px 10px 10px; box-shadow: 0 -1px 0 var(--ed-line); }
+body.screen-review .ed-ol-foot button { width: 100%; height: 30px; }
+
+/* ── Export (export-page.mjs): one button in the top bar, a short form, and the rest folded ── */
+body.screen-review .ed-export-button { padding: 0 14px; background: var(--ed-accent); color: var(--ed-accent-ink); }
+body.screen-review .ed-export-button:hover:not(:disabled) { background: color-mix(in srgb, var(--ed-accent) 88%, white); color: var(--ed-accent-ink); }
+body.screen-review .ed-export-button[aria-pressed=true] { background: var(--ed-raised); box-shadow: inset 0 0 0 1px var(--ed-accent); color: var(--ed-accent); }
+body.screen-review .ed-export-head { display: none; }
+body.screen-review .inspector.is-export .ed-tabs { display: none; }
+body.screen-review .inspector.is-export .ed-export-head { display: flex; flex: none; align-items: center; gap: 8px; height: 32px; margin: var(--ed-panel-pad) var(--ed-panel-pad) 0 calc(var(--ed-panel-pad) - 4px); }
+body.screen-review .ed-choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin: 4px 0 var(--ed-gap); }
+body.screen-review .ed-choice { display: grid; justify-content: start; justify-items: start; align-content: center; gap: 2px; min-width: 0; height: 46px; padding: 0 10px; text-align: left; }
+body.screen-review .ed-choice-sub { color: var(--ed-text-dim); font-size: var(--ed-fs-cap); font-variant-numeric: tabular-nums; }
+body.screen-review .ed-choice[aria-checked=true] { box-shadow: 0 0 0 1.5px var(--ed-accent); color: var(--ed-accent); }
+body.screen-review .ed-choice:disabled .ed-choice-sub { color: inherit; }
+body.screen-review .ed-render { background: var(--ed-accent); color: var(--ed-accent-ink); }
+body.screen-review .ed-render svg { color: inherit; }
+body.screen-review .ed-render:hover:not(:disabled) { background: color-mix(in srgb, var(--ed-accent) 88%, white); color: var(--ed-accent-ink); }
+body.screen-review #video-summary { grid-column: 1 / -1; margin: 0; }
+body.screen-review #video-summary:empty { display: none; }
+
+/* What a render covers, in the timeline's ruler */
+body.screen-review .export-band {
+  --band: var(--ed-accent);
+  position: absolute;
+  z-index: 4;
+  top: 0;
+  bottom: 0;
+  border: solid var(--band);
+  border-width: 0 1.5px;
+  background: linear-gradient(color-mix(in srgb, var(--band) 30%, transparent), color-mix(in srgb, var(--band) 30%, transparent)) 0 0 / 100% var(--ed-ruler-h) no-repeat,
+    linear-gradient(var(--band), var(--band)) 0 calc(var(--ed-ruler-h) - 3px) / 100% 3px no-repeat, color-mix(in srgb, var(--band) 7%, transparent);
+  pointer-events: none;
+}
+body.screen-review .export-band[hidden] { display: none; }
+body.screen-review .export-band[data-range=path] { --band: var(--tape-path); }
+body.screen-review .export-band > span {
+  position: absolute;
+  top: 2px;
+  left: 50%;
+  translate: -50% 0;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: var(--band);
+  color: #141414;
+  font: 400 12px / 1.25 var(--ed-font);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+body.screen-review .export-band[data-at=start] > span { left: 0; translate: none; }
+body.screen-review .export-band[data-at=end] > span { right: 0; left: auto; translate: none; }
+/* The marks step back while something else is rendered. */
+body.screen-review .trim-track.is-elsewhere :is(.trim-range, .trim-handle) { opacity: .4; }
+body.screen-review .trim-track.is-elsewhere .trim-handle:not(:hover) span { display: none; }
 
 /* ── Export page and the finished frame (export-page.mjs) ── */
 body.screen-review #editor-export [hidden] { display: none !important; }
@@ -3705,13 +3769,6 @@ body.screen-review .ed-seam.is-dragged { background: var(--ed-accent); opacity: 
 body.screen-review:not([data-ed-left=on]) .ed-seam.is-left, body.screen-review[data-ed-right=off] .ed-seam.is-right,
 body.screen-review[data-ed-timeline=off] .ed-seam.is-timeline { display: none; }
 
-/* With more than six property pages the tabs take two rows: four, then the rest. */
-body.screen-review .inspector .ed-tabs:has(> [role=tab]:nth-of-type(7)) { grid-auto-flow: row; grid-template-columns: repeat(12, minmax(0, 1fr)); grid-auto-rows: 24px; height: auto; overflow: hidden; }
-body.screen-review .inspector .ed-tabs:has(> [role=tab]:nth-of-type(7)) > [role=tab] { grid-column: span 3; }
-body.screen-review .inspector .ed-tabs:has(> [role=tab]:nth-of-type(7)):not(:has(> [role=tab]:nth-of-type(8))) > [role=tab]:nth-of-type(n + 5) { grid-column: span 4; }
-/* Nine or ten take five and the rest, so none sits alone on a third row. */
-body.screen-review .inspector .ed-tabs:has(> [role=tab]:nth-of-type(9)) { grid-template-columns: repeat(5, minmax(0, 1fr)); }
-body.screen-review .inspector .ed-tabs:has(> [role=tab]:nth-of-type(9)) > [role=tab] { grid-column: span 1; padding: 0 1px; }
 /* The chosen option sits in the middle of its field and never takes a second line. */
 body.screen-review .inspector .look > select { align-items: center; white-space: nowrap; }
 

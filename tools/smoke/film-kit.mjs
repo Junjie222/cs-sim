@@ -5,6 +5,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import assert from 'node:assert/strict';
 import { launchApp, sleep } from './app-session.mjs';
+import { openPage } from './open-page.mjs';
 
 /** 8-bit PNGs as Chromium writes them, as { width, height, channels, out }. */
 export async function readPng(file) {
@@ -48,7 +49,7 @@ export async function openKit(takePath, outDir, options) {
     total: () => evaluate(`Number(document.getElementById('seek').max)`),
     go: async seconds => { await setValue('seek', seconds, 'input'); await sleep(350); },
     command: id => evaluate(`(document.querySelector('.ed-menu-item[data-command="${id}"]') ?? document.querySelector('#ed-palette-extra [data-command="${id}"]') ?? document.querySelector('[data-command="${id}"]')).click(), true`),
-    page: async id => { await click(`#ed-tab-${id}`); await sleep(250); },
+    page: async id => { await evaluate(openPage(id)); await sleep(250); },
     /** Sets the control of the row `label` in `scope` (a selector), as a person would. */
     row: (label, value, scope = '.inspector', event) => evaluate(`(() => { const row = [...document.querySelectorAll('${scope} label')].find(label => label.textContent.trim().startsWith(${JSON.stringify(label)}) && label.offsetParent);
       if (!row) throw new Error('no row ' + ${JSON.stringify(label)}); const input = row.querySelector('select, input');

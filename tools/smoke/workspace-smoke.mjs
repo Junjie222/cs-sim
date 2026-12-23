@@ -6,6 +6,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { launchApp, sleep } from './app-session.mjs';
+import { openPage } from './open-page.mjs';
 
 const [takePath, outDir] = process.argv.slice(2);
 const app = await launchApp(outDir);
@@ -34,7 +35,7 @@ try {
   await sleep(1000);
   await app.openTake(takePath);
   await sleep(2500);
-  await evaluate(`document.getElementById('trim-reset').click(), document.getElementById('cam-key-clear').click(), document.getElementById('ed-tab-camera').click(), true`);
+  await evaluate(`document.getElementById('trim-reset').click(), document.getElementById('cam-key-clear').click(), ${openPage('camera')}`);
   await evaluate(`document.querySelector('.moments-row .moments-go').click(), true`);
   await sleep(300);
   const start = await now();
@@ -118,7 +119,7 @@ try {
   // A slider's own menu: a typed value, which the small picture shows too.
   const monitorLight = () => evaluate(`(() => { const canvas = document.querySelector('.ed-monitor canvas'), { data } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height); let sum = 0; for (let at = 0; at < data.length; at += 4) sum += data[at + 1]; return sum / (data.length / 4); })()`);
   const lightBefore = await monitorLight();
-  await evaluate(`document.getElementById('ed-tab-' + document.getElementById('look-exposure').closest('.ed-page').dataset.page).click(), true`);
+  await evaluate(openPage('world'));
   await sleep(400);
   results.sliderBefore = await evaluate(`(() => { const range = document.getElementById('look-exposure'); range.scrollIntoView({ block: 'center' }); range.closest('label, .look, .ed-row').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 1500, clientY: 400 })); return range.value; })()`);
   results.sliderMenu = await menuItems();

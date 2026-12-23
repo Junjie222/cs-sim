@@ -13,7 +13,7 @@ export const shotTape = camera => VIEW_TAPES[camera] ?? cameraTape(camera);
 export const shotChoices = film => [...camerasOf(film).map(camera => [String(cameraId(camera)), cameraName(camera)]), ...Object.entries(SHOT_VIEWS)];
 export const shotCamera = value => Object.hasOwn(SHOT_VIEWS, value) ? value : Number(value);
 
-/** The registered lane (editor-registry.mjs). `openPage()` shows the Shots page. */
+/** The registered lane (editor-registry.mjs). `openPage()` opens the cuts in the panel. */
 export function createShotLane({ editor, openPage = () => {} }) {
   let blocks, keyHost, lane;
   const make = (tag, className, props = {}) => Object.assign(document.createElement(tag), { className, ...props });

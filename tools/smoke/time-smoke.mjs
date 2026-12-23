@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { launchApp, sleep } from './app-session.mjs';
+import { openPage } from './open-page.mjs';
 
 const [takePath, outDir] = process.argv.slice(2);
 const render = process.argv.includes('--render');
@@ -48,7 +49,7 @@ try {
   results.afterFreeze = [await total(), await status()];
   close(results.afterFreeze[0], results.afterDip[0] + 1, 0.01, 'a freeze of one second');
   await sleep(900);
-  await click('#ed-tab-time');
+  await evaluate(openPage('time'));
   await sleep(500);
   await shot('01-dip-freeze');
   // Fly around the frozen moment: a key at its start and one near its end, on the free cam.

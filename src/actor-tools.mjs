@@ -11,7 +11,6 @@ import { stageThings } from './stage-gizmo.mjs';
 
 const TALL = 1.75;
 const TAPES = { player: '#ff8080', bot: '#9fb3c8' };
-const ACTORS_PAGE = 'actors';
 
 /**
  * `host`: replay(), actors (actor-host.mjs), botCount(), botName(n), camera() of the picture, subjectAt(take seconds, camera) (camera-host.mjs),
@@ -54,7 +53,7 @@ export function createActorTools({ editor, shell, host }) {
     point = -1;
     refresh();
   }
-  const needPick = () => picked ? true : (notify('Pick somebody on the Actors page first.'), shell.openPage(ACTORS_PAGE), false);
+  const needPick = () => picked ? true : (notify('Pick somebody under Scene, People first.'), shell.openPage('people'), false);
 
   /** `make(actor)` answers the actor as he is to be. One labelled step. */
   function change(key, label, make, options) {
@@ -89,7 +88,7 @@ export function createActorTools({ editor, shell, host }) {
   }
   function addActor() {
     if (!room()) return;
-    shell.openPage(ACTORS_PAGE);
+    shell.openPage('people');
     stageThings.pickPoint({ hint: 'Click where the actor stands', done(at) {
       const id = freeActorId(film()), spot = onFloor(at);
       const actor = tidy({ id, name: freshName(film(), 'Actor'), team: host.replay().team === 'ct' ? 't' : 'ct', ...(host.teams() && { weapon: 0 }), spot: { ...spot, yaw: facesCamera(spot) } });
@@ -204,7 +203,7 @@ export function createActorTools({ editor, shell, host }) {
       const points = [ownPoint(actor.move, from), own], blocks = addBlock(actor.blocks, { t: now(), in: 0, len: routeSeconds(points), route: { points } });
       if (!setBlocks(key, 'Draw a route', blocks)) return;
       index = blocks.findIndex(block => block.route?.points === points);
-      shell.openPage(ACTORS_PAGE);
+      shell.openPage('people');
       shell.showTrack('actor1');
     } });
   }
@@ -222,7 +221,7 @@ export function createActorTools({ editor, shell, host }) {
   }
 
   // ── In the picture ──
-  const pageOpen = () => shell.page === ACTORS_PAGE;
+  const pageOpen = () => shell.showing('people');
   function people() {
     const t = now();
     return everybody().flatMap(key => {
@@ -235,7 +234,7 @@ export function createActorTools({ editor, shell, host }) {
     const actor = actorOf(key);
     const his = run => () => { pick(key); run(); };
     return [{ label: actor?.hidden ? 'Show' : 'Hide', run: () => hide(key) }, { label: 'Place by clicking', run: his(put) }, { label: 'Draw a route from here', run: his(drawRoute) }, { label: 'Duplicate', run: his(duplicate) },
-      { label: 'Camera follows', run: () => { const { rig } = film().camera; editor.follow('Follow', { subject: subjectOf(key), rig: rig === 'own' ? 'orbit' : rig }); shell.openPage('camera'); } }, null,
+      { label: 'Camera follows', run: () => { const { rig } = film().camera; editor.follow('Follow', { subject: subjectOf(key), rig: rig === 'own' ? 'orbit' : rig }); shell.openPage('follow'); } }, null,
       { label: whoOf(key) === undefined ? 'Remove' : 'Reset to the recording', disabled: !actor, run: () => remove(key) }];
   };
   stageThings.add({ id: 'actors', shown: pageOpen, things: () => pageOpen() ? people() : [], picked: () => picked ? [picked] : [], pick,
@@ -276,11 +275,10 @@ export function createActorTools({ editor, shell, host }) {
 
   // ── Commands ──
   const command = (id, label, section, run, more = {}) => ({ id, label, group: 'Scene', menu: 'scene', section, run, when: () => editor.enabled(), keywords: 'actor person bot', ...more });
-  registry.pages.add({ id: ACTORS_PAGE, label: 'Actors', title: 'Actors', subtitle: 'Who is in the scene and what they do', tape: '#5fc9b8', before: 'time' });
   registry.commands.add(
     command('actorAdd', 'Add an actor', 'actors', addActor, { keys: ['Shift+KeyN'] }),
     command('actorLayer', 'Play along as an actor', 'actors', () => host.record(), { keywords: 'layer yourself record overdub', keys: ['Shift+KeyL'] }),
-    command('actorImport', 'Import a take as actors', 'actors', () => { shell.openPage(ACTORS_PAGE); void page.openImports(); }, { keywords: 'ghost merge' }),
+    command('actorImport', 'Import a take as actors', 'actors', () => { shell.openPage('people'); void page.openImports(); }, { keywords: 'ghost merge' }),
     command('actorDuplicate', 'Duplicate actor', 'picked', duplicate, { keywords: 'actor copy clone' }),
     command('actorHide', 'Hide or show actor', 'picked', () => hide()),
     command('actorPlace', 'Place actor by clicking', 'picked', put, { keywords: 'move actor' }),

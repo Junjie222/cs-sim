@@ -78,7 +78,7 @@ export function createRenderList({ $, editor, host, store = globalThis.localStor
     if (typeof row === 'string') return notify(row);
     change([...rows, { ...row, id: nextId++ }]);
     void host.keep(row);
-    notify(clip ? `${row.name} is on the render list. The Export page renders it.` : `${row.name} is on the render list as it is now. Later changes to the film do not reach it.`);
+    notify(clip ? `${row.name} is on the render list. Render it from Export, More.` : `${row.name} is on the render list as it is now. Later changes to the film do not reach it.`);
   }
   const busy = () => !editor.enabled();
   async function each() {

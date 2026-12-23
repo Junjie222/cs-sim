@@ -3,6 +3,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { launchApp, sleep } from './app-session.mjs';
+import { openPage } from './open-page.mjs';
 
 const [takePath, outDir, size] = process.argv.slice(2);
 const app = await launchApp(outDir, { size });
@@ -27,8 +28,8 @@ try {
   await go(kill - 2); await command('shot-orbit');
   await go(kill + 3); await command('shot-push');
   await go(kill); await tap('KeyB'); await tap('KeyF'); await tap('KeyM', 0, { shiftKey: true });
-  for (const tab of await evaluate(`[...document.querySelectorAll('.ed-tabs [role=tab]')].map(tab => tab.dataset.tab)`)) {
-    await evaluate(`document.getElementById('ed-tab-${tab}').click(), true`);
+  for (const tab of [...await evaluate(`[...document.querySelectorAll('.ed-tabs [role=tab]')].map(tab => tab.dataset.tab)`), 'export']) {
+    await evaluate(openPage(tab));
     await sleep(500);
     results.pages[tab] = await misfits('.inspector');
     await shot(`${size}-${tab}`);

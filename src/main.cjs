@@ -19,7 +19,8 @@ const {
 } = require('./located-pack.cjs');
 const { createCursorGuard } = require('./cursor-guard.cjs');
 const { listTakeFiles, validRecentName, writeRecentTake } = require('./recent-takes.cjs');
-const { launchTake, takeDetails, validTakeName } = require('./take-files.cjs');
+const { createTakeDetails, launchTake, validTakeName } = require('./take-files.cjs');
+const { readPicture, removePicture, savePicture } = require('./take-pictures.cjs');
 const { folderForVideo, outputFolder, registerExportFiles } = require('./export-files.cjs');
 const { validExportName } = require('./export-name.cjs');
 const { registerFfmpegExport } = require('./ffmpeg-export.cjs');
@@ -55,9 +56,10 @@ function resolveSandboxAsset(appPath, rawUrl) {
   const target = path.resolve(root, pathname.slice(1));
   return target.startsWith(base + path.sep) ? target : null;
 }
+const smokeSaveFolder = () => !app.isPackaged && process.env.STRAFE_SMOKE === '1' && process.env.STRAFE_SMOKE_SAVE_DIR;
 // Automated smoke runs save into a folder instead of opening a dialog on the user's screen.
 async function showSaveDialog(window, options) {
-  const folder = !app.isPackaged && process.env.STRAFE_SMOKE === '1' && process.env.STRAFE_SMOKE_SAVE_DIR;
+  const folder = smokeSaveFolder();
   if (folder) { const { name, ext } = path.parse(options.defaultPath); return { canceled: false, filePath: await freePath(folder, name, ext.slice(1)) }; }
   return dialog.showSaveDialog(window, options);
 }
@@ -133,8 +135,15 @@ const recentTakeFolder = () => path.join(app.getPath('userData'), 'Recent takes'
 // Writes queue, so two quick saves of one take never race on its file, and quitting waits for the last one.
 let recentTakeWrites = Promise.resolve();
 
+// What the take menu knows of each take file, and a small picture of each (take-files.cjs, take-pictures.cjs).
+let takeFacts;
+const takeDetails = () => takeFacts ??= createTakeDetails(path.join(app.getPath('userData'), 'take-details.json'));
+const takePictureFolder = () => path.join(app.getPath('userData'), 'Take pictures');
+let takePictureWrites = Promise.resolve();
+
 // Saved takes live here; Load take and Save take open their dialogs in it, so saves show up in the take library.
-const takeFolder = () => path.join(app.getPath('documents'), directorFolder, 'Projects');
+// Automated smoke runs list, rename and delete only what they saved themselves.
+const takeFolder = () => smokeSaveFolder() || path.join(app.getPath('documents'), directorFolder, 'Projects');
 
 // Crashes of the page or the GPU process go to crash.log in the app's data folder, one line each, so a lost frame or a
 // blank window can be traced afterwards. Kept to the last few hundred kB.
@@ -186,10 +195,22 @@ async function removeOrphanTakeWrites() {
     .map(name => removeStale(path.join(folder, name))));
 }
 
+const allTakeFiles = async () => [...await listTakeFiles(takeFolder(), { anyJson: true }),
+  ...(await listTakeFiles(recentTakeFolder())).map(file => ({ ...file, recent: true }))];
+// Another .json in the take folder is nobody's take.
+const isTakeFile = async file => !file.plain || (await takeDetails().of(file)).valid;
+
+// Pictures go with the last take that has them: a saved copy keeps the picture of its recording.
+async function dropLonePictures(keys) {
+  const used = new Set();
+  for (const file of await allTakeFiles()) used.add(file.recent ? file.name : (await takeDetails().of(file)).key);
+  await Promise.all(keys.filter(key => validRecentName(key) && !used.has(key)).map(key => removePicture(takePictureFolder(), key)));
+}
+
 async function takeLibraryChoices() {
-  const saved = await listTakeFiles(takeFolder());
-  const recent = (await listTakeFiles(recentTakeFolder())).map(file => ({ ...file, recent: true }));
-  return [...saved, ...recent].sort((a, b) => b.modified - a.modified).slice(0, 48);
+  const files = await allTakeFiles();
+  const takes = await Promise.all(files.map(isTakeFile));
+  return files.filter((_, index) => takes[index]).sort((a, b) => b.modified - a.modified).slice(0, 48);
 }
 
 // supportFetchAPI lets the renderer use fetch() for packaged JSON (finish manifests, catalogs);
@@ -264,8 +285,14 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('autosave-take', (event, name, text) => {
     if (!fromStudio(event) || !validRecentName(name) || typeof text !== 'string') throw new Error('Autosave is unavailable.');
-    const job = recentTakeWrites.then(() => writeRecentTake(recentTakeFolder(), name, text)).then(() => true);
+    const job = recentTakeWrites.then(() => writeRecentTake(recentTakeFolder(), name, text, undefined, keys => { void dropLonePictures(keys).catch(() => {}); })).then(() => true);
     recentTakeWrites = job.catch(() => {});
+    return job;
+  });
+  ipcMain.handle('take-picture-save', (event, name, bytes, replace) => {
+    if (!fromStudio(event) || !validRecentName(name) || !(bytes instanceof Uint8Array)) throw new Error('Take pictures are unavailable.');
+    const job = takePictureWrites.then(() => savePicture(takePictureFolder(), name, bytes, { replace: replace === true }));
+    takePictureWrites = job.catch(() => {});
     return job;
   });
   // Started with a take to go on with; asked once, so a reloaded page does not open it again.
@@ -295,31 +322,32 @@ app.whenReady().then(() => {
   });
   // The take manager: every take in the take folder and every recent take, with its map and length. The page only
   // ever sees one-use ids for the files, never their paths.
-  let managedTakes = new Map();
-  const detailCache = new Map();
+  // A list asked for while another is still being read must not end the ids of that one: the last few lists all count.
+  let managedTakes = [];
   const managed = (event, id) => {
-    const entry = fromStudio(event) && typeof id === 'string' ? managedTakes.get(id) : null;
+    const entry = fromStudio(event) && typeof id === 'string' ? managedTakes.find(list => list.has(id))?.get(id) : null;
     if (!entry) throw new Error('That take is no longer there. Refresh the list.');
     return entry;
   };
-  ipcMain.handle('take-manager-list', async event => {
+  // `quick` answers at once with what is known already: the rest are `pending` and asked for one by one.
+  ipcMain.handle('take-manager-list', async (event, quick) => {
     if (!fromStudio(event)) throw new Error('The take manager is unavailable.');
-    const saved = await listTakeFiles(takeFolder());
-    const recent = (await listTakeFiles(recentTakeFolder())).map(file => ({ ...file, recent: true }));
-    managedTakes = new Map();
-    const rows = [];
-    for (const file of [...saved, ...recent]) {
-      const key = `${file.path}|${file.size}|${file.modified}`;
-      let details = detailCache.get(key);
-      if (!details) {
-        details = await takeDetails(file.path).catch(() => ({ valid: false }));
-        detailCache.set(key, details);
-      }
-      const id = randomUUID();
-      managedTakes.set(id, file);
-      rows.push({ id, name: file.name, size: file.size, modified: file.modified, recent: file.recent === true, ...details });
+    await takeDetails().load();
+    const listed = [];
+    for (const file of await allTakeFiles()) {
+      const details = takeDetails().peek(file) ?? (quick === true ? { pending: true } : await takeDetails().of(file));
+      if (file.plain && !details.pending && !details.valid) continue;
+      listed.push([randomUUID(), file, details]);
     }
-    return { folder: takeFolder(), rows };
+    managedTakes = [new Map(listed.map(([id, file]) => [id, file])), ...managedTakes].slice(0, 6);
+    return { folder: takeFolder(), rows: listed.map(([id, file, details]) =>
+      ({ id, name: file.name, size: file.size, modified: file.modified, recent: file.recent === true, ...(file.plain && { plain: true }), ...details })) };
+  });
+  ipcMain.handle('take-manager-details', (event, id) => takeDetails().of(managed(event, id)));
+  ipcMain.handle('take-manager-picture', async (event, id) => {
+    const entry = managed(event, id);
+    const key = entry.recent ? entry.name : (await takeDetails().of(entry)).key;
+    return validRecentName(key) ? readPicture(takePictureFolder(), key) : null;
   });
   ipcMain.handle('take-manager-read', async (event, id) => {
     const entry = managed(event, id);
@@ -329,7 +357,7 @@ app.whenReady().then(() => {
     const entry = managed(event, id);
     if (entry.recent) throw new Error('Keep this recent take first, then rename it.');
     if (!validTakeName(name)) throw new Error('Use a name without \\ / : * ? " < > | and not ending in a dot or space.');
-    const target = path.join(path.dirname(entry.path), `${name.trim()}.take.json`);
+    const target = path.join(path.dirname(entry.path), `${name.trim()}${entry.plain ? '' : '.take'}.json`);
     if (target === entry.path) return true;
     // A case-only rename is the same file on Windows; any other existing take keeps its name.
     if (target.toLowerCase() !== entry.path.toLowerCase() && await access(target).then(() => true, () => false)) {
@@ -353,8 +381,10 @@ app.whenReady().then(() => {
   // Deleting moves the take to the Recycle Bin, so a wrong click can be undone there.
   ipcMain.handle('take-manager-delete', async (event, id) => {
     const entry = managed(event, id);
+    const key = entry.recent ? entry.name : takeDetails().peek(entry)?.key;
     await shell.trashItem(entry.path);
-    managedTakes.delete(id);
+    for (const list of managedTakes) list.delete(id);
+    if (key) void dropLonePictures([key]).catch(() => {});
     return true;
   });
   ipcMain.handle('take-manager-reveal', (event, id) => {

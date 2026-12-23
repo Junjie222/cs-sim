@@ -1,19 +1,12 @@
-// The export page's own controls beside the first ones in index.html: frames or video, what part of the film, typed sizes and rates,
-// layers, stills, the output folder, the reason a render cannot run, and the preview of the finished frame.
+// The export page's own controls beside the first ones in index.html: what part of the film, frames or video, typed sizes and rates,
+// layers, stills, the output folder, the reason a render cannot run, and the preview of the finished frame. The few choices every video
+// needs stand open; the rest is in folds that say what they are set to (editor-rooms.mjs).
 import { buttons, check, field, note, select, slider } from './editor-ui.mjs';
 import { videoBitrate, VIDEO_SIZE_TARGETS } from './video.mjs';
 import { HUD_PLACES, HUD_SIZES } from './clip-hud.mjs';
 import { exportBlocked, memoryWarning, EXPORT_FORMATS, EXPORT_LAYERS, EXPORT_RANGES, ffmpegBytes, frameCount, isFfmpeg, parseFps, parseSize, sequenceBytes, sizeText, STILL_SCALES, stillPlan } from './export-spec.mjs';
 
 const el = (tag, className, props = {}) => Object.assign(document.createElement(tag), className ? { className } : {}, props);
-const section = (title, ...rows) => {
-  const node = el('section', 'ed-sec');
-  const head = el('div', 'ed-sec-head');
-  head.append(el('span', '', { textContent: title }));
-  node.append(head, ...rows);
-  return node;
-};
-
 /** What the page says an export will be: "1920×1080 · 60 fps · 0:12 · 720 frames". `fit`: { fits, megabytes } of a size-capped video. */
 export function exportSummary({ format, width, height, fps, seconds, blend, fadeIn, fadeOut, layers, fit }, clock) {
   const frames = frameCount(seconds, fps);
@@ -28,7 +21,8 @@ export function exportSummary({ format, width, height, fps, seconds, blend, fade
 /**
  * `host`: settings() the whole export, more() and setMore(patch) this page's own part of it, span() what it covers, exporter
  * (film-export.mjs), hold(run) keeps the editor still while something draws, saveStill({...}), saveThumbnail(), clock, currentTime(),
- * changed(). Returns { refresh, blocked, afterSave }.
+ * changed(). spanOf(range) is what another range would cover, and cameraName() whose view is rendered. Returns { refresh, blocked,
+ * afterSave, notes }.
  */
 export function createExportPage({ $, editor, host }) {
   const { registry } = editor;
@@ -36,11 +30,26 @@ export function createExportPage({ $, editor, host }) {
   const can = { sequence: Boolean(studio.exportFolder), layers: Boolean(studio.exportFolder), maxSize: host.maxSize, freeBytes: null, ffmpeg: studio.ffmpeg ? undefined : null };
   const set = patch => { host.setMore(patch); host.changed(); };
   const rowOf = id => $(id).closest('label');
+  /** A section of the page, which editor-rooms.mjs puts in its fold. */
+  const section = (id, title, ...rows) => registry.panels.add({ id, page: 'export', title, build: box => { box.append(...rows); } });
+  const sectionOf = id => document.querySelector(`[data-panel="${id}"]`);
 
   // ── What is made ──
   const format = select({ label: 'Save as', options: Object.entries(EXPORT_FORMATS), title: 'PNG frames: a folder of numbered pictures, the sound, and timing.json with every frame’s time and camera',
     change: value => set({ format: value }) });
-  const range = select({ label: 'Range', options: Object.entries(EXPORT_RANGES), change: value => set({ range: value }) });
+  // What part of the film, as four buttons that say how long each one is.
+  const ranges = Object.entries(EXPORT_RANGES).map(([id, name]) => {
+    const button = el('button', 'ed-choice', { type: 'button' }), length = el('span', 'ed-choice-sub');
+    button.setAttribute('role', 'radio');
+    button.append(el('span', '', { textContent: name }), length);
+    button.addEventListener('click', () => { if (host.more().range !== id) set({ range: id }); });
+    return { id, button, length };
+  });
+  const rangeRow = el('div', 'ed-choices');
+  rangeRow.setAttribute('role', 'radiogroup');
+  rangeRow.setAttribute('aria-label', 'What part of the film');
+  rangeRow.append(...ranges.map(row => row.button));
+  sectionOf('exportRange').append(rangeRow);
   const layers = Object.entries(EXPORT_LAYERS).map(([id, { label, about }]) => ({ id, ...check({ label, title: about,
     change: on => set({ layers: on ? [...host.more().layers, id] : host.more().layers.filter(other => other !== id) }) }) }));
   const far = slider({ label: 'Depth reaches', min: 5, max: 200, step: 1, reset: 60, format: value => `${value} m`, title: 'What is this far away or further is white',
@@ -56,8 +65,8 @@ export function createExportPage({ $, editor, host }) {
     if (!studio.ffmpeg) return;
     try { can.ffmpeg = await studio.ffmpeg.info(action); refresh(); } catch (error) { editor.notify(error.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '')); }
   }
-  $('video-preset').closest('.ed-sec').after(section('Output', format.el, ffmpegNote, ffmpegRow, range.el));
-  $('video-speedo').closest('.ed-sec').after(section('Layers', ...layers.map(layer => layer.el), far.el, layerNote));
+  section('exportFormat', 'File', format.el, ffmpegNote, ffmpegRow);
+  section('exportLayers', 'Extra layers', ...layers.map(layer => layer.el), far.el, layerNote);
 
   // ── How the movement overlays are drawn ──
   const jump = check({ label: 'Take-off speed and distance of a jump', title: 'A line for the last jump: the speed it began with and, on level ground, how far it went', change: on => set({ hudJump: on }) });
@@ -92,11 +101,12 @@ export function createExportPage({ $, editor, host }) {
   const stillNote = note('');
   const stillRow = buttons([{ text: 'Clean frame', title: 'Save the frame at the playhead without overlays, straight to the output folder', command: 'frameGrab' }]);
   const kitRow = buttons([{ text: 'Copy frame', title: 'Copy the frame without overlays', command: 'frameCopy' }, { text: 'Thumbnail layers', title: 'Saves the frame, the players cut out, the map without them, the matte and the depth', command: 'frameLayers' }]);
-  rowOf('video-audio').closest('.ed-sec').before(section('Still frame', still.el, stillNote, stillRow, kitRow));
+  section('exportStill', 'Pictures', still.el, stillNote, stillRow, kitRow);
 
   // ── Where to ──
   const where = el('p', 'fine-print export-where');
-  const saving = [...document.querySelectorAll('#editor-export .ed-sec')].at(-1);
+  const saving = sectionOf('exportSaving');
+  let folderName = '';
   const fileName = field({ label: 'File name', title: 'The name of what this take saves. Empty, it says the map, the kills or the movement, and the day. A number is added when the name is taken.',
     commit(text) { host.setName(text); refresh(); } });
   const folderRow = buttons([{ text: 'Change…', title: 'Choose where renders and frames go', run: () => folder('choose') }, { text: 'Use Videos', title: 'Back to Videos\\cs-sim', run: () => folder('reset') }]);
@@ -110,6 +120,7 @@ export function createExportPage({ $, editor, host }) {
       can.freeBytes = found.freeBytes;
       where.textContent = `${found.folder}${found.freeBytes ? ` · ${sizeText(found.freeBytes)} free` : ''}`;
       where.title = found.folder;
+      folderName = found.folder.split(/[\\/]/).filter(Boolean).at(-1) ?? '';
       folderRow.children[1].disabled = !found.custom;
       ownFolder.set(found.separate);
       refresh();
@@ -134,11 +145,13 @@ export function createExportPage({ $, editor, host }) {
     if (lower.supersample) put('video-supersample', lower.supersample);
     if (lower.size) { if ($('video-resolution').value === 'custom') set({ width: lower.size.width, height: lower.size.height }); else put('video-resolution', lower.size.lines); }
     if (lower.layers) set({ layers: lower.layers });
+    if (lower.range) set({ range: lower.range });
     refresh();
   });
   const previewButton = el('button', '', { type: 'button', innerHTML: '<svg class="ed-btn-glyph" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><circle cx="8" cy="8" r="2" fill="currentColor"/></svg><span class="ed-btn-label">Preview</span>', title: 'See the finished frame at the playhead: blending, overlays, look and layers as they will be saved' });
   previewButton.dataset.command = 'framePreview';
   foot.querySelector('.ed-buttons').prepend(previewButton);
+  let memory = null;
 
   const specOf = ({ settings = host.settings(), span = host.span() } = {}) => {
     const { start, end, error } = span;
@@ -171,7 +184,13 @@ export function createExportPage({ $, editor, host }) {
       ffmpegNote.textContent = can.ffmpeg ? 'Made by the ffmpeg on this computer.' : can.ffmpeg === undefined ? '' : 'This format is made by ffmpeg, a free program that has to be installed on this computer.';
       ffmpegNote.title = can.ffmpeg?.file ?? '';
     }
-    range.set(more.range);
+    for (const { id, button, length } of ranges) {
+      const span = host.spanOf(id), chosen = id === more.range;
+      button.setAttribute('aria-checked', String(chosen));
+      button.disabled = Boolean(span.error) && !chosen;
+      button.title = span.error ?? '';
+      length.textContent = span.error ? 'None' : `${((span.end - span.start) / settings.speed).toFixed(2)} s`;
+    }
     for (const layer of layers) layer.set(more.layers.includes(layer.id), { disabled: !can.layers });
     far.el.hidden = !more.layers.includes('depth');
     far.set(more.depthFar);
@@ -196,12 +215,15 @@ export function createExportPage({ $, editor, host }) {
     still.set(String(more.stillScale));
     const plan = stillPlan(settings.width, settings.height, more.stillScale, { maxSize: host.maxSize });
     stillNote.textContent = plan.error ?? `${plan.width}×${plan.height}${plan.parts > 1 ? `, drawn in ${plan.parts ** 2 * 4} passes` : ''}`;
-    $('video').lastChild.textContent = more.format === 'png' ? 'Render frames' : 'Render video';
+    $('video').querySelector('.ed-render-text').textContent = more.format === 'png' ? 'Render frames' : 'Render video';
     const reason = editor.enabled() ? blocked() : null;
     blockedLine.hidden = !reason;
     blockedLine.textContent = reason ?? '';
     $('video').classList.toggle('is-blocked', Boolean(reason));
-    const warning = reason || !editor.enabled() ? null : memoryWarning(settings, host.freeMemory());
+    memory = reason || !editor.enabled() ? null : memoryWarning(settings, host.freeMemory());
+    // A free cam stands still in a render: with a path there, that is hardly ever what is meant.
+    const standing = !reason && editor.enabled() && editor.mode === 'free' && more.range !== 'path' && editor.film.camera.keys.length > 1;
+    const warning = memory ?? (standing ? { text: 'This films from where your free cam stands, without moving.', label: 'Film the camera path', patch: { range: 'path' } } : null);
     warnLine.hidden = !warning;
     warnText.textContent = warning?.text ?? '';
     warnFix.hidden = !warning?.label;
@@ -212,9 +234,22 @@ export function createExportPage({ $, editor, host }) {
     fileName.input.placeholder = fallback;
   }
   editor.onFilm(() => refresh());
+  // Flying moves the view every frame; the page only says something about which camera it is.
+  let seenMode = editor.mode;
+  editor.onView?.(() => { if (editor.mode !== seenMode) { seenMode = editor.mode; refresh(); } });
   void folder();
   refresh();
-  return { refresh, blocked, get warning() { return warnLine.hidden ? '' : warnText.textContent; }, afterSave: () => void folder(), get previewOpen() { return dialog.isOpen; } };
+  /** What the closed folds of the page are set to ({ fold id: text }). */
+  function notes() {
+    const more = host.more(), { blend, fadeIn, fadeOut, speed } = host.settings();
+    const list = names => names.filter(Boolean).map((name, index) => index ? name.toLowerCase() : name).join(', ');
+    const on = (id, name) => $(id).checked && name;
+    return { exportSaving: [host.name().typed, folderName].filter(Boolean).join(' · '),
+      exportMotion: [blend.samples > 1 && `Blur ${blend.samples}×`, (fadeIn || fadeOut) && 'Fades', speed !== 1 && `${speed}× speed`].filter(Boolean).join(', '),
+      exportOverlays: list([on('video-audio', 'Sound'), on('video-speedo', 'Speed'), on('video-keys', 'Keys'), more.hudJump && 'Jumps', on('video-crosshair', 'Crosshair'), on('video-killfeed', 'Kill feed'), on('video-hide-viewmodel', 'No weapon')]) || 'No sound',
+      exportMore: [more.format !== 'mp4' && EXPORT_FORMATS[more.format], more.layers.length && `${more.layers.length} ${more.layers.length === 1 ? 'layer' : 'layers'}`].filter(Boolean).join(', ') };
+  }
+  return { refresh, blocked, notes, get warning() { return memory?.text ?? ''; }, afterSave: () => void folder(), get previewOpen() { return dialog.isOpen; } };
 }
 
 // The finished frame in a window: drawn once when it opens and when something in it is changed, never while it stands.
@@ -255,7 +290,7 @@ function createPreview({ $, editor, host }) {
         const settings = host.settings();
         const seconds = host.currentTime();
         const span = host.span();
-        picture = await host.hold(() => host.exporter.previewFrame(settings, seconds, layer.value || undefined, span.error ? null : span));
+        picture = await host.previewFrame(settings, seconds, layer.value || undefined, span.error ? null : span);
         if (!picture) return;
         // The picture is put on a canvas of the page; the drawn one stays as it is for saving.
         const shown = body.firstChild ?? body.appendChild(el('canvas'));

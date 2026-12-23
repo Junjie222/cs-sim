@@ -1,18 +1,8 @@
 // Every take opened in the editor is kept, with its latest edit, under Recent takes, so leaving the editor,
 // opening another take or closing the app never loses a recording or a camera path that was not saved.
+import takeKey from './take-key.cjs';
 
 export const AUTOSAVE_DELAY_MS = 1500;
-
-function fnv1a(text) {
-  let hash = 0x811c9dc5;
-  for (let index = 0; index < text.length; index++) {
-    hash ^= text.charCodeAt(index);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return (hash >>> 0).toString(16).padStart(8, '0');
-}
-
-const rounded = value => Number.isFinite(value) ? Math.round(value * 1e4) / 1e4 : null;
 
 /**
  * Eight hex digits that name a take's recording: the same however often it is edited, saved or reloaded,
@@ -20,19 +10,13 @@ const rounded = value => Number.isFinite(value) ? Math.round(value * 1e4) / 1e4 
  */
 export function takeFingerprint(take) {
   const frames = Array.isArray(take?.frames) ? take.frames : [];
-  const samples = frames.length ? [0, 1, 2, 3, 4].map(step => {
-    const frame = frames[Math.round(step / 4 * (frames.length - 1))];
-    return [frame?.x, frame?.y, frame?.z, frame?.yaw].map(rounded);
-  }) : [];
-  const events = Array.isArray(take?.events) ? take.events.length : 0;
-  return fnv1a(JSON.stringify([take?.mapId ?? '', take?.tickRate ?? 0, frames.length, events, samples]));
+  return takeKey.fingerprintOf({ mapId: take?.mapId, tickRate: take?.tickRate, frames: frames.length,
+    events: Array.isArray(take?.events) ? take.events.length : 0, samples: takeKey.sampledFrames(frames.length).map(index => frames[index]) });
 }
 
 /** The file name (without `.take.json`) a take autosaves under, such as `local-mirage-27s-1a2b3c4d`. */
 export function autosaveName(take, seconds) {
-  const map = String(take?.mapId ?? 'take').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'take';
-  const length = Number.isFinite(seconds) && seconds > 0 ? Math.round(seconds) : 0;
-  return `${map}-${length}s-${takeFingerprint(take)}`;
+  return takeKey.takeKeyName(take?.mapId, seconds, takeFingerprint(take));
 }
 
 /** The map id and length an autosave name records, or null for any other name. */

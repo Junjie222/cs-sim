@@ -103,14 +103,12 @@ export async function launchApp(outDir, { perf = false, benchmark = false, size 
     const { nodeId } = await send('DOM.querySelector', { nodeId: root.nodeId, selector: '#take-file' });
     const started = Date.now();
     await send('DOM.setFileInputFiles', { nodeId, files: [path.resolve(takePath)] });
-    await waitFor(`!document.getElementById('take-ready').hidden && !document.getElementById('review-take').disabled`, 180_000, 'take ready');
-    const readyMs = Date.now() - started;
-    await evaluate(`document.getElementById('review-take').click(), true`);
-    await waitFor(`!document.getElementById('play').disabled`, 30_000, 'editor');
-    return readyMs;
+    // A take opens straight in the editor.
+    await waitFor(`document.body.classList.contains('screen-review') && !document.getElementById('play').disabled`, 180_000, 'editor');
+    return Date.now() - started;
   };
   const statuses = () => evaluate(`({ status: document.getElementById('status')?.textContent,
-    take: document.getElementById('take-status')?.textContent, body: document.body.className })`).catch(error => error.message);
+    live: document.getElementById('live-status')?.textContent, body: document.body.className })`).catch(error => error.message);
   const close = async () => {
     await fs.writeFile(path.join(outDir, 'app.log'), log.join(''));
     ws.close();

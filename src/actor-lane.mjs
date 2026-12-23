@@ -124,7 +124,7 @@ export function createActorLanes(tools) {
             node.style.cursor = event.clientX - rect.left < edge || rect.right - event.clientX < edge ? 'ew-resize' : 'grab';
           });
           node.addEventListener('contextmenu', event => menu(event, index));
-          node.addEventListener('dblclick', () => { tools.pick(who); shell.openPage('actors'); });
+          node.addEventListener('dblclick', () => { tools.pick(who); shell.openPage('people'); });
           drawn.push(node);
         }
       });

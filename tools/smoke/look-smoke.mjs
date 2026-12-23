@@ -7,6 +7,7 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 import { launchApp, sleep } from './app-session.mjs';
 import { differ } from './frame-compare.mjs';
+import { openPage } from './open-page.mjs';
 
 const [takePath, outDir, wanted = ''] = process.argv.slice(2);
 const app = await launchApp(outDir);
@@ -64,7 +65,7 @@ try {
 
   await check('styles', async () => {
     for (const [text, name] of [['Noir', 'noir'], ['Dream', 'dream'], ['VHS', 'vhs'], ['Cel', 'cel'], ['White', 'white-world'], ['Grey', 'grey-world']]) {
-      await click('#ed-tab-effects');
+      await evaluate(openPage('effects'));
       await button('styles', text);
       await sleep(400);
       await stage(`style-${name}`);
@@ -75,7 +76,7 @@ try {
     await stage('plain-again');
   });
   await check('cast', async () => {
-    await click('#ed-tab-effects');
+    await evaluate(openPage('effects'));
     await set({ xray: 'tint' }); await stage('xray-tint');
     await set({ xray: 'full', worldGrey: 1 }); await stage('xray-full'); await undoAll();
     await button('cast', 'Green screen'); await sleep(400); await stage('green-screen'); await undoAll();
@@ -87,7 +88,7 @@ try {
     return names;
   });
   await check('kills', async () => {
-    await click('#ed-tab-effects');
+    await evaluate(openPage('effects'));
     await tap('Digit1');
     await set({ killFlash: 0.8 });
     for (const [at, name] of [[kill - 0.05, 'before'], [kill + 0.05, 'at'], [kill + 0.25, 'after']]) { await go(at); await stage(`flash-${name}`); }
@@ -97,7 +98,7 @@ try {
   });
   await check('focus', async () => {
     await go(kill - 0.4);
-    await click('#ed-tab-look');
+    await evaluate(openPage('look'));
     await set({ dof: 1, focusOn: 'player', fstop: 1.4 }); await stage('focus-player');
     const bots = await evaluate(`[...document.getElementById('look-focusOn').options].map(option => [option.value, option.textContent])`);
     const bot = bots.find(([value]) => value.startsWith('bot:'))[0];
@@ -113,7 +114,7 @@ try {
   });
   await check('lights', async () => {
     await go(kill - 0.4);
-    await click('#ed-tab-world');
+    await evaluate(openPage('world'));
     await command('lightCamera'); await sleep(400); await stage('light-camera');
     await set({ light1On: 'player', light1: 2 }); await stage('light-player');
     await set({ lightBeams: 1, light1Cone: 70, light1Yaw: 0, light1Pitch: -50 }); await stage('light-beam'); await shot('lights-page');
@@ -132,7 +133,7 @@ try {
     await undoAll();
     await command('lightAdd'); await sleep(400); await press(0.42, 0.72); await sleep(600); said.light = await status(); await stage('pick-light');
     await command('lookCopy'); await undoAll();
-    await click('#ed-tab-effects'); await set({ cel: 1 }); await command('lookCopy'); await undoAll(); await command('lookPaste'); await sleep(300);
+    await evaluate(openPage('effects')); await set({ cel: 1 }); await command('lookCopy'); await undoAll(); await command('lookPaste'); await sleep(300);
     said.pasted = await evaluate(`document.getElementById('look-cel').value`);
     assert.equal(said.pasted, '1');
     said.undo = await undoName();
@@ -142,14 +143,14 @@ try {
     return said;
   });
   await check('lens', async () => {
-    await click('#ed-tab-effects');
+    await evaluate(openPage('effects'));
     await tap('Digit1');
     await set({ lensRain: 1 }); await stage('lens-rain'); await undoAll();
     for (const text of ['Wide flare', 'Film grain', 'Thick dust']) { await button('lensFx', text); await sleep(300); }
     await stage('lens-looks'); await undoAll(); await tap('Digit3');
   });
   await check('shader', async () => {
-    await click('#ed-tab-effects');
+    await evaluate(openPage('effects'));
     const names = await evaluate(`[...document.querySelectorAll('[data-panel="shader"] select')][0].options.length`);
     for (const id of await evaluate(`[...document.querySelectorAll('[data-panel="shader"] select option')].map(option => option.value).filter(Boolean)`)) {
       await evaluate(`(() => { const list = document.querySelector('[data-panel="shader"] select'); list.value = '${id}'; list.dispatchEvent(new Event('change')); return true; })()`);
@@ -173,7 +174,7 @@ try {
   });
   await check('feel', async () => {
     await tap('Digit1'); await go(kill + 0.02);
-    await click('#ed-tab-camera');
+    await evaluate(openPage('camera'));
     await stage('feel-plain');
     await set({ viewKick: 2 }); await stage('feel-kick'); await undoAll();
     await set({ strafeLean: 1, aimSmooth: 1, povShake: 1 }); await stage('feel-all'); await undoAll();
@@ -201,7 +202,7 @@ try {
     const still = async name => { const to = path.join(outDir, `${name}.png`); await fs.rename(await saved(() => tap('KeyG', 0, { shiftKey: true })), to); return to; };
     const row = (label, value) => evaluate(`(() => { const input = [...document.querySelectorAll('#editor-export label')].find(node => node.textContent.trim().startsWith(${JSON.stringify(label)})).querySelector('select, input'); input.value = ${JSON.stringify(value)}; input.dispatchEvent(new Event('change')); return true; })()`);
     await evaluate(`document.getElementById('video-quick-save').checked || document.getElementById('video-quick-save').click(), true`);
-    await click('#ed-tab-export');
+    await evaluate(openPage('export'));
     await setValue('video-resolution', 'custom'); await row('Size', '960x540'); await setValue('video-fps', '60'); await setValue('video-blend', '1'); await row('Save as', 'png');
     const looks = { lit: { dof: 0.7, focusOn: 'player', fstop: 2, bokeh: '6', light1: 2, light1On: 'player', light1Cone: 90, lightBeams: 0.5, ink: 0.8, killWave: 1, killFlash: 0.6, dream: 0.4, vhs: 0.5, lensRain: 0.6, xray: 'tint' },
       feel: { aimSmooth: 0.7, strafeLean: 0.8, povShake: 0.6, viewKick: 0.3, worldGrey: 1, cel: 0.6, fade: 0.2 } };
@@ -240,7 +241,7 @@ try {
     const cut = {};
     // Every row shows, also the ones that wait for another setting, so a text that does not fit is found.
     for (const tab of ['look', 'effects', 'world', 'camera']) {
-      await click(`#ed-tab-${tab}`); await sleep(300);
+      await evaluate(openPage(tab)); await sleep(300);
       const room = await evaluate(`(() => { const page = document.querySelector('.ed-page:not([hidden])'); let host = page; while (host && host.scrollHeight <= host.clientHeight + 2) host = host.parentElement; window.__scroller = host; return host ? [host.scrollHeight, host.clientHeight] : [0, 0]; })()`);
       for (let index = 0; index * (room[1] - 60) < room[0] && index < 6; index++) { await evaluate(`window.__scroller && (window.__scroller.scrollTop = ${index * (room[1] - 60)}), true`); await sleep(150); await shot(`page-${tab}-${index}`); }
       cut[tab] = await evaluate(`(() => { const page = document.querySelector('.ed-page:not([hidden])'); const away = [...page.querySelectorAll('[hidden]')]; for (const node of away) node.hidden = false;

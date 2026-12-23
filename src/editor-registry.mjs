@@ -1,5 +1,5 @@
-// Where a feature of the replay editor puts itself: commands (keys, menus and the action search), lanes on the timeline, sections and
-// pages of the properties panel. A feature registers what it has and the editor's frame (editor-shell.mjs) builds and refreshes it,
+// Where a feature of the replay editor puts itself: commands (keys, menus and the action search), lanes on the timeline and sections
+// of the properties panel. A feature registers what it has and the editor's frame (editor-shell.mjs) builds and refreshes it,
 // so a new feature needs no line in the shell, the page or the keymap.
 //
 //   const { registry } = editor;                       // the replay editor's
@@ -8,8 +8,9 @@
 //   registry.lanes.add({ id: 'time', label: 'Speed', tape: '#e0a83c', shown: film => Boolean(film.time), build(host, editor) {}, refresh() {}, count: () => '',
 //     keys });                                         // keys: the lane's part in the selection (film-selection.mjs)
 //                                                    // menu(t) => [{ label, run }]: more for the right-click menu of a key
-//   registry.pages.add({ id: 'time', label: 'Time', title: 'Time', order: 15 });
-//   registry.panels.add({ id: 'speed', page: 'time', title: 'Speed here', order: 10, build(host, editor) {}, refresh() {} });
+//   registry.panels.add({ id: 'speed', page: 'time', title: 'Speed here', build(host, editor) {}, refresh() {} });
+//                                                    // editor-rooms.mjs says in which fold of which tab a section goes; `page` is
+//                                                    // only for one that is not in its table
 //
 // Ids are used once; adding one twice throws. `refresh` runs after an edit, an undo or another take, never per frame.
 
@@ -47,7 +48,6 @@ export function createEditorRegistry({ keyboard, keymap }) {
   return {
     commands,
     lanes: createList('lane', changed),
-    pages: createList('page', changed),
     panels: createList('panel', changed, panel => { if (!panel.page) throw new Error(`The panel "${panel.id}" needs a page.`); }),
     /** Calls `listener(kind, rows)` for everything added from now on. */
     onAdd(listener) { listeners.add(listener); return () => listeners.delete(listener); },

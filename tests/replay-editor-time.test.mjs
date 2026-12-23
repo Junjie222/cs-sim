@@ -12,7 +12,7 @@ const first = createPage();
 const { createReplayEditor } = await import('../src/replay-editor.mjs');
 after(() => first.restore());
 
-function openEditor(edit) {
+function openEditor(edit, options = {}) {
   const { element, document, window } = createPage();
   globalThis.document = document;
   globalThis.window = window;
@@ -24,7 +24,7 @@ function openEditor(edit) {
   document.body.classList.add('screen-review');
   const editor = createReplayEditor({ $: element, stage: element('stage'), cameraSelect: element('camera'), enabled: () => true, currentTime: () => playhead,
     seek: t => { playhead = t; }, duration: () => TAKE_SECONDS, view: () => ({ cameraState: () => pose, setLook() {} }), changed() {}, notify: text => said.push(text),
-    subjectAt: t => ({ x: t, y: 0, z: 0, yaw: 0 }) });
+    subjectAt: t => ({ x: t, y: 0, z: 0, yaw: 0 }), ...options });
   editor.loadTake(edit);
   const key = (code, held = {}) => {
     document.body.dispatchEvent({ type: 'keydown', code, ...held });
@@ -50,6 +50,16 @@ test('a freeze is one undo step that carries keys and playhead, and undo puts al
   assert.equal(page.time, 8);
   assert.equal(editor.film.time, undefined);
   assert.equal(editor.editTime('Nothing', undefined), false);
+});
+test('marking says what the marks were, and marking the same part again still counts', () => {
+  const marked = [];
+  const { editor } = openEditor(undefined, { rangeEdited: before => marked.push(before) });
+  assert.equal(editor.editRange('Mark', { in: 2, out: 5 }), true);
+  assert.equal(editor.editRange('Mark', { in: 2, out: 5 }), false);
+  assert.equal(editor.editRange('Mark', { in: 3, out: 5 }), true);
+  assert.deepEqual(marked, [null, undefined, { in: 2, out: 5 }]);
+  editor.undo();
+  assert.equal(marked.length, 3, 'undo is no new mark');
 });
 test('trimming shortens the film and says what went with it', () => {
   const page = openEditor();

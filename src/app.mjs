@@ -93,7 +93,7 @@ import { createWorkspace } from './workspace.mjs';
 import { createTimeTools } from './time-tools.mjs';
 import { createFilmExport } from './film-export.mjs';
 import { createExportPage, exportSummary } from './export-page.mjs';
-import { exportSpan, normalizeExportMore, progressText } from './export-spec.mjs';
+import { EXPORT_RANGES, exportBand, exportSpan, normalizeExportMore, progressText } from './export-spec.mjs';
 import { createMomentsPanel } from './moments-panel.mjs';
 import { takeMovement } from './take-moments.mjs';
 import { clipTime } from './moment-shots.mjs';
@@ -108,7 +108,8 @@ import { createFrameScheduler, createGpuQueue, createTaskPost, validFrameRateLim
 import { createLiveResolution, validMinimumScale, validResolutionMode } from './dynamic-resolution.mjs';
 import { setDecodeGate } from './map-textures.mjs';
 import { canvasSide, DEFAULT_SAMPLES, validSamples } from './scene-target.mjs';
-import { createTakeManager } from './take-manager.mjs';
+import { createTakeManager, readOnlyTakes } from './take-manager.mjs';
+import { createTakePicture } from './take-picture.mjs';
 import { DEFAULT_LOOK, lookForMotionBlur, normalizeLook } from './editor-look.mjs';
 import { normalizeUserLooks } from './look-preset.mjs';
 import { createReplayKnifeCache } from './replay-knife.mjs';
@@ -139,7 +140,7 @@ import { calculateRoute, routeSolids } from './calculated-route.mjs';
 import { cueRunboost, isOnRunboostTeammate, placeRunboostUnderPlayer, resetRunboostTeammate, runboostTeammatePose, stepRunboost } from './runboost.mjs';
 import prepared from './prepared-catalog.cjs';
 import { createFramePipeline, normalizeFrameSettings } from './frame-pipeline.mjs';
-import { MAP_GROUPS, createMapBrowser, createMapHero, mapGroup, mapSiteLetters, normalizeMapBrowserState } from './map-browser.mjs';
+import { MAP_GROUPS, createMapBrowser, createMapHero, mapGroup, mapPictureUrl, mapSiteLetters, normalizeMapBrowserState } from './map-browser.mjs';
 import { createLoadingScreen, createProblemBox, mapProblem } from './map-loading.mjs';
 
 const $ = id => document.getElementById(id);
@@ -692,8 +693,8 @@ const appliedLooks = new WeakMap();
 // off without a word, so while blur is on the look goes without it (see lookForMotionBlur). With effect keyframes the look is the
 // one keyed for `time`; `sync` puts the playhead's look on the editor's sliders as well.
 function applyLook(view, blur, time, sync = false) {
-  const edited = reviewing && reviewDetails ? (Number.isFinite(time) ? replayEditor.lookAt(time, { sync }) : replayEditor.look) : DEFAULT_LOOK;
-  const cues = reviewing && reviewDetails && Number.isFinite(time) ? replayEditor.film.cues : undefined;
+  const edited = reviewing ? (Number.isFinite(time) ? replayEditor.lookAt(time, { sync }) : replayEditor.look) : DEFAULT_LOOK;
+  const cues = reviewing && Number.isFinite(time) ? replayEditor.film.cues : undefined;
   const look = lookForMotionBlur(withShading(cues ? withCueLights(edited, cues, takeAt(time)) : edited, shownShading()), blur);
   if (appliedLooks.get(view) === look) return;
   view.setLook(look);
@@ -989,10 +990,13 @@ let pendingTake = null;
 const takeAutosave = createAutosaver(async (name, text) => {
   if (!window.studio?.autosaveTake) return;
   await window.studio.autosaveTake(name, text);
-  void refreshTakeLibrary();
+  if (name === takeAutosaveName) takePicture.want(name, { replace: true });
 }, { onError: error => tell(`Could not keep a copy of this take: ${error?.message ?? error}`) });
 const takeText = createTakeTextCache({ framesJson: takeRecordedFramesJson });
 let takeAutosaveName = null;
+// The take's picture in the take menu, copied from a frame that is drawn anyway (runFrame) while the editor stands still.
+const takePicture = createTakePicture({ save: window.studio?.saveTakePicture });
+const pictureFits = () => reviewing && !playing && !busy && !videoJob && !layer && !replayEditor.dragging;
 // The take under review was just recorded and never saved: it can be discarded.
 let freshTake = false;
 let takeEditRevision = 0;
@@ -1003,7 +1007,6 @@ let moveRecorder = null;
 let recordedTicks = 0;
 let moveRecordedTicks = 0;
 let reviewing = false;
-let reviewDetails = false;
 let playing = false;
 // Where a segment preview or Play Cine from the playhead ends (review-playback.mjs).
 const reviewStop = createReviewStop();
@@ -1126,7 +1129,7 @@ function editorToast(message) {
 }
 
 function tell(message = '') {
-  for (const id of ['status', 'live-status', 'take-status']) $(id).textContent = message;
+  for (const id of ['status', 'live-status']) $(id).textContent = message;
 }
 function spawnPlayer(point) {
   const state = createPlayer(point);
@@ -2754,6 +2757,14 @@ function syncMarks() {
   return moved;
 }
 
+/** The part of the open film an export covers, by the range chosen on the export page (or another one). */
+function currentExportSpan(range = exportMore.range) {
+  return exportSpan(range, { ...replayEditor?.film, duration: replay && replayEditor ? replayEditor.duration : 0 });
+}
+/** The camera a render goes through: the camera path is filmed through its own, also while you are flying yourself. */
+function filmedCamera() {
+  return exportMore.range === 'path' && elements.camera.value === 'free' ? 'path' : elements.camera.value;
+}
 function updateTimeline() {
   noteTakeEdit();
   const duration = filmSeconds();
@@ -2775,11 +2786,8 @@ function updateTimeline() {
   $('trim-track').classList.toggle('has-take', hasTake);
   $('trim-track').classList.toggle('is-trimmed', trimmed);
   $('trim-track').classList.toggle('is-narrow', narrow);
-  $('trim-cut-in').style.width = `${inPct}%`;
   $('trim-range').style.left = `${inPct}%`;
   $('trim-range').style.width = `${Math.max(0, outPct - inPct)}%`;
-  $('trim-cut-out').style.left = `${outPct}%`;
-  $('trim-cut-out').style.width = `${Math.max(0, 100 - outPct)}%`;
   const inHandle = $('trim-in-handle');
   const outHandle = $('trim-out-handle');
   inHandle.style.left = `${inPct}%`;
@@ -2790,8 +2798,35 @@ function updateTimeline() {
   outHandle.title = hasTake ? `Mark Out: ${clock(trimOut)} (drag to adjust)` : 'Mark Out';
   $('trim-reset').disabled = !trimmed || busy;
   refreshVideoSummary();
-  const trimLabel = hasTake ? `In ${clock(trimIn)} → Out ${clock(trimOut)}` : 'Record or open a take to scrub and export it.';
-  const trimSelected = hasTake ? ` (${clock(Math.max(0, trimOut - trimIn))} selected)` : '';
+}
+/**
+ * What a render would cover, in the ruler and the status bar; everything outside it is darkened. Usually that is what the marks say.
+ * It hangs on the camera keys, the loop and the export settings too, so every edit and every setting comes by here.
+ */
+function showRenderRange() {
+  const duration = filmSeconds(), hasTake = reviewing && duration > 0;
+  const inPct = hasTake ? Math.max(0, Math.min(100, (trimIn / duration) * 100)) : 0;
+  const outPct = hasTake ? Math.max(inPct, Math.min(100, (trimOut / duration) * 100)) : 100;
+  const span = hasTake ? currentExportSpan() : null;
+  const band = span && exportBand(exportMore.range, span, { open: Boolean(editorShell?.showing('exportForm')), speed: Number($('video-speed').value) || 1 });
+  const cutIn = band ? 100 * band.start / duration : inPct, cutOut = band ? 100 * band.end / duration : outPct;
+  const bandNode = $('export-band');
+  bandNode.hidden = !band;
+  $('trim-track').classList.toggle('is-elsewhere', Boolean(band) && exportMore.range !== 'marks');
+  if (band) {
+    bandNode.style.left = `${cutIn}%`;
+    bandNode.style.width = `${Math.max(0, cutOut - cutIn)}%`;
+    bandNode.dataset.range = exportMore.range;
+    // The words stay inside the timeline when the band is at one end of it.
+    bandNode.dataset.at = (cutIn + cutOut) / 2 < 12 ? 'start' : (cutIn + cutOut) / 2 > 88 ? 'end' : 'middle';
+    if (bandNode.firstElementChild.textContent !== band.label) bandNode.firstElementChild.textContent = band.label;
+  }
+  $('trim-cut-in').style.width = `${cutIn}%`;
+  $('trim-cut-out').style.left = `${cutOut}%`;
+  $('trim-cut-out').style.width = `${Math.max(0, 100 - cutOut)}%`;
+  const elsewhere = band && exportMore.range !== 'marks';
+  const trimLabel = elsewhere ? `Renders ${EXPORT_RANGES[exportMore.range].toLowerCase()}: ${clock(band.start)} → ${clock(band.end)}` : hasTake ? `In ${clock(trimIn)} → Out ${clock(trimOut)}` : 'Record or open a take to scrub and export it.';
+  const trimSelected = hasTake ? ` (${lengthClock(Math.max(0, elsewhere ? band.end - band.start : trimOut - trimIn))}${elsewhere ? '' : ' selected'})` : '';
   if ($('trim-label').textContent !== trimLabel + trimSelected) {
     $('trim-label').replaceChildren(trimLabel, ...(trimSelected
       ? [Object.assign(document.createElement('span'), { className: 'ed-selected', textContent: trimSelected })] : []));
@@ -3126,13 +3161,12 @@ function refresh() {
     binding = null;
     $('binding-status').textContent = 'Select a binding to change it.';
   }
-  const screenClass = atMenu ? 'screen-menu' : reviewing ? (reviewDetails ? 'screen-review' : 'screen-handoff') : 'screen-live';
-  const inEditor = reviewing && reviewDetails;
+  const screenClass = atMenu ? 'screen-menu' : reviewing ? 'screen-review' : 'screen-live';
+  const inEditor = reviewing;
   document.body.className = `${screenClass} hud-${hudStyle}`;
   const dockRight = $('left-hand').checked;
   elements.pause.classList.toggle('dock-right', dockRight);
   elements.buy.classList.toggle('dock-right', dockRight);
-  elements['take-ready'].hidden = !reviewing || reviewDetails;
   const hideRec = hudStyle === 'valorant' && prefs.cleanRecHud;
   $('val-hud').hidden = atMenu || reviewing || hudStyle === 'csgo' || Boolean(map?.team) || (hudStyle !== 'valorant' && !match);
   $('csgo-hud').hidden = atMenu || reviewing || hudStyle !== 'csgo';
@@ -3162,9 +3196,9 @@ function refresh() {
   $('discard-rec').hidden = !recorder || reviewing || atMenu;
   $('discard-rec').disabled = busy;
   $('return-menu').textContent = layer ? 'Finish and go back to the film' : recorder ? 'End game (save rec)' : 'End game';
-  for (const id of ['seek', 'play', 'camera', 'rate', 'mark-in', 'mark-out', 'live', 'save', 'video-still',
+  for (const id of ['seek', 'play', 'camera', 'rate', 'mark-in', 'mark-out', 'live', 'video-still',
     'ed-to-in', 'ed-to-out', 'ed-step-back', 'ed-step-fwd',
-    'video', 'review-save', 'review-take', 'resume-take', 'review-motion-blur', 'review-bot-esp', 'take-shading']) $(id).disabled = !available;
+    'video', 'review-save', 'take-discard', 'review-motion-blur', 'review-bot-esp', 'take-shading']) $(id).disabled = !available;
   $('trim-kills').disabled = !available || !(takeKills(replay).length || takeMovement(replay).length);
   $('trim-cine').disabled = !available;
   replayEditor?.refreshEnabled();
@@ -3266,7 +3300,11 @@ function refresh() {
   syncBuyFocus();
 }
 
+// Opens a take straight in the editor. What cannot be opened says so before anything on screen is left behind.
 function openReplay(take, { saved = false, edit: savedEdit = take.edit } = {}) {
+  if (replayDuration(take) <= 0) throw new Error('The take needs at least two frames.');
+  const targetMap = maps.get(take.mapId);
+  if (!targetMap) throw new Error(`Load map "${take.mapId}" before opening this take.`);
   layer = null;
   void closeTakeAutosave();
   replayKnives.clear();
@@ -3287,7 +3325,6 @@ function openReplay(take, { saved = false, edit: savedEdit = take.edit } = {}) {
   pendingTake = null;
   replay = take;
   reviewing = true;
-  reviewDetails = false;
   stopRoutePlayback(routePlayback);
   routeJob?.abort();
   calculatedRun = null;
@@ -3295,7 +3332,6 @@ function openReplay(take, { saved = false, edit: savedEdit = take.edit } = {}) {
   playing = false;
   reviewStop.clear();
   time = 0;
-  if (replayDuration(take) <= 0) throw new Error('The take needs at least two frames.');
   const edit = replayEditor.loadTake(savedEdit, editorLook);
   takeShading = edit ? edit.shading ?? null : undefined;
   savedTakeShading = takeShading ?? null;
@@ -3304,8 +3340,6 @@ function openReplay(take, { saved = false, edit: savedEdit = take.edit } = {}) {
   void syncTakeFinishTextures();
   syncMarks();
   time = trimIn;
-  const targetMap = maps.get(take.mapId);
-  if (!targetMap) throw new Error(`Load map "${take.mapId}" before opening this take.`);
   map = take.team ? selectCourseTeam(targetMap, take.team) : targetMap;
   if (targetMap.nativeArmory) {
     const missingWeapons = takeArmorySlots(take)
@@ -3327,18 +3361,6 @@ function openReplay(take, { saved = false, edit: savedEdit = take.edit } = {}) {
   void cueSounds.load(soundCuesFor(take));
   releaseUnusedMaps();
   checkpoint = map.checkpoints.find(point => point.id === take.checkpointId) ?? map.checkpoints[0];
-  const bhopCount = replay.events.filter(e => e.type === 'bhop').length;
-  const jbCount = replay.events.filter(e => e.type === 'jumpbug').length;
-  const ebCount = replay.events.filter(e => e.type === 'edgebug').length;
-  const counted = (count, word) => `${count} ${count === 1 ? word : `${word}s`}`;
-  const kills = takeKills(replay);
-  const stats = [map.name, clock(filmSeconds())];
-  if (kills.length) stats.push(counted(kills.length, 'kill'));
-  if (bhopCount) stats.push(counted(bhopCount, 'bhop'));
-  if (jbCount) stats.push(counted(jbCount, 'jumpbug'));
-  if (ebCount) stats.push(counted(ebCount, 'edgebug'));
-  elements['take-summary'].replaceChildren(...stats.map(text =>
-    Object.assign(document.createElement('span'), { textContent: text })));
   placeTakeMarks();
   momentsPanel.refresh(); // first drawn as the edit loaded, before this map gave the guns their names
   replayEditor.refreshKeys();
@@ -3349,9 +3371,24 @@ function openReplay(take, { saved = false, edit: savedEdit = take.edit } = {}) {
   freshTake = !saved;
   $('take-discard').hidden = saved;
   // A new recording is kept at once; a take opened from a file only once it is edited.
-  if (!saved) scheduleTakeAutosave();
+  if (!saved) { scheduleTakeAutosave(); settleKeys(); }
+  takePicture.want(takeAutosaveName);
+  resized = needsDraw = true;
   refresh();
-  elements['review-take'].focus();
+  elements.play.focus();
+}
+
+/** The hands are still playing when a clip opens the editor: its keys wait until the playing stops, or they would edit the film. */
+function settleKeys() {
+  let until = performance.now() + 700;
+  const wait = event => {
+    if (performance.now() > until) { window.removeEventListener('keydown', wait, true); return; }
+    if (event.code === 'Escape') return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    until = performance.now() + 400;
+  };
+  window.addEventListener('keydown', wait, true);
 }
 
 // The take's highlights and kills on the timeline and in the outliner, where the film shows them. The seek bar and the marks span
@@ -3422,6 +3459,7 @@ function flushTakeAutosave() {
 function closeTakeAutosave() {
   const kept = flushTakeAutosave();
   takeAutosaveName = null;
+  takePicture.cancel();
   return kept;
 }
 window.addEventListener('beforeunload', () => { void flushTakeAutosave(); });
@@ -3621,7 +3659,6 @@ function finishFullRecording() {
   const seconds = replayDuration(take);
   window.studio.autosaveTake(autosaveName(take, seconds), takeText.text(take, undefined)).then(() => {
     toast(`Recording kept (${clock(seconds)}) under Recent takes · a new take continues`, 2.4);
-    void refreshTakeLibrary();
   }, error => {
     // The full take is not on disk, so it waits in the take popup (Open, then Save) instead of being dropped. A
     // recording still going stops for that, losing only what it caught while the write failed; the next full take
@@ -3684,7 +3721,7 @@ function discardPendingTake() {
 // editor and the live game before it had.
 let layer = null;
 function startLayer() {
-  if (!replay || !reviewing || !reviewDetails || busy || videoJob || layer) return;
+  if (!replay || !reviewing || busy || videoJob || layer) return;
   const { probe } = actorHost, camera = viewFor(map).camera, look = camera.getWorldDirection(camera.position.clone());
   const start = takeAt(time), taken = sampleReplay(replay, start, SMOOTH);
   const session = createLayerSession({ take: replay, film: replayEditor.film, start, trace: probe.trace, floor: probe.floor, scene: () => map });
@@ -3755,7 +3792,7 @@ function finishLayer(keep = true) {
   previousPose = null;
   scopeLevel = 0;
   overlay = null;
-  reviewing = reviewDetails = true;
+  reviewing = true;
   time = back.time;
   motionBlurCut = resized = needsDraw = true;
   const added = made && replayDuration(made) > 0.2 && actorTools.importPeople(made, ['player'], { label: 'Play along', at: start, name: 'Layer' });
@@ -5833,7 +5870,6 @@ async function openLaunchTake() {
     const start = await window.studio?.launchTake?.();
     if (!start || !atMenu || busy) return;
     await openTakeText(start.text);
-    elements['review-take'].onclick();
     if (start.seconds !== null) seekReview(start.seconds);
     // The free cam starts behind the player: its usual start is the picture before it, and there is none yet.
     const pose = start.camera === 'free' && replayEditor.gameView('follow', time);
@@ -5846,64 +5882,10 @@ async function openLaunchTake() {
   }
 }
 
-let takeLibraryRequest = 0;
-async function refreshTakeLibrary() {
-  const list = $('take-library');
-  if (!list) return;
-  if (!window.studio?.listTakes) {
-    list.replaceChildren(Object.assign(document.createElement('p'), { className: 'empty', textContent: 'Take library needs the desktop app.' }));
-    return;
-  }
-  const request = ++takeLibraryRequest;
-  try {
-    const rows = await window.studio.listTakes();
-    if (request !== takeLibraryRequest) return;
-    if (!rows.length) {
-      list.replaceChildren(Object.assign(document.createElement('p'), { className: 'empty', textContent: 'No saved takes found.' }));
-      return;
-    }
-    list.replaceChildren(...rows.map(row => {
-      const button = document.createElement('button');
-      button.type = 'button';
-      const title = document.createElement('span');
-      const meta = document.createElement('small');
-      const size = `${Math.max(1, Math.round(row.size / 1024))} KB`;
-      const kept = row.recent ? parseAutosaveName(row.name) : null;
-      if (kept) {
-        // Kept automatically by the editor: name it by map and length, and say when it was last edited.
-        const mapName = prepared.maps.find(def => def.id === kept.mapId)?.name ?? kept.mapId;
-        title.textContent = `${mapName} take · ${Math.floor(kept.seconds / 60)}:${String(kept.seconds % 60).padStart(2, '0')}`;
-        meta.textContent = `Recent · ${new Date(row.modified).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })} · ${size}`;
-        button.classList.add('recent');
-        button.title = 'Kept automatically with its latest edit. Save take to keep it for good: only the newest 12 stay here.';
-      } else {
-        title.textContent = row.name;
-        meta.textContent = `${size} · ${new Date(row.modified).toLocaleDateString()}`;
-      }
-      button.append(title, meta);
-      button.onclick = async () => {
-        if (busy || restoringLibrary) return;
-        try {
-          const take = await window.studio.readTake(row.id);
-          await openTakeText(take.text);
-        } catch (error) {
-          tell(error.message);
-          refresh();
-        }
-      };
-      return button;
-    }));
-  } catch (error) {
-    if (request === takeLibraryRequest) {
-      list.replaceChildren(Object.assign(document.createElement('p'), { className: 'empty', textContent: error.message }));
-    }
-  }
-}
-$('take-library-refresh').onclick = () => void refreshTakeLibrary();
-
-// ── Take manager: every saved and recent take, to open, rename, keep or delete ──
-const takeManager = window.studio?.takeManager ? createTakeManager($('take-manager'), {
-  api: window.studio.takeManager,
+// ── Take menu: every saved and recent take, to open, rename, copy or delete ──
+const takeApi = window.studio?.takeManager ?? (window.studio?.listTakes ? readOnlyTakes(window.studio) : null);
+const takeManager = takeApi ? createTakeManager($('take-manager'), {
+  api: takeApi,
   open: async text => {
     try { await openTakeText(text); }
     catch (error) {
@@ -5913,17 +5895,12 @@ const takeManager = window.studio?.takeManager ? createTakeManager($('take-manag
     }
   },
   mapName: id => prepared.maps.find(def => def.id === id)?.name ?? id,
-  recentLabel: row => {
-    const kept = parseAutosaveName(row.name);
-    if (!kept) return row.name;
-    const mapName = prepared.maps.find(def => def.id === kept.mapId)?.name ?? kept.mapId;
-    return `${mapName} take · ${Math.floor(kept.seconds / 60)}:${String(kept.seconds % 60).padStart(2, '0')}`;
-  },
+  mapPicture: id => { const def = prepared.maps.find(row => row.id === id); return def?.code ? mapPictureUrl(def) : null; },
+  parseName: parseAutosaveName,
+  emptyAction: () => atMenu ? { label: 'Pick a map', run: () => $('lobby-map-search').focus() } : { label: 'Close', run() {} },
   canOpen: () => !busy && !restoringLibrary,
   notify: message => { tell(message); refresh(); },
 }) : null;
-// Renames and deletions show in the editor's take library as soon as the manager closes.
-$('take-manager').addEventListener('close', () => { if (reviewing) void refreshTakeLibrary(); });
 for (const id of ['lobby-takes', 'review-takes', 'settings-takes']) {
   $(id).hidden = !takeManager;
   $(id).onclick = () => {
@@ -5932,24 +5909,17 @@ for (const id of ['lobby-takes', 'review-takes', 'settings-takes']) {
   };
 }
 
-elements.live.onclick = elements['resume-take'].onclick = returnToSandbox;
-pressTwice($('take-discard'), 'Discard it?', () => {
+elements.live.onclick = returnToSandbox;
+pressTwice($('take-discard'), 'Press again to discard', () => {
   if (!freshTake || busy) return;
   // A copy still waiting to be written must not be written after all.
   takeAutosave.cancel();
   const name = takeAutosaveName;
   takeAutosaveName = null;
   returnToSandbox();
-  removeKeptTake(window.studio?.takeManager, name).then(kept => { tell(kept ? 'Discarded. The copy is in the Recycle Bin.' : 'Discarded.'); void refreshTakeLibrary(); },
+  removeKeptTake(window.studio?.takeManager, name).then(kept => { tell(kept ? 'Discarded. The copy is in the Recycle Bin.' : 'Discarded.'); },
     error => tell(`Could not remove the kept copy: ${error?.message ?? error}`));
-});
-elements['review-take'].onclick = () => {
-  reviewDetails = true;
-  resized = true;
-  needsDraw = true;
-  refresh();
-  elements.play.focus();
-};
+}, { onAsk: () => tell('Discard this recording? Press Discard take once more. Its copy goes to the Recycle Bin.') });
 elements.play.onclick = () => {
   reviewStop.clear();
   if (!playing) {
@@ -6002,9 +5972,11 @@ const cameraHost = createCameraHost({ replay: () => replay, view: () => map && v
   fov: () => isCounterStrikeMap(map) ? 90 : 77.4, botName: bot => replayVictimName(bot), actors: () => actorHost });
 // The film's length or the playhead changed under the timeline, which is drawn again once the edit is done.
 let filmBent = false;
+// The export range that moving the marks took away: { range, take, marks }, the marks as they were before.
+let rangeGaveWay = null;
 replayEditor = createReplayEditor({
   $, stage, cameraSelect: elements.camera,
-  enabled: () => reviewing && reviewDetails && Boolean(replay) && !busy && !videoJob,
+  enabled: () => reviewing && Boolean(replay) && !busy && !videoJob,
   currentTime: () => time,
   seek: seekReview,
   duration: () => replay ? replayDuration(replay) : 0,
@@ -6013,10 +5985,23 @@ replayEditor = createReplayEditor({
     needsDraw = true;
     motionBlurCut = true;
     takeEditRevision++;
+    if (rangeGaveWay && exportMore.range === 'marks' && rangeGaveWay.take === replay && rangeGaveWay.marks === JSON.stringify(replayEditor.film.range ?? null)) {
+      exportMore = { ...exportMore, range: rangeGaveWay.range };
+      rangeGaveWay = null;
+      saveSettings();
+    }
     // The editor calls back here while it is still being built.
     if (replayEditor && replay && (syncMarks() || filmBent)) { filmBent = false; updateTimeline(); }
     noteTakeEdit();
     refreshVideoSummary();
+  },
+  // Whoever moves the marks wants them rendered: a range that ignores them gives way, until the marks are undone (`before`).
+  rangeEdited: before => {
+    if (exportMore.range !== 'film' && exportMore.range !== 'path') return;
+    rangeGaveWay = before === undefined ? null : { range: exportMore.range, take: replay, marks: JSON.stringify(before) };
+    exportMore = { ...exportMore, range: 'marks' };
+    saveSettings();
+    updateTimeline();
   },
   // The film's time changed: the playhead stays on its moment, and playback goes on from there.
   retimed: seconds => {
@@ -6062,7 +6047,7 @@ $('ed-to-in').onclick = () => seekReview(trimIn);
 $('ed-to-out').onclick = () => seekReview(trimOut);
 $('ed-step-back').onclick = event => { if (replay) seekReview(time - (event.shiftKey ? 1 : 1 / replay.tickRate)); };
 $('ed-step-fwd').onclick = event => { if (replay) seekReview(time + (event.shiftKey ? 1 : 1 / replay.tickRate)); };
-editorShell = createEditorShell({ $, editor: replayEditor, seek: seekReview, jumpToEvent: direction => { if (replay) jumpToEvent(direction); },
+editorShell = createEditorShell({ $, editor: replayEditor, seek: seekReview, foldNotes: () => exportPage?.notes() ?? {}, jumpToEvent: direction => { if (replay) jumpToEvent(direction); },
   playCineFromHere: () => playCineFromPlayhead(),
   previewSegment: () => previewSegment(),
   aspect: () => { const { width, height } = exportSettings(); return width / height; },
@@ -6111,6 +6096,8 @@ function playSpan(start, end) {
 $('play-cine').onclick = playCine;
 $('cam-toggle').onclick = () => { replayEditor.toggleFilmCamera(); needsDraw = true; refresh(); };
 // Slow motion, freezes, trimming, the loop and markers (time-tools.mjs), and the kills in the outliner.
+// The export page marks its range in the timeline while it is open.
+editorShell.onPage(() => updateTimeline());
 createTimeTools({ $, editor: replayEditor, shell: editorShell, rate: $('rate'), soundMode: $('sound-slow'), backMode: $('sound-back'),
   clips: what => killClips((editorShell?.highlights ?? []).filter(row => row.type.startsWith('kill') === (what !== 'movement')), filmSeconds()).map(clip => [clip.start, clip.end]) });
 const momentsPanel = createMomentsPanel({ $, editor: replayEditor, replay: () => replay, weaponName: weaponBaseName, victimName: replayVictimName, scopeOnly: scopeOnlyAim,
@@ -6163,7 +6150,7 @@ createCueTools({ editor: replayEditor, shell: editorShell, host: actorToolsHost,
 createHintBar({ status: $('status'), hint: $('ed-hint'), editor: replayEditor, keymap, state() {
   const { mode, selection, film } = replayEditor;
   return { rendering: Boolean(videoJob), picking: stageThings.picker !== null, dragging: replayEditor.dragging, looking: $('stage').classList.contains('free-look'), recording: shotTools.recording,
-    picked: Object.values(selection).some(picks => picks?.times?.length), noShots: editorShell.page === 'shots' && !film.shots, freeEmpty: mode === 'free' && !film.camera.keys.length, free: mode === 'free', path: mode === 'path' };
+    picked: Object.values(selection).some(picks => picks?.times?.length), noShots: editorShell.showing('moves') && !film.shots, freeEmpty: mode === 'free' && !film.camera.keys.length, free: mode === 'free', path: mode === 'path' };
 } });
 createEditorSettings({ $, keymap, registry: replayEditor.registry });
 // For checks: where the free cam is.
@@ -6287,7 +6274,7 @@ bindTrimHandle($('trim-out-handle'), 'out');
 const fileNames = new WeakMap();
 function fallbackFileName() {
   if (!replay || !replayEditor) return '';
-  const { start, end } = exportSpan(exportMore.range, { ...replayEditor.film, duration: replayEditor.duration }), film = replayEditor.clock;
+  const { start, end } = currentExportSpan(), film = replayEditor.clock;
   const within = t => film.occurrences(t).some(({ f }) => f >= start - 1e-6 && f <= end + 1e-6);
   const kills = takeKills(replay).filter(kill => within(kill.t)).length;
   const run = kills ? null : takeMovement(replay).filter(({ events }) => events.some(({ t }) => within(t))).sort((a, b) => b.events.length - a.events.length)[0];
@@ -6315,7 +6302,7 @@ function showRevealButton(video = false) {
 }
 $('video-open').onclick = () => { window.studio?.openLastVideo?.().catch(error => tell(plainError(error))); };
 $('video-reveal').onclick = () => { void window.studio?.revealLastSave?.(); };
-elements.save.onclick = elements['review-save'].onclick = async () => {
+elements['review-save'].onclick = async () => {
   busy = true;
   refresh();
   try { await saveFile('json', takeTextWithCurrentEdit(), 'take'); }
@@ -6377,8 +6364,11 @@ $('video-preset').onchange = () => {
   refreshVideoSummary();
 };
 
+/** How long something is, as the clock writes it but to the nearest hundredth: 1.4999 s is 1.50, not 1.49. */
+function lengthClock(seconds) { return clock(seconds + 0.005); }
 function refreshVideoSummary() {
   refreshExportPreset();
+  showRenderRange();
   const summary = $('video-summary');
   if (!summary) return;
   if (!replay || !reviewing) {
@@ -6389,13 +6379,13 @@ function refreshVideoSummary() {
   if (!replayEditor || !exportPage) return;
   const settings = exportSettings();
   const { fps, speed, width, height } = settings;
-  const span = exportSpan(exportMore.range, { ...replayEditor.film, duration: replayEditor.duration });
+  const span = currentExportSpan();
   const seconds = Math.max(0, span.end - span.start) / speed;
   $('video-shutter').disabled = settings.blend.samples === 1;
   // Size-capped renders say whether the marked range fits; a long one needs a shorter range or a bigger cap.
   const cap = settings.format === 'mp4' && VIDEO_SIZE_TARGETS[settings.quality];
   const fit = cap && { megabytes: cap / 1e6, fits: sizedVideoBitrate(cap, seconds, { audio: settings.audio, width, height, fps }).fits };
-  summary.textContent = exportSummary({ ...settings, seconds, fit }, clock);
+  summary.textContent = exportSummary({ ...settings, seconds, fit }, lengthClock);
   exportPage.refresh();
   workspace?.refresh();
 }
@@ -6521,7 +6511,7 @@ function videoStreamFactory(name, opened, { quick, sidecar, beside }) {
   };
 }
 // The look preset written beside an export, so a clip's effects can be imported again.
-const lookSidecar = clip => reviewDetails ? JSON.stringify(replayEditor.presetFile(clip), null, 2) : undefined;
+const lookSidecar = clip => JSON.stringify(replayEditor.presetFile(clip), null, 2);
 
 // Draws what is saved (film-export.mjs) with this page's renderer: video already pauses the regular frame loop, and reusing its
 // context means the map and armory never need a second set of GPU buffers during an export.
@@ -6630,10 +6620,16 @@ async function saveStill({ clean = false, quick = $('video-quick-save').checked,
   else await holdEditor(async () => save(await draw())).catch(error => tell(error.message));
 }
 exportPage = createExportPage({ $, editor: replayEditor, host: {
-  settings: exportSettings, more: () => exportMore, span: () => exportSpan(exportMore.range, { ...replayEditor.film, duration: replay ? replayEditor.duration : 0 }),
-  setMore: patch => { exportMore = normalizeExportMore({ ...exportMore, ...patch }); saveSettings(); },
-  changed: () => { needsDraw = true; refreshVideoSummary(); editorShell.refreshLayout(); renderList?.refresh(); },
-  exporter: filmExport, hold: holdEditor, clock, currentTime: () => time, maxSize: renderer.capabilities.maxTextureSize, saveStill,
+  settings: exportSettings, more: () => exportMore, span: () => currentExportSpan(), spanOf: currentExportSpan,
+  setMore: patch => { if (patch.range) rangeGaveWay = null; exportMore = normalizeExportMore({ ...exportMore, ...patch }); saveSettings(); },
+  changed: () => { needsDraw = true; updateTimeline(); editorShell.refreshLayout(); renderList?.refresh(); },
+  // The finished frame is the one Render video would draw.
+  previewFrame: (...args) => holdEditor(async () => {
+    const camera = elements.camera.value;
+    elements.camera.value = filmedCamera();
+    try { return await filmExport.previewFrame(...args); } finally { elements.camera.value = camera; }
+  }),
+  exporter: filmExport, clock, currentTime: () => time, maxSize: renderer.capabilities.maxTextureSize, saveStill,
   freeMemory: () => window.studio?.freeMemory?.() ?? 0, name: () => ({ typed: fileNames.get(replay) ?? '', fallback: fallbackFileName() }),
   setName: text => { if (replay) fileNames.set(replay, cleanExportName(text)); },
   copyStill: () => holdEditor(async () => {
@@ -6661,7 +6657,6 @@ async function showFilm(take, edit, saved = true) {
   // openReplay would load them too, but gives the editor back once they are there.
   if (target?.nativeArmory) await Promise.allSettled(takeArmorySlots(take).filter(slot => target.nativeArmory.entries.has(slot) && !target.weapons.has(slot)).map(slot => ensureNativeMapWeapon(target, slot)));
   openReplay(take, { saved, edit });
-  reviewDetails = true;
   // A render is going on: nothing may be changed until it is over.
   busy = true;
   refresh();
@@ -6703,10 +6698,10 @@ const renderList = createRenderList({ $, editor: replayEditor, host: {
     if (layer) return 'Finish the recording first.';
     // A clip of the film is the film with its time cut down to it, and all of that.
     const film = clip && { ...retimeFilm(replayEditor.film, clip.time, replayDuration(replay)).film, look: replayEditor.film.look, range: undefined, loop: undefined };
-    const span = film ? { start: 0, end: createFilmClock(clip.time, replayDuration(replay)).duration } : exportSpan(exportMore.range, { ...replayEditor.film, duration: replayEditor.duration });
+    const span = film ? { start: 0, end: createFilmClock(clip.time, replayDuration(replay)).duration } : currentExportSpan();
     if (span.error) return span.error;
     const version = replayEditor.film.versions?.find(row => !row.edit)?.name;
-    const shading = shownShading(), camera = elements.camera.value;
+    const shading = shownShading(), camera = clip ? elements.camera.value : filmedCamera();
     return { name: (clip?.name ?? `${map.name} ${clock(span.start)}${version ? ` ${version}` : ''}`).slice(0, 40), take: replay,
       ref: { key: autosaveName(replay, replayDuration(replay)), map: replay.mapId, frames: replay.frames.length },
       edit: film ? replayEditor.snapshot(shading ? { shading } : undefined, film) : currentEdit(), span: { start: span.start, end: span.end }, settings: exportSettings(),
@@ -6812,12 +6807,11 @@ elements.video.onclick = () => {
   if (reason) return replayEditor.notify(reason);
   exportPage.refresh();
   const { warning } = exportPage;
-  // The camera path is filmed through its camera, also while you are flying yourself.
   const camera = elements.camera.value;
-  if (exportMore.range === 'path' && camera === 'free') elements.camera.value = 'path';
+  elements.camera.value = filmedCamera();
   void runRenderJob(async signal => {
     const settings = exportSettings();
-    const span = exportSpan(exportMore.range, { ...replayEditor.film, duration: replayEditor.duration });
+    const span = currentExportSpan();
     tell(`Rendering ${settings.width}×${settings.height} at ${settings.fps} fps…${warning && ` ${warning}`}`);
     const clip = await filmExport.renderClip(settings, span, { name: takeName(settings.format === 'png' ? 'frames' : ''), quick: $('video-quick-save').checked, signal, progress: showProgress });
     elements.cancel.disabled = true;
@@ -8281,7 +8275,7 @@ function runFrame(now, callbackAge) {
   const frameMs = Math.max(0, now - previous);
   const elapsed = Math.min(0.05, frameMs / 1000);
   previous = now;
-  if (videoJob || atMenu || !map || !viewFor(map) || (reviewing && !reviewDetails)) {
+  if (videoJob || atMenu || !map || !viewFor(map)) {
     if (fpsWasRunning) frameLog.pause();
     fpsWasRunning = false;
     return;
@@ -8374,12 +8368,14 @@ function runFrame(now, callbackAge) {
     else if (now - lastHudUpdate >= 50) updatePlayhead();
   }
   const camera = reviewing ? elements.camera.value : 'pov';
-  if (reviewing && reviewDetails && replayEditor.step(elapsed)) needsDraw = true;
+  if (reviewing && replayEditor.step(elapsed)) needsDraw = true;
   const renderTime = running ? simulated + accumulator : simulated;
   const viewTime = reviewing ? time : renderTime;
   // Everything in the take is where the film's clock has it; the camera and the look stay on film time.
   const sceneTime = reviewing ? takeAt(time) : renderTime;
   const temporal = upscalerMode() === 'temporal';
+  // A picture that is due is copied from a frame; frames the temporal upscaler still has to come are waited for.
+  if (takePicture.due && pictureFits() && !(temporal && frameSettle > 0)) needsDraw = true;
   // The dynamic resolution follows play and playback only: whatever stands still is drawn once more at full resolution.
   const resolution = liveResolution.next(now, {
     adaptive: $('dynamic-resolution').value === 'auto' && upscalerMode() === 'off' && (running || (reviewing && playing)),
@@ -8425,14 +8421,14 @@ function runFrame(now, callbackAge) {
   // Hold-only movement indicators update instantaneously every frame
   renderIndicators(pose, running);
   const choice = reviewing ? replayEditor.cameraFor(viewTime) : null;
-  if (reviewing && reviewDetails) refreshReviewOverlays(pose, choice);
+  if (reviewing) refreshReviewOverlays(pose, choice);
   else if (!frameEls.frameGuide.hidden || !frameEls.reviewHud.hidden) frameEls.frameGuide.hidden = frameEls.reviewHud.hidden = true;
 
   if (redraw) {
     const renderStart = performance.now();
     renderer.info.reset();
     const view = viewFor(map);
-    if (reviewing && reviewDetails && !busy) workspace.beforeFrame(now, viewTime);
+    if (reviewing && !busy) workspace.beforeFrame(now, viewTime);
     applyLook(view, motionBlurControl.valueAsNumber, reviewing ? viewTime : undefined, reviewing);
     applyFrame(view, 0, resolution);
     let drawMode = camera;
@@ -8455,7 +8451,9 @@ function runFrame(now, callbackAge) {
         drawSplit(choice.split, one => { pose.motionBlurReset = true; view.draw(renderer, pose, setFrameCamera(pose, one), sceneTime); });
       } else view.draw(renderer, pose, drawMode, sceneTime);
     } finally { liveResolution.end(); }
-    if (reviewing && reviewDetails && !busy) workspace.afterFrame();
+    // The last of the temporal frames is the clean one.
+    if (takePicture.due && pictureFits() && (!temporal || frameSettle === 0)) void takePicture.take(renderer.domElement);
+    if (reviewing && !busy) workspace.afterFrame();
     lastResolution = resolution;
     if (validGpuQueue(latencyModeControl.value) > 0 || liveResolution.needsFences()) gpuQueue.submitted(gl, performance.now(), resolution);
     frameBusy = true;
@@ -8573,6 +8571,5 @@ function runFrame(now, callbackAge) {
 
 for (const [name, value] of Object.entries(settingsSnapshot())) savedSettingsJson.set(name, JSON.stringify(value));
 refresh();
-void refreshTakeLibrary();
 void bootstrapAssets();
 frameScheduler.start();

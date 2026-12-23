@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { launchApp, sleep } from './app-session.mjs';
+import { openPage } from './open-page.mjs';
 
 const [takePath, outDir] = process.argv.slice(2);
 const render = process.argv.includes('--render');
@@ -45,7 +46,7 @@ try {
   await tap('Digit2');
   await tap('KeyH', 0, { shiftKey: true });
   await sleep(700);
-  await click('#ed-tab-actors');
+  await evaluate(openPage('actors'));
   await sleep(500);
   results.people = await people();
   await shot('01-page');
@@ -170,7 +171,7 @@ try {
   await sleep(500);
   await shot('14-imported');
   // A camera that goes round an actor and one out of his eyes.
-  await click('#ed-tab-camera');
+  await evaluate(openPage('camera'));
   await run('cameraNew');
   await evaluate(`(() => { const rig = document.getElementById('cam-rig'); rig.value = 'eyes'; rig.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
   results.subjects = await evaluate(`[...document.querySelectorAll('section[data-panel=follow] select')].map(list => [...list.options].map(option => [option.value, option.textContent]))`);

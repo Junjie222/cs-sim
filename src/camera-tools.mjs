@@ -88,7 +88,7 @@ export function createCameraTools({ $, editor, shell, actors, clear, throws = ()
   }
   function nextCamera() {
     const list = camerasOf(film());
-    if (list.length < 2) return notify('There is one camera. Make another on the Camera page.');
+    if (list.length < 2) return notify('There is one camera. Make another under Camera, More.');
     const next = list[(list.findIndex(other => cameraId(other) === cameraId(camera())) + 1) % list.length];
     editor.chooseCamera(cameraId(next));
     notify(cameraName(next));
@@ -369,7 +369,7 @@ export function createCameraTools({ $, editor, shell, actors, clear, throws = ()
   let measured = null;
   // Measuring walks the whole path, so it waits until the page is looked at.
   function showPath() {
-    if (measured === camera() || camera().keys.length < 2 || $('editor-camera').hidden) return;
+    if (measured === camera() || camera().keys.length < 2 || shell?.showing?.('path') === false) return;
     measured = camera();
     const { metres, seconds, fastest } = pathNumbers(rough(), editor.subjectAt);
     pathNote.textContent = `${metres.toFixed(1)} m in ${seconds.toFixed(2)} s: ${(metres / seconds).toFixed(1)} m/s on average, ${fastest.toFixed(1)} at most.`;
@@ -532,14 +532,7 @@ export function createCameraTools({ $, editor, shell, actors, clear, throws = ()
     { ...PATH, id: 'keyRoll', label: 'Key the roll', keywords: 'tilt dutch angle track keyframe', when: () => camera().keys.length > 0, run: () => toggleTrackKey('roll') },
   );
 
-  registry.lanes.add(...['lens', 'roll'].map(id => createCameraTrackLane({ editor, id, openPage: () => shell?.openPage?.('camera') })));
-
-  // The page reads top down: which camera, what it follows, its lens, its keys. The page's own sections stay between these.
-  const page = $('editor-camera');
-  const sections = [...(page.querySelectorAll?.('section') ?? [])];
-  const mine = id => sections.find(node => node.dataset.panel === id);
-  const own = sections.filter(node => !node.dataset.panel);
-  if (own.length >= 3 && mine('cameras')) for (const [i, id] of ['cameras', 'follow', 'lens'].entries()) page.insertBefore(mine(id), own[i]);
+  registry.lanes.add(...['lens', 'roll'].map(id => createCameraTrackLane({ editor, id, openPage: () => shell?.openPage?.('lens') })));
 
   // The ways of holding the camera, over the two sliders they set.
   const slide = $('cam-handheld')?.closest?.('label');

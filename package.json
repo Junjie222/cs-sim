@@ -38,6 +38,8 @@
       "src/prepared-catalog.cjs",
     "src/recent-takes.cjs",
     "src/take-files.cjs",
+    "src/take-key.cjs",
+    "src/take-pictures.cjs",
       "src/export-files.cjs",
       "src/export-name.cjs",
       "src/render-status.cjs",

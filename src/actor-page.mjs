@@ -59,7 +59,7 @@ export function createActorPage(tools) {
       go.append(mark, make('span', '', { textContent: name }), make('small', '', { textContent: detail }));
       go.addEventListener('click', () => pick(key === tools.picked ? null : key));
       go.addEventListener('contextmenu', event => { event.preventDefault(); event.stopPropagation(); pick(key); openContextMenu(event.clientX, event.clientY, tools.personMenu(key)); });
-      const eye = smallButton(hidden ? 'Show' : 'Hide', hidden ? 'Back into the scene' : 'Out of the picture and the sound for the whole film. Effects > Show and hide does it for a part, with keys', () => tools.hide(key));
+      const eye = smallButton(hidden ? 'Show' : 'Hide', hidden ? 'Back into the scene' : 'Out of the picture and the sound for the whole film. Show and hide, further down in Scene, does it for a part, with keys', () => tools.hide(key));
       eye.disabled = !editor.enabled();
       row.append(go, eye);
       return row;

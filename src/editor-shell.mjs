@@ -1,10 +1,12 @@
-// The replay editor's frame: top-bar menus and the action search, the outliner, the property tabs, the panel
+// The replay editor's frame: top-bar menus and the action search, the cameras and moments, the rooms of settings, the panel
 // toggles and the timeline's ruler, playhead and lanes. It owns no edit state: every control it adds triggers an
 // existing control (by id) or reads what the editor and the app already show.
 import { aspectValue, editorLayout, rulerStep } from './editor-layout.mjs';
 import { newlyKeyedTracks, normalizeHiddenTracks, soloTrack, storedTracks, TRACK_IDS, trackLayout, withTrack } from './editor-tracks.mjs';
 import { openContextMenu } from './context-menu.mjs';
 import { createRegistryView } from './editor-registry-view.mjs';
+import { placeOf } from './editor-rooms.mjs';
+import { createRoomsView } from './editor-rooms-view.mjs';
 import { createSeams } from './editor-seams.mjs';
 import { fuzzySearch } from './fuzzy-search.mjs';
 import { formatTime as formatSeconds } from './timecode.mjs';
@@ -29,19 +31,21 @@ const CAMERA_NAMES = { pov: 'First person', follow: 'Follow', wide: 'Wide', free
 
 /**
  * Wires the editor's frame. `editor` is the replay editor (undo, redo, setMode, keyboard), `seek` moves the playhead and
- * `jumpToEvent(±1)` steps between highlights and `redraw()` asks the app for a fresh frame after the layout
+ * `jumpToEvent(±1)` steps between highlights, `foldNotes()` answers what the headers of the export page say and `redraw()` asks the app for a fresh frame after the layout
  * changes. Call `update()` whenever the timeline changes.
  */
-export function createEditorShell({ $, editor, seek, jumpToEvent, playCineFromHere = () => {}, previewSegment = () => {}, redraw = () => {}, aspect: exportAspect }) {
+export function createEditorShell({ $, editor, seek, jumpToEvent, foldNotes = () => ({}), playCineFromHere = () => {}, previewSegment = () => {}, redraw = () => {}, aspect: exportAspect }) {
   const body = document.body;
   const panels = { outliner: true, properties: true, timeline: true, ...readStore('ed-panels', {}) };
   const folds = readStore('ed-folds', {});
   // Panel sizes somebody dragged (editor-seams.mjs); the others follow the window.
   let sizes = readStore('ed-sizes', {});
   let shownSizes = {};
-  // A page a feature adds later is shown once it is there.
-  let wantedTab = readStore('ed-tab', 'camera');
-  let tab = 'camera';
+  // The tab of last time; one of the old editor's pages is in one of today's rooms.
+  const lastTab = placeOf(readStore('ed-tab', 'camera'))?.room ?? 'camera';
+  let tab = '';
+  // The room to go back to from the export page.
+  let room = lastTab === 'export' ? 'camera' : lastTab;
   let drawerOpen = false;
   let layoutKey = '';
   let rulerKey = '';
@@ -133,7 +137,9 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, playCineFromHe
     } else panels[name] = !panels[name];
     writeStore('ed-panels', panels);
     layout();
+    syncExportButton();
     update();
+    if (name === 'properties') pageChanged();
   }
   $('ed-toggle-left').onclick = () => togglePanel('outliner');
   $('ed-toggle-right').onclick = () => togglePanel('properties');
@@ -159,20 +165,26 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, playCineFromHe
     closeDrawer();
   });
 
-  // ── Tabs ──
-  const tabButtons = [...document.querySelectorAll('.ed-tabs [role=tab]')];
+  // ── Rooms: four tabs of folds, and the export page that takes their place ──
   const pageListeners = new Set();
-  function showTab(next, { focus = false } = {}) {
-    if (!tabButtons.some(button => button.dataset.tab === next)) return;
+  const pageChanged = () => { for (const listener of pageListeners) listener(tab); };
+  const rooms = createRoomsView({ $, stored: readStore('ed-room-folds', {}), keep: state => writeStore('ed-room-folds', state), changed: () => { pageChanged(); syncSegments(); } });
+  const tabButtons = [...document.querySelectorAll('.ed-tabs [role=tab]')];
+  const pagesHost = document.querySelector('.ed-pages');
+  const scrolled = {};
+  function showTab(id, { focus = false } = {}) {
+    const next = placeOf(id)?.room;
+    if (!next) return;
     const changed = next !== tab;
+    if (changed && tab) scrolled[tab] = pagesHost.scrollTop;
     tab = next;
-    writeStore('ed-tab', tab);
+    if (tab !== 'export') { room = tab; writeStore('ed-tab', tab); }
+    document.querySelector('.inspector').classList.toggle('is-export', tab === 'export');
     for (const button of tabButtons) {
       const chosen = button.dataset.tab === tab;
       button.setAttribute('aria-selected', String(chosen));
       button.tabIndex = chosen ? 0 : -1;
       if (chosen && focus) button.focus();
-      if (chosen) button.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
     }
     for (const page of document.querySelectorAll('.ed-page')) {
       const shown = page.dataset.page === tab;
@@ -181,23 +193,22 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, playCineFromHe
         page.classList.remove('ed-page-in');
         void page.offsetWidth;
         page.classList.add('ed-page-in');
-        page.parentElement.scrollTop = 0;
+        pagesHost.scrollTop = scrolled[tab] ?? 0;
       }
     }
     placeTabPlate();
-    if (changed) for (const listener of pageListeners) listener(tab);
+    syncExportButton();
+    if (changed) pageChanged();
   }
   function placeTabPlate() {
     const chosen = tabButtons.find(button => button.dataset.tab === tab);
     const plate = document.querySelector('.ed-tab-plate');
     if (!chosen || !plate || !chosen.offsetWidth) return;
     plate.style.width = `${chosen.offsetWidth}px`;
-    // With many pages the tabs stand in two rows.
-    plate.style.transform = `translate(${chosen.offsetLeft}px, ${chosen.offsetTop - 3}px)`;
-    plate.style.height = `${chosen.offsetHeight}px`;
+    plate.style.transform = `translateX(${chosen.offsetLeft}px)`;
   }
-  function wireTab(button) {
-    button.addEventListener('click', () => { wantedTab = button.dataset.tab; showTab(button.dataset.tab); });
+  for (const button of tabButtons) {
+    button.addEventListener('click', () => showTab(button.dataset.tab));
     button.addEventListener('keydown', event => {
       const step = event.code === 'ArrowRight' ? 1 : event.code === 'ArrowLeft' ? -1 : 0;
       if (!step) return;
@@ -207,10 +218,37 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, playCineFromHe
       showTab(tabButtons[(at + step + tabButtons.length) % tabButtons.length].dataset.tab, { focus: true });
     });
   }
-  tabButtons.forEach(wireTab);
   new ResizeObserver(placeTabPlate).observe(document.querySelector('.ed-tabs'));
+  /** Opens a room, or the fold or section of that name in it. */
+  function openPage(id) {
+    if (!panels.properties) togglePanel('properties');
+    const place = placeOf(id);
+    if (!place) return;
+    const found = rooms.open(id);
+    showTab(place.room);
+    found?.node?.scrollIntoView({ block: 'nearest' });
+  }
+  /** Shows a control the search found: its fold opens and its row lights up for a moment. */
+  function reveal({ row, fold }) {
+    // The keyboard goes to the setting, not back to where the search was opened from.
+    paletteOpener = null;
+    openPage(fold);
+    row.closest('.ed-more')?.setAttribute('open', '');
+    row.scrollIntoView({ block: 'center' });
+    row.classList.remove('ed-flash');
+    void row.offsetWidth;
+    row.classList.add('ed-flash');
+    row.addEventListener('animationend', () => row.classList.remove('ed-flash'), { once: true });
+    row.querySelector('input, select, button:not(.ed-diamond)')?.focus({ preventScroll: true });
+  }
+  const exporting = () => panels.properties && tab === 'export';
+  function syncExportButton() { $('ed-export').setAttribute('aria-pressed', String(exporting())); }
+  function toggleExport() { if (exporting()) showTab(room); else openPage('export'); update(); }
+  $('ed-export').onclick = toggleExport;
+  $('ed-export-back').onclick = () => { showTab(room); update(); };
+  editor.registry.commands.add({ id: 'exportPage', label: 'Export: make the video', group: 'Export', keys: ['Ctrl+KeyE'], menu: 'file', section: 'export', keywords: 'render save video mp4', run: toggleExport });
 
-  // ── Outliner folds ──
+  // ── The folds of the left side ──
   for (const section of document.querySelectorAll('.ed-ol-section[data-fold]')) {
     const name = section.dataset.fold;
     if (typeof folds[name] === 'boolean') section.open = folds[name];
@@ -344,7 +382,7 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, playCineFromHe
       if (!$('camera').disabled) { if (item.dataset.camera === 'path') editor.watchFilm(); else editor.setMode(item.dataset.camera); }
       update();
     } else if (item.dataset.tab) {
-      showTab(item.dataset.tab);
+      openPage(item.dataset.tab);
     } else if (item.dataset.track) {
       const { track } = item.dataset;
       if (alt && item.classList.contains('ed-lane-eye')) setTracks(soloTrack(hiddenTracks, track, shownIds()));
@@ -455,6 +493,8 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, playCineFromHe
       return !row.item.hidden;
     });
     for (const more of searchRows) rows.push(...more());
+    // The settings themselves, once something is typed: a list of all of them would bury the actions.
+    if (paletteInput.value.trim()) rows.push(...rooms.controls().map(found => ({ label: found.label, group: found.group, words: 'setting', key: '', item: { disabled: false, click: () => reveal(found) } })));
     paletteRows = fuzzySearch(paletteInput.value, rows, row => ({ label: row.label, extra: `${row.group} ${row.words}` }));
     paletteChoice = Math.min(paletteChoice, Math.max(0, paletteRows.length - 1));
     paletteList.replaceChildren(...paletteRows.map((row, index) => {
@@ -532,7 +572,7 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, playCineFromHe
   $('camera').addEventListener('change', () => update());
 
   // ── Highlights: one row per movement event, built when a take loads. Kills are in the rows for the jumps and the snapping, and
-  // in the list of moments above (moments-panel.mjs), so they are not listed twice. ──
+  // in the list of moments (moments-panel.mjs), so they are not listed twice. ──
   function setHighlights(rows) {
     highlightRows = rows;
     const list = $('ed-highlights');
@@ -551,8 +591,6 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, playCineFromHe
     const kills = rows.length - listed.length;
     setText($('ed-kill-count'), kills ? String(kills) : '');
     setText($('ed-highlight-count'), listed.length ? String(listed.length) : '');
-    const section = $('ed-highlights-section');
-    if (typeof folds.highlights !== 'boolean') section.open = listed.length <= 12;
     rulerKey = '';
   }
 
@@ -665,7 +703,7 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, playCineFromHe
     lastTimeline = state;
     if (!inEditor()) return;
     layout();
-    const { time, duration, trimIn, trimOut, hasTake } = state;
+    const { time, duration, hasTake } = state;
     const area = $('timeline');
     movePlayhead(time);
     area.classList.toggle('has-take', hasTake);
@@ -673,9 +711,6 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, playCineFromHe
     if (!hasTake && timelineZoom > 1) setTimelineZoom(1);
     $('ed-zoom-out').disabled = $('ed-zoom-fit').disabled = !hasTake || timelineZoom <= TIMELINE_ZOOM.min;
     $('ed-zoom-in').disabled = !hasTake || timelineZoom >= TIMELINE_ZOOM.max;
-    setText($('ed-mark-in-row').querySelector('.ed-ol-time'), formatSeconds(hasTake ? trimIn : 0));
-    setText($('ed-mark-out-row').querySelector('.ed-ol-time'), formatSeconds(hasTake ? trimOut : 0));
-    $('ed-mark-in-row').disabled = $('ed-mark-out-row').disabled = !hasTake || $('ed-to-in').disabled;
     // Cameras: the selected row, the body's camera colour and the label on the picture.
     const camera = $('camera').value;
     // The camera path is the free cam keyed, so the Free cam row stays lit while you look through it, unless the film's cameras have rows.
@@ -707,6 +742,7 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, playCineFromHe
     setVar(lanes, '--span-a', spanned ? `${(low / 100 * timelineWidth).toFixed(1)}px` : '0px');
     setVar(lanes, '--span-w', spanned ? `${((high - low) / 100 * timelineWidth).toFixed(1)}px` : '0px');
     registered?.syncButtons($('play').disabled);
+    rooms.values(editor.film, { view: $('cam-mode-label').textContent, lens: $('cam-fov-val').textContent, preset: $('look-preset-label').textContent, ...foldNotes() });
     syncSegments();
     syncRanges();
   }
@@ -716,30 +752,27 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, playCineFromHe
   // A camera key is never put on a track nobody can see: the track it went to comes back.
   editor.onFilm((film, before) => { for (const id of newlyKeyedTracks(before, film)) if (hiddenTracks.has(id)) setTrack(id, true); });
   // What features registered: menu items, pages, panels and lanes.
-  registered = createRegistryView({ $, editor, trackHidden: id => hiddenTracks.has(id),
+  registered = createRegistryView({ $, editor, rooms, trackHidden: id => hiddenTracks.has(id),
     lanesChanged() {
       hiddenTracks = normalizeHiddenTracks(readStore('ed-tracks', null), trackIds());
       applyTracks();
       update();
-    },
-    pageAdded(id) {
-      tabButtons.splice(0, tabButtons.length, ...document.querySelectorAll('.ed-tabs [role=tab]'));
-      wireTab($(`ed-tab-${id}`));
-      if (wantedTab === id) showTab(id);
     } });
   hiddenTracks = normalizeHiddenTracks(readStore('ed-tracks', null), trackIds());
 
   // Edits made by code (presets, undo, loading a take) change values without events: catch up now and then.
   setInterval(() => { if (inEditor() && !document.hidden) update(); }, 300);
-  showTab(tabButtons.some(button => button.dataset.tab === wantedTab) ? wantedTab : tab);
+  showTab(room);
   applyTracks();
   registered.refresh();
 
   return { update, movePlayhead, setHighlights, syncCameraFov, syncSegments, showTab, setTimelineZoom, searchRows,
     /** The export's shape changed: the monitor takes it. */
     refreshLayout: () => { if (inEditor()) layout(); },
-    /** Shows a page of the properties panel, opening the panel first when it is closed. */
-    openPage(id) { if (!panels.properties) togglePanel('properties'); wantedTab = id; showTab(id); },
+    /** Shows a room, or the fold or section of that name, opening the panel first when it is closed. */
+    openPage,
+    /** Whether the fold with that name (or the fold that section is in) is open on screen. */
+    showing: id => panels.properties && inEditor() && rooms.showing(id),
     /** The window as it is arranged, and a way to arrange it (workspace-layouts.mjs). What an arrangement leaves out stays. */
     get arrangement() { return { panels: { ...panels }, sizes: { ...sizes }, page: tab, hidden: [...hiddenTracks] }; },
     arrange({ panels: open, sizes: wanted, page, hidden }) {
@@ -748,12 +781,14 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, playCineFromHe
       drawerOpen = false;
       writeStore('ed-panels', panels);
       writeStore('ed-sizes', sizes);
-      if (page) { wantedTab = page; showTab(page); }
+      if (page) showTab(page);
+      syncExportButton();
       if (hidden) setTracks(normalizeHiddenTracks({ hidden }, trackIds())); else { layout(); update(); }
+      pageChanged();
     },
     /** Shows a track that was hidden, for a feature that has just put something on it. */
     showTrack(id) { if (hiddenTracks.has(id)) setTrack(id, true); },
-    /** The page that is open, and `listener(id)` for every other one that is opened. */
+    /** The room that is open, and `listener(id)` whenever another one is, or a fold opens or closes. */
     get page() { return tab; },
     onPage(listener) { pageListeners.add(listener); return () => pageListeners.delete(listener); },
     get timelineZoom() { return timelineZoom; }, get highlights() { return highlightRows; } };

@@ -110,7 +110,7 @@ export function speedCurvePoints(clock, steps = 14) {
 const NS = 'http://www.w3.org/2000/svg';
 const svg = (tag, attributes) => { const el = document.createElementNS(NS, tag); for (const [name, value] of Object.entries(attributes)) el.setAttribute(name, value); return el; };
 
-/** The registered lane (editor-registry.mjs). `openPage()` shows the Time page, where a picked key's numbers are. */
+/** The registered lane (editor-registry.mjs). `openPage(fold)` opens the Time tab at the numbers of what was picked. */
 export function createTimeLane({ editor, openPage = () => {} }) {
   let host, curve, slow, fast, keyHost, lane;
   const keys = timeLaneKeys(() => editor.clock.takeSeconds);
@@ -207,7 +207,7 @@ export function createTimeLane({ editor, openPage = () => {} }) {
         grip.addEventListener('pointerdown', event => resizeHold(block, hold, event));
         block.append(grip);
       }
-      block.addEventListener('dblclick', openPage);
+      block.addEventListener('dblclick', () => openPage('holds'));
       lane.bind(block, clock.filmAt(hold.t));
       blocks.push(block);
     }
@@ -218,7 +218,7 @@ export function createTimeLane({ editor, openPage = () => {} }) {
       mark.style.top = `${100 - 100 * speedHeight(key.v)}%`;
       mark.title = `${speedText(key.v)} at ${formatTime(f)} (click to select, drag sideways to move it, up or down for its speed, double click for its settings)`;
       mark.dataset.take = String(key.t);
-      mark.addEventListener('dblclick', openPage);
+      mark.addEventListener('dblclick', () => openPage('speed'));
       lane.bind(mark, f, { lift: times => liftKeys(mark, key, times) });
       blocks.push(mark);
     }

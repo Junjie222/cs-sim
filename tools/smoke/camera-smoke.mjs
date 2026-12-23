@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { launchApp, sleep } from './app-session.mjs';
+import { openPage } from './open-page.mjs';
 
 const [takePath, outDir] = process.argv.slice(2);
 const render = process.argv.includes('--render');
@@ -38,7 +39,7 @@ try {
   results.menu = await evaluate(`[...document.querySelectorAll('#ed-menu-camera .ed-menu-item')].map(item => item.textContent)`);
   assert.equal(await evaluate(`document.querySelector('.ed-lane-head[data-lane=shots]').hidden`), true, 'no Shots track before there are shots');
 
-  await click('#ed-tab-shots');
+  await evaluate(openPage('shots'));
   await sleep(500);
   await shot('01-shots-page');
   // Every ready-made move, from the player's own take.
@@ -71,7 +72,7 @@ try {
   await sleep(600);
   await shot('02-glide');
   results.twoCameras = { cameras: await cameras(), shots: await shots() };
-  await click('#ed-tab-camera');
+  await evaluate(openPage('camera'));
   await sleep(500);
   await shot('03-camera-page');
   await click('#editor-camera .cam-row:last-of-type');
@@ -130,7 +131,7 @@ try {
   assert.match(results.flight[0], /Recorded/);
 
   // The camera for other programs, and back.
-  await click('#ed-tab-shots');
+  await evaluate(openPage('shots'));
   for (const format of ['py', 'jsx', 'csv', 'json']) {
     await pick('motion', 'For', format);
     await run('cameraExport');

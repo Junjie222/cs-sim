@@ -26,7 +26,6 @@ export function createTimeTools({ $, editor, shell, clips, rate, soundMode, back
   const time = () => editor.film.time;
   const now = () => editor.time;
   const takeNow = () => editor.clock.takeAt(now());
-  const openPage = () => shell.openPage('time');
   /** "Shift+B turns it off." for the key that command has now, or nothing when it has none. */
   const hint = (id, what) => { const key = keymap.keys(id).find(Boolean); return key ? ` ${keyName(key)} ${what}.` : ''; };
 
@@ -64,12 +63,12 @@ export function createTimeTools({ $, editor, shell, clips, rate, soundMode, back
   let freezeSeconds = 1;
   const rewind = { back: 1, speed: 2, again: 1 };
   function freezeHere() {
-    if (holdHere()) { openPage(); return notify('The film already stops here. Set for how long on the Time page.'); }
+    if (holdHere()) { shell.openPage('holds'); return notify('The film already stops here. Set for how long under Time, Freeze and rewind.'); }
     const at = formatTime(now());
     bend('Freeze', addFreeze(time(), takeNow(), freezeSeconds), `Frozen for ${freezeSeconds.toFixed(2)} s from ${at}. Key the camera at both ends to fly around the moment.`);
   }
   function rewindHere() {
-    if (holdHere()) { openPage(); return notify('The film already stops here. Pick another moment to rewind from.'); }
+    if (holdHere()) { shell.openPage('holds'); return notify('The film already stops here. Pick another moment to rewind from.'); }
     if (takeNow() < REWIND_RANGE.back[0]) return notify('There is nothing before this to rewind to.');
     const at = formatTime(now());
     bend('Rewind', addRewind(time(), takeNow(), rewind), `Rewinds ${rewind.back.toFixed(1)} s from ${at}, then plays it again.`);
@@ -132,9 +131,9 @@ export function createTimeTools({ $, editor, shell, clips, rate, soundMode, back
   }
   function addMarker() {
     const { markers } = editor.film;
-    if (markerAt(markers, now())) return notify('There is a marker here already. Rename it on the Time page.');
+    if (markerAt(markers, now())) return notify('There is a marker here already. Rename it under Time, Markers.');
     const name = freeMarkerName(markers);
-    if (editor.editMarkers('Add marker', putMarker(markers, now(), name))) notify(`${name} at ${formatTime(now())}. Name it on the Time page.`);
+    if (editor.editMarkers('Add marker', putMarker(markers, now(), name))) notify(`${name} at ${formatTime(now())}. Name it under Time, Markers.`);
   }
   const dropMarker = marker => editor.editMarkers('Remove marker', editor.film.markers.filter(other => other !== marker));
   function jumpMarker(direction) {
@@ -219,8 +218,7 @@ export function createTimeTools({ $, editor, shell, clips, rate, soundMode, back
     { id: 'previewFaster', label: 'Faster preview', group: 'Timeline', keys: ['Shift+Period'], keywords: 'playback speed 8x 4x', run: () => stepRate(1) },
   );
 
-  registry.lanes.add(createTimeLane({ editor, openPage }));
-  registry.pages.add({ id: 'time', label: 'Time', title: 'Time', subtitle: 'Speed, freezes and length', tape: 'var(--tape-time)', before: 'look' });
+  registry.lanes.add(createTimeLane({ editor, openPage: fold => shell.openPage(fold) }));
 
   // ── The Time page ── (what depends on the playhead is only written again when it changed)
   let speed, ease, speedNote, removeSpeed;
@@ -394,5 +392,5 @@ export function createTimeTools({ $, editor, shell, clips, rate, soundMode, back
   soundMode.addEventListener('change', () => sound.set(soundMode.value));
   backMode.addEventListener('change', () => backwards.set(backMode.value));
 
-  createTimeRuler({ $, editor, openPage, dropMarker, minLoop: MARK_GAP * 4 });
+  createTimeRuler({ $, editor, openPage: () => shell.openPage('markers'), dropMarker, minLoop: MARK_GAP * 4 });
 }

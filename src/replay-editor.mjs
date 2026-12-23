@@ -52,7 +52,7 @@ const LOOK_GROUPS = {
   grainSize: 'Grain', grainColor: 'Grain', sharpen: 'Lens', bloom: 'Glow', bloomSize: 'Glow', halation: 'Glow', flare: 'Glow',
   streak: 'Glow', chromatic: 'Lens', distortion: 'Lens', dof: 'Focus', focus: 'Focus',
 };
-// Light and weather belong to the World page; the rest of the sliders to Look.
+// Light and weather belong to the Scene tab; the rest of the sliders to Look.
 const WORLD_GROUPS = new Set(['Light', 'Sun', 'Weather', 'Atmosphere', 'Reflections']);
 const EXTRA_LABELS = { fogColor: 'Fog colour', sunColor: 'Sun colour', ambientColor: 'Ambient colour', letterbox: 'Letterbox', skybox: 'Sky', ...EXTRA_COLOR_LABELS };
 const labelFor = prop => LOOK_FIELDS[prop]?.label ?? EXTRA_LABELS[prop] ?? LOOK_CHOICES[prop]?.label ?? prop;
@@ -61,7 +61,8 @@ const keyTimes = keys => keys.map(key => key.t);
 
 /**
  * Owns the film being edited (film-model.mjs), the replay editor's camera (free cam, keyed path, tracking and handheld) and the
- * look panel. The app supplies the playhead and the view; the editor answers which camera to draw each frame.
+ * look panel. The app supplies the playhead and the view; the editor answers which camera to draw each frame. `rangeEdited()` runs
+ * after somebody moved the marks (not for an undo or another take).
  *
  * Everything in here is in film seconds: the playhead, the keys, the marks. `duration` and `subjectAt` are the take's, and
  * `clock` (film-time.mjs) turns one into the other. `retimed(t)` tells the app that the playhead's moment is now at film second
@@ -69,7 +70,7 @@ const keyTimes = keys => keys.map(key => key.t);
  */
 export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTime, seek, duration: takeSeconds, view, changed, notify, saveLook,
   userLooks = () => [], saveUserLooks, exportPreset, mapName, viewmodelSettings, takeWeapons = () => null, finishesChanged,
-  subjectAt: takeSubjectAt, eyesAt: takeEyesAt, chaseAt: takeChaseAt, downAt: takeDownAt, retimed = seek, highlights = () => [] }) {
+  subjectAt: takeSubjectAt, eyesAt: takeEyesAt, chaseAt: takeChaseAt, downAt: takeDownAt, retimed = seek, highlights = () => [], rangeEdited = () => {} }) {
   // Everything the take saves is in the film. The variables below it are only how the editor is looking at it right now.
   const history = createFilmHistory(createFilm());
   const film = () => history.film;
@@ -156,8 +157,12 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     return { dropped };
   }
   const editRange = (label, range, options) => {
-    const next = normalizeRange(range, duration());
-    return !same(next, film().range) && edit(label, { range: next }, options);
+    const next = normalizeRange(range, duration()), before = film().range;
+    // Marks that are there already are still what the render should cover now.
+    if (same(next, before)) { rangeEdited(); return false; }
+    if (!edit(label, { range: next }, options)) return false;
+    rangeEdited(before ?? null);
+    return true;
   };
   const editLoop = (label, loop, options) => {
     const next = normalizeLoop(loop);
@@ -925,7 +930,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     for (const graph of graphs) graph.refresh();
     for (const id of ['cam-key-delete', 'cam-key-clear', 'cam-key-ease']) $(id).disabled = !on || !keys.length;
     $('cam-seg-seconds').disabled = $('cam-retime').disabled = !on || keys.length < 2;
-    for (const host of ['look-controls', 'world-controls']) for (const input of $(host).querySelectorAll('input')) input.disabled = !on;
+    for (const { input } of sliders.values()) input.disabled = !on;
     refreshSunPad(true);
     for (const button of [...atmosphereTools.querySelectorAll('button'), ...reflectionTools.querySelectorAll('button')]) button.disabled = !on;
     $('play-cine').disabled = !on || !cineReady();
@@ -1152,7 +1157,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   /** Redraws the pad for the camera as it is now (it turns with the view). */
   function refreshSunPad(force = false) {
     const now = performance.now();
-    if (!force && (now - sunPadTime < 90 || sunTools.closest('[hidden]') || !sunTools.isConnected)) return;
+    if (!force && (now - sunPadTime < 90 || sunTools.closest('[hidden], details:not([open])') || !sunTools.isConnected)) return;
     sunPadTime = now;
     const info = mapSunInfo();
     const on = enabled() && info.available;
@@ -1204,11 +1209,10 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   reflectionRow.append(...REFLECTION_PRESETS.map(([text, title, values]) => sunButton(text, title, () => updateLook(`${text} reflections`, { ...values, preset: 'custom' }))));
   reflectionTools.append(reflectionRow);
 
-  // The sliders sit in groups; a header goes before the first slider of each group. Light and weather go on the World
-  // page, the rest on the Look page.
+  // The sliders sit in groups, each a section of its own that editor-rooms.mjs puts in a fold ("look-colour", "look-weather").
   const lookRows = [];
   const worldRows = [];
-  let lookGroup = '';
+  let lookGroup = '', groupRows = null;
   // Each group's sliders stay together, in the order the groups first appear.
   const groupOrder = [...new Set(Object.keys(LOOK_FIELDS).filter(name => !LOOK_FIELDS[name].own).map(name => LOOK_GROUPS[name] ?? 'More'))];
   const groupedFields = Object.entries(LOOK_FIELDS).filter(([, field]) => !field.own)
@@ -1230,14 +1234,17 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     const rows = WORLD_GROUPS.has(group) ? worldRows : lookRows;
     if (group !== lookGroup) {
       lookGroup = group;
-      const header = Object.assign(document.createElement('div'), { className: 'ed-sec-head look-group' });
+      const header = Object.assign(document.createElement('div'), { className: 'ed-sec-head' });
       header.append(Object.assign(document.createElement('span'), { textContent: group }));
-      rows.push(header);
-      if (group === 'Sun') rows.push(sunTools);
-      if (group === 'Atmosphere') rows.push(atmosphereTools);
-      if (group === 'Reflections') rows.push(reflectionTools);
+      groupRows = Object.assign(document.createElement('section'), { className: 'ed-sec' });
+      groupRows.dataset.panel = `look-${group.toLowerCase()}`;
+      groupRows.append(header);
+      rows.push(groupRows);
+      if (group === 'Sun') groupRows.append(sunTools);
+      if (group === 'Atmosphere') groupRows.append(atmosphereTools);
+      if (group === 'Reflections') groupRows.append(reflectionTools);
     }
-    rows.push(label);
+    groupRows.append(label);
   }
   $('look-controls').replaceChildren(...lookRows);
   $('world-controls').replaceChildren(...worldRows);

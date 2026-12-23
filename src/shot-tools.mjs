@@ -37,7 +37,7 @@ export function createShotTools({ $, editor, shell, actors, clear, kills = () =>
   const { registry, notify } = editor;
   const film = () => editor.film;
   const now = () => editor.time;
-  const openPage = () => shell.openPage('shots');
+  const openPage = () => shell.openPage('cuts');
 
   /** What the film shows now, as something to cut back to. */
   function baseView() {
@@ -150,7 +150,6 @@ export function createShotTools({ $, editor, shell, actors, clear, kills = () =>
   let replayButton = null;
   function showReplay() { if (replayButton) replayButton.disabled = !editor.enabled() || !moveSpan(); }
   let whom, side, size, lens, length, cutBox;
-  registry.pages.add({ id: 'shots', label: 'Shots', title: 'Shots', subtitle: 'Moves, cuts and recording', tape: 'var(--ed-accent)', before: 'time' });
   registry.panels.add({ id: 'recipes', page: 'shots', title: 'Ready-made moves', order: 10,
     build(host) {
       const pick = (label, name, options, title) => select({ label, options, title, change: value => { wanted[name] = value; } });
@@ -317,7 +316,7 @@ export function createShotTools({ $, editor, shell, actors, clear, kills = () =>
     editor.chooseCamera(made.id);
     editor.seek(keys[0].t);
     showFlight();
-    notify(`Recorded ${seconds.toFixed(1)} s as ${keys.length} keys. Smoothing can still be changed on the Shots page.`);
+    notify(`Recorded ${seconds.toFixed(1)} s as ${keys.length} keys. Smoothing can still be changed under Camera, Flying and recording.`);
   }
   // Another take was opened: what was flown belongs to the one before.
   editor.onFilm((_film, before) => {

@@ -1,11 +1,11 @@
-// Builds what features registered (editor-registry.mjs) into the editor's frame: menu items for commands, pages with their tab, panel
-// sections, and lanes with a header, a background row and a host to draw in. editor-shell.mjs owns the frame and calls this.
+// Builds what features registered (editor-registry.mjs) into the editor's frame: menu items for commands, panel sections in the rooms
+// (editor-rooms-view.mjs), and lanes with a header, a background row and a host to draw in. editor-shell.mjs owns the frame and calls this.
 
 const el = (tag, className, props = {}) => Object.assign(document.createElement(tag), className ? { className } : {}, props);
 const EYE = '<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><circle cx="8" cy="8" r="2" fill="currentColor"/></svg>';
 
-/** `lanesChanged()` runs when a lane came or went; `pageAdded(id)` when a page did. */
-export function createRegistryView({ $, editor, lanesChanged, pageAdded, trackHidden }) {
+/** `lanesChanged()` runs when a lane came or went. `rooms` is where sections go. */
+export function createRegistryView({ $, editor, rooms, lanesChanged, trackHidden }) {
   const { registry } = editor;
   const lanes = new Map();
   const sections = new Map();
@@ -25,47 +25,14 @@ export function createRegistryView({ $, editor, lanesChanged, pageAdded, trackHi
     menu.append(item);
   }
 
-  function addPage(page) {
-    if (document.querySelector(`.ed-page[data-page="${page.id}"]`)) throw new Error(`The page "${page.id}" already exists.`);
-    const tab = el('button', '', { type: 'button', id: `ed-tab-${page.id}`, textContent: page.label });
-    Object.assign(tab.dataset, { tab: page.id });
-    for (const [name, value] of [['role', 'tab'], ['aria-controls', `editor-${page.id}`], ['aria-selected', 'false']]) tab.setAttribute(name, value);
-    tab.tabIndex = -1;
-    const before = page.before && $(`ed-tab-${page.before}`);
-    const tabs = document.querySelector('.ed-tabs');
-    tabs.insertBefore(tab, before || null);
-    const body = el('div', 'ed-page', { id: `editor-${page.id}`, hidden: true });
-    body.dataset.page = page.id;
-    body.setAttribute('role', 'tabpanel');
-    body.setAttribute('aria-labelledby', tab.id);
-    const title = el('div', 'ed-title');
-    const tape = el('i', 'ed-tape');
-    tape.style.setProperty('--tape', page.tape ?? 'var(--ed-text-faint)');
-    const names = el('div');
-    names.append(el('span', 'ed-title-main', { textContent: page.title ?? page.label }), el('span', 'ed-title-sub', { textContent: page.subtitle ?? '' }));
-    title.append(tape, names);
-    body.append(title);
-    document.querySelector('.ed-pages').append(body);
-    const item = el('button', 'ed-menu-item', { type: 'button', textContent: `${page.label} page` });
-    item.dataset.tab = page.id;
-    item.setAttribute('role', 'menuitemradio');
-    $('ed-menu-view').append(item);
-    pageAdded(page.id);
-  }
-
   function addPanel(panel) {
-    const page = document.querySelector(`.ed-page[data-page="${panel.page}"]`);
-    if (!page) throw new Error(`The panel "${panel.id}" is for a page that does not exist: "${panel.page}".`);
     const section = el('section', 'ed-sec');
     section.dataset.panel = panel.id;
-    section.dataset.order = String(panel.order ?? 100);
     const head = el('div', 'ed-sec-head');
     head.append(el('span', '', { textContent: panel.title ?? '' }));
     const body = el('div', 'ed-panel-body');
     section.append(head, body);
-    // In order among the other registered sections, after the page's own; an Export page keeps its foot last.
-    const next = [...page.querySelectorAll('section[data-panel]')].find(other => Number(other.dataset.order) > (panel.order ?? 100));
-    page.insertBefore(section, next ?? page.querySelector('.ed-export-foot'));
+    rooms.put(section, panel.page);
     panel.build(body, editor);
     sections.set(panel, section);
     refreshPanel(panel);
@@ -82,12 +49,13 @@ export function createRegistryView({ $, editor, lanesChanged, pageAdded, trackHi
   }
   /** The playhead moved: only a panel you can see, and only one that shows something about the moment. */
   function tick(time) {
-    for (const [panel, section] of sections) if (panel.tick && !section.hidden && !section.parentElement.hidden) panel.tick(time);
+    for (const [panel, section] of sections) if (panel.tick && !section.hidden && rooms.showing(panel.id)) panel.tick(time);
   }
-  function refreshPanel(panel) {
+  function refreshPanel(panel, quiet = false) {
     const section = sections.get(panel);
     if (section) section.hidden = panel.shown ? !panel.shown(editor.film) : false;
     panel.refresh?.();
+    if (section && !quiet) rooms.tidy();
   }
 
   function addLane(lane) {
@@ -143,12 +111,12 @@ export function createRegistryView({ $, editor, lanesChanged, pageAdded, trackHi
     }
     if (changed) lanesChanged();
     for (const { lane, count, used } of lanes.values()) if (used) { lane.refresh?.(); count.textContent = lane.count?.() ?? ''; }
-    for (const panel of sections.keys()) refreshPanel(panel);
+    for (const panel of sections.keys()) refreshPanel(panel, true);
+    rooms.tidy();
   }
 
-  const add = { command: addCommand, page: addPage, panel: addPanel, lane: addLane };
-  // Pages first: a panel needs its page.
-  for (const [kind, rows] of [['command', registry.commands.all], ['page', registry.pages.all], ['panel', registry.panels.all], ['lane', registry.lanes.all]]) for (const row of rows) add[kind](row);
+  const add = { command: addCommand, panel: addPanel, lane: addLane };
+  for (const [kind, rows] of [['command', registry.commands.all], ['panel', registry.panels.all], ['lane', registry.lanes.all]]) for (const row of rows) add[kind](row);
   registry.onAdd((kind, rows) => { for (const row of rows) add[kind](row); if (kind === 'lane') refresh(); });
   editor.onFilm(refresh);
   return { refresh, tick, syncButtons, placeLanes, usedLanes, get laneIds() { return [...lanes.keys()]; }, command: id => registry.commands.get(id) };

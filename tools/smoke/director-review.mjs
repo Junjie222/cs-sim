@@ -7,6 +7,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import assert from 'node:assert/strict';
 import { launchApp, sleep } from './app-session.mjs';
+import { openPage } from './open-page.mjs';
 
 const [takePath, outDir] = process.argv.slice(2);
 const app = await launchApp(outDir);
@@ -117,7 +118,7 @@ try {
   await sleep(2500);
   await evaluate(`document.getElementById('trim-reset').click(), document.getElementById('cam-key-clear').click(), true`);
   await evaluate(`document.getElementById('video-quick-save').checked || document.getElementById('video-quick-save').click(), true`);
-  await click('#ed-tab-export');
+  await evaluate(openPage('export'));
   await setValue('video-resolution', 'custom');
   await row('Size', '640x360');
   await setValue('video-fps', '60');
@@ -176,7 +177,7 @@ try {
   await go(kill - 1); await tap('BracketLeft', 0, { shiftKey: true });
   await go(kill + 2); await tap('BracketRight', 0, { shiftKey: true });
   await go(kill + 0.5);
-  await click('#ed-tab-time');
+  await evaluate(openPage('time'));
   await sleep(300);
   await shot('02-before-esc');
   await check('escFreezeGrip', async () => held(await escDrag(`document.querySelector('.time-grip')`, -20, `[document.querySelector('.time-block').style.width, document.getElementById('seek').max]`)));
@@ -224,7 +225,7 @@ try {
     await go(kill - 2); await command('shot-orbit');
     await go(kill + 3); await command('shot-push');
     const before = await lanes();
-    await click('#ed-tab-camera');
+    await evaluate(openPage('camera'));
     await sleep(300);
     await shot('05-two-cameras');
     await evaluate(`[...document.querySelectorAll('#editor-camera button')].find(button => button.title === 'Remove this camera and its shots').click(), true`);
@@ -260,7 +261,7 @@ try {
   await undoAll();
 
   // A canceled MP4 leaves nothing.
-  await click('#ed-tab-export');
+  await evaluate(openPage('export'));
   await row('Save as', 'mp4');
   await setValue('video-resolution', '1080');
   await row('Range', 'film');

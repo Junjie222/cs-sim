@@ -35,8 +35,6 @@ export function createLookTools({ editor, shell, actors, subjectAt, camera, sun,
   /** Added to a message about focus on somebody who is dead at the playhead. */
   const bodyNote = subject => subject === 'player' || subject.startsWith('bot:') ? editor.bodyNote(subject === 'player' ? undefined : Number(subject.slice(4)), now(), 'the focus') : '';
   const marks = () => rangeSpan(editor.film.range, editor.duration);
-  /** Opens a page at one of its panels. */
-  const reveal = (page, panel) => { shell.openPage(page); document.querySelector(`.ed-page[data-page="${page}"] [data-panel="${panel}"]`)?.scrollIntoView({ block: 'nearest' }); };
   let focusAid = 0;
 
   // ── Focus (Look page) ──
@@ -140,7 +138,6 @@ export function createLookTools({ editor, shell, actors, subjectAt, camera, sun,
     } });
 
   // ── Fade, styles (Effects page) ──
-  registry.pages.add({ id: 'effects', label: 'Effects', title: 'Effects', subtitle: 'Styles, players, kills and shaders', tape: 'var(--tape-effects)', before: 'world' });
   function fade(out) {
     keyLook(out ? 'Fade out' : 'Fade in', fadeKeys(editor.lookTracks, now(), 1, out, editor.duration));
     notify(`Fades ${out ? 'out' : 'in'} over a second from ${formatTime(now())}. Move its keys on the Effects track.`);
@@ -208,7 +205,7 @@ export function createLookTools({ editor, shell, actors, subjectAt, camera, sun,
         setHidden(value ? `Show only ${nameOf(value)}` : 'Show everyone', next);
       } });
       hideHost = el('div', 'look-hide');
-      host.append(solo.el, hideHost, note('This can have keys. The Hide buttons on the Actors page take somebody out of the whole film, with their sounds.'), buttons([{ text: 'Open Actors', title: 'Hide somebody for the whole film', run: () => reveal('actors', 'actor-people') }]));
+      host.append(solo.el, hideHost, note('This can have keys. The Hide buttons under Scene, People take somebody out of the whole film, with their sounds.'), buttons([{ text: 'Open People', title: 'Hide somebody for the whole film', run: () => shell.openPage('people') }]));
       editor.addDiamond('hide', solo.el);
     }, refresh: refreshHide });
   editor.onLook(refreshHide);
@@ -229,13 +226,13 @@ export function createLookTools({ editor, shell, actors, subjectAt, camera, sun,
 
   // ── Lens (Effects page) ──
   const set = (label, values) => ({ text: label, run: () => { if (on()) change(label, values); } });
-  registry.panels.add({ id: 'lensFx', page: 'effects', title: 'Lens and air', order: 60,
+  registry.panels.add({ id: 'lensFx', page: 'effects', title: 'In one press', order: 60,
     build(host) {
       host.append(control('lensRain', { text: 'Rain', title: 'Drops on the lens that run down' }), control('lensDrops', { when: value => value.lensRain > 0 }),
         buttons([set('Light flare', { flare: 0.3, streak: 0 }), set('Wide flare', { flare: 0.45, streak: 0.55 }), set('No flare', { flare: 0, streak: 0 })]),
         buttons([set('Fine grain', { grain: 0.14, grainSize: 1, grainColor: 0 }), set('Film grain', { grain: 0.4, grainSize: 1.7, grainColor: 0.35 }), set('No grain', { grain: 0 })]),
         buttons([set('Some dust', { dust: 0.35 }), set('Thick dust', { dust: 0.9 }), set('No dust', { dust: 0 })]),
-        note('Their sliders are on the Look and World pages.'));
+        note('Flare is under Glow, dust under Scene, Weather.'));
     } });
 
   // ── Shader (Effects page) ──
@@ -340,7 +337,7 @@ export function createLookTools({ editor, shell, actors, subjectAt, camera, sun,
     pickedLight = n;
     const values = Object.fromEntries(lightProps(n).map(prop => [prop, DEFAULT_LOOK[prop]]));
     change('Add light', { ...values, [`light${n}`]: 1, ...place(n) });
-    reveal('world', 'lights');
+    shell.openPage('lights');
     notify(`Light ${n} is on. Drag it in the picture, or key it to move it.`);
   }
   const step = value => Math.round(value * 100) / 100;
@@ -410,14 +407,13 @@ export function createLookTools({ editor, shell, actors, subjectAt, camera, sun,
       refreshLights();
     }, refresh: () => refreshLights() });
   editor.onLook(refreshLights);
-  const pageOpen = id => Boolean(document.querySelector(`.ed-page[data-page="${id}"]:not([hidden])`));
-  stageThings.add({ id: 'filmLights', shown: () => pageOpen('world'),
+  stageThings.add({ id: 'filmLights', shown: () => shell.showing('lights'),
     things(t) {
       const value = trackCount(editor.lookTracks) ? editor.lookAt(t) : look();
       return used(value).filter(n => value[`light${n}On`] === 'world').map(n => ({ key: String(n), label: `Light ${n}`, x: value[`light${n}X`], y: value[`light${n}Y`], z: value[`light${n}Z`], tape: value[`light${n}Color`],
         ...(value[`light${n}Cone`] < 180 ? { yaw: value[`light${n}Yaw`] * RAD, pitch: value[`light${n}Pitch`] * RAD } : {}) }));
     },
-    picked: () => pageOpen('world') ? [String(pickedLight)] : [],
+    picked: () => shell.showing('lights') ? [String(pickedLight)] : [],
     pick(key) { pickedLight = Number(key); refreshLights(); },
     place(moves, { gesture, label }) {
       const values = {};
@@ -428,7 +424,7 @@ export function createLookTools({ editor, shell, actors, subjectAt, camera, sun,
       change(label ?? 'Move light', values, gesture);
     },
     menu: key => [{ label: 'Key this light', run: () => keyLight(Number(key)) }, { label: 'Remove light', run: () => removeLight(Number(key)) }],
-    open: () => reveal('world', 'lights') });
+    open: () => shell.openPage('lights') });
 
   // ── The sun over time (World page) ──
   const hours = { at: 12, from: 6, to: 20 };
@@ -463,13 +459,13 @@ export function createLookTools({ editor, shell, actors, subjectAt, camera, sun,
     { id: 'lookCopy', label: 'Copy look', group: 'Look', menu: 'edit', section: 'look', keywords: 'grade colours settings', run: copyLook },
     { id: 'lookPaste', label: 'Paste look', group: 'Look', menu: 'edit', section: 'look', keywords: 'grade colours settings', when: () => Boolean(copied) && on(), run: pasteLook },
     { id: 'lookKeyAll', label: 'Key all animated settings', group: 'Look', menu: 'edit', section: 'look', keywords: 'keyframe effects', when: on, run: keyAnimated },
-    { id: 'focusPick', label: 'Click to focus', group: 'Look', keys: ['Shift+KeyF'], keywords: 'depth of field blur sharp dof', when: on, run: () => { reveal('look', 'focus'); pickFocus(); } },
+    { id: 'focusPick', label: 'Click to focus', group: 'Look', keys: ['Shift+KeyF'], keywords: 'depth of field blur sharp dof', when: on, run: () => { shell.openPage('focus'); pickFocus(); } },
     { id: 'focusKey', label: 'Key focus', group: 'Look', keywords: 'rack pull depth of field dof', when: on, run: keyFocus },
     { id: 'fadeIn', label: 'Fade in here', group: 'Look', keywords: 'black white', when: on, run: () => fade(false) },
     { id: 'fadeOut', label: 'Fade out here', group: 'Look', keywords: 'black white end', when: on, run: () => fade(true) },
     { id: 'exposureEven', label: 'Even out exposure', group: 'Look', keywords: 'auto brightness adapt', when: on, run: () => { void evenOut(); } },
-    { id: 'lightAdd', label: 'Add light in the picture', group: 'Look', keywords: 'lamp spot film', when: on, run: () => { reveal('world', 'lights'); lightInPicture(); } },
-    { id: 'lightCamera', label: 'Add light at the camera', group: 'Look', keywords: 'lamp spot torch flashlight film', when: on, run: () => { shell.openPage('world'); lightAtCamera(); } },
+    { id: 'lightAdd', label: 'Add light in the picture', group: 'Look', keywords: 'lamp spot film', when: on, run: () => { shell.openPage('lights'); lightInPicture(); } },
+    { id: 'lightCamera', label: 'Add light at the camera', group: 'Look', keywords: 'lamp spot torch flashlight film', when: on, run: () => { shell.openPage('lights'); lightAtCamera(); } },
     { id: 'sunSweep', label: 'Sun sweep over the marks', group: 'Look', keywords: 'time lapse day night shadows', when: on, run: sweep },
   );
   refresh();

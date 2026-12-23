@@ -24,12 +24,11 @@ export function createMomentsPanel({ $, editor, replay, weaponName, victimName, 
   const tabs = el('div', 'moments-chips moments-tabs');
   tabs.setAttribute('role', 'group');
   tabs.setAttribute('aria-label', 'Kills or movement');
-  const slow = el('input', '', { type: 'checkbox', checked: true });
-  const slowRow = el('label', 'check moments-slow', { title: 'A clip slows down on its last kill, or on the hardest trick of a run' });
-  slowRow.append(slow, ' Slow motion in clips');
+  // A clip slows down on its last kill, or on the hardest trick of a run; its ▾ menu switches that off.
+  const slow = { checked: true };
   const list = el('ol', 'ed-ol-list moments-list');
   const empty = el('p', 'ed-ol-empty', { textContent: 'None in this take' });
-  $('ed-moments-section').append(tabs, chips, list, empty, slowRow);
+  $('ed-moments-section').append(tabs, chips, list, empty);
   let filter = 'all';
   // Kills or movement; a take with only one of them shows that one.
   let tab = 'kills';
@@ -64,7 +63,8 @@ export function createMomentsPanel({ $, editor, replay, weaponName, victimName, 
     const box = event.currentTarget.getBoundingClientRect();
     const shots = Object.entries(MOMENT_SHOTS).filter(([id]) => id !== 'whip' || moment.kind === 'kill')
       .map(([id, { label }]) => ({ label, disabled: id === 'whip' && !moment.next, run: () => shoot(id, moment, { slow: slow.checked }) }));
-    openContextMenu(box.left, box.bottom + 2, [...shoot ? shots : [], null, addToList && { label: 'Add this clip to the render list', run: () => addToList(moment, slow.checked) }].filter(item => item !== undefined));
+    openContextMenu(box.left, box.bottom + 2, [...shoot ? shots : [], null, addToList && { label: 'Add this clip to the render list', run: () => addToList(moment, slow.checked) },
+      null, { label: 'Slow motion in clips', checked: slow.checked, run: () => { slow.checked = !slow.checked; } }].filter(item => item !== undefined));
   }
   const button = (text, title, run) => {
     const node = el('button', 'moments-do', { type: 'button', textContent: text, title });
@@ -93,9 +93,11 @@ export function createMomentsPanel({ $, editor, replay, weaponName, victimName, 
     return node;
   };
   function killRows({ kills, runs }) {
+    // A handful of kills is read at a glance; the filters are for a long take.
+    chips.hidden = kills.length < 8;
+    if (chips.hidden) filter = 'all';
     const filters = MOMENT_FILTERS.map(([id, label, test]) => ({ id, label, found: kills.filter(test) }));
     if (!filters.find(entry => entry.id === filter)?.found.length) filter = 'all';
-    chips.hidden = kills.length < 2;
     chips.replaceChildren(...filters.filter(entry => entry.id === 'all' || entry.found.length).map(({ id, label, found }) =>
       chip(`${label} ${found.length}`, id === filter, () => { filter = id; draw(); })));
     // The kill a whip can go to: the next one, soon after, of somebody else.
@@ -120,7 +122,6 @@ export function createMomentsPanel({ $, editor, replay, weaponName, victimName, 
     list.replaceChildren(...shown === 'movement' ? moveRows(moves) : killRows(found));
     count.textContent = kills.length + moves.length ? String(kills.length + moves.length) : '';
     empty.hidden = kills.length + moves.length > 0;
-    slowRow.hidden = !empty.hidden;
   }
   // The times on the rows are the film's, so they follow what bends it.
   editor.onFilm((film, before) => { if (!before || film.time !== before.time) draw(); });

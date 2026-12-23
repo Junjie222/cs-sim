@@ -94,6 +94,15 @@ export function exportSpan(choice, { range, loop, camera, duration }) {
   return rangeSpan(range, duration);
 }
 
+/**
+ * What the timeline marks as the part that will be rendered: { start, end, label } in film seconds, or null when there is nothing to
+ * add to the marks. The marks themselves are only named while the export page is open.
+ */
+export function exportBand(choice, span, { open = false, speed = 1 } = {}) {
+  if (span.error || !(span.end > span.start) || (choice === 'marks' && !open)) return null;
+  return { start: span.start, end: span.end, label: `${EXPORT_RANGES[choice]} · ${((span.end - span.start) / speed).toFixed(2)} s` };
+}
+
 /** Roughly the bytes of a video an ffmpeg format makes. */
 export const ffmpegBytes = (format, width, height, frames) => frames * width * height * FFMPEG_FORMATS[format] / 8;
 export const frameCount = (seconds, fps) => Math.max(1, Math.ceil(seconds * fps - 1e-6));

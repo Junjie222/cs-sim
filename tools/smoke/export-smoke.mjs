@@ -6,6 +6,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { launchApp, sleep } from './app-session.mjs';
+import { openPage } from './open-page.mjs';
 
 const [takePath, outDir] = process.argv.slice(2);
 const app = await launchApp(outDir);
@@ -15,6 +16,7 @@ const status = () => evaluate(`document.getElementById('status').textContent`);
 const go = seconds => setValue('seek', seconds, 'input');
 const command = id => evaluate(`(document.querySelector('.ed-menu-item[data-command=${id}]') ?? document.querySelector('#ed-palette-extra [data-command=${id}]')).click(), true`);
 // A row built by export-page.mjs, by its label.
+const range = name => evaluate(`[...document.querySelectorAll('.ed-choice')].find(button => button.textContent.startsWith(${JSON.stringify(name)})).click(), true`);
 const row = (label, value, event = 'change') => evaluate(`(() => { const row = [...document.querySelectorAll('#editor-export label')].find(label => label.textContent.trim().startsWith(${JSON.stringify(label)}));
   const input = row.querySelector('select, input'); if (input.type === 'checkbox') { if (input.checked !== ${JSON.stringify(value)}) input.click(); } else { input.value = ${JSON.stringify(String(value))}; input.dispatchEvent(new Event('${event}')); } return row.hidden; })()`);
 const idle = (ms, what) => waitFor(`document.getElementById('progress-box').hidden && !document.getElementById('play').disabled`, ms, what);
@@ -25,7 +27,7 @@ try {
   await sleep(1000);
   await app.openTake(takePath);
   await sleep(2500);
-  await evaluate(`document.getElementById('trim-reset').click(), document.getElementById('cam-key-clear').click(), document.getElementById('ed-tab-export').click(), true`);
+  await evaluate(`document.getElementById('trim-reset').click(), document.getElementById('cam-key-clear').click(), ${openPage('export')}`);
   await evaluate(`document.getElementById('video-quick-save').checked || document.getElementById('video-quick-save').click(), true`);
   await sleep(500);
   await shot('01-export-page');
@@ -94,8 +96,7 @@ try {
   await tap('KeyG', 0, { shiftKey: true });
   await waitFor(`/Saved .*frame.*png \\(1920/.test(document.getElementById('status').textContent)`, 60_000, 'grab');
   results.grab = await status();
-  await row('Size', '4');
-  await evaluate(`[...document.querySelectorAll('#editor-export label')].filter(label => label.textContent.trim().startsWith('Size')).forEach(row => { const list = row.querySelector('select'); if (list) { list.value = '4'; list.dispatchEvent(new Event('change')); } }), true`);
+  await evaluate(`[...document.querySelectorAll('[data-panel=exportStill] label')].filter(label => label.textContent.trim().startsWith('Size')).forEach(row => { const list = row.querySelector('select'); if (list) { list.value = '4'; list.dispatchEvent(new Event('change')); } }), true`);
   results.stillNote = await evaluate(`[...document.querySelectorAll('#editor-export .fine-print')].map(note => note.textContent).find(text => /passes/.test(text))`);
   const began = Date.now();
   await evaluate(`document.getElementById('video-still').click(), true`);
@@ -108,9 +109,9 @@ try {
   await idle(120_000, 'thumbnail layers');
   results.layers = await status();
 
-  // A cancel takes the folder away; a loop that is off says so instead of rendering.
+  // A cancel takes the folder away; a loop that is off cannot be chosen.
   await row('Save as', 'png');
-  await row('Range', 'film');
+  await range('Whole film');
   const before = await fs.readdir(saveDir);
   await evaluate(`document.getElementById('video').click(), true`);
   await sleep(2500);
@@ -121,11 +122,10 @@ try {
   await idle(60_000, 'cancel');
   results.cancelStatus = await status();
   assert.deepEqual(await fs.readdir(saveDir), before, 'nothing is left of a canceled render');
-  await row('Range', 'loop');
-  results.blocked = await evaluate(`[document.querySelector('.export-blocked').hidden, document.querySelector('.export-blocked').textContent]`);
-  await evaluate(`document.getElementById('video').click(), true`);
-  results.blockedStatus = await status();
-  await row('Range', 'marks');
+  // The loop is off here: it says so and cannot be chosen.
+  results.loopOff = await evaluate(`[...document.querySelectorAll('.ed-choice')].filter(button => button.disabled).map(button => button.textContent)`);
+  assert.ok(results.loopOff.includes('LoopNone'));
+  await range('In to out');
 
   // The seams between the panels.
   const width = () => evaluate(`document.querySelector('.inspector').getBoundingClientRect().width`);
