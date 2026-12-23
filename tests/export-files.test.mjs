@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-const { outputFolder, registerExportFiles, validFrameFile } = createRequire(import.meta.url)('../src/export-files.cjs');
+const { folderForVideo, outputFolder, registerExportFiles, validFrameFile } = createRequire(import.meta.url)('../src/export-files.cjs');
 
 async function setup(t) {
   const root = await mkdtemp(path.join(tmpdir(), 'strafe-export-'));
@@ -67,6 +67,25 @@ test('the output folder is the one chosen, while it exists', async t => {
   await rm(other, { recursive: true });
   assert.equal(await outputFolder(app.app), standard);
   assert.equal((await app.call('export-output-folder', 'reset')).custom, false);
+});
+
+test('each video gets a folder of its own while that is on, whatever happens to the output folder', async t => {
+  const app = await setup(t), standard = path.join(app.root, 'videos', 'cs-sim');
+  await mkdir(path.join(app.root, 'userData'));
+  const other = await mkdtemp(path.join(app.root, 'other-'));
+  assert.equal((await app.call('export-output-folder', 'get')).separate, false);
+  assert.equal(await folderForVideo(app.app, standard, 'clip', 'mp4'), null);
+  assert.equal((await app.call('export-output-folder', 'separate')).separate, true);
+  assert.deepEqual(await folderForVideo(app.app, standard, 'clip', 'mp4'), { folder: path.join(standard, 'clip'), filePath: path.join(standard, 'clip', 'clip.mp4') });
+  // The second of a name is named like its folder, so the two can be told apart anywhere.
+  assert.equal((await folderForVideo(app.app, standard, 'clip', 'mp4')).filePath, path.join(standard, 'clip-2', 'clip-2.mp4'));
+  app.picked.push({ canceled: false, filePaths: [other] });
+  const chosen = await app.call('export-output-folder', 'choose');
+  assert.deepEqual([chosen.folder, chosen.separate], [other, true]);
+  const back = await app.call('export-output-folder', 'reset');
+  assert.deepEqual([back.folder, back.custom, back.separate], [standard, false, true]);
+  assert.equal((await app.call('export-output-folder', 'together')).separate, false);
+  assert.equal(await folderForVideo(app.app, standard, 'clip', 'mp4'), null);
 });
 
 test('only the app itself may call', async t => {

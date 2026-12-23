@@ -7,7 +7,7 @@ app.commandLine.appendSwitch('disable-gpu-vsync');
 // STRAFE_FRAME_LIMITER=1 keeps Chromium's frame limiter, so frames start on the display's refresh (presents still
 // skip the vblank wait): a check of whether the uncapped loop is behind late aim, beside the in-app FPS limit.
 if (process.env.STRAFE_FRAME_LIMITER !== '1') app.commandLine.appendSwitch('disable-frame-rate-limit');
-const { access, appendFile, constants: fsConstants, copyFile, mkdir, open, readdir, readFile, rename, rm, stat, writeFile } = require('node:fs/promises');
+const { access, appendFile, constants: fsConstants, copyFile, mkdir, open, readdir, readFile, rename, rm, rmdir, stat, writeFile } = require('node:fs/promises');
 const { randomUUID } = require('node:crypto');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -20,7 +20,7 @@ const {
 const { createCursorGuard } = require('./cursor-guard.cjs');
 const { listTakeFiles, validRecentName, writeRecentTake } = require('./recent-takes.cjs');
 const { launchTake, takeDetails, validTakeName } = require('./take-files.cjs');
-const { outputFolder, registerExportFiles } = require('./export-files.cjs');
+const { folderForVideo, outputFolder, registerExportFiles } = require('./export-files.cjs');
 const { validExportName } = require('./export-name.cjs');
 const { registerFfmpegExport } = require('./ffmpeg-export.cjs');
 const { registerRenderStatus } = require('./render-status.cjs');
@@ -549,6 +549,10 @@ app.whenReady().then(() => {
       .then(temporaries => temporaries.length ? writeFile(openRenderFile(), JSON.stringify(temporaries)) : rm(openRenderFile(), { force: true }))
       .catch(() => {});
   }
+  async function dropStream({ temporary, folder }) {
+    await rm(temporary, { force: true });
+    if (folder) await rmdir(folder).catch(() => {});
+  }
   // A page that reloads or crashes mid-render never closes its stream: close it here and drop the half-written file.
   function abandonRenders(senderId) {
     exportFiles.abandon(senderId);
@@ -558,14 +562,15 @@ app.whenReady().then(() => {
       if (stream.sender !== senderId) continue;
       videoStreams.delete(token);
       abandoned = true;
-      void stream.handle.close().catch(() => {}).then(() => rm(stream.temporary, { force: true })).catch(() => {});
+      void stream.handle.close().catch(() => {}).then(() => dropStream(stream)).catch(() => {});
     }
     if (abandoned) listOpenRenders();
   }
-  // `beside` names a layer (depth, matte, plate) of the video that was just saved: it goes next to it as <video>-<layer>.
+  // `beside` names a layer (depth, matte, plate) of the video that was just saved: it goes next to it as <video>-<layer>. `folder` in the
+  // answer was made for this video alone, and goes again (while empty) when nothing is saved.
   async function renderDestination(event, { name, extension, label, quick, beside }) {
     if (!validExportName(name)) throw new Error('Save is unavailable.');
-    let filePath;
+    let filePath, made;
     if (beside !== undefined) {
       if (typeof beside !== 'string' || !/^[a-z]{3,12}$/.test(beside) || path.extname(lastSavedPath ?? '').toLowerCase() !== `.${extension}`) throw new Error('Save is unavailable.');
       const base = lastSavedPath.slice(0, -extension.length - 1);
@@ -574,8 +579,10 @@ app.whenReady().then(() => {
         try { await access(candidate); } catch { filePath = candidate; }
       }
       if (!filePath) throw new Error('Too many saved files share this name.');
-    } else if (quick === true) filePath = await quickSavePath(name, extension);
-    else {
+    } else if (quick === true) {
+      made = await folderForVideo(app, await outputFolder(app), name, extension);
+      filePath = made?.filePath ?? await quickSavePath(name, extension);
+    } else {
       const result = await showSaveDialog(BrowserWindow.fromWebContents(event.sender), {
         title: `Save ${label.toLowerCase()}`, defaultPath: `${name}.${extension}`,
         filters: [{ name: label, extensions: [extension] }], properties: ['showOverwriteConfirmation'],
@@ -584,7 +591,11 @@ app.whenReady().then(() => {
       filePath = result.filePath;
     }
     if (path.extname(filePath).toLowerCase() !== `.${extension}`) throw new Error(`Use the .${extension} extension for this export.`);
-    return { filePath, layer: beside !== undefined };
+    if (beside === undefined && quick !== true) {
+      made = await folderForVideo(app, path.dirname(filePath), path.basename(filePath, path.extname(filePath)), extension);
+      filePath = made?.filePath ?? filePath;
+    }
+    return { filePath, folder: made?.folder, layer: beside !== undefined };
   }
   const ffmpegExport = registerFfmpegExport({ app, ipcMain, dialog, fromStudio, destination: renderDestination, sidecar: writeLookSidecar,
     windowOf: event => BrowserWindow.fromWebContents(event.sender), saved: file => { lastSavedPath = file; },
@@ -593,11 +604,11 @@ app.whenReady().then(() => {
     if (!fromStudio(event) || (extension !== 'mp4' && extension !== 'webm')) throw new Error('Save is unavailable.');
     const goal = await renderDestination(event, { name, extension, label: formats.get(extension), quick, beside });
     if (!goal) return null;
-    const { filePath, layer } = goal;
+    const { filePath, layer, folder } = goal;
     const temporary = path.join(path.dirname(filePath), `.strafe-render-${randomUUID()}.tmp`);
     const handle = await open(temporary, 'wx');
     const token = randomUUID();
-    videoStreams.set(token, { handle, temporary, filePath, sender: event.sender.id, size: 0, layer });
+    videoStreams.set(token, { handle, temporary, filePath, folder, sender: event.sender.id, size: 0, layer });
     listOpenRenders();
     return { token, filename: path.basename(filePath) };
   });
@@ -631,7 +642,7 @@ app.whenReady().then(() => {
       await writeLookSidecar(stream.filePath, sidecar);
       return path.basename(stream.filePath);
     }
-    await rm(stream.temporary, { force: true });
+    await dropStream(stream);
     return null;
   });
 

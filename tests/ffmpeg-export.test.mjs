@@ -1,6 +1,6 @@
 // Videos made by an installed ffmpeg: what it is told, what the page may ask for, and what is left behind.
 import assert from 'node:assert/strict';
-import { access, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -39,14 +39,14 @@ test('a relative folder on the search path is never looked into', async () => {
 
 let real = null;
 for await (const file of places()) if (await access(file).then(() => true, () => false)) { real = file; break; }
-async function setup(t) {
+async function setup(t, destination) {
   const root = await mkdtemp(path.join(tmpdir(), 'strafe-ffmpeg-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const calls = new Map(), open = new Set();
   let last = null;
   const event = { sender: { id: 1 }, ok: true };
   const made = registerFfmpegExport({ app: { getPath: () => root }, ipcMain: { handle: (name, run) => calls.set(name, run) }, dialog: {}, windowOf: () => null, fromStudio: event => event.ok,
-    destination: async (_event, { name, extension, beside }) => ({ filePath: path.join(root, `${name}.${extension}`), layer: beside !== undefined }),
+    destination: destination ?? (async (_event, { name, extension, beside }) => ({ filePath: path.join(root, `${name}.${extension}`), layer: beside !== undefined })),
     opened(file, on) { open[on ? 'add' : 'delete'](file); }, saved: file => { last = file; }, sidecar: async () => {} });
   return { root, open, event, made, last: () => last, call: (name, ...args) => calls.get(name)(event, ...args) };
 }
@@ -72,6 +72,18 @@ test('a render through ffmpeg ends as a file, and a canceled one leaves nothing'
   await app.call('ffmpeg-write', file.token, frameOf(9));
   assert.equal(await app.call('ffmpeg-close', file.token, false), null);
   assert.deepEqual((await readdir(app.root)).sort(), info.formats.map(format => `clip-${format}.${MADE[format].extension}`).sort());
+});
+test('the folder made for one video goes again when it is canceled, and stays with it when it is saved', { skip: real ? false : 'no ffmpeg on this computer' }, async t => {
+  let folder;
+  const app = await setup(t, async (_event, { name, extension }) => { await mkdir(folder); return { filePath: path.join(folder, `${name}.${extension}`), folder, layer: false }; });
+  for (const commit of [false, true]) {
+    folder = path.join(app.root, commit ? 'kept' : 'gone');
+    const file = await app.call('ffmpeg-open', details);
+    await app.call('ffmpeg-write', file.token, frameOf(9));
+    await app.call('ffmpeg-close', file.token, commit);
+  }
+  assert.deepEqual(await readdir(app.root), ['kept']);
+  assert.equal((await readdir(path.join(app.root, 'kept'))).length, 1);
 });
 test('a page cannot ask for anything else', async t => {
   const app = await setup(t);

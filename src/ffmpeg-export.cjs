@@ -2,7 +2,7 @@
 // every argument, the program and the file's place are decided here, and no shell is involved.
 const { execFile, spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
-const { access, readFile, readdir, rename, rm, writeFile } = require('node:fs/promises');
+const { access, readFile, readdir, rename, rm, rmdir, writeFile } = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 
@@ -47,7 +47,7 @@ const encodersOf = file => new Promise(resolve => execFile(file, ['-hide_banner'
   (error, out) => resolve(error ? null : formatsOf(out))));
 
 /**
- * `destination(event, { name, extension, label, quick, beside })` answers { filePath, layer } or null when the user cancels, `opened(temporary, on)`
+ * `destination(event, { name, extension, label, quick, beside })` answers { filePath, layer, folder } or null when the user cancels, `opened(temporary, on)`
  * keeps the list of unfinished files, `saved(file)` hears what Show in folder should show, `sidecar(file, text)` writes the look beside it.
  */
 function registerFfmpegExport({ app, ipcMain, dialog, windowOf, fromStudio, destination, opened, saved, sidecar }) {
@@ -84,6 +84,7 @@ function registerFfmpegExport({ app, ipcMain, dialog, windowOf, fromStudio, dest
   async function tidy(render) {
     await rm(render.temporary, { force: true }).catch(() => {});
     if (render.sound) await rm(render.sound, { force: true }).catch(() => {});
+    if (render.folder) await rmdir(render.folder).catch(() => {}); // made for this video; it stays once something is in it
     opened(render.temporary, false);
   }
 

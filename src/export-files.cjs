@@ -16,9 +16,14 @@ const smokeFolder = app => !app.isPackaged && process.env.STRAFE_SMOKE === '1' &
 const choiceFile = app => path.join(app.getPath('userData'), 'output-folder.json');
 const standardFolder = app => smokeFolder(app) || path.join(app.getPath('videos'), 'cs-sim');
 
+// What the user chose: { folder, separate }, either of them left out while it is as it comes.
+async function choices(app) {
+  try { return JSON.parse(await readFile(choiceFile(app), 'utf8')) ?? {}; } catch { return {}; }
+}
+const choose = async (app, change) => writeFile(choiceFile(app), JSON.stringify({ ...await choices(app), ...change }));
 async function chosenFolder(app) {
   try {
-    const { folder } = JSON.parse(await readFile(choiceFile(app), 'utf8'));
+    const { folder } = await choices(app);
     return typeof folder === 'string' && path.isAbsolute(folder) && (await stat(folder)).isDirectory() ? folder : null;
   } catch { return null; }
 }
@@ -34,6 +39,16 @@ async function newFolder(parent, name) {
     try { await mkdir(folder); return folder; } catch (error) { if (error.code !== 'EEXIST') throw error; }
   }
   throw new Error('Too many saved folders share this name.');
+}
+
+/**
+ * With "Make a folder for each video" on, makes the folder of a video that would be `parent`/`name`.`extension` and answers
+ * { filePath, folder }: the video is named like its folder, and its look and layers go in beside it. Null while it is off.
+ */
+async function folderForVideo(app, parent, name, extension) {
+  if ((await choices(app)).separate !== true) return null;
+  const folder = await newFolder(parent, name);
+  return { filePath: path.join(folder, `${path.basename(folder)}.${extension}`), folder };
 }
 
 /** Registers the page's calls. `fromStudio(event)` checks the caller and `saved(file)` hears what Show in folder should show. */
@@ -91,18 +106,20 @@ function registerExportFiles({ app, ipcMain, dialog, clipboard, nativeImage, win
     return path.basename(open.folder);
   });
 
-  // The folder renders go to. The page sees its path, to show it, and how much room is left there.
+  // The folder renders go to, and whether each video gets a folder of its own there. The page sees the path, to show it, and how much
+  // room is left.
   ipcMain.handle('export-output-folder', async (event, action) => {
     check(event);
     if (action === 'choose' && !smokeFolder(app)) {
       const choice = await dialog.showOpenDialog(windowOf(event), { title: 'Choose the output folder', defaultPath: await outputFolder(app),
         properties: ['openDirectory', 'createDirectory'] });
-      if (!choice.canceled && choice.filePaths[0]) await writeFile(choiceFile(app), JSON.stringify({ folder: choice.filePaths[0] }));
-    } else if (action === 'reset') await rm(choiceFile(app), { force: true });
+      if (!choice.canceled && choice.filePaths[0]) await choose(app, { folder: choice.filePaths[0] });
+    } else if (action === 'reset') await choose(app, { folder: undefined });
+    else if (action === 'separate' || action === 'together') await choose(app, { separate: action === 'separate' });
     const folder = await outputFolder(app);
     // The folder itself may not be made yet: ask the drive.
     const disk = await statfs(folder).catch(() => statfs(path.parse(folder).root)).catch(() => null);
-    return { folder, custom: folder !== standardFolder(app), freeBytes: disk ? disk.bavail * disk.bsize : null };
+    return { folder, custom: folder !== standardFolder(app), separate: (await choices(app)).separate === true, freeBytes: disk ? disk.bavail * disk.bsize : null };
   });
 
   ipcMain.handle('export-copy-image', (event, data) => {
@@ -125,4 +142,4 @@ function registerExportFiles({ app, ipcMain, dialog, clipboard, nativeImage, win
   };
 }
 
-module.exports = { outputFolder, registerExportFiles, validFrameFile };
+module.exports = { folderForVideo, outputFolder, registerExportFiles, validFrameFile };
