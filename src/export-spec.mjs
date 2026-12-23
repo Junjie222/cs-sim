@@ -75,15 +75,17 @@ export function fpsRatio(fps) {
 }
 
 /**
- * The film seconds an export covers: the marks, the whole film, from the first to the last camera key, or the loop.
+ * The film seconds an export of a film ({ range, loop, camera: { keys } }) covers: the marks, the whole film, from the first to the last
+ * camera key, or the loop.
  * `error` says why there is nothing to cover.
  */
-export function exportSpan(choice, { range, loop, camera = [], duration }) {
+export function exportSpan(choice, { range, loop, camera, duration }) {
   if (!(duration > 0)) return { start: 0, end: 0, error: 'Open a take first.' };
   if (choice === 'film') return { start: 0, end: duration };
   if (choice === 'path') {
-    if (camera.length < 2) return { start: 0, end: 0, error: 'The camera path needs two keys.' };
-    return { start: Math.max(0, camera[0].t), end: Math.min(duration, camera.at(-1).t) };
+    const keys = camera?.keys ?? [];
+    if (keys.length < 2) return { start: 0, end: 0, error: 'The camera path needs two keys.' };
+    return { start: Math.max(0, keys[0].t), end: Math.min(duration, keys.at(-1).t) };
   }
   if (choice === 'loop') {
     const span = loopSpan(loop, range, duration);

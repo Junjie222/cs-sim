@@ -6812,6 +6812,9 @@ elements.video.onclick = () => {
   if (reason) return replayEditor.notify(reason);
   exportPage.refresh();
   const { warning } = exportPage;
+  // The camera path is filmed through its camera, also while you are flying yourself.
+  const camera = elements.camera.value;
+  if (exportMore.range === 'path' && camera === 'free') elements.camera.value = 'path';
   void runRenderJob(async signal => {
     const settings = exportSettings();
     const span = exportSpan(exportMore.range, { ...replayEditor.film, duration: replayEditor.duration });
@@ -6825,7 +6828,7 @@ elements.video.onclick = () => {
     }
     tell(`Saved ${clip.saved ?? 'the video'}.${clip.note}`);
     if (clip.saved) showRevealButton(settings.format !== 'png');
-  });
+  }).finally(() => { elements.camera.value = camera; needsDraw = true; refresh(); });
 };
 $('video-still').onclick = () => void saveStill({ scale: exportMore.stillScale });
 // A long render is not thrown away by one stray click.

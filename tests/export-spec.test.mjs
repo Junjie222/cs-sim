@@ -28,7 +28,7 @@ test('the range is the marks, the film, the camera path or the loop, or says why
   assert.deepEqual(exportSpan('marks', film), { start: 2, end: 8 });
   assert.deepEqual(exportSpan('film', film), { start: 0, end: 20 });
   assert.match(exportSpan('path', film).error, /two keys/);
-  assert.deepEqual(exportSpan('path', { ...film, camera: [{ t: 3 }, { t: 5 }, { t: 25 }] }), { start: 3, end: 20 });
+  assert.deepEqual(exportSpan('path', { ...film, camera: { keys: [{ t: 3 }, { t: 5 }, { t: 25 }] } }), { start: 3, end: 20 });
   assert.match(exportSpan('loop', film).error, /loop/);
   assert.deepEqual(exportSpan('loop', { ...film, loop: { on: true } }), { start: 2, end: 8 });
   assert.match(exportSpan('film', { duration: 0 }).error, /take/);
