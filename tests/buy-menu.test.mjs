@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
-import { filterFinishes, prettyFinishName } from '../src/buy-menu.mjs';
+import { filterFinishes, gridStep, prettyFinishName } from '../src/buy-menu.mjs';
 
 test('paint-kit file names read as titles', () => {
   assert.equal(prettyFinishName('cu_ak47_aztec', 'AK-47'), 'Aztec');
@@ -34,6 +34,24 @@ test('finish search matches every word, on the shown or the raw name', () => {
   assert.deepEqual(filterFinishes(finishes, 'GOLD rush').map(f => f.id), ['c']);
   assert.deepEqual(filterFinishes(finishes, 'cu_ak').map(f => f.id), ['b']);
   assert.deepEqual(filterFinishes(finishes, 'zzz'), []);
+});
+
+test('arrow keys follow the cards as they are drawn', () => {
+  // Eleven cards, two to a row: 0 1 / 2 3 / ... / 10.
+  const step = (at, key) => gridStep(11, at, key, 2);
+  assert.equal(step(2, 'ArrowDown'), 4);
+  assert.equal(step(3, 'ArrowUp'), 1);
+  assert.equal(step(1, 'ArrowUp'), 1, 'the first row is the top');
+  assert.equal(step(9, 'ArrowDown'), 10, 'the short last row is reached from both columns');
+  assert.equal(step(10, 'ArrowDown'), 10);
+  assert.equal(step(2, 'ArrowRight'), 3);
+  assert.equal(step(3, 'ArrowRight'), 11, 'out on the right');
+  assert.equal(step(10, 'ArrowRight'), 11);
+  assert.equal(step(2, 'ArrowLeft'), -1, 'out on the left');
+  assert.equal(step(5, 'Home'), 0);
+  assert.equal(step(5, 'End'), 10);
+  assert.equal(step(5, 'Enter'), null);
+  assert.equal(gridStep(3, 1, 'ArrowDown', Number.NaN), 2, 'one column when the page has no layout');
 });
 
 test('the page mounts the menu and keeps the ids the app reads', async () => {

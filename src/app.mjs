@@ -6923,8 +6923,7 @@ const mapBrowser = createMapBrowser({
   onOpenFolder: window.studio?.openMapsFolder && openMapsFolder,
   onCheck: () => void refreshMenuMapChoices(true),
 });
-const showMapHero = createMapHero({ hero: $('lobby-hero'), title: $('lobby-map-title'), game: $('lobby-hero-pool'),
-  sites: $('lobby-hero-sites'), tagline: $('lobby-map-tagline'), record: $('lobby-map-pb') });
+const showMapHero = createMapHero({ hero: $('lobby-hero'), title: $('lobby-map-title'), about: $('lobby-map-about'), record: $('lobby-map-pb') });
 const loadingScreen = createLoadingScreen($('loading-screen'));
 const showLobbyProblem = createProblemBox($('lobby-problem'), {
   // A failed map change in the pause menu also ends here, with the map that was played still picked: try the other one.
@@ -6950,7 +6949,7 @@ function refreshLobby(row) {
   const installed = availableMapIds.has(row.id);
   $('play-haven').disabled = busy || restoringLibrary || !installed;
   $('play-sub').textContent = restoringLibrary ? 'Loading…' : busy ? 'Preparing…' : `Play ${row.name}`;
-  $('lobby-map-count').textContent = availableMapIds.size === 1 ? '1 map' : `${availableStandardMaps().length} maps`;
+  $('lobby-map-search').placeholder = availableMapIds.size > 1 ? `Search ${availableStandardMaps().length} maps` : 'Search maps';
   $('haven-status').textContent = restoringLibrary ? 'Looking for installed maps…' : '';
   $('haven-status').hidden = !restoringLibrary;
   const text = settingsError || startupError;

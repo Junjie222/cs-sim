@@ -1,4 +1,4 @@
-// The buy menu: category tabs, one weapon list and, beside it, the finishes of the selected
+// The buy menu: category tabs, the weapons as cards and, beside them, the finishes of the selected
 // weapon. It replaces the category wheel, the silhouette grid, the duplicate price list and the
 // full-screen skin wall, so there is one place to look and one click per decision.
 //
@@ -64,6 +64,27 @@ function setAttr(node, name, value) {
   if (node.getAttribute(name) !== value) node.setAttribute(name, value);
 }
 
+/**
+ * Where an arrow, Home or End key leads from entry `at` of a grid of `count` entries, `columns` to a row.
+ * -1 is out of the grid on the left, `count` out of it on the right; any other key gives null.
+ */
+export function gridStep(count, at, key, columns) {
+  const width = Math.max(1, Math.floor(columns) || 1);
+  switch (key) {
+    case 'Home': return 0;
+    case 'End': return count - 1;
+    case 'ArrowLeft': return at % width ? at - 1 : -1;
+    case 'ArrowRight': return at % width === width - 1 || at === count - 1 ? count : at + 1;
+    case 'ArrowUp': return at < width ? at : at - width;
+    case 'ArrowDown':
+      if (at + width < count) return at + width;
+      // A short last row is reached from any column above it.
+      return Math.floor(at / width) < Math.floor((count - 1) / width) ? count - 1 : at;
+    default: return null;
+  }
+}
+const columnsOf = grid => getComputedStyle(grid).gridTemplateColumns.split(' ').length;
+
 function weaponIcon(src) {
   const box = el('span', 'buy-menu__icon');
   box.setAttribute('aria-hidden', 'true');
@@ -118,7 +139,7 @@ function makeFinishRow(finish) {
     image.src = source;
     swatch.append(image);
   }
-  row.append(swatch, el('span', 'buy-menu__name'), el('span', 'buy-menu__mark'));
+  row.append(swatch, el('span', 'buy-menu__name'));
   return row;
 }
 
@@ -135,7 +156,7 @@ export function createBuyMenu({ onCategory, onEquip, onFinish } = {}) {
   skinHead.append(skinTitle, skinCount);
   const search = el('input', 'buy-menu__search');
   search.type = 'search';
-  search.placeholder = 'Search finishes';
+  search.placeholder = 'Search';
   search.autocomplete = 'off';
   search.setAttribute('aria-label', 'Search finishes');
   search.hidden = true;
@@ -217,6 +238,7 @@ export function createBuyMenu({ onCategory, onEquip, onFinish } = {}) {
         if (!row) { row = makeFinishRow(finish); finishRows.set(id, row); }
         const nameNode = row.children[1];
         setText(nameNode, finish.name);
+        setAttr(row, 'title', finish.name);
         return row;
       });
       skinList.replaceChildren(...nodes);
@@ -225,8 +247,6 @@ export function createBuyMenu({ onCategory, onEquip, onFinish } = {}) {
     for (const row of skinList.children) {
       const on = row.dataset.finish === wanted;
       setAttr(row, 'aria-pressed', String(on));
-      const mark = row.children[2];
-      setText(mark, on ? 'On' : '');
     }
     skinNote.hidden = visible.length > 0 || Boolean(state.busy);
     if (!skinNote.hidden) setText(skinNote, lastFinishes.length ? 'No finish matches that search.' : 'This weapon has no finishes.');
@@ -252,7 +272,7 @@ export function createBuyMenu({ onCategory, onEquip, onFinish } = {}) {
     }
     setText(skinTitle, next.title ?? 'Finishes');
     const count = lastFinishes.length > 1 ? lastFinishes.length - 1 : 0;
-    setText(skinCount, next.busy ? 'Loading…' : count ? `${count} ${count === 1 ? 'finish' : 'finishes'}` : '');
+    setText(skinCount, next.busy ? 'Loading…' : count ? String(count) : '');
     search.hidden = lastFinishes.length < SKIN_SEARCH_FROM;
     renderFinishes();
   }
@@ -280,26 +300,23 @@ export function createBuyMenu({ onCategory, onEquip, onFinish } = {}) {
     }
   });
 
-  // Arrow keys move between rows of a column, and between the weapon list and its finishes.
+  // Arrow keys move over the cards, and from the edge of the weapons to the finishes and back.
   root.addEventListener('keydown', event => {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
     const target = event.target instanceof Element ? event.target.closest('button') : null;
     if (!target) return;
     const column = target.closest('.buy-menu__weapons, .buy-menu__finishes');
     if (!column) return;
-    const rows = [...column.querySelectorAll('button:not(:disabled)')];
-    const at = rows.indexOf(target);
-    let next = null;
-    if (event.code === 'ArrowDown') next = rows[Math.min(rows.length - 1, at + 1)];
-    else if (event.code === 'ArrowUp') next = rows[Math.max(0, at - 1)];
-    else if (event.code === 'Home') next = rows[0];
-    else if (event.code === 'End') next = rows[rows.length - 1];
-    else if (event.code === 'ArrowRight' && column === weapons) {
+    const cards = [...column.querySelectorAll('button')];
+    const to = gridStep(cards.length, cards.indexOf(target), event.code, columnsOf(column));
+    if (to === null) return;
+    let next = cards[to];
+    if (to === cards.length && column === weapons) {
       next = skinList.querySelector('button[aria-pressed="true"]') ?? skinList.querySelector('button');
-    } else if (event.code === 'ArrowLeft' && column === skinList) {
+    } else if (to === -1 && column === skinList) {
       next = weapons.querySelector('.is-focused') ?? weapons.querySelector('button');
     }
-    if (!next) return;
+    if (!next || next.disabled) return;
     event.preventDefault();
     next.focus({ preventScroll: true });
     next.scrollIntoView?.({ block: 'nearest' });

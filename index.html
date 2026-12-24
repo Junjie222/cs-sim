@@ -15,11 +15,11 @@
       <div class="brand-lockup">
         <img class="brand-mark" src="assets/icon.svg" alt="" width="28" height="28">
         <h1>cs-sim</h1>
-        <span id="lobby-map-count" class="lobby-badge">CS2</span>
       </div>
       <!-- The old game tab: tools/smoke still clicks it before it looks for a map. -->
       <button id="lobby-game-cs2" type="button" hidden>CS2</button>
       <div class="lobby-status-right">
+        <button type="button" popovertarget="lobby-keys">Keys</button>
         <button id="lobby-takes" type="button" title="See, open, rename and delete your takes">Takes</button>
         <button id="lobby-open-take" type="button">Load take</button>
       </div>
@@ -27,37 +27,31 @@
 
     <div class="lobby-body lobby-cs-body">
       <div class="lobby-shell">
-        <!-- The map picker (src/map-browser.mjs fills the pills and the grid) -->
+        <!-- The map picker (src/map-browser.mjs fills the filters and the grid) -->
         <section class="lobby-browser" aria-label="Maps">
+          <input id="lobby-map-search" class="lobby-search" type="search" placeholder="Search maps" title="You can also just start typing" aria-label="Search maps" autocomplete="off" spellcheck="false">
           <div class="lobby-browser-bar">
-            <input id="lobby-map-search" class="lobby-search" type="search" placeholder="Search maps, or just type" aria-label="Search maps" autocomplete="off" spellcheck="false">
-            <button id="lobby-map-missing" type="button" class="filter-pill" aria-pressed="false" hidden>Not installed</button>
+            <div id="lobby-map-filters" class="lobby-filters" role="group" aria-label="Map groups" hidden></div>
+            <button id="lobby-map-missing" type="button" class="lobby-filter" aria-pressed="false" hidden>Not installed</button>
           </div>
-          <div id="lobby-map-filters" class="lobby-filter-pills" role="group" aria-label="Map groups" hidden></div>
           <div id="map-cards" class="map-grid" role="group" aria-label="Maps"></div>
           <select id="map-choice" hidden disabled><option value="local-mirage">Mirage</option></select>
         </section>
 
         <aside class="lobby-launch" aria-label="Match settings">
-          <div id="lobby-hero" class="lobby-hero">
-            <div class="lobby-hero-scrim"></div>
-            <div class="lobby-hero-content">
-              <div class="lobby-hero-meta">
-                <span id="lobby-hero-pool" class="hero-chip">Counter-Strike 2</span>
-                <span id="lobby-hero-sites" class="hero-chip muted">A / B · Mid Window</span>
-                <span id="lobby-map-pb" class="hero-chip pb" title="Your best jump on this map" hidden></span>
-              </div>
-              <h2 id="lobby-map-title" class="lobby-map-title">Mirage</h2>
-              <p id="lobby-map-tagline" class="lobby-map-tagline">Classic window-to-cat hops and palace peeks</p>
-            </div>
+          <div id="lobby-hero" class="lobby-hero"></div>
+          <div class="lobby-map-head">
+            <h2 id="lobby-map-title" class="lobby-map-title">Mirage</h2>
+            <span id="lobby-map-pb" class="lobby-map-pb" title="Your best jump on this map" hidden></span>
+            <p id="lobby-map-about" class="lobby-map-about">Counter-Strike 2</p>
           </div>
 
-          <section class="lobby-rows lobby-config-card">
+          <section class="lobby-rows">
             <div class="lobby-row" id="lobby-mode-row">
               <label for="lobby-mode">Mode</label>
               <div class="lobby-pills" id="lobby-mode-pills" role="group" aria-label="Mode">
                 <button type="button" class="seg-pill" data-lobby-mode="practice" aria-pressed="true">Practice</button>
-                <button type="button" class="seg-pill" data-lobby-mode="match" aria-pressed="false">1v5 Bots</button>
+                <button type="button" class="seg-pill" data-lobby-mode="match" aria-pressed="false">1v5 bots</button>
               </div>
               <select id="lobby-mode" hidden>
                 <option value="practice">Practice</option>
@@ -132,18 +126,19 @@
               <div id="lobby-problem" class="lobby-problem" role="alert" hidden></div>
             </div>
           </section>
-
-          <div class="lobby-shortcuts" aria-label="Clip shortcuts">
-            <span><kbd>F10</kbd> Save last 15s</span>
-            <span><kbd>F9</kbd> Record</span>
-            <span><kbd>C</kbd>/<kbd>T</kbd> Checkpoint</span>
-            <span><kbd>F6</kbd>/<kbd>F7</kbd> Route</span>
-            <span id="lobby-hint-buy"><kbd>B</kbd> Armory</span>
-          </div>
         </aside>
       </div>
     </div>
-    <p class="legal-note">Unofficial offline CS2 movement sandbox and replay studio.</p>
+    <p class="legal-note">Unofficial offline CS2 movement sandbox and replay editor</p>
+    <div id="lobby-keys" class="lobby-keys" popover aria-label="Keys while playing">
+      <p><kbd>F10</kbd><span>Save the last 15 seconds</span></p>
+      <p><kbd>F9</kbd><span>Record</span></p>
+      <p><kbd>C</kbd><span>Save a checkpoint</span></p>
+      <p><kbd>T</kbd><span>Go back to it</span></p>
+      <p><kbd>F6</kbd><span>Record a route</span></p>
+      <p><kbd>F7</kbd><span>Play the route</span></p>
+      <p id="lobby-hint-buy"><kbd>B</kbd><span>Buy menu</span></p>
+    </div>
   </main>
 
   <!-- Shown while a map loads (src/map-loading.mjs) -->
@@ -899,7 +894,7 @@
         <button id="engage" type="button" class="primary">Resume</button>
       </div>
       <div class="pause-actions">
-        <button id="settings-buy" type="button">Armory (B)</button>
+        <button id="settings-buy" type="button">Buy menu (B)</button>
         <button id="record" type="button">Record (F9)</button>
         <button id="discard-rec" type="button" hidden>Discard</button>
         <button id="reset" type="button">Restart (Enter)</button>
@@ -1435,7 +1430,7 @@
   <div id="buy" class="overlay side-overlay armory-screen" role="dialog" aria-modal="true" aria-labelledby="buy-dialog-title" hidden>
     <section class="drawer-panel armory-drawer" aria-label="Buy menu">
       <div class="drawer-head">
-        <div>
+        <div class="buy-title">
           <h2 id="buy-dialog-title">Buy menu</h2>
           <p id="buy-round" class="fine-print"></p>
           <p id="skin-status" class="fine-print" role="status"></p>
@@ -1446,13 +1441,6 @@
         </div>
       </div>
       <div id="buy-menu" class="buy-menu-mount"></div>
-      <footer class="buy-footer" aria-label="Buy menu shortcuts">
-        <span><kbd>1-6</kbd> Category</span>
-        <span><kbd>&uarr;</kbd><kbd>&darr;</kbd> Browse</span>
-        <span><kbd>&larr;</kbd><kbd>&rarr;</kbd> Weapons / finishes</span>
-        <span><kbd>Enter</kbd> Choose</span>
-        <span><kbd>Esc</kbd> Back</span>
-      </footer>
     </section>
   </div>
 

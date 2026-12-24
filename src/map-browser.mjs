@@ -238,7 +238,6 @@ function icon(path, size) {
   return svg;
 }
 const STAR = 'M8 1.6l1.95 4.05 4.45.6-3.25 3.1.8 4.42L8 11.65l-3.95 2.12.8-4.42L1.6 6.25l4.45-.6z';
-const TICK = 'M3.4 8.4l3 3 6.2-6.6';
 
 /** An <img> that leaves its box (and its neutral background) behind when the file is missing. */
 export function mapImage(className, src, { lazy = false, onMissing } = {}) {
@@ -260,22 +259,14 @@ function makeTile(row, label) {
   card.dataset.mapName = label;
   card.dataset.mapId = row.id;
   card.dataset.mapCode = row.code;
-  card.title = row.tagline ? `${row.name}: ${row.tagline}` : row.name;
-  card.style.setProperty('--card-accent', row.accent ?? '#7db8ff');
-  const body = el('span', 'map-card-body');
-  const badge = mapBadgeUrl(row);
-  if (badge) body.append(mapImage('map-card-badge', badge, { lazy: true }));
+  card.title = [row.name, row.sites ?? row.region, row.tagline].filter(Boolean).join('\n');
+  const picture = el('span', 'map-card-picture');
+  picture.append(mapImage('map-card-thumb', mapPictureUrl(row), { lazy: true, onMissing: () => card.classList.add('no-picture') }));
   const text = el('span', 'map-card-text');
-  const note = el('span', 'map-card-sub', row.sites ?? row.region ?? '');
-  // The CS:GO mark on the tile already says what the name says in brackets.
+  const note = el('span', 'map-card-note');
+  // The CS:GO note on the tile already says what the name says in brackets.
   text.append(el('span', 'map-card-name', row.name.replace(/ \(CS:GO\)$/, '')), note);
-  const tick = el('span', 'map-card-tick');
-  tick.append(icon(TICK, 12));
-  body.append(text, tick);
-  card.append(mapImage('map-card-thumb', mapPictureUrl(row), { lazy: true }), el('span', 'map-card-scrim'), el('span', 'map-card-accent'));
-  const tag = mapTag(row);
-  if (tag) card.append(el('span', `map-card-tag${mapGroup(row) === 'kz' ? ' kz' : ''}`, tag));
-  card.append(body);
+  card.append(picture, text);
   const star = el('button', 'map-star');
   star.type = 'button';
   star.tabIndex = -1;
@@ -326,12 +317,11 @@ export function createMapBrowser({ search, chips, missingToggle, grid, maps, sta
     const nodes = view.chips.map(({ id, name, count }) => {
       let chip = have.get(id);
       if (!chip) {
-        chip = el('button', 'filter-pill');
+        chip = el('button', 'lobby-filter', name);
         chip.type = 'button';
         chip.dataset.mapFilter = id;
-        chip.append(el('span', '', name), el('span', 'filter-pill-count'));
       }
-      setText(chip.lastElementChild, String(count));
+      setAttr(chip, 'title', count === 1 ? '1 map' : `${count} maps`);
       setAttr(chip, 'aria-pressed', String(id === view.group));
       return chip;
     });
@@ -339,7 +329,7 @@ export function createMapBrowser({ search, chips, missingToggle, grid, maps, sta
     const missing = maps.filter(row => !installed.has(row.id)).length;
     missingToggle.hidden = !missing;
     setAttr(missingToggle, 'aria-pressed', String(state.showMissing));
-    setText(missingToggle, `Not installed (${missing})`);
+    setText(missingToggle, `${missing} not installed`);
     missingToggle.title = state.showMissing ? 'Hide the maps that are not installed' : 'Also list the maps that are not installed';
   }
 
@@ -364,14 +354,15 @@ export function createMapBrowser({ search, chips, missingToggle, grid, maps, sta
     return box;
   }
 
-  function patch(entry) {
+  function patch(entry, section) {
     const { row, card, star, note } = entry;
     const chosen = row.id === selectedId;
     const absent = !installed.has(row.id);
     const starred = state.favourites.includes(row.id);
     setAttr(card, 'aria-pressed', String(chosen));
     card.classList.toggle('is-missing', absent);
-    setText(note, absent ? 'Not installed' : row.sites ?? row.region ?? '');
+    // Under its own heading a CS:GO map needs no mark.
+    setText(note, absent ? 'Not installed' : section === 'csgo' ? '' : mapTag(row));
     if (card.disabled !== disabled) card.disabled = star.disabled = disabled;
     setAttr(star, 'aria-pressed', String(starred));
     const hint = starred ? `Remove ${entry.label} from favourites` : `Add ${entry.label} to favourites`;
@@ -392,15 +383,17 @@ export function createMapBrowser({ search, chips, missingToggle, grid, maps, sta
       drawn = key;
       const focused = grid.contains(document.activeElement) ? document.activeElement : null;
       const nodes = view.empty ? [emptyState()] : view.sections.flatMap(section => {
-        const head = el('h2', 'map-section', section.name);
-        if (section.id !== 'results') head.append(el('span', '', String(section.maps.length)));
-        return [head, ...section.maps.map(row => tileFor(row).tile)];
+        return [el('h2', 'map-section', section.name), ...section.maps.map(row => tileFor(row).tile)];
       });
       grid.replaceChildren(...nodes);
       // Starring a map moves its tile; the keyboard stays on it.
       if (focused?.isConnected && focused !== document.activeElement) focused.focus({ preventScroll: true });
     }
-    for (const row of listed) patch(tileFor(row));
+    patchAll();
+  }
+
+  function patchAll() {
+    for (const section of view.sections) for (const row of section.maps) patch(tileFor(row), section.id);
   }
 
   function setQuery(next) {
@@ -414,7 +407,7 @@ export function createMapBrowser({ search, chips, missingToggle, grid, maps, sta
     const entry = tiles.get(id);
     if (!entry) return;
     focusId = id;
-    for (const section of view.sections) for (const row of section.maps) patch(tileFor(row));
+    patchAll();
     entry.card.focus();
   }
 
@@ -514,7 +507,7 @@ export function createMapBrowser({ search, chips, missingToggle, grid, maps, sta
 }
 
 /** The picked map's picture, name and best jump above the Play button. */
-export function createMapHero({ hero, title, game, sites, tagline, record }) {
+export function createMapHero({ hero, title, about, record }) {
   let shown = null;
   return (row, best) => {
     const label = jumpRecordLabel(best);
@@ -522,18 +515,15 @@ export function createMapHero({ hero, title, game, sites, tagline, record }) {
     setText(record, label);
     if (shown === row.id) return;
     shown = row.id;
-    hero.style.setProperty('--hero-accent', row.accent ?? '#7db8ff');
     // The new picture goes below the old one, which stays until this one can be drawn, so the box never flashes empty.
     const clear = () => {
       if (shown === row.id) for (const other of hero.querySelectorAll('.lobby-hero-picture')) if (other !== picture) other.remove();
     };
-    const picture = mapImage('lobby-hero-picture', mapPictureUrl(row), { onMissing: clear });
-    picture.addEventListener('load', clear, { once: true });
+    const picture = mapImage('lobby-hero-picture', mapPictureUrl(row), { onMissing: () => { clear(); if (shown === row.id) hero.hidden = true; } });
+    picture.addEventListener('load', () => { clear(); if (shown === row.id) hero.hidden = false; }, { once: true });
     hero.prepend(picture);
     setText(title, row.name);
-    setText(game, mapGameName(row));
-    setText(sites, row.sites ?? row.region ?? '');
-    sites.hidden = !sites.textContent;
-    setText(tagline, row.tagline ?? (row.external ? '' : row.region ?? ''));
+    const game = mapGameName(row), where = row.sites ?? row.region;
+    setText(about, where && where !== game ? `${game}, ${where}` : game);
   };
 }
