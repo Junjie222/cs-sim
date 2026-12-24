@@ -8,7 +8,7 @@ CS2 bakes most local lights into the irradiance lightmap, but a light with direc
 live: only its shadow is baked, as one channel of the lightmap direct_light_shadows (the light's bakedshadowindex;
 the sun uses another). Without these lights the places they light stay dark: Train's A site, Nuke and Ancient.
 This tool writes what the app needs to light them live. The numbers of a light are built from its entity keys as Source 2
-Viewer (MIT) does it in SceneLight.cs; src/local-scene.mjs says what they do:
+Viewer (MIT) does it in SceneLight.cs; src/light-shapes.mjs says what they do:
 
 - stationary-lights.json: each stationary light_barn and light_omni2 in numbers, in Source units:
   the world-to-frustum matrix, the inverse-square anchor, the near and far skirts, the distance and angle fades,
@@ -302,7 +302,7 @@ def limit(value):
 
 
 def lamp_reach(c, point, depth):
-    """lampReach of src/local-scene.mjs: how much of the light arrives at a point, and the direction to the lamp."""
+    """lampReach of src/light-shapes.mjs: how much of the light arrives at a point, and the direction to the lamp."""
     near, far, offset, rate = c['fade']
     reach = (limit(depth * near) if near > 0 else 1.0) * (limit((1 - depth) * far) if far > 0 else 1.0)
     place, anchor = c['position'][:3], c['position'][3]
@@ -324,7 +324,7 @@ def lamp_reach(c, point, depth):
 
 
 def lamp_mask(shape, across):
-    """lampMask of src/local-scene.mjs: 1 in the lit part of the beam, 0 at its edge."""
+    """lampMask of src/light-shapes.mjs: 1 in the lit part of the beam, 0 at its edge."""
     size, p = np.array(shape[:2], float), np.abs(np.asarray(across, float))
     if shape[2] <= 0:
         lit = np.clip((1 - p) / np.maximum(1 - size, 1e-6), 0, 1)
