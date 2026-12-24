@@ -7,6 +7,9 @@
 --players  folder with ct.glb and t.glb from tools/cs2/build-team-animations.py
 --maps     maps folder (default: the app's)
 --only     only these packs, for example de_mirage,de_nuke
+--also     weapons of the stage that slots.json does not list, for example 51:M4A4,52:M4A1-S
+--shared   a folder to write instead of the maps: the files and shared.json, from which install-cs-map.py --shared gives every
+           map its weapons, sounds and players
 
 Without --apply it only says what it would do. Rows of slots that are not in the given folders stay as they are. The files are
 copied into de_mirage and hard-linked into the other packs. On a computer without any map yet it starts de_mirage with the weapons
@@ -42,9 +45,9 @@ def record(files, relative, source):
     return {'file': relative, 'sha256': digest(source)}
 
 
-def read_stage(stage, files):
+def read_stage(stage, files, also=()):
     rows = []
-    for row in slot_rows():
+    for row in [*slot_rows(), *also]:
         name = f'source-armory/slot-{row["slot"]}'
         if not (stage / f'{name}.glb').is_file():
             continue
@@ -54,11 +57,13 @@ def read_stage(stage, files):
         rows.append({**entry, 'firstPerson': record(files, f'{name}-pov.glb', stage / f'{name}-pov.glb')})
     if not rows:
         raise SystemExit(f'{stage} holds no source-armory/slot-<n>.glb')
-    return rows
+    return sorted(rows, key=lambda row: row['slot'])
 
 
-def read_sounds(folder, files):
+def read_sounds(folder, files, slots=None):
     rows = json.loads((folder / 'armoryAudio.json').read_text(encoding='utf-8'))
+    if slots is not None:
+        rows = [row for row in rows if row['slot'] in slots]
     for row in rows:
         for clip in (clip for action, clips in row.items() if action != 'slot' for clip in clips):
             if record(files, clip['file'], folder / 'wav' / Path(clip['file']).name) != clip:
@@ -85,6 +90,18 @@ def place(source, target, link):
     os.replace(staged, target)
 
 
+def write_json(path, document):
+    staged = path.with_name(path.name + '.staging')
+    staged.write_text(json.dumps(document, indent=2), encoding='utf-8')
+    os.replace(staged, path)
+
+
+def write_shared(folder, files, new):
+    for relative, source in files.items():
+        place(source, folder / relative, link=True)
+    write_json(folder / 'shared.json', {'schema': 'cs-sim-shared-1', **new})
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--stage', type=Path)
@@ -92,6 +109,8 @@ def main():
     parser.add_argument('--players', type=Path)
     parser.add_argument('--maps', type=Path, default=maps_folder())
     parser.add_argument('--only', default='')
+    parser.add_argument('--also', default='')
+    parser.add_argument('--shared', type=Path)
     parser.add_argument('--apply', action='store_true')
     args = parser.parse_args()
     if not (args.stage or args.sounds or args.players):
@@ -99,11 +118,23 @@ def main():
 
     files, new = {}, {}
     if args.stage:
-        new['armory'] = read_stage(args.stage, files)
+        also = [{'slot': int(slot), 'name': name} for slot, _, name in (row.partition(':') for row in args.also.split(',') if row)]
+        new['armory'] = read_stage(args.stage, files, also)
     if args.sounds:
-        new['armoryAudio'] = read_sounds(args.sounds, files)
+        # Into shared/ goes no sound of a weapon that could not be made.
+        new['armoryAudio'] = read_sounds(args.sounds, files, {row['slot'] for row in new.get('armory', [])} if args.shared else None)
     if args.players:
         new['teamModels'] = {team: record(files, f'source-teams/{team}.glb', args.players / f'{team}.glb') for team in ('t', 'ct')}
+
+    if args.shared:
+        if set(new) != {'armory', 'armoryAudio', 'teamModels'}:
+            parser.error('--shared needs --stage, --sounds and --players')
+        print(f'{len(new["armory"])} weapons, sounds of {len(new["armoryAudio"])} slots, 2 player models ({len(files)} files) -> {args.shared}')
+        if args.apply:
+            write_shared(args.shared, files, new)
+        else:
+            print('Nothing was written. Pass --apply to install.')
+        return
 
     only = {name for name in args.only.split(',') if name}
     packs = sorted((path.name for path in args.maps.glob('*') if path.name.startswith(PREFIXES) and (path / 'map-manifest.json').is_file()),
@@ -140,9 +171,7 @@ def main():
                 manifest[key] = merged(manifest.get(key), new[key])
         if 'teamModels' in new:
             manifest['teamModels'] = new['teamModels']
-        staged = manifest_path.with_name(manifest_path.name + '.staging')
-        staged.write_text(json.dumps(manifest, indent=2), encoding='utf-8')
-        os.replace(staged, manifest_path)
+        write_json(manifest_path, manifest)
         first = first or pack
         print(f'{name}: {len(manifest.get("armory", []))} weapons, sounds of {len(manifest.get("armoryAudio", []))} slots')
 

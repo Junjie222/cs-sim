@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 // Package a locally supplied first-person glove and its own textures. Keep
 // optional layers separate so installing gloves never rewrites map manifests.
 const [source, maps] = process.argv.slice(2);
-if (!source || !maps) throw Error('Usage: node tools/cs2/install-gloves.mjs <glove_hardknuckle.glb> <maps directory>');
+if (!source || !maps) throw Error('Usage: node tools/cs2/install-gloves.mjs <glove_hardknuckle.glb> <maps directory, or one folder with source-teams/>');
 const bytes = fs.readFileSync(source);
 const end = 20 + bytes.readUInt32LE(12);
 const doc = JSON.parse(bytes.toString('utf8', 20, end));
@@ -35,7 +35,8 @@ bin.writeUInt32LE(size); bin.write('BIN', 4);
 const packed = Buffer.concat([header, json, Buffer.alloc(length - json.length, 32), bin, ...parts]);
 const file = 'source-teams/ct-hands.glb';
 const sha256 = createHash('sha256').update(packed).digest('hex');
-for (const dir of fs.readdirSync(maps).filter(name => /^de_\w+$/.test(name))) {
+const packs = fs.existsSync(path.join(maps, 'source-teams')) ? ['.'] : fs.readdirSync(maps).filter(name => /^de_\w+$/.test(name));
+for (const dir of packs) {
   const root = path.join(maps, dir);
   if (!fs.existsSync(path.join(root, 'source-teams/ct.glb'))) continue;
   for (const [name, data] of [[file, packed], ['source-teams/ct-hands.json', Buffer.from(JSON.stringify({ file, sha256 }))]]) {

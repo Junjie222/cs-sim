@@ -4,7 +4,8 @@
 
 Everything comes from the installed game, which is only read. A single sound is the game's file decoded to WAV. Draw sounds are
 mixed from the events the game's own draw clip fires, as tools/cs2/extract-weapon-audio.py does for the other weapons. The
-reloads of slots 32, 43, 44 and 45 are put together from the samples and times below. Source 2 Viewer decodes the files, and
+reloads of slots 32, 43, 44 and 45 are put together from the samples and times below. The M4s (51 and 52) are not in slots.json:
+name them with --slots, or let extract-weapon-audio.py make them with the other weapons. Source 2 Viewer decodes the files, and
 ffmpeg those the game keeps as MP3. install-base.py --sounds <out> puts the result into the map packs.
 """
 import argparse
@@ -72,6 +73,10 @@ SOUNDS = {
                      'Weapon_USP.Clipout': ('weapons/usp/usp_clipout', 1.0), 'Weapon_USP.Clipin': ('weapons/usp/usp_clipin', .3),
                      'Weapon_USP.AddAmmo': ('weapons/usp/usp_addammo_01', .6), 'Weapon_USP.Slideback': ('weapons/usp/usp_slideback', 1.0),
                      'Weapon_USP.Sliderelease': ('weapons/usp/usp_sliderelease', 1.0)})}),
+    51: ('m4a4', {'fire': ('event', 'Weapon_M4A4.Single'), 'equip': ('clip', 'rifle/rifle_m4a4/draw_m4a4'),
+                  'reload': ('clip', 'rifle/rifle_m4a4/reload_m4a4')}),
+    52: ('m4a1s', {'fire': ('event', 'Weapon_M4A1.Silenced'), 'equip': ('clip', 'rifle/rifle_m4a4/draw_m4a4'),
+                   'reload': ('clip', 'rifle/rifle_m4a4/reload_silent_m4a4')}),
 }
 NAMES = {'zoomIn': 'zoom-in', 'zoomOut': 'zoom-out'}
 
@@ -135,7 +140,7 @@ def main():
     vpk, out = game_vpk(args.cs2), args.out
     for folder in ('evidence', 'work', 'raw/wav', 'wav'):
         (out / folder).mkdir(parents=True, exist_ok=True)
-    rows = [row['slot'] for row in slot_rows(args.slots)]
+    rows = [int(slot) for slot in args.slots.split(',')] if args.slots else [row['slot'] for row in slot_rows()]
     recipes = {slot: SOUNDS[slot] for slot in rows}
     try:
         clips = {part[2] if part[0] == 'timed' else part[1] for _, actions in recipes.values() for part in actions.values()
@@ -151,7 +156,7 @@ def main():
             for action in (name for name in ACTIONS if name in actions):
                 part = actions[action]
                 if part[0] == 'clip':
-                    plan.append((slot, action, f'{slug}-equip.wav', ('mix', audio.clip_mix(events, '', part[1], read_clip(part[1])))))
+                    plan.append((slot, action, f'{slug}-{action}.wav', ('mix', audio.clip_mix(events, '', part[1], read_clip(part[1])))))
                     continue
                 if part[0] in ('queued', 'timed', 'panned'):
                     plan.append((slot, action, f'{slug}-{action}.wav', part))

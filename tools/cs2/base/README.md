@@ -28,9 +28,11 @@ python $B/add-held-motion.py --stage $S --clips $E/viewmodel --addon "<addon>"
 # 3. The first-person models
 python $B/assemble-povs.py --stage $S --arms $E/players/weapons/models/shared/arms/weapon_arms.glb --clips $E/viewmodel --addon "<addon>"
 
-# 4. The players, then all their clips (the header of the second script lists the clips to export and the options that take them)
+# 4. The players, then all their clips
+python $B/export-team-clips.py --cs2 "<CS2>" --out $E --s2v "<Source2Viewer-CLI.exe>"
 python $B/assemble-players.py --stage $S --models $E/players --clips $E/world --addon "<addon>"
-python -I tools/cs2/build-team-animations.py --source-dir $S/source-teams --out-dir $P --dmx-root "<clips>" --addon "<addon>"
+python -I tools/cs2/build-team-animations.py --source-dir $S/source-teams --out-dir $P --addon "<addon>" \
+  --dmx-root $E/world --idle-root $E/world --knife-root $E/knife --pistol-root $E/pistol --hold-root $E/hold --draw-root $E/draw
 
 # 5. The sounds
 python $B/build-sounds.py --cs2 "<CS2>" --out build/cs2-base/sounds --s2v "<Source2Viewer-CLI.exe>"
@@ -38,6 +40,8 @@ python $B/build-sounds.py --cs2 "<CS2>" --out build/cs2-base/sounds --s2v "<Sour
 # 6. Look at what would be installed, then add --apply
 python $B/install-base.py --stage $S --sounds build/cs2-base/sounds --players $P
 ```
+
+The app's own set-up runs these scripts too, see "Mirage and Dust II in one go" in [tools/README.md](../../README.md). It adds the M4A4 and M4A1-S (`tools/setup/build-m4.py`) and writes everything into the library's `shared` folder with `install-base.py --shared`; `install-cs-map.py` gives it from there to each map.
 
 `install-base.py` puts the files into every installed Counter-Strike map. Without any map it starts `de_mirage` with the weapons alone; build Mirage next with `tools/cs2/build-cs-maps.sh`, then the other maps, which take weapons and players from it.
 

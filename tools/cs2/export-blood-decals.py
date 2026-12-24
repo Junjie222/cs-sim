@@ -1,6 +1,7 @@
 """Packs CS2's blood decals into one texture atlas for the game's blood splats.
 
     py -3 tools/cs2/export-blood-decals.py [--s2v <Source2Viewer-CLI.exe>] [--cs2 <CS2 folder> | --vpk <pak01_dir.vpk>] [--work <folder>]
+                                             [--table <file>]
 
 Decompiles materials/decals/blood/ from the CS2 game files (or reuses a decompiled copy in --work), then writes:
   assets/blood-decals/blood-atlas.png  8 x 8 tiles of 256 px: colour from each material's colour texture, alpha from
@@ -54,6 +55,7 @@ def main():
     parser.add_argument('--cs2', help=CS2_HELP)
     parser.add_argument('--vpk', help='pak01_dir.vpk to read instead of the one in the CS2 folder')
     parser.add_argument('--work', default=str(ROOT / 'build/cs2-blood'))
+    parser.add_argument('--table', type=Path, default=ROOT / 'src/blood-decal-table.mjs')
     args = parser.parse_args()
     work = Path(args.work)
     folder = work / 'materials/decals/blood'
@@ -86,7 +88,7 @@ def main():
         f'export const BLOOD_SPRAY_DECALS = Object.freeze({json.dumps(sprays, indent=2)});\n'
         f'export const BLOOD_WALL_DECALS = Object.freeze({json.dumps(walls)});\n'
     )
-    (ROOT / 'src/blood-decal-table.mjs').write_text(table.replace('\n', '\r\n'), encoding='utf-8', newline='')
+    args.table.write_text(table.replace('\n', '\r\n'), encoding='utf-8', newline='')
     print(f'{len(entries)} blood decals -> {out / "blood-atlas.png"}')
 
 

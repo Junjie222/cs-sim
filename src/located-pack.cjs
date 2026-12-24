@@ -2,7 +2,7 @@ const { constants, readFileSync } = require('node:fs');
 const { open, readdir, readFile, realpath, rename, stat, unlink, writeFile } = require('node:fs/promises');
 const { createHash } = require('node:crypto');
 const path = require('node:path');
-const { maps, addedFirearms, weaponCodeToSlot, agentCatalog, skinDisplayNames, meleeDisplayNames, butterflyCombVariant, p250Slot, awpSlot, deagleSlot, uspSlot, extraPistols, mirageEquipment, cs2Roster } = require('./prepared-catalog.cjs');
+const { maps, heldMaps, addedFirearms, weaponCodeToSlot, agentCatalog, skinDisplayNames, meleeDisplayNames, butterflyCombVariant, p250Slot, awpSlot, deagleSlot, uspSlot, extraPistols, mirageEquipment, cs2Roster } = require('./prepared-catalog.cjs');
 const { selectClipRanges } = require('./director-clip-data.cjs');
 const { libraryFolder } = require('./app-folders.cjs');
 
@@ -297,6 +297,19 @@ async function listDirectorMaps(documents) {
     return null;
   }));
   return choices.filter(Boolean);
+}
+
+// Folders in the library's maps folder that hold a pack of a map the app has no entry for (its name, bomb sites and routes are
+// part of the app), so the lobby can say why they are not in the list. Maps the app keeps out on purpose are not named.
+async function listOtherMaps(documents) {
+  const source = await exactPath(path.join(await libraryFolder(await realpath(documents)), 'maps')).catch(() => null);
+  if (!source) return [];
+  const known = new Set([...maps.map(map => map.code), ...heldMaps].map(code => code.toLowerCase()));
+  const folders = (await readdir(source, { withFileTypes: true }).catch(() => []))
+    .filter(entry => entry.isDirectory() && !/^[._]/.test(entry.name) && !known.has(entry.name.toLowerCase())).slice(0, 200);
+  const found = await Promise.all(folders.map(({ name }) =>
+    stat(path.join(source, name, 'map-manifest.json')).then(info => info.isFile() ? name : null, () => null)));
+  return found.filter(Boolean).sort();
 }
 
 const transferable = records => records.map(({ filename, info, ...record }) => record);
@@ -1684,7 +1697,7 @@ async function readWeaponAudioClip(documents, relativePath) {
 
 module.exports = {
   fileStillMatches, flushHashCache, locateDirectorMapArmory, useHashCache, findDirectorPack,
-  listDirectorCosmetics, listDirectorMaps, listDirectorPlayers, listWeaponAudio,
+  listDirectorCosmetics, listDirectorMaps, listOtherMaps, listDirectorPlayers, listWeaponAudio,
   readDirectorAgentHands, readDirectorCosmetic, readDirectorMap, readDirectorMapArmory, readDirectorMapModels, readDirectorPack,
   readDirectorPlayerAgent, readDirectorPlayerShared, readWeaponAudioClip,
 };

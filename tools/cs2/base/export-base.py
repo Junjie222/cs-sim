@@ -10,15 +10,15 @@
 The two kinds of clips stay apart because some of them have the same name. The game is only read.
 """
 import argparse
-import subprocess
 import sys
 from pathlib import Path
 
 from rig_glb import slot_rows
+from s2v_export import export
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / 'tools/cs2'))
-from cs2_game import HELP as CS2_HELP, archives_named, game_folder, missing_message  # noqa: E402
+from cs2_game import HELP as CS2_HELP, game_folder  # noqa: E402
 
 MODEL = ['--gltf_export_format', 'glb', '--gltf_export_materials']
 # 'export' of slots.json. Adapted: roughness and metalness in one picture, as glTF wants it. The app's materials were tuned on
@@ -26,19 +26,6 @@ MODEL = ['--gltf_export_format', 'glb', '--gltf_export_materials']
 WAYS = {'plain': [], 'animated': ['--gltf_export_animations'], 'adapted': ['--gltf_textures_adapt']}
 PLAYERS = ['weapons/models/shared/arms/weapon_arms', 'agents/models/ctm_sas/ctm_sas', 'agents/models/tm_leet/tm_leet_variantc']
 CLIPS = {'viewmodel': 'animation/anims/viewmodel/', 'world': 'animation/anims/world/rifle/_default_rifle/'}
-
-
-def export(s2v, game, filters, options, out):
-    """One run of Source 2 Viewer. It leaves an exceptions.txt where it runs, so it runs in the output folder."""
-    out.mkdir(parents=True, exist_ok=True)
-    run = subprocess.run([str(s2v), '-i', str(game / 'pak01_dir.vpk'), '-f', ','.join(filters), '-d', *options, '-o', str(out)],
-                         capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=out)
-    log = run.stdout + run.stderr
-    missing = archives_named(game, log)
-    if missing:
-        raise SystemExit(missing_message(missing))
-    if run.returncode:
-        raise SystemExit(f'Source 2 Viewer stopped with code {run.returncode}:\n{log[-2000:]}')
 
 
 def main():

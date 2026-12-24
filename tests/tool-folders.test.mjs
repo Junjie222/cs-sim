@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { spawnSync } from 'node:child_process'
+import { createRequire } from 'node:module'
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { gameFolder, gameVpk } from '../tools/cs2/cs2-game.mjs'
 import { mapsFolder } from '../tools/library-path.mjs'
 import { python, pythonMissing } from './python.mjs'
@@ -33,6 +34,16 @@ test('the Python tools find the same library folder as the others', NEEDS_PYTHON
   assert.equal(maps(), mapsFolder(documents))
 })
 
+test('CSSIM_LIBRARY names the library for both kinds of tools', NEEDS_PYTHON, t => {
+  const library = path.join(scratch(t), 'Library')
+  const env = { CSSIM_LIBRARY: library, CSSIM_GAME_FILES: '' }
+  assert.equal(py('from library_path import maps_folder; print(maps_folder())', env).stdout.trim(), path.join(library, 'maps'))
+  assert.equal(py("from library_path import game_files; print(game_files('assets'))", env).stdout.trim(), path.join(library, 'game-files', 'assets'))
+  const line = `import { gameFiles, mapsFolder } from ${JSON.stringify(pathToFileURL(path.join(root, 'tools/library-path.mjs')).href)}; console.log(mapsFolder() + '|' + gameFiles('assets'))`
+  const node = spawnSync(process.execPath, ['--input-type=module', '-e', line], { encoding: 'utf8', env: { ...process.env, ...env } })
+  assert.equal(node.stdout.trim(), `${path.join(library, 'maps')}|${path.join(library, 'game-files', 'assets')}`)
+})
+
 test('the game is taken from its folder or from game/csgo, and a wrong folder is refused', t => {
   const game = scratch(t), csgo = path.join(game, 'game', 'csgo')
   mkdirSync(csgo, { recursive: true })
@@ -55,8 +66,19 @@ test('the Python tools stop with what to do when the game or an archive is missi
   assert.equal(missing.stderr.trim(), 'pak01_123.vpk is missing. Verify the game files in Steam.')
 })
 
+test('the scripts of the set-up work in folders with any letters', () => {
+  const require = createRequire(import.meta.url)
+  const { closure, stepScripts } = require('../tools/bundle-setup-tools.cjs')
+  for (const name of closure(stepScripts(require('../src/setup-steps.cjs'))).filter(file => file.endsWith('.py'))) {
+    const text = readFileSync(path.join(root, 'tools', name), 'utf8')
+    // OpenCV opens files by the Windows code page, and Source 2 Viewer prints paths in the one of the console.
+    assert.doesNotMatch(text, /cv2\.im(?:read|write)\(/, name)
+    for (const [call] of text.matchAll(/text=True[^)]*/g)) assert.match(call, /errors=/, name)
+  }
+})
+
 test('no tool writes game files into the repository, or names a folder of one computer', () => {
-  const folders = ['tools', 'tools/cs2', 'tools/cs2/base', 'tools/csgo', 'tools/smoke']
+  const folders = ['tools', 'tools/cs2', 'tools/cs2/base', 'tools/csgo', 'tools/setup', 'tools/smoke']
   for (const folder of folders) for (const name of readdirSync(path.join(root, folder))) {
     if (!/\.(?:py|mjs|cjs|sh)$/.test(name)) continue
     const text = readFileSync(path.join(root, folder, name), 'utf8')

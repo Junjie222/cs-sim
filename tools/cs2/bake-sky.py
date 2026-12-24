@@ -77,7 +77,8 @@ def vmat_number(key):
 texture = re.search(r'"SkyTexture"\s+"([^"]+)"', vmat)
 if not texture or not (args.work / texture[1]).exists():
     sys.exit(f'{sky["material"]} has no exported SkyTexture.')
-hdr = cv2.imread(str(args.work / texture[1]), cv2.IMREAD_UNCHANGED)
+# Not cv2.imread: it cannot open a path with letters outside the Windows code page.
+hdr = cv2.imdecode(np.fromfile(args.work / texture[1], np.uint8), cv2.IMREAD_UNCHANGED)
 if hdr is None or hdr.ndim != 3 or hdr.shape[1] != 2 * hdr.shape[0]:
     sys.exit('The sky texture is not an equirectangular panorama.')
 rgb = hdr[:, :, 2::-1].astype(np.float32)  # OpenCV reads BGR(A).

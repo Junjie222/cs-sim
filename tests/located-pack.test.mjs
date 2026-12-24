@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rename, rm, symlink, truncate, writeFile } fr
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { fileStillMatches, findDirectorPack, flushHashCache, locateDirectorMapArmory, listDirectorMaps, listDirectorCosmetics, listWeaponAudio, readDirectorCosmetic, readDirectorMap, readDirectorMapArmory, readDirectorMapModels, readDirectorPack, readWeaponAudioClip, useHashCache } from '../src/located-pack.cjs';
+import { fileStillMatches, findDirectorPack, flushHashCache, locateDirectorMapArmory, listDirectorMaps, listOtherMaps, listDirectorCosmetics, listWeaponAudio, readDirectorCosmetic, readDirectorMap, readDirectorMapArmory, readDirectorMapModels, readDirectorPack, readWeaponAudioClip, useHashCache } from '../src/located-pack.cjs';
 
 import prepared from '../src/prepared-catalog.cjs';
 
@@ -549,6 +549,16 @@ test('readDirectorPack slots filter loads only requested weapon groups for fast 
   assert.ok(!withPhantom.includes(firefly));
   const full = (await readDirectorPack(documents, { includeHaven: false })).map(r => r.relativePath);
   assert.ok(full.includes(phantom[0]) && full.includes(firefly));
+});
+
+test('names the folders of maps the app has no entry for, and only those', async t => {
+  const { documents } = await fixture(t);
+  assert.deepEqual(await listOtherMaps(documents), []);
+  const folder = path.join(documents, 'Valorant-Source', 'maps');
+  // A known map, one the app keeps out on purpose, one of the player's own, an empty folder and a half-made one.
+  for (const name of ['de_mirage', 'csgo_de_boyard', 'my_own_map', 'empty', '.de_nuke-new']) await mkdir(path.join(folder, name), { recursive: true });
+  for (const name of ['de_mirage', 'csgo_de_boyard', 'my_own_map', '.de_nuke-new']) await writeFile(path.join(folder, name, 'map-manifest.json'), '{}');
+  assert.deepEqual(await listOtherMaps(documents), ['my_own_map']);
 });
 
 test('lists and loads legacy Haven independently of the armory and returns its authored spawn manifest', async t => {

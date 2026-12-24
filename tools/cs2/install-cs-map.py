@@ -1,6 +1,6 @@
 """Install a packed CS2 map as a cs-sim map pack.
 
-usage: python install-cs-map.py <prepared-dir> <entities.vents> <maps-root> <codename> <display name> <source vpk>
+usage: python install-cs-map.py <prepared-dir> <entities.vents> <maps-root> <codename> <display name> <source vpk> [--shared <folder>]
        python install-cs-map.py --sites <zones.json> <pack dir>
 
 <prepared-dir> holds scene.glb from pack-cs-map.py and, when present, zones.json from extract-map-zones.py (bomb sites,
@@ -9,7 +9,8 @@ traversal.json from derive-ladders.mjs,
 baked-irradiance.png from bake-lightmap.py (for a scene that keeps its lightmap coordinates), sky-panorama.png
 from bake-sky.py, environment.json from write-environment.mjs and baked-lighting-layers/ from bake-lightmap.py
 --layers (the CS2-fidelity sun shadow and RGBM irradiance, with their descriptor pinned in the manifest). The CS2 armory, weapon audio, team models and
-glove layers are shared with the installed de_mirage pack through hard links, so they cost no extra space.
+glove layers come through hard links, so they cost no extra space: from --shared (a folder with shared.json from
+base/install-base.py --shared, or an installed pack), else from the installed de_mirage pack, else from shared/ beside <maps-root>.
 A CS:GO map gives its .bsp as the source and "-" for the entities; its spawns then come from zones.json.
 
 --sites writes the zones of an extracted zones.json into a pack that is already installed. Only source-sites/sites.json
@@ -81,11 +82,22 @@ if len(sys.argv) == 4 and sys.argv[1] == '--sites':
 
 if len(sys.argv) < 7:
     sys.exit(__doc__)
+common = None
+if '--shared' in sys.argv:
+    at = sys.argv.index('--shared')
+    common = Path(sys.argv[at + 1])
+    del sys.argv[at:at + 2]
 prepared, entities_path, maps_root, codename, display_name, source_vpk = sys.argv[1:7]
 prepared, maps_root, source_vpk = Path(prepared), Path(maps_root), Path(source_vpk)
 pack = maps_root / codename
-mirage = maps_root / 'de_mirage'
-mirage_manifest = json.loads((mirage / 'map-manifest.json').read_text(encoding='utf-8-sig'))
+if common is None:
+    common = maps_root / 'de_mirage'
+    if not (common / 'map-manifest.json').exists() and (maps_root.parent / 'shared/shared.json').exists():
+        common = maps_root.parent / 'shared'
+common_file = next((path for name in ('shared.json', 'map-manifest.json') if (path := common / name).exists()), None)
+if common_file is None:
+    sys.exit(f'{common} has no weapons and players to take. Build them first with tools/cs2/base.')
+common_manifest = json.loads(common_file.read_text(encoding='utf-8-sig'))
 pack.mkdir(parents=True, exist_ok=True)
 
 
@@ -97,7 +109,10 @@ def place(relative, source=None, payload=None, link=False):
     if payload is not None:
         staging.write_text(json.dumps(payload, separators=(',', ':')), encoding='utf-8')
     elif link:
-        os.link(source, staging)
+        try:
+            os.link(source, staging)
+        except OSError:  # another drive, or a file system without hard links
+            shutil.copyfile(source, staging)
     else:
         shutil.copyfile(source, staging)
     os.replace(staging, dest)
@@ -156,23 +171,23 @@ if (baked_layers / 'baked-lighting-meta.json').exists():
 
 # Shared CS2 armory, audio and team rigs.
 shared = {}
-for entry in mirage_manifest['armory']:
+for entry in common_manifest['armory']:
     row = dict(entry)
-    row.update(place(entry['file'], mirage / entry['file'], link=True))
+    row.update(place(entry['file'], common / entry['file'], link=True))
     if 'firstPerson' in entry:
-        row['firstPerson'] = place(entry['firstPerson']['file'], mirage / entry['firstPerson']['file'], link=True)
+        row['firstPerson'] = place(entry['firstPerson']['file'], common / entry['firstPerson']['file'], link=True)
     shared.setdefault('armory', []).append(row)
 audio = []
-for entry in mirage_manifest.get('armoryAudio', []):
+for entry in common_manifest.get('armoryAudio', []):
     row = {'slot': entry['slot']}
     for action, clips in entry.items():
         if action == 'slot':
             continue
-        row[action] = [place(clip['file'], mirage / clip['file'], link=True) for clip in clips]
+        row[action] = [place(clip['file'], common / clip['file'], link=True) for clip in clips]
     audio.append(row)
-team_models = {team: place(row['file'], mirage / row['file'], link=True) for team, row in mirage_manifest['teamModels'].items()}
+team_models = {team: place(row['file'], common / row['file'], link=True) for team, row in common_manifest['teamModels'].items()}
 # First-person glove and hand layers sit beside the team rigs with a descriptor each and are not in the manifest.
-for layer in sorted((mirage / 'source-teams').glob('*.json')):
+for layer in sorted((common / 'source-teams').glob('*.json')):
     model = layer.with_suffix('.glb')
     if model.exists():
         for file in (layer, model):

@@ -19,6 +19,8 @@ const packaged = JSON.parse(read('package.json')).build.files;
 
 // The page and the files it is made of: listed one by one in main.cjs and package.json, and written by build-tauri-web.cjs.
 const shell = new Set(['assets/icon.svg', 'build/renderer.js']);
+// What the thread of src/steam-source.cjs starts from in the package.
+const thread = 'build/steam-fetch.cjs';
 // Path prefixes of the unpackaged finish workspace that finish-library.mjs and app.mjs map onto assets/finishes.
 const workspace = /^build\/finishes(?:\/|$)/;
 
@@ -34,6 +36,9 @@ function sourceFiles(folder = 'src') {
     return /\.(?:mjs|css)$/.test(entry.name) ? [file] : [];
   });
 }
+
+const sourceTree = folder => readdirSync(path.join(root, folder), { withFileTypes: true }).flatMap(entry =>
+  entry.isDirectory() ? sourceTree(`${folder}/${entry.name}`) : [`${folder}/${entry.name}`]);
 
 // Paths written as a string, a template or a CSS url(). `${...}` parts become a plain name; a path that ends in one, or
 // in a slash, is a folder something is appended to.
@@ -101,6 +106,29 @@ test('no package carries a game file, and the Electron one holds every module th
   };
   visit('src/main.cjs');
   assert.ok(seen.has('src/preload.cjs') && seen.has('src/located-pack.cjs') && seen.has('src/asset-folders.json'));
+  // The fetcher and the package steam-user come as one file, made anew for each package. Its own sources stay out, or they would be started instead.
+  assert.ok(packaged.includes(thread) && packaged.includes('!node_modules/**') && seen.has('src/steam-source.cjs'));
+  assert.match(JSON.parse(read('package.json')).scripts['prepackage:win'], /tools\/bundle-steam\.cjs/);
+  assert.ok(!packaged.includes('src/steam-fetch.cjs'));
+});
+
+test('the package carries every script the set-up of the maps runs, made anew for each package', () => {
+  const steps = require('../src/setup-steps.cjs');
+  const { closure, stepScripts } = require('../tools/bundle-setup-tools.cjs');
+  const { scripts, build } = JSON.parse(read('package.json'));
+  assert.match(scripts['prepackage:win'], /tools\/bundle-setup-tools\.cjs/);
+  assert.ok(build.win.extraResources.some(({ from, to }) => from === 'build/setup-tools/tools' && to === 'tools'));
+  const entries = stepScripts(steps);
+  assert.ok(entries.length > 10);
+  // The Node scripts need src/ and node_modules, which only the ones the bundler knows get.
+  assert.deepEqual(entries.filter(file => file.endsWith('.mjs') && !steps.NODE_SCRIPTS.includes(file)), []);
+  const files = closure(entries);
+  for (const file of [...entries, 'library_path.py', 'cs2/cs2_game.py', 'cs2/base/slots.json']) assert.ok(files.includes(file), `${file} is missing`);
+  // Python modules of tools/ that a carried script imports are carried too.
+  const modules = new Map(sourceTree('tools').filter(file => file.endsWith('.py')).map(file => [path.posix.basename(file, '.py'), file.slice('tools/'.length)]));
+  for (const file of files.filter(name => name.endsWith('.py'))) {
+    for (const [, name] of read(`tools/${file}`).matchAll(/^\s*(?:from|import) (\w+)/gm)) if (modules.has(name)) assert.ok(files.includes(modules.get(name)), `${file} imports ${name}`);
+  }
 });
 
 test('the Tauri build serves the same folders from the same place', () => {

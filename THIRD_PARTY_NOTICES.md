@@ -1,6 +1,6 @@
 # Third-party notices
 
-cs-sim contains code from the projects below, or code adapted from them. Each part keeps its own licence. The full texts follow the two tables.
+cs-sim contains code from the projects below, or code adapted from them. Each part keeps its own licence. The full texts follow the tables.
 
 cs-sim is a fan project. It is not made, sponsored or endorsed by Valve or Riot Games. Counter-Strike, Source and Steam are trademarks of Valve Corporation; VALORANT is a trademark of Riot Games, Inc.
 
@@ -20,12 +20,64 @@ The Electron version of the app also ships Electron and Chromium. Their notices 
 
 The Tauri version also contains the Rust packages listed in `src-tauri/Cargo.lock`, among them Tauri and SQLite. Each has its own licence.
 
+## Packages for fetching files from Steam
+
+The app gets the files it needs of Counter-Strike 2 from Steam in an anonymous session. steam-user does the talking; the other packages come with it. In the packaged app all of them are in `build/steam-fetch.cjs`, put together by `tools/bundle-steam.cjs`.
+
+| Package | Version | What it does here | Licence |
+| --- | --- | --- | --- |
+| [steam-user](https://github.com/DoctorMcKay/node-steam-user) | 5.3.0 | Opens the anonymous session with Steam and reads its list of files | MIT |
+| [@bbob/parser](https://github.com/JiLiZART/bbob) | 2.9.0 | Used by steam-user | MIT |
+| [@bbob/plugin-helper](https://github.com/JiLiZART/bbob) | 2.9.0 | Used by @bbob/parser | MIT |
+| [@doctormckay/stdlib](https://github.com/DoctorMcKay/node-stdlib) | 2.10.0, 1.16.1 | Used by file-manager, steam-appticket, steam-session, steam-user, websocket13 | MIT |
+| [@doctormckay/steam-crypto](https://github.com/DoctorMcKay/node-steam-crypto) | 1.2.0 | Used by steam-appticket, steam-user | MIT |
+| [@doctormckay/user-agents](https://github.com/DoctorMcKay/node-user-agents) | 1.1.0 | Used by steam-session | MIT |
+| [@protobufjs/aspromise](https://github.com/dcodeIO/protobuf.js) | 1.1.2 | Used by @protobufjs/fetch, protobufjs | BSD-3-Clause |
+| [@protobufjs/base64](https://github.com/dcodeIO/protobuf.js) | 1.1.2 | Used by protobufjs | BSD-3-Clause |
+| [@protobufjs/codegen](https://github.com/dcodeIO/protobuf.js) | 2.0.5 | Used by protobufjs | BSD-3-Clause |
+| [@protobufjs/eventemitter](https://github.com/dcodeIO/protobuf.js) | 1.1.1 | Used by protobufjs | BSD-3-Clause |
+| [@protobufjs/fetch](https://github.com/dcodeIO/protobuf.js) | 1.1.1 | Used by protobufjs | BSD-3-Clause |
+| [@protobufjs/float](https://github.com/dcodeIO/protobuf.js) | 1.0.2 | Used by protobufjs | BSD-3-Clause |
+| [@protobufjs/inquire](https://github.com/dcodeIO/protobuf.js) | 1.1.2 | Used by protobufjs | BSD-3-Clause |
+| [@protobufjs/path](https://github.com/dcodeIO/protobuf.js) | 1.1.2 | Used by protobufjs | BSD-3-Clause |
+| [@protobufjs/pool](https://github.com/dcodeIO/protobuf.js) | 1.1.0 | Used by protobufjs | BSD-3-Clause |
+| [@protobufjs/utf8](https://github.com/protobufjs/protobuf.js) | 1.1.2 | Used by protobufjs | BSD-3-Clause |
+| [agent-base](https://github.com/TooTallNate/node-agent-base) | 6.0.2 | Used by socks-proxy-agent | MIT |
+| [binarykvparser](https://github.com/DoctorMcKay/node-binarykvparser) | 2.3.0 | Used by steam-user | MIT |
+| [bytebuffer](https://github.com/dcodeIO/bytebuffer.js) | 5.0.1 | Used by steam-appticket, steam-user, websocket13 | Apache-2.0 |
+| [cuint](https://github.com/pierrec/js-cuint) | 0.2.2 | Used by steamid | MIT |
+| [debug](https://github.com/debug-js/debug) | 4.4.3 | Used by agent-base, socks-proxy-agent, steam-session | MIT |
+| [file-manager](https://github.com/DoctorMcKay/node-file-manager) | 2.0.1 | Used by steam-user | MIT |
+| [has-flag](https://github.com/sindresorhus/has-flag) | 4.0.0 | Used by supports-color | MIT |
+| [ip-address](https://github.com/beaugunderson/ip-address) | 10.7.8 | Used by socks | MIT |
+| [kvparser](https://github.com/DoctorMcKay/node-kvparser) | 1.0.2 | Used by steam-session, steam-user | MIT |
+| [long](https://github.com/dcodeIO/long.js) | 3.2.0, 5.3.2 | Used by binarykvparser, bytebuffer, protobufjs | Apache-2.0 |
+| [ms](https://github.com/vercel/ms) | 2.1.3 | Used by debug | MIT |
+| [node-bignumber](https://github.com/JoeDoyle23/node-bignumber) | 1.2.2 | Used by steam-session | MIT, see below |
+| [permessage-deflate](https://github.com/faye/permessage-deflate-node) | 0.1.7 | Used by websocket13 | Apache-2.0 |
+| [protobufjs](https://github.com/protobufjs/protobuf.js) | 7.6.6, 6.11.6 | Used by steam-appticket, steam-session, steam-user | BSD-3-Clause |
+| [psl](https://github.com/lupomontero/psl) | 1.15.0 | Used by @doctormckay/stdlib | MIT; the list of domain endings in it MPL-2.0 |
+| [safe-buffer](https://github.com/feross/safe-buffer) | 5.1.2 | Used by permessage-deflate | MIT |
+| [smart-buffer](https://github.com/JoshGlazebrook/smart-buffer) | 4.2.0 | Used by socks | MIT |
+| [socks](https://github.com/JoshGlazebrook/socks) | 2.8.11 | Used by socks-proxy-agent | MIT |
+| [socks-proxy-agent](https://github.com/TooTallNate/node-socks-proxy-agent) | 7.0.0 | Used by steam-session, steam-user | MIT |
+| [steam-appticket](https://github.com/DoctorMcKay/node-steam-appticket) | 1.0.2 | Used by steam-user | MIT |
+| [steam-session](https://github.com/DoctorMcKay/node-steam-session) | 1.9.4 | Used by steam-user | MIT |
+| [steam-totp](https://github.com/DoctorMcKay/node-steam-totp) | 2.1.2 | Used by steam-user | MIT |
+| [steamid](https://github.com/DoctorMcKay/node-steamid) | 2.1.0, 1.1.3 | Used by steam-appticket, steam-session, steam-user | MIT |
+| [supports-color](https://github.com/chalk/supports-color) | 7.2.0 | Used by debug | MIT |
+| [tiny-typed-emitter](https://github.com/binier/tiny-typed-emitter) | 2.1.0 | Used by steam-session, websocket13 | MIT |
+| [websocket-extensions](https://github.com/faye/websocket-extensions-node) | 0.1.4 | Used by websocket13 | Apache-2.0 |
+| [websocket13](https://github.com/DoctorMcKay/node-websocket13) | 4.1.0 | Used by steam-session, steam-user | MIT |
+
+The list of domain endings in psl is the [Public Suffix List](https://publicsuffix.org/) by Mozilla and others. It is used unchanged; its source code is in the npm package `psl@1.15.0`.
+
 ## Code adapted from other projects
 
 | Source | What it is used for | Files | Licence |
 | --- | --- | --- | --- |
 | [cs2.c](https://github.com/Infatoshi/cs2.c/tree/f871e709705d9fcb00e20cd5d5b0d9c443504396) | CS2 ground acceleration, grenade flight, recoil, and how a hit slows a player | `src/ground-push.mjs`, `src/grenade-flight.mjs`, `src/grenade-rules.mjs`, `src/cs2-recoil.mjs`, `src/cs2-damage.mjs`, `src/utility-smoke.mjs`, `src/utility.mjs` | MIT |
-| [ValveResourceFormat](https://github.com/ValveResourceFormat/ValveResourceFormat) (Source 2 Viewer) | CS2 materials, lighting, fog and tone curve; reading Source 2 files | `src/cs-environment.mjs`, `src/cs-look.mjs`, `src/cs-surface.mjs`, `src/local-scene.mjs`, `src/map-fog.mjs`, `src/map-native-light.mjs`, `src/map-world-shader.mjs`, `tools/cs2/source2.py`, `tools/cs2/pack-source-light.py`, `tools/cs2/install-stationary-lights.py`, `tools/cs2/source_materials.py` | MIT |
+| [ValveResourceFormat](https://github.com/ValveResourceFormat/ValveResourceFormat) (Source 2 Viewer) | CS2 materials, lighting, fog and tone curve; reading Source 2 files | `src/cs-environment.mjs`, `src/cs-look.mjs`, `src/cs-surface.mjs`, `src/local-scene.mjs`, `src/map-fog.mjs`, `src/map-native-light.mjs`, `src/map-world-shader.mjs`, `src/small-vpk.cjs`, `src/kv3.cjs`, `tools/cs2/source2.py`, `tools/cs2/pack-source-light.py`, `tools/cs2/install-stationary-lights.py`, `tools/cs2/source_materials.py` | MIT |
 | [AMD FidelityFX Super Resolution 1](https://github.com/GPUOpen-Effects/FidelityFX-FSR) | The FSR 1 upscaler and its sharpening | `src/upscale.mjs` | MIT |
 | [three.js FXAAShader](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/shaders/FXAAShader.js) | Edge smoothing before the FSR 1 upscaler. three.js credits the algorithm to NVIDIA, the C# version to [Jasper Flick](https://catlikecoding.com/unity/tutorials/advanced-rendering/fxaa/) and the GLSL port to Dave Hoskins | `src/upscale.mjs` | MIT; Jasper Flick's code is MIT-0 |
 | [XeGTAO](https://github.com/GameTechDev/XeGTAO) | Ambient occlusion | `src/world-fx.mjs` | MIT |
@@ -41,11 +93,26 @@ These effects follow published descriptions: bloom and motion blur after Jorge J
 
 - [GOKZ](https://github.com/KZGlobalTeam/gokz) by DanZay, zealain and the KZTimerGlobal team: the settings of the KZTimer movement preset and the layout of the jump report.
 - [Source SDK 2013](https://github.com/ValveSoftware/source-sdk-2013): ladder step timing and the layout of Source map and model files.
+- [LZMA SDK](https://www.7-zip.org/sdk.html) by Igor Pavlov (public domain): the description of the LZMA format, for `src/lzma.cjs`.
 - Counter-Strike 2: `tools/cs2/source_materials.py` holds parameter names and defaults as the game's materials use them, needed to read its files.
 
 ## Used by the tools, not included
 
-The map and model tools can call Source 2 Viewer, SourceIO, ffmpeg, Python and Python packages that you install yourself. None of them is part of this repository, and each has its own licence.
+The programs below turn the game's files into packs. They are not part of this repository or of the app. When you start the set-up in the app, it gets them from the pages linked here, unchanged, and checks each one. If you run the tools yourself, you install them yourself. Each has its own licence.
+
+| Program | Version | What it does here | Licence |
+| --- | --- | --- | --- |
+| [Python](https://www.nuget.org/packages/python/3.12.10) | 3.12.10 | Runs the tools | PSF-2.0 |
+| [NumPy](https://pypi.org/project/numpy/2.4.6/) | 2.4.6 | Calculates with large tables | BSD-3-Clause |
+| [Pillow](https://pypi.org/project/pillow/12.2.0/) | 12.2.0 | Reads and writes pictures | MIT-CMU |
+| [OpenCV](https://pypi.org/project/opencv-python-headless/4.13.0.92/) | 4.13.0.92 | Reads and scales pictures | Apache-2.0 |
+| [LZ4](https://pypi.org/project/lz4/4.4.5/) | 4.4.5 | Unpacks game files | BSD-3-Clause |
+| [texture2ddecoder](https://pypi.org/project/texture2ddecoder/1.0.6/) | 1.0.6 | Unpacks textures | MIT |
+| [Source 2 Viewer](https://github.com/ValveResourceFormat/ValveResourceFormat/releases/tag/21.2) | 21.2 | Reads the files of Counter-Strike 2 | MIT |
+| [SourceIO](https://github.com/REDxEYE/SourceIO/releases/tag/6.1.0) | 6.1.0 | Reads models and animations | MIT |
+| [FFmpeg](https://pypi.org/project/imageio-ffmpeg/0.6.0/) | 7.1 | Converts sounds | GPL-3.0-or-later |
+
+FFmpeg comes in the Python package imageio-ffmpeg. Its source code is at https://ffmpeg.org/download.html. The packages for Python also hold libraries of their own, with their licences in the same files.
 
 # Licence texts
 
@@ -141,6 +208,381 @@ Redistribution and use in source and binary forms, with or without modification,
 3. Neither the name of the copyright holder nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.
 
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+## Packages for fetching files from Steam, MIT
+
+These packages have the same licence, each with its own line of copyright. The text follows the list.
+
+- @bbob/parser: Copyright (c) 2018 Nikolay Kostyurin
+- @bbob/plugin-helper: Copyright (c) 2018 Nikolay Kostyurin
+- @doctormckay/stdlib: by Alex Corn. Neither the package nor its repository has a licence file, its `package.json` says MIT
+- @doctormckay/steam-crypto: Copyright (c) 2015 Nikolai Vavilov
+- @doctormckay/user-agents: Copyright (c) 2023 Alex Corn
+- agent-base: Copyright (c) 2013 Nathan Rajlich <nathan@tootallnate.net>
+- binarykvparser: Copyright (c) 2015 Alexander Corn
+- cuint: by Pierre Curto. The package has no licence file, its `package.json` says MIT, and the licence in its repository names no year or owner
+- debug: Copyright (c) 2014-2017 TJ Holowaychuk <tj@vision-media.ca>; Copyright (c) 2018-2021 Josh Junon
+- file-manager: by Alex Corn. Neither the package nor its repository has a licence file, its `package.json` says MIT
+- has-flag: Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (sindresorhus.com)
+- ip-address: Copyright (C) 2011 by Beau Gunderson
+- kvparser: Copyright (c) 2023 Alex Corn
+- ms: Copyright (c) 2020 Vercel, Inc.
+- psl: Copyright (c) 2017 Lupo Montero lupomontero@gmail.com
+- safe-buffer: Copyright (c) Feross Aboukhadijeh
+- smart-buffer: Copyright (c) 2013-2017 Josh Glazebrook
+- socks: Copyright (c) 2013 Josh Glazebrook
+- socks-proxy-agent: Copyright (c) 2013 Nathan Rajlich <nathan@tootallnate.net>
+- steam-appticket: Copyright (c) 2018 Alex Corn
+- steam-session: Copyright (c) 2022 Alex Corn
+- steam-totp: Copyright (c) 2015 Alexander Corn
+- steam-user: Copyright (c) 2015 Alex Corn
+- steamid: Copyright (c) 2015 Alexander Corn
+- supports-color: Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (sindresorhus.com)
+- tiny-typed-emitter: Copyright (c) 2020 Zurab Benashvili (binier) <zura.bena@gmail.com>
+- websocket13: Copyright (c) 2016 Alex Corn
+
+```text
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## protobufjs and the packages @protobufjs/*
+
+The packages `@protobufjs/*` have the middle part of this text.
+
+```text
+This license applies to all parts of protobuf.js except those files
+either explicitly including or referencing a different license or
+located in a directory containing a different LICENSE file.
+
+---
+
+Copyright (c) 2016, Daniel Wirtz  All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+* Redistributions of source code must retain the above copyright
+  notice, this list of conditions and the following disclaimer.
+* Redistributions in binary form must reproduce the above copyright
+  notice, this list of conditions and the following disclaimer in the
+  documentation and/or other materials provided with the distribution.
+* Neither the name of its author, nor the names of its contributors
+  may be used to endorse or promote products derived from this software
+  without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+---
+
+Code generated by the command line utilities is owned by the owner
+of the input file used when generating it. This code is not
+standalone and requires a support library to be linked with it. This
+support library is itself covered by the above license.
+```
+
+## node-bignumber
+
+```text
+Licensing
+---------
+
+This software is covered under the following copyright:
+
+/*
+ * Copyright (c) 2003-2005  Tom Wu
+ * All Rights Reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining
+ * a copy of this software and associated documentation files (the
+ * "Software"), to deal in the Software without restriction, including
+ * without limitation the rights to use, copy, modify, merge, publish,
+ * distribute, sublicense, and/or sell copies of the Software, and to
+ * permit persons to whom the Software is furnished to do so, subject to
+ * the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be
+ * included in all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS-IS" AND WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS, IMPLIED OR OTHERWISE, INCLUDING WITHOUT LIMITATION, ANY
+ * WARRANTY OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
+ *
+ * IN NO EVENT SHALL TOM WU BE LIABLE FOR ANY SPECIAL, INCIDENTAL,
+ * INDIRECT OR CONSEQUENTIAL DAMAGES OF ANY KIND, OR ANY DAMAGES WHATSOEVER
+ * RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER OR NOT ADVISED OF
+ * THE POSSIBILITY OF DAMAGE, AND ON ANY THEORY OF LIABILITY, ARISING OUT
+ * OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ *
+ * In addition, the following condition applies:
+ *
+ * All redistributions must retain an intact copy of this copyright notice
+ * and disclaimer.
+ */
+
+Address all questions regarding this license to:
+
+  Tom Wu
+  tjw@cs.Stanford.EDU
+
+Licensing For Code in RSA.js
+===========================
+
+rsasign-1.2.js (c) 2012 Kenji Urushima | kjur.github.com/jsrsasign/license
+
+// rsa-sign.js - adding signing functions to RSAKey class.
+//
+//
+// version: 1.2.1 (08 May 2012)
+//
+// Copyright (c) 2010-2012 Kenji Urushima (kenji.urushima@gmail.com)
+//
+// This software is licensed under the terms of the MIT License.
+// http://kjur.github.com/jsrsasign/license/
+//
+// The above copyright and license notice shall be
+// included in all copies or substantial portions of the Software.
+```
+
+## bytebuffer, long, permessage-deflate and websocket-extensions
+
+Apache License, version 2.0. The packages are used unchanged but for the bundling.
+
+- bytebuffer: Copyright 2013-2014 Daniel Wirtz <dcode@dcode.io>
+- long 3.2.0: Copyright 2013 Daniel Wirtz <dcode@dcode.io>, Copyright 2009 The Closure Library Authors. All Rights Reserved.
+- long 5.3.2: Copyright 2020 Daniel Wirtz / The long.js Authors, Copyright 2009 The Closure Library Authors
+- permessage-deflate: Copyright 2014-2019 James Coglan
+- websocket-extensions: Copyright 2014-2020 James Coglan
+
+```text
+                                 Apache License
+                           Version 2.0, January 2004
+                        http://www.apache.org/licenses/
+
+   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+   1. Definitions.
+
+      "License" shall mean the terms and conditions for use, reproduction,
+      and distribution as defined by Sections 1 through 9 of this document.
+
+      "Licensor" shall mean the copyright owner or entity authorized by
+      the copyright owner that is granting the License.
+
+      "Legal Entity" shall mean the union of the acting entity and all
+      other entities that control, are controlled by, or are under common
+      control with that entity. For the purposes of this definition,
+      "control" means (i) the power, direct or indirect, to cause the
+      direction or management of such entity, whether by contract or
+      otherwise, or (ii) ownership of fifty percent (50%) or more of the
+      outstanding shares, or (iii) beneficial ownership of such entity.
+
+      "You" (or "Your") shall mean an individual or Legal Entity
+      exercising permissions granted by this License.
+
+      "Source" form shall mean the preferred form for making modifications,
+      including but not limited to software source code, documentation
+      source, and configuration files.
+
+      "Object" form shall mean any form resulting from mechanical
+      transformation or translation of a Source form, including but
+      not limited to compiled object code, generated documentation,
+      and conversions to other media types.
+
+      "Work" shall mean the work of authorship, whether in Source or
+      Object form, made available under the License, as indicated by a
+      copyright notice that is included in or attached to the work
+      (an example is provided in the Appendix below).
+
+      "Derivative Works" shall mean any work, whether in Source or Object
+      form, that is based on (or derived from) the Work and for which the
+      editorial revisions, annotations, elaborations, or other modifications
+      represent, as a whole, an original work of authorship. For the purposes
+      of this License, Derivative Works shall not include works that remain
+      separable from, or merely link (or bind by name) to the interfaces of,
+      the Work and Derivative Works thereof.
+
+      "Contribution" shall mean any work of authorship, including
+      the original version of the Work and any modifications or additions
+      to that Work or Derivative Works thereof, that is intentionally
+      submitted to Licensor for inclusion in the Work by the copyright owner
+      or by an individual or Legal Entity authorized to submit on behalf of
+      the copyright owner. For the purposes of this definition, "submitted"
+      means any form of electronic, verbal, or written communication sent
+      to the Licensor or its representatives, including but not limited to
+      communication on electronic mailing lists, source code control systems,
+      and issue tracking systems that are managed by, or on behalf of, the
+      Licensor for the purpose of discussing and improving the Work, but
+      excluding communication that is conspicuously marked or otherwise
+      designated in writing by the copyright owner as "Not a Contribution."
+
+      "Contributor" shall mean Licensor and any individual or Legal Entity
+      on behalf of whom a Contribution has been received by Licensor and
+      subsequently incorporated within the Work.
+
+   2. Grant of Copyright License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      copyright license to reproduce, prepare Derivative Works of,
+      publicly display, publicly perform, sublicense, and distribute the
+      Work and such Derivative Works in Source or Object form.
+
+   3. Grant of Patent License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      (except as stated in this section) patent license to make, have made,
+      use, offer to sell, sell, import, and otherwise transfer the Work,
+      where such license applies only to those patent claims licensable
+      by such Contributor that are necessarily infringed by their
+      Contribution(s) alone or by combination of their Contribution(s)
+      with the Work to which such Contribution(s) was submitted. If You
+      institute patent litigation against any entity (including a
+      cross-claim or counterclaim in a lawsuit) alleging that the Work
+      or a Contribution incorporated within the Work constitutes direct
+      or contributory patent infringement, then any patent licenses
+      granted to You under this License for that Work shall terminate
+      as of the date such litigation is filed.
+
+   4. Redistribution. You may reproduce and distribute copies of the
+      Work or Derivative Works thereof in any medium, with or without
+      modifications, and in Source or Object form, provided that You
+      meet the following conditions:
+
+      (a) You must give any other recipients of the Work or
+          Derivative Works a copy of this License; and
+
+      (b) You must cause any modified files to carry prominent notices
+          stating that You changed the files; and
+
+      (c) You must retain, in the Source form of any Derivative Works
+          that You distribute, all copyright, patent, trademark, and
+          attribution notices from the Source form of the Work,
+          excluding those notices that do not pertain to any part of
+          the Derivative Works; and
+
+      (d) If the Work includes a "NOTICE" text file as part of its
+          distribution, then any Derivative Works that You distribute must
+          include a readable copy of the attribution notices contained
+          within such NOTICE file, excluding those notices that do not
+          pertain to any part of the Derivative Works, in at least one
+          of the following places: within a NOTICE text file distributed
+          as part of the Derivative Works; within the Source form or
+          documentation, if provided along with the Derivative Works; or,
+          within a display generated by the Derivative Works, if and
+          wherever such third-party notices normally appear. The contents
+          of the NOTICE file are for informational purposes only and
+          do not modify the License. You may add Your own attribution
+          notices within Derivative Works that You distribute, alongside
+          or as an addendum to the NOTICE text from the Work, provided
+          that such additional attribution notices cannot be construed
+          as modifying the License.
+
+      You may add Your own copyright statement to Your modifications and
+      may provide additional or different license terms and conditions
+      for use, reproduction, or distribution of Your modifications, or
+      for any such Derivative Works as a whole, provided Your use,
+      reproduction, and distribution of the Work otherwise complies with
+      the conditions stated in this License.
+
+   5. Submission of Contributions. Unless You explicitly state otherwise,
+      any Contribution intentionally submitted for inclusion in the Work
+      by You to the Licensor shall be under the terms and conditions of
+      this License, without any additional terms or conditions.
+      Notwithstanding the above, nothing herein shall supersede or modify
+      the terms of any separate license agreement you may have executed
+      with Licensor regarding such Contributions.
+
+   6. Trademarks. This License does not grant permission to use the trade
+      names, trademarks, service marks, or product names of the Licensor,
+      except as required for reasonable and customary use in describing the
+      origin of the Work and reproducing the content of the NOTICE file.
+
+   7. Disclaimer of Warranty. Unless required by applicable law or
+      agreed to in writing, Licensor provides the Work (and each
+      Contributor provides its Contributions) on an "AS IS" BASIS,
+      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+      implied, including, without limitation, any warranties or conditions
+      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+      PARTICULAR PURPOSE. You are solely responsible for determining the
+      appropriateness of using or redistributing the Work and assume any
+      risks associated with Your exercise of permissions under this License.
+
+   8. Limitation of Liability. In no event and under no legal theory,
+      whether in tort (including negligence), contract, or otherwise,
+      unless required by applicable law (such as deliberate and grossly
+      negligent acts) or agreed to in writing, shall any Contributor be
+      liable to You for damages, including any direct, indirect, special,
+      incidental, or consequential damages of any character arising as a
+      result of this License or out of the use or inability to use the
+      Work (including but not limited to damages for loss of goodwill,
+      work stoppage, computer failure or malfunction, or any and all
+      other commercial damages or losses), even if such Contributor
+      has been advised of the possibility of such damages.
+
+   9. Accepting Warranty or Additional Liability. While redistributing
+      the Work or Derivative Works thereof, You may choose to offer,
+      and charge a fee for, acceptance of support, warranty, indemnity,
+      or other liability obligations and/or rights consistent with this
+      License. However, in accepting such obligations, You may act only
+      on Your own behalf and on Your sole responsibility, not on behalf
+      of any other Contributor, and only if You agree to indemnify,
+      defend, and hold each Contributor harmless for any liability
+      incurred by, or claims asserted against, such Contributor by reason
+      of your accepting any such warranty or additional liability.
+
+   END OF TERMS AND CONDITIONS
+
+   APPENDIX: How to apply the Apache License to your work.
+
+      To apply the Apache License to your work, attach the following
+      boilerplate notice, with the fields enclosed by brackets "[]"
+      replaced with your own identifying information. (Don't include
+      the brackets!)  The text should be enclosed in the appropriate
+      comment syntax for the file format. We also recommend that a
+      file or class name and description of purpose be included on the
+      same "printed page" as the copyright notice for easier
+      identification within third-party archives.
+
+   Copyright [yyyy] [name of copyright owner]
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
 ```
 
 ## cs2.c

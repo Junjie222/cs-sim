@@ -477,7 +477,8 @@ def main():
     if shadows_path is None or irradiance_path is None:
         sys.exit('the map has no direct_light_shadows or irradiance lightmap')
     channels = np.asarray(Image.open(shadows_path).convert('RGBA'))
-    irradiance = cv2.imread(str(irradiance_path), cv2.IMREAD_UNCHANGED)
+    # Not cv2.imread: it cannot open a path with letters outside the Windows code page.
+    irradiance = cv2.imdecode(np.fromfile(irradiance_path, np.uint8), cv2.IMREAD_UNCHANGED)
     valid = cv2.resize((irradiance[..., :3].max(axis=-1) > 0).astype(np.uint8), (channels.shape[1], channels.shape[0]),
                        interpolation=cv2.INTER_NEAREST).astype(bool)
     del irradiance

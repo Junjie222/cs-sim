@@ -12,7 +12,7 @@
     "pretauri:dev": "node tools/build-cursor-guard.cjs",
     "tauri:dev": "tauri dev --no-dev-server",
     "test": "node --test \"tests/*.test.mjs\"",
-    "prepackage:win": "node tools/build-cursor-guard.cjs",
+    "prepackage:win": "node tools/build-cursor-guard.cjs && node tools/bundle-setup-tools.cjs && node tools/bundle-steam.cjs",
     "package:win": "npm run build && electron-builder --win portable --x64 --publish never",
     "postpackage:win": "node tools/update-portable-launcher.cjs",
     "prepackage:tauri": "node tools/build-cursor-guard.cjs",
@@ -28,6 +28,7 @@
     "files": [
       "index.html",
       "build/renderer.js",
+      "build/steam-fetch.cjs",
       "src/main.cjs",
       "src/legacy-pov-maps.json",
       "src/asset-folders.json",
@@ -46,6 +47,16 @@
       "src/export-name.cjs",
       "src/render-status.cjs",
       "src/ffmpeg-export.cjs",
+      "src/find-cs2.cjs",
+      "src/setup-ipc.cjs",
+      "src/setup-job.cjs",
+      "src/setup-steps.cjs",
+      "src/setup-tools.cjs",
+      "src/setup-tools.json",
+      "src/setup-needs.cjs",
+      "src/setup-needs.json",
+      "src/kv3.cjs",
+      "src/steam-source.cjs",
       "src/styles.css",
       "assets/icon.svg",
       "!node_modules/**"
@@ -59,6 +70,10 @@
         {
           "from": "build/cursor-guard/StrafeCursorGuard.exe",
           "to": "StrafeCursorGuard.exe"
+        },
+        {
+          "from": "build/setup-tools/tools",
+          "to": "tools"
         }
       ],
       "signAndEditExecutable": true
@@ -72,5 +87,8 @@
     "esbuild": "0.28.1",
     "mediabunny": "1.66.0",
     "three": "0.187.0"
+  },
+  "dependencies": {
+    "steam-user": "5.3.0"
   }
 }

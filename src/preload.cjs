@@ -35,7 +35,24 @@ contextBridge.exposeInMainWorld('studio', {
   setFullScreen: on => ipcRenderer.invoke('window-fullscreen', on),
   readDirectorPack: (includeHaven, slots) => ipcRenderer.invoke('read-director-pack', includeHaven, slots),
   listDirectorMaps: () => ipcRenderer.invoke('list-director-maps'),
+  listOtherMaps: () => ipcRenderer.invoke('list-other-maps'),
   openMapsFolder: () => ipcRenderer.invoke('open-maps-folder'),
+  // Making maps from Counter-Strike 2, the installed one or its files from Steam (setup-ipc.cjs). `maps` are codes such as de_mirage; onState returns a way to stop listening.
+  setup: {
+    info: maps => ipcRenderer.invoke('setup-info', maps),
+    find: maps => ipcRenderer.invoke('setup-find', maps),
+    chooseFolder: maps => ipcRenderer.invoke('setup-choose-folder', maps),
+    start: details => ipcRenderer.invoke('setup-start', details),
+    cancel: () => ipcRenderer.invoke('setup-cancel'),
+    discard: () => ipcRenderer.invoke('setup-discard'),
+    state: () => ipcRenderer.invoke('setup-state'),
+    openLog: () => ipcRenderer.invoke('setup-open-log'),
+    onState: callback => {
+      const told = (_event, state) => callback(state);
+      ipcRenderer.on('setup-state', told);
+      return () => ipcRenderer.removeListener('setup-state', told);
+    },
+  },
   readDirectorMap: (id, options) => ipcRenderer.invoke('read-director-map', id, options),
   readDirectorMapArmory: (id, slots) => ipcRenderer.invoke('read-director-map-armory', id, slots),
   locateDirectorMapArmory: (id, slots) => ipcRenderer.invoke('locate-director-map-armory', id, slots),

@@ -12,7 +12,7 @@ import folders from '../app-folders.cjs'
 import { validExportName } from '../export-name.cjs'
 
 const {
-  useHashCache, listDirectorCosmetics, listDirectorMaps, listDirectorPlayers, listWeaponAudio,
+  useHashCache, listDirectorCosmetics, listDirectorMaps, listOtherMaps, listDirectorPlayers, listWeaponAudio,
   readDirectorAgentHands, readDirectorCosmetic, readDirectorMap, readDirectorMapArmory, readDirectorMapModels, readDirectorPack,
   readDirectorPlayerAgent, readDirectorPlayerShared, readStagedMapSceneChunk, readWeaponAudioClip,
 } = pack
@@ -128,6 +128,7 @@ export function createStudio(info) {
       } finally { readingDirectorPack = false }
     },
     listDirectorMaps: () => listDirectorMaps(documents),
+    listOtherMaps: () => listOtherMaps(documents),
     readDirectorMap: (id, options) => {
       const armorySlots = slotList(options?.armorySlots)
       const stageScene = options?.streamScene === true ? scene => {

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import prepared from '../src/prepared-catalog.cjs';
 import {
-  MAP_GROUPS, jumpRecordLabel, mapBadgeUrl, mapBrowserView, mapGameName, mapGroup, mapLabels, mapSearchRank, mapSiteLetters, mapTag,
+  MAP_GROUPS, jumpRecordLabel, mapBadgeUrl, mapBrowserView, mapGameName, mapGroup, mapLabels, mapSearchRank, mapSiteLetters, mapTag, unknownMapsText,
   moveInGrid, normalizeMapBrowserState, withRecentMap,
 } from '../src/map-browser.mjs';
 
@@ -145,6 +145,13 @@ test('arrow keys follow the tiles as they are drawn', () => {
   assert.equal(go('a', 'KeyQ'), null);
   assert.equal(moveInGrid([], 'a', 'ArrowDown', 3), null);
   assert.equal(go('a', 'ArrowDown', NaN), 'b');
+});
+
+test('folders of unknown maps are named in one plain sentence', () => {
+  assert.equal(unknownMapsText([]), '');
+  assert.equal(unknownMapsText(undefined), '');
+  assert.match(unknownMapsText(['my_own_map']), /^my_own_map is in your maps folder, but cs-sim doesn't know this map/);
+  assert.match(unknownMapsText(['a', 'b', 'c', 'd', 'e']), /^a, b, c and 2 more are in your maps folder/);
 });
 
 test('saved picker state survives old and damaged settings', () => {

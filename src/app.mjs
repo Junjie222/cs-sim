@@ -144,6 +144,7 @@ import { cueRunboost, isOnRunboostTeammate, placeRunboostUnderPlayer, resetRunbo
 import prepared from './prepared-catalog.cjs';
 import { createFramePipeline, normalizeFrameSettings } from './frame-pipeline.mjs';
 import { MAP_GROUPS, createMapBrowser, createMapHero, mapGroup, mapPictureUrl, mapSiteLetters, normalizeMapBrowserState } from './map-browser.mjs';
+import { createSetupPanel } from './setup-panel.mjs';
 import { createLoadingScreen, createProblemBox, mapProblem, missingPartsText, missingTakeMapText } from './map-loading.mjs';
 
 const $ = id => document.getElementById(id);
@@ -6953,22 +6954,40 @@ function setMapChoices(selected) {
   else if (list.length) select.value = (list.find(row => row.external) ?? list[0]).id;
 }
 
+// Folders in the maps folder that hold a map cs-sim does not know. The list says so, or they would seem to be lost.
+let otherMapFolders = [];
+const readOtherMaps = async () => await window.studio?.listOtherMaps?.().catch(() => []) ?? [];
+
 // Looks for map packs added since the lobby opened. `asked`: the player pressed Check again and gets an answer.
 async function refreshMenuMapChoices(asked = false) {
   if (restoringLibrary || !atMenu || busy) return;
-  const installed = await window.studio.listDirectorMaps().catch(() => []);
+  const [listed, others] = await Promise.all([window.studio.listDirectorMaps().catch(() => []), readOtherMaps()]);
+  const installed = listed.filter(id => !setupPanel.making(id));
   if (!atMenu) return;
+  otherMapFolders = others;
   const added = installed.filter(id => !availableMapIds.has(id));
   if (added.length) {
     const selected = chosenMap().id;
     for (const id of added) availableMapIds.add(id);
     setMapChoices(availableMapIds.has(selected) ? selected : preferredMapId);
     lobbyIssue = null;
+    if (added.some(setupPanel.makes)) reloadDue = true;
   } else if (asked) lobbyIssue = { text: 'No new map packs were found.', actions: ['folder', 'check'] };
   if (added.length || asked) refresh();
 }
 
 window.addEventListener('focus', () => void refreshMenuMapChoices());
+
+// A map was made while the page was open. Its pictures, sounds and tables were asked for when they were not there yet, so the page starts
+// again: in the lobby, and only while nothing else is going on.
+let reloadDue = false;
+function reloadForNewMap() {
+  if (!reloadDue || !atMenu || busy || restoringLibrary || document.querySelector('dialog[open]')) return;
+  reloadDue = false;
+  saveSettings();
+  window.studio?.reload?.();
+}
+document.addEventListener('close', reloadForNewMap, true);
 
 $('map-choice').onchange = () => {
   preferredMapId = chosenMap().id;
@@ -6986,10 +7005,20 @@ const mapBrowser = createMapBrowser({
   maps: standardMaps, state: mapBrowserState,
   onChoose: row => pickLobbyMap(row.id),
   onPlay: () => $('play-haven').click(),
-  onMissing: row => { lobbyIssue = mapProblem('not installed', row); refresh(); },
+  onMissing: row => {
+    if (setupPanel.makes(row.id)) { lobbyIssue = null; void setupPanel.show(row.code); return; }
+    lobbyIssue = mapProblem('not installed', row);
+    refresh();
+  },
   onChange: saveSettings,
   onOpenFolder: window.studio?.openMapsFolder && openMapsFolder,
   onCheck: () => void refreshMenuMapChoices(true),
+  onSetup: () => { lobbyIssue = null; void setupPanel.show(); },
+});
+const setupPanel = createSetupPanel({
+  api: window.studio?.setup, root: $('lobby-setup'), line: $('lobby-setup-line'), live: $('lobby-setup-live'),
+  onChange: refresh, onLeave: () => mapBrowser.focus(), onReady: () => void refreshMenuMapChoices(),
+  onFiles: () => { reloadDue = true; reloadForNewMap(); },
 });
 const showMapHero = createMapHero({ hero: $('lobby-hero'), title: $('lobby-map-title'), about: $('lobby-map-about'), record: $('lobby-map-pb') });
 const loadingScreen = createLoadingScreen($('loading-screen'));
@@ -7022,7 +7051,10 @@ function refreshLobby(row) {
   $('haven-status').hidden = !restoringLibrary;
   const text = settingsError || startupError;
   showLobbyProblem(busy || restoringLibrary ? null : lobbyIssue ?? (text ? { text } : null));
-  mapBrowser.update({ visible: atMenu, installed: availableMapIds, selectedId: row.id, disabled: busy || restoringLibrary });
+  setupPanel.update({ visible: atMenu && !restoringLibrary, hasMaps: availableMapIds.size > 0 });
+  $('lobby-browser').classList.toggle('is-setting-up', setupPanel.open);
+  mapBrowser.update({ visible: atMenu && !setupPanel.open, installed: availableMapIds, selectedId: row.id, disabled: busy || restoringLibrary, setup: setupPanel.offered, unknown: otherMapFolders });
+  reloadForNewMap();
   if (atMenu) showMapHero(row, jumpRecord(jumpPbs, row.id));
 }
 
@@ -7867,10 +7899,11 @@ async function bootstrapAssets() {
   const cosmeticsPromise = window.studio.listDirectorCosmetics?.().catch(() => ({ skins: [], agents: [] })) ?? Promise.resolve({ skins: [], agents: [] });
   const weaponAudioPromise = window.studio.listWeaponAudio?.().catch(() => ({ weapons: {} })) ?? Promise.resolve({ weapons: {} });
 
-  const [library, installed] = await Promise.all([libraryPromise, additionalMapsPromise]);
+  const [library, installed, others] = await Promise.all([libraryPromise, additionalMapsPromise, readOtherMaps(), setupPanel.begin()]);
+  otherMapFolders = others;
   localLibrary = library;
   const cachedMaps = await library?.listScenes().catch(() => []);
-  for (const id of installed) availableMapIds.add(id);
+  for (const id of installed) if (!setupPanel.making(id)) availableMapIds.add(id);
   for (const entry of cachedMaps ?? []) {
     availableMapIds.add(entry.id);
     if (entry.sceneSha256) cachedSceneHashes.set(entry.id, entry.sceneSha256);

@@ -284,6 +284,7 @@ function makeTile(row, label) {
 
 const EMPTY_TEXT = {
   'nothing-installed': 'No maps are installed. Each map pack is a folder in your maps folder.',
+  'can-set-up': 'No maps yet. cs-sim makes them from Counter-Strike 2. Without the game it can download the files it needs from Steam.',
   'other-group': 'No map in this group matches.',
   'not-installed': 'That map is not installed.',
   'no-match': 'No map matches this search.',
@@ -296,8 +297,17 @@ const EMPTY_TEXT = {
  *   onChoose(row)     an installed map was picked        onPlay(row)      Enter or a double click on the picked map
  *   onMissing(row)    a map without a pack was picked    onChange()       favourites or filters changed: save them
  *   onOpenFolder()    show the map folder                onCheck()        look for new map packs
+ *   onSetup()         make maps from the game or its files from Steam (setup-panel.mjs), offered while update() says `setup`
  */
-export function createMapBrowser({ search, chips, missingToggle, grid, maps, state, onChoose, onPlay, onMissing, onChange, onOpenFolder, onCheck }) {
+/** What the list says about folders of maps the app has no entry for. Empty without any. */
+export function unknownMapsText(names) {
+  if (!names?.length) return '';
+  const shown = names.slice(0, 3).join(', ') + (names.length > 3 ? ` and ${names.length - 3} more` : '');
+  return names.length === 1 ? `${shown} is in your maps folder, but cs-sim doesn't know this map, so it can't be played.`
+    : `${shown} are in your maps folder, but cs-sim doesn't know these maps, so they can't be played.`;
+}
+
+export function createMapBrowser({ search, chips, missingToggle, grid, maps, state, onChoose, onPlay, onMissing, onChange, onOpenFolder, onCheck, onSetup }) {
   const labels = mapLabels(maps);
   const rows = new Map(maps.map(row => [row.id, row]));
   const tiles = new Map();
@@ -305,6 +315,8 @@ export function createMapBrowser({ search, chips, missingToggle, grid, maps, sta
   let selectedId = '';
   let disabled = false;
   let visible = false;
+  let setup = false;
+  let unknown = '';
   let query = '';
   let focusId = null;
   let view = null;
@@ -341,14 +353,20 @@ export function createMapBrowser({ search, chips, missingToggle, grid, maps, sta
 
   function emptyState() {
     const box = el('div', 'lobby-empty');
-    box.append(el('p', '', EMPTY_TEXT[view.empty]));
+    const offer = view.empty === 'nothing-installed' && setup;
+    box.append(el('p', '', EMPTY_TEXT[offer ? 'can-set-up' : view.empty]));
     const actions = el('div', 'lobby-empty-actions');
-    const button = (text, run) => {
-      const node = el('button', '', text);
+    const button = (text, run, className = offer ? 'quiet' : '', row = actions) => {
+      const node = el('button', className, text);
       node.type = 'button';
       node.onclick = run;
-      actions.append(node);
+      row.append(node);
     };
+    if (offer) {
+      const main = el('div', 'lobby-empty-actions');
+      button('Set up maps', onSetup, 'primary', main);
+      box.append(main);
+    }
     if (view.empty === 'nothing-installed') {
       if (onOpenFolder) button('Open maps folder', onOpenFolder);
       if (onCheck) button('Check again', onCheck);
@@ -384,13 +402,14 @@ export function createMapBrowser({ search, chips, missingToggle, grid, maps, sta
     drawChips();
     const listed = view.sections.flatMap(section => section.maps);
     if (!listed.some(row => row.id === focusId)) focusId = listed.some(row => row.id === selectedId) ? selectedId : view.first;
-    const key = JSON.stringify([view.empty, view.empty && query, view.sections.map(section => [section.name, section.maps.map(row => row.id)])]);
+    const key = JSON.stringify([view.empty, view.empty && query, view.empty && setup, unknown, view.sections.map(section => [section.name, section.maps.map(row => row.id)])]);
     if (key !== drawn) {
       drawn = key;
       const focused = grid.contains(document.activeElement) ? document.activeElement : null;
       const nodes = view.empty ? [emptyState()] : view.sections.flatMap(section => {
         return [el('h2', 'map-section', section.name), ...section.maps.map(row => tileFor(row).tile)];
       });
+      if (unknown) nodes.push(el('p', 'map-unknown', unknown));
       grid.replaceChildren(...nodes);
       // Starring a map moves its tile; the keyboard stays on it.
       if (focused?.isConnected && focused !== document.activeElement) focused.focus({ preventScroll: true });
@@ -501,9 +520,17 @@ export function createMapBrowser({ search, chips, missingToggle, grid, maps, sta
       if (!visible) return;
       const picked = next.selectedId !== selectedId;
       ({ selectedId, installed, disabled } = next);
+      setup = Boolean(next.setup && onSetup);
+      unknown = unknownMapsText(next.unknown);
       if (picked && !grid.contains(document.activeElement)) focusId = selectedId;
       draw();
       if (opened || picked) tiles.get(selectedId)?.card.scrollIntoView({ block: 'nearest' });
+    },
+    /** Puts the keyboard on the maps, or on the button an empty list has. */
+    focus() {
+      const button = grid.querySelector('.lobby-empty button');
+      if (button) button.focus();
+      else if (focusId) focusTile(focusId);
     },
     played(id) {
       state.recents = withRecentMap(state.recents, id);

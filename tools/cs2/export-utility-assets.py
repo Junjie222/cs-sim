@@ -1,6 +1,7 @@
 """Packs what CS2's grenades look like into two textures for src/utility-fx.mjs.
 
     py -3 tools/cs2/export-utility-assets.py [--s2v <Source2Viewer-CLI.exe>] [--cs2 <CS2 folder> | --vpk <pak01_dir.vpk>] [--work <folder>]
+                                               [--table <file>]
 
 Decompiles the game's own flipbooks and noise (or reuses a decompiled copy in --work), then writes:
   assets/utility/sprites.webp  16 x 14 cells of 128 px: fire, explosion and smoke flipbooks, 16 evenly spaced frames each,
@@ -108,6 +109,7 @@ def main():
     parser.add_argument('--cs2', help=CS2_HELP)
     parser.add_argument('--vpk', help='pak01_dir.vpk to read instead of the one in the CS2 folder')
     parser.add_argument('--work', default=str(ROOT / 'build/cs2-utility'))
+    parser.add_argument('--table', type=Path, default=ROOT / 'src/utility-sprites.mjs')
     args = parser.parse_args()
     work = Path(args.work)
     folder = work / PARTICLE
@@ -140,7 +142,7 @@ def main():
         f'export const SPRITE_COLUMNS = {COLUMNS}, SPRITE_ROWS = {rows}, SPRITE_FRAMES = {FRAMES};\n'
         f'export const SPRITES = Object.freeze({json.dumps(table)});\n'
     )
-    (ROOT / 'src/utility-sprites.mjs').write_text(text, encoding='utf-8', newline='')
+    args.table.write_text(text, encoding='utf-8', newline='')
     print(f'{len(cells)} cells -> {out / "sprites.webp"}')
 
 

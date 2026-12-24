@@ -197,6 +197,7 @@ input.lobby-search { flex: none; border-radius: 6px; width: 100%; min-height: 36
 }
 .map-section { grid-column: 1 / -1; margin-top: 12px; color: var(--muted); font: 400 13px var(--font-ui); }
 .map-section:first-child { margin-top: 0; }
+.map-unknown { grid-column: 1 / -1; margin: 12px 0 0; color: var(--muted); line-height: 1.45; overflow-wrap: anywhere; }
 .map-tile { position: relative; min-width: 0; }
 .map-tab.map-card {
   /* Scrolled to from the keyboard or after a game, a tile brings the heading above it along. */
@@ -254,6 +255,38 @@ input.lobby-search { flex: none; border-radius: 6px; width: 100%; min-height: 36
 .lobby-empty p { margin: 0; line-height: 1.45; }
 .lobby-empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 16px; }
 .lobby-empty-actions:empty { display: none; }
+.lobby-empty-actions + .lobby-empty-actions { margin-top: 8px; }
+.lobby-empty button.quiet { border-color: transparent; background-color: transparent; color: var(--muted); }
+.lobby-empty button.quiet:hover:not(:disabled) { background-color: var(--surface-2); color: var(--ink); }
+.lobby-empty button.primary, .setup-actions button { min-height: 36px; padding: 5px 16px; }
+
+/* Making maps from CS2 takes the place of the map list while the panel is open. */
+.visually-hidden { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.lobby-browser.is-setting-up { overflow-y: auto; }
+.lobby-browser.is-setting-up > :is(.lobby-search, .lobby-browser-bar, .map-grid) { display: none; }
+.lobby-setup { width: 100%; max-width: 560px; margin: 48px auto 0; padding: 0 4px 16px; line-height: 1.45; }
+.setup-title { font-size: 20px; line-height: 28px; outline: none; }
+.setup-text { margin: 8px 0 0; color: var(--muted); overflow-wrap: anywhere; }
+.setup-step { display: flex; justify-content: space-between; gap: 16px; margin: 20px 0 8px; font-variant-numeric: tabular-nums; }
+.setup-step span:last-child { flex: none; color: var(--muted); }
+.setup-maps { margin: 20px 0 0; padding: 0; list-style: none; }
+.setup-maps li { display: flex; align-items: center; min-height: 36px; border-bottom: 1px solid var(--border); }
+.setup-maps li:first-child { border-top: 1px solid var(--border); }
+.setup-maps + .setup-text { margin-top: 16px; }
+.setup-map { flex: 1; display: flex; align-items: center; gap: 10px; min-height: 35px; }
+label.setup-map { cursor: pointer; }
+.setup-map input { width: 16px; height: 16px; margin: 0; }
+.setup-note { color: var(--muted); }
+.setup-facts { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 8px 16px; margin: 20px 0; }
+.setup-facts dt { color: var(--muted); }
+.setup-facts dd { margin: 0; }
+.setup-facts dd span + button { margin-left: 12px; }
+button.setup-link { min-height: 24px; padding: 0; border: 0; background-color: transparent; color: var(--accent-ink); }
+button.setup-link:hover:not(:disabled) { background-color: transparent; color: var(--accent-hi); text-decoration: underline; }
+.setup-text.setup-warn, .setup-warn { color: var(--out); }
+.setup-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
+.setup-line { flex: none; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; margin: 0; color: var(--muted); font-variant-numeric: tabular-nums; }
+.setup-line span { min-width: 0; }
 
 .lobby-launch { min-height: 0; overflow-y: auto; scrollbar-width: none; }
 .lobby-hero { position: relative; aspect-ratio: 16 / 8; margin-bottom: 16px; border-radius: 8px; overflow: hidden; background: var(--surface-2); }
@@ -306,6 +339,8 @@ input.lobby-search { flex: none; border-radius: 6px; width: 100%; min-height: 36
   .lobby-shell { height: auto; grid-template-columns: minmax(0, 1fr); gap: 24px; }
   /* The list scrolls in its own box, so the Play button below it stays within reach. */
   .lobby-browser { height: 58vh; }
+  .lobby-browser.is-setting-up { height: auto; }
+  .lobby-setup { margin-top: 16px; }
   .lobby-hero { aspect-ratio: auto; height: 180px; }
 }
 

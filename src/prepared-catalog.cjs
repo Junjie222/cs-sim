@@ -279,4 +279,4 @@ const cs2Roster = Object.freeze([
   ks(89, 'Skeleton Knife', 'Melee', {}),
   ks(90, 'Kukri Knife', 'Melee', {}),
 ].map(weapon => Object.freeze({ ...weapon, runSpeed: weapon.runSpeed ?? cs2RunSpeed[weapon.slot] ?? meleeRunSpeed })));
-module.exports = { maps, standardMaps, counterStrikeMapIds, mapPreparationOrder, addedFirearms, weaponCodeToSlot, agentCatalog, skinDisplayNames, meleeDisplayNames, butterflyCombVariant, p250Slot, awpSlot, deagleSlot, uspSlot, extraPistols, mirageEquipment, cs2Roster };
+module.exports = { maps, heldMaps, standardMaps, counterStrikeMapIds, mapPreparationOrder, addedFirearms, weaponCodeToSlot, agentCatalog, skinDisplayNames, meleeDisplayNames, butterflyCombVariant, p250Slot, awpSlot, deagleSlot, uspSlot, extraPistols, mirageEquipment, cs2Roster };

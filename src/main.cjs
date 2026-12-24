@@ -1,4 +1,4 @@
-const { app, BrowserWindow, clipboard, dialog, nativeImage, net, Notification, protocol, session, shell } = require('electron');
+const { app, BrowserWindow, clipboard, dialog, nativeImage, net, Notification, powerSaveBlocker, protocol, session, shell } = require('electron');
 // Ask Windows to render the game with the discrete GPU instead of the iGPU on hybrid laptops/desktops.
 app.commandLine.appendSwitch('force_high_performance_gpu');
 // Unlock the compositor's refresh-rate cap; the in-app FPS overlay should show the real frame rate rather than the
@@ -14,7 +14,7 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const {
   fileStillMatches, flushHashCache, locateDirectorMapArmory, useHashCache,
-  listDirectorCosmetics, listDirectorMaps, listDirectorPlayers, listWeaponAudio,
+  listDirectorCosmetics, listDirectorMaps, listOtherMaps, listDirectorPlayers, listWeaponAudio,
   readDirectorAgentHands, readDirectorCosmetic, readDirectorMap, readDirectorMapArmory, readDirectorMapModels, readDirectorPack,
   readDirectorPlayerAgent, readDirectorPlayerShared, readWeaponAudioClip,
 } = require('./located-pack.cjs');
@@ -26,6 +26,7 @@ const { folderForVideo, outputFolder, registerExportFiles } = require('./export-
 const { validExportName } = require('./export-name.cjs');
 const { registerFfmpegExport } = require('./ffmpeg-export.cjs');
 const { registerRenderStatus } = require('./render-status.cjs');
+const { registerSetup } = require('./setup-ipc.cjs');
 const { NAME, gameFilesFolder, libraryFolder, profileFolder, takesFolder } = require('./app-folders.cjs');
 
 const origin = 'sandbox://studio';
@@ -229,6 +230,9 @@ protocol.registerSchemesAsPrivileged([{ scheme: 'sandbox', privileges: { standar
 // lock included. --user-data-dir (automated checks) wins.
 if (!app.commandLine.hasSwitch('user-data-dir')) app.setPath('userData', profileFolder(app.getPath('appData'), existsSync));
 
+// Automated checks can start with an empty library of their own: CSSIM_DOCUMENTS stands in for the Documents folder.
+if (!app.isPackaged && process.env.STRAFE_SMOKE === '1' && process.env.CSSIM_DOCUMENTS) app.setPath('documents', path.resolve(process.env.CSSIM_DOCUMENTS));
+
 const ownsInstance = !app.isPackaged || app.requestSingleInstanceLock();
 if (!ownsInstance) app.quit();
 
@@ -426,6 +430,10 @@ app.whenReady().then(() => {
     if (!fromStudio(event)) throw new Error('Prepared maps are unavailable.');
     return listDirectorMaps(app.getPath('documents'));
   });
+  ipcMain.handle('list-other-maps', event => {
+    if (!fromStudio(event)) throw new Error('Prepared maps are unavailable.');
+    return listOtherMaps(app.getPath('documents'));
+  });
   // Where map packs are installed, for the lobby's "not installed" message. Automated checks never open Explorer.
   ipcMain.handle('open-maps-folder', async event => {
     if (!fromStudio(event)) throw new Error('Prepared maps are unavailable.');
@@ -436,19 +444,31 @@ app.whenReady().then(() => {
     if (failure) throw new Error(failure);
     return folder;
   });
+  let awake = null;
+  const setup = registerSetup({ app, ipcMain, dialog, shell, fromStudio, windowOf: event => BrowserWindow.fromWebContents(event.sender),
+    scripts: app.isPackaged ? path.join(process.resourcesPath, 'tools') : path.join(__dirname, '..', 'tools'),
+    quiet: !app.isPackaged && process.env.STRAFE_SMOKE === '1',
+    // Automated checks can stand in for the finder and the job, so the panel is seen in every state without making a map.
+    ...(!app.isPackaged && process.env.STRAFE_SMOKE === '1' && process.env.CSSIM_SETUP_PARTS && { load: () => require(path.resolve(process.env.CSSIM_SETUP_PARTS)) }),
+    // Making maps takes a while without a key being pressed: the computer stays awake for it, the screen may still go dark.
+    keepAwake(on) {
+      if (on === (awake !== null)) return;
+      if (on) awake = powerSaveBlocker.start('prevent-app-suspension');
+      else { powerSaveBlocker.stop(awake); awake = null; }
+    } });
   useHashCache(path.join(app.getPath('userData'), 'pack-hashes.json'));
   void trimCrashLog().catch(() => {});
   void removeOrphanTakeWrites();
   // The GPU process restarting (a driver reset, often with another game on the GPU) is logged; Chromium restarts it.
   app.on('child-process-gone', (_event, details) => logCrash('child-process-gone', details));
-  // The editor saves its take as the window closes, and the pack hash cache may still hold its last second of new
-  // hashes; give both writes up to 3 s to land before exiting.
+  // The editor saves its take as the window closes, the pack hash cache may still hold its last second of new hashes, and
+  // maps may still be in the making; give the writes and the stop up to 3 s before exiting.
   let recentTakesSettled = false;
   app.on('will-quit', event => {
     if (recentTakesSettled) return;
     recentTakesSettled = true;
     event.preventDefault();
-    void Promise.race([Promise.all([recentTakeWrites, flushHashCache()]), new Promise(resolve => setTimeout(resolve, 3000))])
+    void Promise.race([Promise.all([recentTakeWrites, flushHashCache(), setup.stop().catch(() => {})]), new Promise(resolve => setTimeout(resolve, 3000))])
       .finally(() => app.quit());
   });
   const slotList = slots => Array.isArray(slots) && slots.length <= 64 && slots.every(Number.isInteger) ? slots : null;

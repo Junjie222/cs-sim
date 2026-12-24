@@ -10,6 +10,22 @@ $library = "$env:USERPROFILE\Documents\cs-sim"
 
 Map packs are in `$library\maps`. Pictures, sounds and finishes are in `$library\game-files`; a path below that starts with `assets/` is inside that folder. Nothing taken from a game belongs in the repository.
 
+## Mirage and Dust II in one go
+
+The app does this itself: **Set up maps** in an empty lobby. The same steps run from the command line, without Git Bash and without an installed Python:
+
+```powershell
+node tools/setup/run-steps.mjs --cs2 "<Counter-Strike 2>" --library "$library" --tools "$library\setup\tools"
+```
+
+`<Counter-Strike 2>` is the folder that holds `game\csgo`. The free tools are downloaded into `--tools` the first time (`src/setup-tools.json` lists them with their hashes). `--dry-run` prints every command, `--maps de_mirage` makes one map, `--only <step>` and `--from <step>` run a part. The steps are in `src/setup-steps.cjs`.
+
+Without an installed game, use `--steam <folder>` in place of `--cs2`. It fetches only the files the steps read from Steam, in an anonymous session: about 1.3 GB for Mirage with the weapons, players and sounds, and about 825 MB for Dust II after it. The folder then holds a small `game\csgo` with ordinary VPK archives. The app does the same in `$library\setup\steam` and deletes the folder when the maps are made. `src/setup-needs.cjs` lists the files, `src/steam-fetch.cjs` fetches them, and `node tools/setup/small-game.mjs --cs2 "<Counter-Strike 2>" --out <folder>` makes the same small folder from an installed game, to check that list. After a change of the scripts, `python -X utf8 tools/setup/needs-tables.py --check` tells whether the list still fits. `node tools/bundle-steam.cjs` puts the fetcher and its packages into one file for the packaged app; packaging runs it.
+
+Started from this repository, the app overlooks an installed game when `CSSIM_NO_CS2=1` is set. The packaged app ignores that.
+
+Weapons, hands, players and sounds are made once, into `$library\shared`, and every map gets hard links to them. A map in the library is only replaced when the set-up made it. A library from before keeps its Mirage as the source of the weapons.
+
 The app loads the selected map's geometry, derives walkable collision and checks that the player can stand at spawn. Prepared maps can supply site locations for bot matches. Returning to the menu, or **Check again** in the lobby, finds newly prepared maps.
 
 Open **B**, choose **Knives** (**5**), and pick the knife or colorway from the **Knife finishes** column beside it (when the list is long, **Search finishes** filters it by name). The app remembers the knife you carry between sessions and records knife changes in the take.
@@ -88,6 +104,8 @@ These come from your own game files and are not in git. Without them the app sti
 | `python tools/cs2/export-impact-fx.py` | `assets/impact-fx` (4 MB) and `src/impact-fx-table.mjs`: bullet marks, dust and sparks |
 | `python tools/cs2/export-utility-assets.py` | `assets/utility`: fire, explosion and smoke pictures. Without them smoke still hides and flashes still blind |
 | `node tools/cs2/export-kill-feed-icons.mjs` | `assets/kill-feed/icons.json`: the kill feed's own icons |
+| `python tools/cs2/export-hud-pictures.py --s2v <Source2Viewer-CLI.exe> --work <folder> [code ...]` | `assets/scope`, `assets/scaleform` and `assets/map-thumbs`: the scope ring, the HUD's weapon icons and the pictures of the maps named |
+| `python tools/cs2/export-step-sounds.py --s2v <Source2Viewer-CLI.exe> --work <folder>` | `assets/audio/steps`: footsteps, landings and ladders. Without them steps are silent |
 | `python tools/cs2/build-legacy-pov.py` | `assets/legacy-pov` (65 MB): stock weapon sheets for the CS:GO viewmodels. `--csgo <CS:GO pak01_dir.vpk> --force` gives the AWP its stock olive paint from the game's own textures |
 
 After a CS2 update, regenerate the weapon numbers with `node tools/cs2/export-weapon-data.mjs` and `node tools/cs2/export-hitboxes.mjs`.

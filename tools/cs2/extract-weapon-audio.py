@@ -301,7 +301,7 @@ def parse_clip(path: Path) -> dict:
 def s2v_lookup(s2v: Path, dir_vpk: Path, filters: str, cwd: Path) -> dict:
     run = subprocess.run(
         [str(s2v), "-i", str(dir_vpk), "--vpk_dir", "-f", filters],
-        capture_output=True, text=True, cwd=str(cwd), timeout=240,
+        capture_output=True, text=True, errors='replace', cwd=str(cwd), timeout=240,
     )
     entries = {}
     for line in (run.stdout or "").splitlines():
@@ -320,7 +320,7 @@ def load_or_refresh_index(out: Path, dir_vpk: Path, s2v: Path, refresh: bool) ->
             raise ToolError(f"VPK index missing and Source 2 Viewer not found: {s2v}")
         run = subprocess.run(
             [str(s2v), "-i", str(dir_vpk), "--vpk_dir", "-f", "sounds/weapons/"],
-            capture_output=True, text=True, cwd=str(work), timeout=240,
+            capture_output=True, text=True, errors='replace', cwd=str(work), timeout=240,
         )
         lines = [line for line in (run.stdout or "").splitlines() if re.match(r"^sounds/weapons/\S+ crc=", line.strip())]
         if len(lines) < 100:
@@ -366,7 +366,7 @@ def load_or_refresh_clip_index(out: Path, dir_vpk: Path, s2v: Path, refresh: boo
             raise ToolError(f"Viewmodel clip VPK index missing and Source 2 Viewer not found: {s2v}")
         run = subprocess.run(
             [str(s2v), "-i", str(dir_vpk), "--vpk_dir", "-f", "animation/anims/viewmodel/"],
-            capture_output=True, text=True, cwd=str(work), timeout=240,
+            capture_output=True, text=True, errors='replace', cwd=str(work), timeout=240,
         )
         lines = [line for line in (run.stdout or "").splitlines()
                  if re.match(r"^animation/anims/viewmodel/\S+\.vnmclip_c crc=", line.strip())]
@@ -413,7 +413,7 @@ def run_s2v(s2v: Path, dir_vpk: Path, filters: list, out: Path, tmp_name: str, t
                "-o", str(tmp), "--threads", str(threads)]
     if decompile:
         command.append("-d")
-    run = subprocess.run(command, capture_output=True, text=True, cwd=str(out / "work"), timeout=1800)
+    run = subprocess.run(command, capture_output=True, text=True, errors='replace', cwd=str(out / "work"), timeout=1800)
     missing = archives_named(dir_vpk.parent, (run.stderr or "") + (run.stdout or ""))
     if missing:
         raise ToolError(missing_message(missing))
@@ -848,7 +848,7 @@ def extract_raw_wavs(out: Path, args, dir_vpk: Path, index: dict, vsnd_paths: li
                 if meta["sampleCount"] > 0:
                     command += ["-af", f"atrim=end_sample={meta['sampleCount']}"]
                 command += ["-ar", str(rate), "-ac", str(channels), "-c:a", "pcm_s16le", "-map_metadata", "-1", str(dest)]
-                run_ffmpeg = subprocess.run(command, capture_output=True, text=True, timeout=180)
+                run_ffmpeg = subprocess.run(command, capture_output=True, text=True, errors='replace', timeout=180)
                 if run_ffmpeg.returncode != 0 or not is_wav_buffer(dest) or dest.stat().st_size <= 44:
                     raise ToolError(f"ffmpeg failed to decode {vsnd} ({run_ffmpeg.returncode}): {run_ffmpeg.stderr[-600:]}")
                 raw_sources[raw_rel_for_vsnd(vsnd)] = {
@@ -1322,7 +1322,7 @@ def main() -> int:
         ffmpeg_path = resolve_ffmpeg(args)
         if ffmpeg_path:
             try:
-                version = subprocess.run([ffmpeg_path, "-version"], capture_output=True, text=True, timeout=30)
+                version = subprocess.run([ffmpeg_path, "-version"], capture_output=True, text=True, errors='replace', timeout=30)
                 raw_summary["ffmpeg"] = {"path": rel(Path(ffmpeg_path)) if Path(ffmpeg_path).exists() else ffmpeg_path,
                                          "version": (version.stdout or "").splitlines()[0] if version.stdout else ""}
             except OSError:

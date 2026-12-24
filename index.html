@@ -28,7 +28,11 @@
     <div class="lobby-body lobby-cs-body">
       <div class="lobby-shell">
         <!-- The map picker (src/map-browser.mjs fills the filters and the grid) -->
-        <section class="lobby-browser" aria-label="Maps">
+        <section id="lobby-browser" class="lobby-browser" aria-label="Maps">
+          <!-- Making maps from CS2 (src/setup-panel.mjs): one line while it works, or the panel in place of the maps -->
+          <p id="lobby-setup-line" class="setup-line" hidden></p>
+          <div id="lobby-setup" class="lobby-setup" role="group" aria-label="Set up maps" hidden></div>
+          <p id="lobby-setup-live" class="visually-hidden" role="status"></p>
           <input id="lobby-map-search" class="lobby-search" type="search" placeholder="Search maps" title="You can also just start typing" aria-label="Search maps" autocomplete="off" spellcheck="false">
           <div class="lobby-browser-bar">
             <div id="lobby-map-filters" class="lobby-filters" role="group" aria-label="Map groups" hidden></div>
