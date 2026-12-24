@@ -38,7 +38,8 @@ GAME="$GAME_ROOT/csgo"
 PY="${CS_PY:-}"
 INDEX="$WORK/pak01-full-index.txt"
 # The same rule as tools/library_path.py: the folder of the earlier name is used where it exists.
-LIBRARY="$USERPROFILE/Documents/cs-sim"; [ -d "$LIBRARY" ] || LIBRARY="$USERPROFILE/Documents/cs-sim"
+LIBRARY="$(cd "$REPO" && node --input-type=module -e "import { libraryFolder } from './tools/library-path.mjs'; console.log(libraryFolder().replaceAll('\\\\', '/'))")"
+[ -n "$LIBRARY" ] || exit 1
 MAPS_ROOT="$LIBRARY/maps"
 
 log() { echo "[$(date +%H:%M:%S)] $*"; }

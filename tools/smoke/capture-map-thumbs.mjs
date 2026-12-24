@@ -13,9 +13,8 @@
 // build/thumb-capture/<code>/, with a numbered contact sheet in build/thumb-capture/<code>-sheet.jpg to pick another from.
 import { createRequire } from 'node:module';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
-import { gameFiles } from '../library-path.mjs';
+import { documentsFolder, gameFiles } from '../library-path.mjs';
 import { launchApp, sleep } from './app-session.mjs';
 
 const require = createRequire(import.meta.url);
@@ -40,7 +39,7 @@ const outDir = path.resolve('build/thumb-capture');
 await fs.mkdir(thumbDir, { recursive: true });
 await fs.mkdir(outDir, { recursive: true });
 
-const installed = new Set(await listDirectorMaps(path.join(os.homedir(), 'Documents')));
+const installed = new Set(await listDirectorMaps(documentsFolder()));
 const have = new Set((await fs.readdir(thumbDir)).filter(name => name.endsWith('.jpg')).map(name => name.slice(0, -4)));
 const wanted = standardMaps.filter(row => installed.has(row.id) && (codes.length ? codes.includes(row.code) : all || !have.has(row.code)));
 for (const code of codes) if (!wanted.some(row => row.code === code)) console.error('NOT INSTALLED', code);

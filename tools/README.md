@@ -5,7 +5,7 @@ These tools turn game files on your own computer into the map packs, weapons and
 Everything goes into the library in Documents: `Documents\cs-sim`. Below, `$library` stands for it:
 
 ```powershell
-$library = "$env:USERPROFILE\Documents\cs-sim"
+$library = Join-Path ([Environment]::GetFolderPath("MyDocuments")) "cs-sim"
 ```
 
 Map packs are in `$library\maps`. Pictures, sounds and finishes are in `$library\game-files`; a path below that starts with `assets/` is inside that folder. Nothing taken from a game belongs in the repository.

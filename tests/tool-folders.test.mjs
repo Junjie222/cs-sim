@@ -7,7 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { gameFolder, gameVpk } from '../tools/cs2/cs2-game.mjs'
-import { mapsFolder } from '../tools/library-path.mjs'
+import { documentsFolder, libraryFolder, mapsFolder } from '../tools/library-path.mjs'
 import { python, pythonMissing } from './python.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -32,6 +32,29 @@ test('the Python tools find the same library folder as the others', NEEDS_PYTHON
   assert.equal(maps(), mapsFolder(documents))
   mkdirSync(path.join(documents, 'Valorant-Source'))
   assert.equal(maps(), mapsFolder(documents))
+})
+
+test('the tools ask Windows where Documents is, so a moved folder is found', NEEDS_PYTHON, t => {
+  const moved = path.join(scratch(t), 'OneDrive - Jörg', 'Документы'), utf8 = { PYTHONUTF8: '1' }
+  mkdirSync(moved, { recursive: true })
+  assert.equal(documentsFolder(() => moved), moved)
+  assert.equal(libraryFolder(documentsFolder(() => moved)), path.join(moved, 'cs-sim'))
+  const answer = line => py(`from library_path import *; print(${line})`, utf8).stdout.trim()
+  assert.equal(answer(`library_folder(documents_folder(lambda: ${JSON.stringify(moved)}))`), path.join(moved, 'cs-sim'))
+  // Both get the real answer of Windows, and it is the same one.
+  assert.equal(answer('documents_folder()'), documentsFolder())
+  // Without an answer it is the folder below the user's own.
+  const plain = path.join(process.env.USERPROFILE || os.homedir(), 'Documents')
+  assert.equal(documentsFolder(() => ''), plain)
+  assert.equal(answer("documents_folder(lambda: '')"), plain)
+})
+
+test('no script puts Documents together by itself', () => {
+  const allowed = new Set(['tools/library-path.mjs', 'tools/library_path.py'])
+  for (const folder of ['tools', 'tools/cs2', 'tools/cs2/base', 'tools/csgo', 'tools/setup', 'tools/smoke']) for (const name of readdirSync(path.join(root, folder))) {
+    const file = `${folder}/${name}`
+    if (/\.(?:py|mjs|cjs|sh|ps1|md)$/.test(name) && !allowed.has(file)) assert.doesNotMatch(readFileSync(path.join(root, file), 'utf8'), /(?:USERPROFILE|homedir\(\)|Path\.home\(\)).{0,12}Documents/, file)
+  }
 })
 
 test('CSSIM_LIBRARY names the library for both kinds of tools', NEEDS_PYTHON, t => {

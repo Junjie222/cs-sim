@@ -18,7 +18,8 @@ GAME="$(drive_path "$1")"; shift
 mkdir -p "$1/logs"; WORK="$(drive_path "$1")"; shift
 PY="${CSGO_PY:-python}"
 # The same rule as tools/library_path.py: the folder of the earlier name is used where it exists.
-LIBRARY="$USERPROFILE/Documents/cs-sim"; [ -d "$LIBRARY" ] || LIBRARY="$USERPROFILE/Documents/cs-sim"
+LIBRARY="$(cd "$REPO" && node --input-type=module -e "import { libraryFolder } from './tools/library-path.mjs'; console.log(libraryFolder().replaceAll('\\\\', '/'))")"
+[ -n "$LIBRARY" ] || exit 1
 MAPS_ROOT="${CSGO_MAPS_ROOT:-$LIBRARY/maps}"
 MIN_FREE="${CSGO_MIN_FREE_GB:-12}"
 log() { echo "[$(date +%H:%M:%S)] $*" | tee -a "$WORK/logs/build.log"; }
