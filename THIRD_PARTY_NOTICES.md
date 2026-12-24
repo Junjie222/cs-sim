@@ -25,7 +25,7 @@ The Tauri version also contains the Rust packages listed in `src-tauri/Cargo.loc
 | Source | What it is used for | Files | Licence |
 | --- | --- | --- | --- |
 | [cs2.c](https://github.com/Infatoshi/cs2.c/tree/f871e709705d9fcb00e20cd5d5b0d9c443504396) | CS2 ground acceleration, grenade flight, recoil, and how a hit slows a player | `src/ground-push.mjs`, `src/grenade-flight.mjs`, `src/grenade-rules.mjs`, `src/cs2-recoil.mjs`, `src/cs2-damage.mjs`, `src/utility-smoke.mjs`, `src/utility.mjs` | MIT |
-| [ValveResourceFormat](https://github.com/ValveResourceFormat/ValveResourceFormat) (Source 2 Viewer) | CS2 materials, lighting, fog and tone curve; reading Source 2 files | `src/cs-environment.mjs`, `src/cs-look.mjs`, `src/cs-surface.mjs`, `src/local-scene.mjs`, `src/map-fog.mjs`, `src/map-native-light.mjs`, `src/map-world-shader.mjs`, `tools/cs2/source2.py`, `tools/cs2/pack-source-light.py`, `tools/cs2/install-stationary-lights.py` | MIT |
+| [ValveResourceFormat](https://github.com/ValveResourceFormat/ValveResourceFormat) (Source 2 Viewer) | CS2 materials, lighting, fog and tone curve; reading Source 2 files | `src/cs-environment.mjs`, `src/cs-look.mjs`, `src/cs-surface.mjs`, `src/local-scene.mjs`, `src/map-fog.mjs`, `src/map-native-light.mjs`, `src/map-world-shader.mjs`, `tools/cs2/source2.py`, `tools/cs2/pack-source-light.py`, `tools/cs2/install-stationary-lights.py`, `tools/cs2/source_materials.py` | MIT |
 | [AMD FidelityFX Super Resolution 1](https://github.com/GPUOpen-Effects/FidelityFX-FSR) | The FSR 1 upscaler and its sharpening | `src/upscale.mjs` | MIT |
 | [three.js FXAAShader](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/shaders/FXAAShader.js) | Edge smoothing before the FSR 1 upscaler. three.js credits the algorithm to NVIDIA, the C# version to [Jasper Flick](https://catlikecoding.com/unity/tutorials/advanced-rendering/fxaa/) and the GLSL port to Dave Hoskins | `src/upscale.mjs` | MIT; Jasper Flick's code is MIT-0 |
 | [XeGTAO](https://github.com/GameTechDev/XeGTAO) | Ambient occlusion | `src/world-fx.mjs` | MIT |
@@ -41,6 +41,7 @@ These effects follow published descriptions: bloom and motion blur after Jorge J
 
 - [GOKZ](https://github.com/KZGlobalTeam/gokz) by DanZay, zealain and the KZTimerGlobal team: the settings of the KZTimer movement preset and the layout of the jump report.
 - [Source SDK 2013](https://github.com/ValveSoftware/source-sdk-2013): ladder step timing and the layout of Source map and model files.
+- Counter-Strike 2: `tools/cs2/source_materials.py` holds parameter names and defaults as the game's materials use them, needed to read its files.
 
 ## Used by the tools, not included
 
