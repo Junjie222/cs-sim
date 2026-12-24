@@ -31,12 +31,16 @@ The Tauri version also contains the Rust packages listed in `src-tauri/Cargo.loc
 | [XeGTAO](https://github.com/GameTechDev/XeGTAO) | Ambient occlusion | `src/world-fx.mjs` | MIT |
 | [csgo-sharecode](https://github.com/akiver/csgo-sharecode) | The layout of crosshair share codes, and sample codes for the tests | `src/crosshair-code.mjs`, `tests/crosshair-code.test.mjs` | MIT |
 
-
 The camera and timeline parts (`src/camera-rig.mjs`, `src/editor-camera.mjs`, `src/key-picks.mjs`, `src/timeline-snap.mjs`) are my own work, as are the hand-held camera shake and the sun placement.
 
 ## Published methods
 
 These effects follow published descriptions: bloom and motion blur after Jorge Jimenez, "Next Generation Post Processing in Call of Duty: Advanced Warfare" (SIGGRAPH 2014); motion blur after McGuire and others, "A Reconstruction Filter for Plausible Motion Blur" (2012); ambient occlusion after Jimenez and others, "Practical Real-Time Strategies for Accurate Indirect Occlusion" (2016); the lens flare after John Chapman's pseudo lens flare; the light streaks after Masaki Kawase.
+
+## References, no code
+
+- [GOKZ](https://github.com/KZGlobalTeam/gokz) by DanZay, zealain and the KZTimerGlobal team: the settings of the KZTimer movement preset and the layout of the jump report.
+- [Source SDK 2013](https://github.com/ValveSoftware/source-sdk-2013): ladder step timing and the layout of Source map and model files.
 
 ## Used by the tools, not included
 

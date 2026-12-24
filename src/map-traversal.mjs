@@ -1,3 +1,4 @@
+import { climb, pushOff } from './ladder-climb.mjs';
 import { CROUCH_HEIGHT, MOVEMENT, PLAYER_RADIUS, SOURCE_UNITS_PER_METER, STAND_HEIGHT, TICK, standingPosition } from './movement.mjs';
 
 const coordinate = point => Array.isArray(point) && point.length === 3 &&
@@ -59,7 +60,7 @@ export async function loadMapTraversal(file, code, sceneHash) {
 }
 
 // Ladders feel as in Counter-Strike: pushing into the ladder climbs, strafing slides along it at full speed but hardly while
-// climbing, a jump leaves it at 270 u/s, and moving away from it at its foot walks off.
+// climbing (ladder-climb.mjs), a jump leaves it at 270 u/s, and moving away from it at its foot walks off.
 const LADDER_SPEED = 200 / SOURCE_UNITS_PER_METER;
 const ladderReach = PLAYER_RADIUS + 0.10;
 const ladderSideReach = PLAYER_RADIUS * 0.5;
@@ -72,30 +73,6 @@ const LADDER_OUTWARD_SLACK = 0.45;
 // Walking out over the top of a ladder catches it, as the Source hull does when it sweeps into the ladder volume.
 const TOP_MOUNT_BEHIND = PLAYER_RADIUS + 0.25;
 const GRAVITY = MOVEMENT.gravity;
-
-const JUMP = 270 / SOURCE_UNITS_PER_METER;
-const DRIFT = 0.2; // sideways share left while climbing
-const EPS = 1e-9; // rounding must not decide between along and away, nor at exactly 45 degrees
-
-// The push of the keys is split into a part into the ladder, which becomes height, and a part along it.
-function climb({ forward, strafe, yaw, pitch, nx, nz, speed, atFoot }) {
-  const sin = Math.sin(yaw), cos = Math.cos(yaw), level = forward * Math.cos(pitch);
-  const px = strafe * cos - level * sin, pz = -strafe * sin - level * cos;
-  const into = -(px * nx + pz * nz);
-  let along = px * nz - pz * nx; // on the level tangent (nz, -nx)
-  if (into > EPS && into + EPS >= Math.abs(along)) along *= DRIFT;
-  const leaves = Boolean(atFoot) && into < -EPS;
-  const out = leaves ? speed : 0;
-  let y = leaves ? 0 : (into + forward * Math.sin(pitch)) * speed;
-  if (atFoot) y = Math.max(0, y);
-  along *= speed;
-  // + 0 turns -0 into 0.
-  return { x: along * nz + out * nx + 0, y: y + 0, z: out * nz - along * nx + 0, leaves };
-}
-
-function pushOff(nx, nz) {
-  return { x: nx * JUMP + 0, y: 0, z: nz * JUMP + 0 };
-}
 
 function ladderCenter(ladder, y) {
   const { bottom, top } = ladder;
@@ -240,7 +217,7 @@ export function stepLadder(player, { forward = 0, strafe = 0, jump = false, walk
     return false;
   }
   // Forward and strafe each push at the climb speed, so looking about 45 degrees off the ladder while holding W+A or W+D
-  // climbs at about 283 u/s (the fast ladder).
+  // climbs at about 283 u/s (the fast ladder). What the push does on the ladder is in ladder-climb.mjs.
   const sinY = Math.sin(player.yaw), cosY = Math.cos(player.yaw);
   const pitch = player.pitch ?? 0;
   const scale = (walk ? 0.52 : (crouch ? 0.34 : 1)) * ladderScale;
