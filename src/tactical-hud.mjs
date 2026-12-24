@@ -1,4 +1,5 @@
-﻿import { roundRandom } from './match.mjs';
+﻿import { noticeIconUrl } from './kill-notice.mjs';
+import { roundRandom } from './match.mjs';
 
 // Cosmetic teammates only. Reusing the round seed keeps the count stable across HUD switches.
 export function scoreboardAllies(match) {
@@ -39,6 +40,8 @@ export function createTacticalHud(root) {
     const row = document.createElement('div');
     row.className = 'sf-slot';
     const image = document.createElement('img');
+    // Without the game's picture the weapon's name stands there.
+    image.onerror = () => hide(image, true);
     image.alt = '';
     const key = document.createElement('b');
     key.textContent = String(i + 1);
@@ -92,7 +95,9 @@ export function createTacticalHud(root) {
       if (row.slotId !== slot || label.textContent !== name) {
         row.slotId = slot;
         text(label, name);
-        image.src = iconFor(slot);
+        const icon = iconFor(slot);
+        hide(image, !icon);
+        if (icon) image.src = icon;
         row.classList.toggle('finish', name.includes('|'));
       }
       row.classList.toggle('selected', loadout.weapon === slot);
@@ -116,6 +121,7 @@ export function createTacticalHud(root) {
     while (kills.childElementCount < count) {
       const pip = new Image();
       pip.alt = '';
+      pip.onerror = () => { pip.onerror = null; pip.src = noticeIconUrl('icon_headshot'); };
       pip.src = 'assets/scaleform/ui/kill_pip_default.svg';
       kills.append(pip);
     }

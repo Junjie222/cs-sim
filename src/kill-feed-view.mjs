@@ -22,7 +22,7 @@ function buildNotice(notice) {
       content.append(image);
     } else {
       const label = document.createElement('span');
-      label.className = `dn-name ${part.team === 'ct' ? 'ct' : 't'}`;
+      label.className = part.kind === 'weapon' ? 'dn-name' : `dn-name ${part.team === 'ct' ? 'ct' : 't'}`;
       label.textContent = part.text;
       content.append(label);
     }

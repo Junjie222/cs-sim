@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { LOAD_STEPS, createLoadProgress, mapProblem } from '../src/map-loading.mjs';
+import { LOAD_STEPS, createLoadProgress, mapProblem, missingPartsText, missingTakeMapText } from '../src/map-loading.mjs';
 
 const MB = 1048576;
 
@@ -21,7 +21,7 @@ test('the bar follows the bytes that arrived, then the phases that ended', () =>
   assert.equal(load.state().label, 'Building the world');
   load.finish('scene glb');
   load.finish('prepare-scene');
-  assert.equal(load.state().label, 'Loading agents and weapons', 'the saved loadout is still on its way');
+  assert.equal(load.state().label, 'Loading players and weapons', 'the saved loadout is still on its way');
   load.finish('saved-weapons');
   assert.equal(load.state().label, 'Preparing graphics');
   for (const part of ['prewarm', 'first-draw', 'weapon-graphics']) load.finish(part);
@@ -45,9 +45,9 @@ test('a map without baked layers and a map still in memory skip what they do not
   const plain = createLoadProgress();
   plain.finish('read-pack');
   plain.finish('prepare-scene');
-  assert.equal(plain.state().label, 'Loading agents and weapons');
+  assert.equal(plain.state().label, 'Loading players and weapons');
   const resident = createLoadProgress({ resident: true });
-  assert.equal(resident.state().label, 'Loading agents and weapons');
+  assert.equal(resident.state().label, 'Loading players and weapons');
   assert.ok(resident.state().fraction > 0.4);
   // Every step is named and ends with a real phase.
   for (const step of LOAD_STEPS) assert.ok(step.label && step.parts.every(([, weight]) => weight > 0));
@@ -74,4 +74,21 @@ test('a load error says what the player can do', () => {
   const other = mapProblem(new Error('Something odd.'), row);
   assert.deepEqual(other, { title: 'Cache did not load', text: 'Something odd.', actions: ['retry'] });
   assert.equal(mapProblem(undefined, row).text, 'No reason was given.');
+});
+
+test('a map without guns or players says so in one line', () => {
+  assert.equal(missingPartsText({ guns: true, players: true }), '');
+  assert.equal(missingPartsText({ guns: false, players: true }), 'This map has no guns in it. Set up the maps again to add them.');
+  assert.equal(missingPartsText({ guns: false, players: false }),
+    'This map has no guns or players in it, so there are no bots. Set up the maps again to add them.');
+  assert.match(missingPartsText({ guns: true, players: false, valorant: true }), /prepared Valorant pack/);
+});
+
+test('a take of a map that is not here names it only when it is a Counter-Strike map', () => {
+  const maps = [{ id: 'local-nuke', name: 'Nuke', external: true }, { id: 'local-haven', name: 'Haven', game: 'valorant' }];
+  assert.equal(missingTakeMapText(new Error('Replay map "local-nuke" is unavailable.'), maps), 'This take was made on Nuke, which is not installed.');
+  for (const id of ['local-haven', 'local-other']) {
+    assert.equal(missingTakeMapText(new Error(`Replay map "${id}" is unavailable.`), maps, 'route'), 'This route was made on a map that is not installed.');
+  }
+  assert.equal(missingTakeMapText(new Error('Unsupported replay format or version.'), maps), null);
 });

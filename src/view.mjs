@@ -7,7 +7,7 @@ import { CS_SUN_RELIGHT, setMirageColorGrade } from './local-scene.mjs';
 import { aimSunLight, horizonFade, shadowRadiusFor, sunAngles, sunVector } from './sun-placement.mjs';
 import { createLutPass, setCsDebugView, useSceneToneMapping } from './cs-look.mjs';
 import { CROUCH_HEIGHT, SOURCE_UNITS_PER_METER, STAND_HEIGHT } from './movement.mjs';
-import { alliedBotCount, BOT_FALL_SECONDS, botAgentCodeForSlot, AWP_SLOT, DEAGLE_SLOT, FIREFLY_SLOT, KESTREL_SLOT, OPERATOR_SLOT, P250_SLOT, USP_SLOT, operatorSteady, scopedSpread, usesScope, weaponEquipSeconds, weaponFor, WEAPONS } from './match.mjs';
+import { alliedBotCount, BOT_FALL_SECONDS, botAgentCodeForSlot, AWP_SLOT, DEAGLE_SLOT, FIREFLY_SLOT, OPERATOR_SLOT, P250_SLOT, USP_SLOT, operatorSteady, scopedSpread, usesScope, weaponEquipSeconds, weaponFor, WEAPONS } from './match.mjs';
 import { createScopeBlur, scopeBlurHalfWidth, stepScopeBlur } from './scope-blur.mjs';
 import { createDepthOfFieldPass } from './depth-of-field.mjs';
 import { createMotionBlurPass } from './motion-blur.mjs';
@@ -285,18 +285,6 @@ function poseActorMuzzleFlash(flash, fireAge, seed = 0, damp = 1, suppressed = f
   flash.spinner.rotation.y = spin;
 }
 
-function box(parent, dimensions, location, color) {
-  const mesh = new THREE.Mesh(new THREE.BoxGeometry(...dimensions), new THREE.MeshStandardMaterial({ color, roughness: 0.76 }));
-  mesh.position.set(...location);
-  parent.add(mesh);
-  return mesh;
-}
-
-const weaponShapes = {
-  Pistol: [0.31, 0.115, 0xc5aa75], SMG: [0.49, 0.108, 0x72b3a6], Rifle: [0.71, 0.115, 0xa5bc62],
-  Shotgun: [0.78, 0.134, 0xc68560], Sniper: [0.89, 0.116, 0x9ca7ba], Heavy: [0.75, 0.158, 0xb6a181],
-};
-
 const clipNames = {
   idle: /idle|neutral|rest/i,
   fire: /fir(?:e|ing)|shoot|shot|attack|slash/i,
@@ -313,79 +301,9 @@ export function findWeaponClip(animations, name) {
       (name !== 'fire' || !clipNames.secondary.test(clip.name)));
 }
 
-function kestrelModel(weapon, fallback, firstPerson) {
-  const tube = (radius, length, z, y, color) => {
-    const material = new THREE.MeshStandardMaterial({ color, roughness: 0.52, metalness: 0.36 });
-    const part = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, length, 9), material);
-    part.rotation.x = Math.PI / 2;
-    part.position.set(0, y, z);
-    fallback.add(part);
-    return part;
-  };
-  const dark = 0x202b31;
-  const trim = 0xc08a58;
-  const chassis = 0x376369;
-  box(fallback, [0.107, 0.096, 0.55], [0, 0.042, -0.31], chassis);
-  box(fallback, [0.098, 0.046, 0.49], [0, 0.106, -0.36], dark);
-  box(fallback, [0.088, 0.065, 0.32], [0, 0.037, 0.109], chassis).rotation.x = -0.16;
-  box(fallback, [0.09, 0.145, 0.045], [0, 0.018, 0.27], dark);
-  box(fallback, [0.071, 0.16, 0.082], [0, -0.066, 0.014], dark).rotation.x = -0.27;
-  const magazine = box(fallback, [0.081, 0.111, 0.117], [0, -0.043, -0.185], dark);
-  box(fallback, [0.109, 0.014, 0.26], [0, 0.087, -0.478], trim);
-  box(fallback, [0.07, 0.078, 0.108], [0, 0.15, -0.30], dark);
-  tube(0.026, 0.486, -0.72, 0.095, dark);
-  tube(0.039, 0.105, -0.98, 0.095, trim);
-  tube(0.033, 0.35, -0.32, 0.209, dark);
-  tube(0.052, 0.085, -0.505, 0.209, dark);
-  tube(0.042, 0.072, -0.123, 0.209, dark);
-  const glass = tube(0.037, 0.006, -0.085, 0.209, 0x1b666f);
-  glass.material.emissive.setHex(0x102d34);
-  const bolt = new THREE.Group();
-  bolt.position.set(0.043, 0.083, -0.17);
-  box(bolt, [0.057, 0.019, 0.021], [0.028, 0, 0], dark);
-  box(bolt, [0.019, 0.043, 0.022], [0.052, -0.017, 0.013], trim);
-  fallback.add(bolt);
-  if (firstPerson) {
-    const glove = 0x293341;
-    box(fallback, [0.108, 0.089, 0.105], [0.036, -0.054, 0.042], glove).rotation.x = -0.2;
-    box(fallback, [0.106, 0.078, 0.19], [0.068, -0.104, 0.166], 0x333f48).rotation.y = 0.24;
-    box(fallback, [0.133, 0.07, 0.132], [-0.041, -0.025, -0.423], glove).rotation.y = 0.5;
-    box(fallback, [0.105, 0.087, 0.286], [-0.098, -0.101, -0.255], 0x333f48).rotation.set(0.21, 0.43, 0);
-  }
-  const flash = muzzleFlare();
-  flash.position.set(0, 0.095, -1.035);
-  flash.scale.set(0.22, 0.14, 1);
-  fallback.add(flash);
-  weapon.userData = { flash, fallback, bolt, magazine };
-}
-
-function weaponModel(parent, definition, firstPerson = false) {
+// What a gun's real model hangs on. Without one there is nothing in it: no made-up shape ever stands in for a gun.
+function weaponHolder(parent) {
   const weapon = new THREE.Group();
-  const fallback = new THREE.Group();
-  weapon.add(fallback);
-  const { category } = definition;
-  if (definition === WEAPONS[KESTREL_SLOT]) {
-    kestrelModel(weapon, fallback, firstPerson);
-    parent.add(weapon);
-    return weapon;
-  }
-  if (category === 'Melee' || category === 'Grenade' || definition === WEAPONS[P250_SLOT] || definition === WEAPONS[AWP_SLOT] || definition === WEAPONS[DEAGLE_SLOT] || definition === WEAPONS[USP_SLOT]) {
-    weapon.userData = { flash: new THREE.Object3D(), fallback };
-    parent.add(weapon);
-    return weapon;
-  }
-  const [length, width, accent] = weaponShapes[category];
-  box(fallback, [width, 0.105, length], [0, 0.07, -length / 2], 0x252b2c);
-  box(fallback, [width * 0.78, 0.033, length * 0.72], [0, 0.135, -length * 0.43], 0x596461);
-  box(fallback, [0.084, 0.15, 0.087], [0, -0.041, -0.13], 0x182124).rotation.x = -0.25;
-  box(fallback, [0.017, 0.052, length * 0.45], [width / 2, 0.067, -length * 0.63], accent);
-  box(fallback, [0.05, 0.066, 0.109], [0, 0.072, -length - 0.032], 0x161b1d);
-  if (category !== 'Pistol') box(fallback, [0.082, 0.19, 0.119], [0, -0.059, -length * 0.52], 0x3a4641).rotation.x = -0.17;
-  if (category === 'Sniper') box(fallback, [0.066, 0.075, 0.21], [0, 0.186, -0.34], 0x1b2427);
-  const flash = new THREE.Mesh(new THREE.OctahedronGeometry(0.078), new THREE.MeshBasicMaterial({ color: 0xffc56c }));
-  flash.position.set(0, 0.072, -length - 0.14);
-  fallback.add(flash);
-  weapon.userData = { flash, fallback };
   parent.add(weapon);
   return weapon;
 }
@@ -404,7 +322,6 @@ function useLocalWeapon(weapon, source, firstPerson = false, gloveStyle = 'defau
     previous.model.removeFromParent();
     state.local = undefined;
   }
-  state.fallback.visible = !source;
   if (!source) return;
 
   const asset = (firstPerson && source.firstPerson) || source;
@@ -461,18 +378,8 @@ function useLocalWeapon(weapon, source, firstPerson = false, gloveStyle = 'defau
 }
 
 function poseWeapon(weapon, { cooking, cookAge, shot, fireAge, reloadAge, equipAge, equipInterrupted, inspectAge, secondaryShot, quickEquip, unsilenced, weapon: slot }, time) {
-  const { flash, local, bolt, magazine } = weapon.userData;
+  const { local } = weapon.userData;
   const firing = fireAge === undefined ? Boolean(shot) : fireAge >= 0 && fireAge < muzzleFlashSeconds;
-  flash.visible = firing;
-  if (bolt) {
-    const cycle = THREE.MathUtils.smoothstep(fireAge ?? Infinity, 0.26, 0.48) *
-      (1 - THREE.MathUtils.smoothstep(fireAge ?? Infinity, 0.58, 0.86));
-    bolt.position.z = -0.17 + 0.14 * cycle;
-    bolt.rotation.z = 0.85 * cycle;
-    const handling = THREE.MathUtils.smoothstep(reloadAge ?? Infinity, 0.37, 1.13) *
-      (1 - THREE.MathUtils.smoothstep(reloadAge ?? Infinity, 2.22, 2.95));
-    magazine.position.y = -0.043 - 0.19 * handling;
-  }
   if (!local) return;
 
   const { clips, mixer, muzzleFlash } = local;
@@ -572,7 +479,6 @@ function useLocalActor(actor, source, team, { outline = false } = {}) {
     state.localActor = undefined;
   }
 
-  state.fallback.visible = !source;
   if (!source) return;
 
   const model = cloneRig(source.scene);
@@ -655,9 +561,10 @@ function useLocalActor(actor, source, team, { outline = false } = {}) {
 
 
 /** `slot` is the armory slot of `asset`: it picks the stance and the hold of a CS2 rig. Without an asset the rig's own rifle shows. */
+// `asset` undefined is the rifle that is part of the rig; null is a gun whose files are not there: empty hands.
 function setActorHeldWeapon(actor, asset, melee = true, slot = 0) {
   const state = actor.userData.localActor;
-  if (state) state.heldSlot = asset && Number.isInteger(slot) ? slot : 0;
+  if (state) state.heldSlot = asset !== undefined && Number.isInteger(slot) ? slot : 0;
   const socket = melee ? state?.knifeSocket ?? state?.weaponSocket : state?.weaponSocket;
   if (!state || state.heldAsset === asset || (asset && !socket)) return;
   const knifeAsset = melee ? asset : undefined;
@@ -666,7 +573,7 @@ function setActorHeldWeapon(actor, asset, melee = true, slot = 0) {
     old.removeFromParent();
     old.traverse(node => { if (node.isSkinnedMesh) node.skeleton.dispose(); });
   }
-  if (state.weaponSocket) for (const child of state.weaponSocket.children) child.visible = !asset;
+  if (state.weaponSocket) for (const child of state.weaponSocket.children) child.visible = asset === undefined;
   state.knife = asset ? cloneRig(asset.socketModel ?? asset.scene) : undefined;
   state.actorParts = [];
   state.offhand = asset?.offhandSocketModel && state.offhandSocket ? cloneRig(asset.offhandSocketModel) : undefined;
@@ -763,69 +670,10 @@ class ActorGroup extends THREE.Group {
   }
 }
 
-function actorModel(color, { botGlow = false } = {}) {
+/** Somebody on the map: the player, a bot, a teammate or an actor of a film. Empty until useLocalActor gives it a real model. */
+function actorModel() {
   const actor = new ActorGroup();
-  const fallback = new THREE.Group();
-  actor.add(fallback);
-  const vest = box(fallback, [0.53, 0.62, 0.37], [0, 1.06, 0], color);
-  box(fallback, [0.49, 0.19, 0.38], [0, 0.79, 0.012], 0x232b2e);
-  box(fallback, [0.28, 0.31, 0.27], [0, 1.57, 0], 0x263134);
-  box(fallback, [0.265, 0.086, 0.038], [0, 1.59, -0.147], 0xc3c9ae);
-  box(fallback, [0.16, 0.48, 0.17], [-0.332, 1.07, -0.07], color).rotation.x = 0.32;
-  box(fallback, [0.16, 0.48, 0.17], [0.332, 1.07, -0.07], color).rotation.x = 0.5;
-  const legs = [-0.144, 0.144].map(x => {
-    const leg = new THREE.Group();
-    leg.position.set(x, 0.70, 0);
-    fallback.add(leg);
-    box(leg, [0.19, 0.63, 0.19], [0, -0.275, 0], 0x42494a);
-    box(leg, [0.19, 0.14, 0.27], [0, -0.63, -0.04], 0x232b2e);
-    return leg;
-  });
-  let fallbackGlow = null;
-  if (botGlow) {
-    fallback.traverse(node => {
-      if (!node.isMesh || !node.material) return;
-      node.material.stencilWrite = true;
-      node.material.stencilRef = 1;
-      node.material.stencilFunc = THREE.AlwaysStencilFunc;
-      node.material.stencilFail = THREE.KeepStencilOp;
-      node.material.stencilZFail = THREE.KeepStencilOp;
-      node.material.stencilZPass = THREE.ReplaceStencilOp;
-    });
-    fallbackGlow = new THREE.Group();
-    fallbackGlow.name = 'FallbackBotGlow';
-    const glowMat = new THREE.MeshBasicMaterial({
-      color: 0xff2b40, side: THREE.BackSide, transparent: true, opacity: 0.82, depthWrite: false,
-      stencilWrite: true, stencilRef: 1, stencilFunc: THREE.NotEqualStencilFunc,
-      stencilFail: THREE.KeepStencilOp, stencilZFail: THREE.KeepStencilOp, stencilZPass: THREE.KeepStencilOp,
-      toneMapped: false,
-    });
-    const xrayMat = new THREE.MeshBasicMaterial({
-      color: 0xff2b40, side: THREE.FrontSide, transparent: true, opacity: 0.42,
-      depthTest: true, depthFunc: THREE.GreaterDepth, depthWrite: false,
-      stencilWrite: true, stencilRef: 1, stencilFunc: THREE.NotEqualStencilFunc,
-      stencilFail: THREE.KeepStencilOp, stencilZFail: THREE.KeepStencilOp, stencilZPass: THREE.ReplaceStencilOp,
-      toneMapped: false,
-    });
-    const addHalo = (dims, pos) => {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(...dims), glowMat);
-      m.position.set(...pos);
-      m.renderOrder = 1;
-      fallbackGlow.add(m);
-      const x = new THREE.Mesh(new THREE.BoxGeometry(...dims), xrayMat);
-      x.position.set(...pos);
-      x.renderOrder = 20;
-      fallbackGlow.add(x);
-    };
-    addHalo([0.61, 0.70, 0.45], [0, 1.06, 0]);
-    addHalo([0.35, 0.38, 0.34], [0, 1.57, 0]);
-    fallbackGlow.userData.glowMaterial = glowMat;
-    fallbackGlow.userData.xrayMaterial = xrayMat;
-    fallback.add(fallbackGlow);
-  }
-  const weapon = weaponModel(actor, WEAPONS[0]);
-  weapon.position.set(0.23, 1.20, -0.22);
-  actor.userData = { fallback, fallbackGlow, legs, weapon, vest, prevX: null, prevZ: null, prevTime: null, smoothedSpeed: 0 };
+  Object.assign(actor.userData, { actor: true, prevX: null, prevZ: null, prevTime: null, smoothedSpeed: 0 });
   return actor;
 }
 
@@ -1287,12 +1135,6 @@ function poseActor(actor, pose, swing, speed, extra) {
     return;
   }
 
-  actor.scale.y = 1 - stance * 0.32;
-  const stride = Math.sin(swing * 10) * Math.min(0.51, speed * 0.115);
-  actor.userData.legs[0].rotation.x = stride;
-  actor.userData.legs[1].rotation.x = -stride;
-  actor.userData.weapon.rotation.x = pitch;
-  poseWeapon(actor.userData.weapon, pose, swing);
 }
 
 function localOffset(value) {
@@ -1630,19 +1472,22 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
   const gloveFor = team => gloves[team === 'ct' ? 'ct' : 't'] ?? 'default';
   const gloveRigFor = team => gloveRigForMap(map, gloveFor(team), team);
   const sleeveFor = team => sleeveForStyle(map, gloveFor(team), team);
-  const weaponAt = (slot, recorded) => map.weapons?.get(slot) ?? (slot >= P250_SLOT ? undefined : recorded ?? localWeapons.get(slot));
+  // A Counter-Strike map only has its own guns: a missing one is not replaced by the Valorant gun of the same slot.
+  const weaponAt = (slot, recorded) => map.weapons?.get(slot) ?? (slot >= P250_SLOT || counterStrike ? undefined : recorded ?? localWeapons.get(slot));
+  /** The gun for somebody's hands; null, for empty hands, when a Counter-Strike map does not have it. Slot 0 is the rifle of the rig itself. */
+  const gunInHand = (slot, recorded) => weaponAt(slot, recorded) ?? (counterStrike && slot !== 0 ? null : undefined);
   /** Puts what `pose` holds in the hands of the runner's body, which stance and hold follow. */
   const holdRunnerWeapon = pose => {
     const melee = Boolean(WEAPONS[pose.weapon]?.melee);
     // A rig with weapon holds takes the exact gun for the first two slots as well, with its finish; else the rig's own rifle stands in.
-    const useArmoryAsset = melee || pose.weapon >= P250_SLOT || Boolean(playerModel.userData.localActor.grip && map.weapons?.get(pose.weapon));
-    setActorHeldWeapon(playerModel, useArmoryAsset ? weaponAt(pose.weapon, pose.weaponAsset) : undefined, melee, pose.weapon);
+    const useArmoryAsset = melee || pose.weapon >= P250_SLOT || (counterStrike && pose.weapon !== 0) || Boolean(playerModel.userData.localActor.grip && map.weapons?.get(pose.weapon));
+    setActorHeldWeapon(playerModel, useArmoryAsset ? gunInHand(pose.weapon, pose.weaponAsset) : undefined, melee, pose.weapon);
   };
   /** A pistol round puts the team pistol in every bot's hand; other rounds keep the rig's own rifle. Returns the pistol, if any. */
   const holdBotWeapon = (model, pose) => {
-    const gun = Number.isInteger(pose.botWeapon) ? weaponAt(pose.botWeapon) : undefined;
+    const gun = Number.isInteger(pose.botWeapon) ? gunInHand(pose.botWeapon) : undefined;
     setActorHeldWeapon(model, gun, false, pose.botWeapon);
-    return gun;
+    return gun ?? undefined;
   };
   const counterStrike = isCounterStrikeMap(map);
   // Before the rigs join: their materials are patched as they do.
@@ -1695,7 +1540,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
   // Bullet marks, debris, tracers, casings, barrel smoke and blood (impact-fx.mjs).
   const impactFx = createImpactFx(scene, { map, viewmodelScene, weaponName: slot => weaponFor(map, slot)?.name, loaded: picturesLoaded });
   const weaponRack = new THREE.Group();
-  const viewWeapons = WEAPONS.map(definition => weaponModel(weaponRack, definition, true));
+  const viewWeapons = WEAPONS.map(() => weaponHolder(weaponRack));
   const warmedHotbar = map.sharedNativeAssets ? sharedWarmedHotbar : new WeakMap();
   let held;
   const viewmodelFill = new THREE.AmbientLight(0xffffff, 1.4);
@@ -1755,8 +1600,8 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
   }
   let shadowRenderer;
   let shadowRenderInfo;
-  const playerModel = actorModel(0xa1ad76);
-  const bots = Array.from({ length: 9 }, (_, index) => actorModel(index < 4 ? 0x578785 : 0xb26352, { botGlow: true }));
+  const playerModel = actorModel();
+  const bots = Array.from({ length: 9 }, actorModel);
   const rigHitboxes = createRigHitboxes();
   // The boxes through walls enclose the same capsules bullets hit; Valorant agents keep the plain box.
   let espCrouch = 0;
@@ -1818,7 +1663,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
   const botPoseScratch = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, shot: false, botDeathAge: null, botDeathZone: null, botIndex: 0 };
   const botFireAges = [];
   // The actors of a take's film (staged-scene.mjs), on the same rigs as everybody else.
-  const stagedActors = createStagedActors({ scene, ragdollWorld, weaponAt, finishFor: (slot, id) => stagedFinish?.(slot, id),
+  const stagedActors = createStagedActors({ scene, ragdollWorld, weaponAt: gunInHand, ownGuns: counterStrike, finishFor: (slot, id) => stagedFinish?.(slot, id),
     sourceFor(entry, pose) {
       const side = entry.team === (pose.team === 'ct' ? 'ct' : 't') ? 'ally' : 'enemy';
       return { side, source: map.teamModels ? map.teamModels.get(entry.team === 'ct' ? 'ct' : 't') : resolveLocalPlayer(localPlayers, entry.agent ?? entry.agentCode ?? pose.agentCode) };
@@ -1976,23 +1821,8 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     if (playerModel.visible) {
       const localPlayerSource = map.teamModels ? map.teamModels.get(team) : resolveLocalPlayer(localPlayers, pose.agentCode);
       useLocalActor(playerModel, localPlayerSource, 'ally');
-      if (!localPlayerSource) {
-        if (playerModel.userData.weaponIndex !== (pose.weapon ?? 0)) {
-          const oldWeapon = playerModel.userData.weapon;
-          playerModel.userData.weaponIndex = pose.weapon ?? 0;
-          const newWeapon = weaponModel(playerModel, WEAPONS[pose.weapon] ?? WEAPONS[0]);
-          newWeapon.position.copy(oldWeapon.position);
-          useLocalWeapon(oldWeapon);
-          oldWeapon.userData.fallback.traverse(mesh => { if (mesh.isMesh) { mesh.geometry.dispose(); mesh.material.dispose(); } });
-          oldWeapon.removeFromParent();
-          playerModel.userData.weapon = newWeapon;
-        }
-        useLocalWeapon(playerModel.userData.weapon, weaponAt(pose.weapon, pose.weaponAsset));
-        playerModel.userData.weapon.visible = Number.isInteger(pose.weapon);
-      } else {
-        holdRunnerWeapon(pose);
-        playerModel.userData.weapon.visible = false;
-      }
+      // Without a body file nobody is drawn, also not a gun in the air.
+      if (localPlayerSource) holdRunnerWeapon(pose);
       // CS2 team rigs fall as a ragdoll (the runner only dies in imported takes); other rigs keep the tip-over.
       const runnerExtra = playerModel.userData.poseExtra ??= { anim: null, death: null, world: ragdollWorld };
       runnerExtra.anim = pose.anim ?? null;
@@ -2062,17 +1892,6 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
         const localBot = map.teamModels ? map.teamModels.get(isEnemy ? opposingTeam : team) : resolveLocalPlayer(localPlayers, preferred);
         useLocalActor(model, localBot, isEnemy ? 'enemy' : 'ally', { outline: !map.teamModels });
         if (model.userData.localActor?.model) setBotGlowActive(model.userData.localActor.model, !defeated && !thumbnailSize);
-        model.userData.weapon.visible = !localBot && !defeated;
-        if (!localBot) {
-          const rosterSide = isEnemy ? opposingTeam : team;
-          model.userData.vest.material.color.setHex(map.teamModels ? (rosterSide === 'ct' ? 0x3c5678 : 0xa08555) : (isEnemy ? 0xb26352 : 0x578785));
-          if (model.userData.fallbackGlow) {
-            model.userData.fallbackGlow.visible = !defeated && !thumbnailSize;
-            const glowHex = isEnemy ? 0xff2b40 : 0x2de8ca;
-            model.userData.fallbackGlow.userData.glowMaterial.color.setHex(glowHex);
-            model.userData.fallbackGlow.userData.xrayMaterial.color.setHex(glowHex);
-          }
-        }
         // Compute real bot horizontal speed from position deltas so idle bots stand still instead of running in place.
         const ud = model.userData;
         let botSpeed = 0;
@@ -2175,7 +1994,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     const teammate = pose.boostTeammate;
     if (teammate) {
       if (!teammateModel) {
-        teammateModel = actorModel(0x578785);
+        teammateModel = actorModel();
         teammateModel.name = 'RunboostTeammate';
         scene.add(teammateModel);
       }
@@ -2183,8 +2002,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       const source = map.teamModels ? map.teamModels.get(team) : resolveLocalPlayer(localPlayers, allyCode);
       useLocalActor(teammateModel, source, 'ally');
       // The runboost teammate runs with the knife out, as players do.
-      if (source) setActorHeldWeapon(teammateModel, weaponAt(FIREFLY_SLOT), true, FIREFLY_SLOT);
-      teammateModel.userData.weapon.visible = !source;
+      if (source) setActorHeldWeapon(teammateModel, weaponAt(FIREFLY_SLOT) ?? null, true, FIREFLY_SLOT);
       teammateModel.visible = true;
       poseActor(teammateModel, teammate, time, teammate.speed);
     } else if (teammateModel) teammateModel.visible = false;
@@ -2194,7 +2012,10 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     }
     stagedActors.show(pose, { frustum: cullActors ? viewFrustum : null, inside: override?.inside, eye: override && !override.mounted ? camera.position : null, hide: Boolean(thumbnailSize) || hidesPlayers(pose.pass), time });
     if (!thumbnailSize) viewLook.hidePlayers(look);
-    const nextHeld = mode === 'pov' && pose.health > 0 && !scopeLevel && !pose.hideViewmodel && !hidesPlayers(pose.pass) && !viewLook.hides(look, 'weapon') ? viewWeapons[pose.weapon] : undefined;
+    const nextHeld = mode === 'pov' && pose.health > 0 && !scopeLevel && !pose.hideViewmodel && !hidesPlayers(pose.pass) && !viewLook.hides(look, 'weapon') &&
+      weaponAt(pose.weapon, pose.weaponAsset) ? viewWeapons[pose.weapon] : undefined;
+    // A gun whose file is gone lets go of its model.
+    if (!nextHeld && viewWeapons[pose.weapon]?.userData.local && !weaponAt(pose.weapon, pose.weaponAsset)) useLocalWeapon(viewWeapons[pose.weapon]);
     if (nextHeld !== held) {
       if (held) weaponRack.add(held);
       if (nextHeld) viewmodelScene.add(nextHeld);
@@ -2221,15 +2042,9 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       model.position.set(baseX + gripX + motion.x + kick.x + localOffset(offsetX),
         baseY + gripY + motion.y + kick.y + localOffset(offsetY),
         baseZ + gripZ + (motion.z ?? 0) + kick.z - localOffset(offsetZ));
-      const inspect = (index === KESTREL_SLOT || (local && !local.clips.inspect)) && pose.inspectAge >= 0 && pose.inspectAge < fallbackInspectSeconds
+      const inspect = local && !local.clips.inspect && pose.inspectAge >= 0 && pose.inspectAge < fallbackInspectSeconds
         ? Math.sin(Math.PI * pose.inspectAge / fallbackInspectSeconds) : 0;
       model.rotation.set(kick.pitch - 0.19 * inspect + motion.pitch, kick.yaw - 0.36 * inspect + motion.yaw, kick.roll + 0.24 * inspect + motion.roll);
-      if (index === KESTREL_SLOT) {
-        const lowering = pose.equipInterrupted ? 0 : 1 - THREE.MathUtils.smoothstep(pose.equipAge ?? Infinity, 0, 0.88);
-        model.position.y -= lowering * 0.36;
-        model.rotation.x += lowering * 0.47;
-        model.rotation.z -= lowering * 0.21;
-      }
       model.position.x -= 0.05 * inspect;
       poseWeapon(model, pose, time);
     }
@@ -2422,7 +2237,6 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     stagedActors.clear();
     for (const weapon of viewWeapons) useLocalWeapon(weapon);
     for (const actor of [playerModel, ...bots, ...(teammateModel ? [teammateModel] : [])]) {
-      useLocalWeapon(actor.userData.weapon);
       useLocalActor(actor);
     }
     stillView?.dispose();
@@ -2695,9 +2509,7 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
       if (weapon.userData.local?.source === asset) useLocalWeapon(weapon);
     }
     for (const actor of [playerModel, teammateModel, ...bots]) {
-      const weapon = actor?.userData.weapon;
-      if (weapon?.userData.local?.source === asset) useLocalWeapon(weapon);
-      if (actor?.userData.localActor?.heldAsset === asset) setActorHeldWeapon(actor);
+      if (actor?.userData.localActor?.heldAsset === asset) setActorHeldWeapon(actor, null);
     }
     for (const [id, model] of grenadeModels) {
       if (model.userData.grenadeAsset !== asset) continue;

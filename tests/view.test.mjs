@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { directorArmBone, directorHandsAnchor } from '../src/director-clips.mjs';
 import { createView } from '../src/view.mjs';
 import { sourceVerticalFov } from '../src/viewmodel-motion.mjs';
+import { plainGuns } from './fake-webgl.mjs';
 import { AWP_SLOT, BOT_FALL_SECONDS, FIREFLY_SLOT, OPERATOR_SLOT, USP_SLOT } from '../src/match.mjs';
 
 const map = { solids: [] };
@@ -34,7 +35,7 @@ test('prewarm finishes ready shader bindings before the first frame and respects
 
 test('the optional bot overlay draws living AI after the viewmodel and skips thumbnails', () => {
   const world = new THREE.Scene();
-  const view = createView(world, map);
+  const view = createView(world, map, { localWeapons: plainGuns() });
   const draws = [];
   const spy = { ...renderer, autoClear: true, render(scene) { draws.push(scene.name); } };
   const live = [0, 0, -8, 0, 0, 70, false];
@@ -93,8 +94,6 @@ test('a runboost teammate uses the friendly native rig without drawing a bot ove
   assert.deepEqual(actor.position.toArray(), [2, 1, -4]);
   assert.ok(actor.getObjectByName('ct-model'));
   assert.equal(actor.getObjectByName('t-model'), undefined);
-  assert.equal(actor.userData.fallbackGlow, null);
-  assert.ok(actor.scale.y < 1);
   view.draw(renderer, pose, 'pov', 1);
   assert.equal(actor.visible, false);
   view.dispose();
@@ -166,7 +165,7 @@ test('chase playback uses its third-person mesh and relocates component accessor
 
 test('renders Operator zoom in the world camera with the scope mask and without the held model', () => {
   const scene = new THREE.Scene();
-  const view = createView(scene, map);
+  const view = createView(scene, map, { localWeapons: plainGuns() });
   const passes = [];
   const spy = { ...renderer, autoClear: true, render(layer, camera) { passes.push([layer.name, camera.fov, camera.far]); } };
   view.draw(spy, { ...pose, weapon: OPERATOR_SLOT, scoped: true, reducedDistance: true }, 'pov', 0);
@@ -419,23 +418,26 @@ test('a local weapon without an authored inspect can turn the whole viewmodel an
   assert.equal(rig.rotation.z, 0);
 });
 
-test('third-person playback uses an independent attachment', () => {
+test('without a body file nobody is drawn, and no gun floats in the air', () => {
   const world = new THREE.Scene();
   const asset = localWeapon('fixture-third-person-rig');
   const view = createView(world, map, { localWeapons: new Map([[0, asset]]) });
-  view.draw(renderer, pose, 'pov', 0);
-  const firstPerson = renderer.viewmodels.getObjectByName('fixture-third-person-rig');
+  const bots = [[2, 0, -4, 0, 0, 100, false], [3, 0, -4, 0, 0, 0, false]];
+  view.draw(renderer, { ...pose, bots, botDeathAges: [null, 0.3], boostTeammate: { x: 1, y: 0, z: -3, yaw: 0, speed: 1 }, fireAge: 0 }, 'follow', 1);
+  for (const actor of world.children.filter(child => child.userData.actor)) {
+    let parts = 0;
+    actor.traverse(node => { if (node.isMesh || node.isSprite || node.isLight || node.name) parts += Number(node !== actor); });
+    assert.equal(parts, 0);
+  }
+});
 
-  view.draw(renderer, { ...pose, fireAge: 0.5, stanceBlend: 0.5 }, 'follow', 1);
-  const otherViews = [];
-  world.traverse(object => {
-    if (object.name === 'fixture-third-person-rig' && object !== firstPerson) otherViews.push(object);
-  });
-  assert.equal(otherViews.length, 1);
-  assert.equal(otherViews[0].getObjectByName('fixture-bolt').position.x, 3.5);
-  assert.ok(Math.abs(otherViews[0].parent.parent.scale.y - 0.84) < 1e-6);
-  assert.equal(firstPerson.getObjectByName('fixture-bolt').position.x, 0);
-  assert.equal(renderer.viewmodels.getObjectByName('fixture-third-person-rig'), undefined);
+test('without a gun file the hand is empty: no viewmodel at all', () => {
+  const world = new THREE.Scene();
+  const passes = [];
+  const view = createView(world, map);
+  view.draw({ ...renderer, render(scene) { passes.push(scene.name); } }, { ...pose, shot: true, fireAge: 0 }, 'pov', 1);
+  for (const slot of [0, 1, FIREFLY_SLOT, 17, OPERATOR_SLOT, USP_SLOT]) view.draw({ ...renderer, render(scene) { passes.push(scene.name); } }, { ...pose, weapon: slot }, 'pov', 2);
+  assert.equal(passes.includes('FirstPersonViewmodels'), false);
 });
 
 test('uses the distinct secondary knife animation and preserves the primary attack', () => {
@@ -452,7 +454,7 @@ test('uses the distinct secondary knife animation and preserves the primary atta
 
 test('draws travelling tracers in the world, including after weapon switches', () => {
   const world = new THREE.Scene();
-  const view = createView(world, map);
+  const view = createView(world, { ...map, id: 'local-skirmish-a' });
   const tracer = { start: [0, 1.4, -1], end: [0, 1.6, -61], age: 0.04, impact: true };
   view.draw(renderer, { ...pose, shot: true, tracers: [tracer] }, 'pov', 1);
   const beam = world.getObjectByName('ShotTracers');
@@ -762,7 +764,7 @@ test('refreshes static world shadows only when the active renderer changes', () 
 
 test('draws the world directly before the mirrored viewmodel even for older poses', () => {
   const world = new THREE.Scene();
-  const view = createView(world, map);
+  const view = createView(world, map, { localWeapons: plainGuns() });
   const passes = [];
   const spy = {
     ...renderer,
@@ -778,7 +780,7 @@ test('draws the world directly before the mirrored viewmodel even for older pose
   assert.equal(world.getObjectByName('GhostTrail'), undefined);
 });
 
-test('mounts real 3P player models on bots and third-person player while hiding box fallback', () => {
+test('mounts real 3P player models on bots and third-person player', () => {
   const world = new THREE.Scene();
   const agentRoot = new THREE.Group();
   agentRoot.name = 'DirectorPlayer_Wushu';
@@ -808,16 +810,16 @@ test('bot death poses stay visible, scrub backward, and reset when the bot retur
     new THREE.NumberKeyframeTrack('Head.position[y]', [0, 1], heights),
   ]);
   const asset = { scene: native, skinned: true, animations: { idle: clip('idle', [1.6, 1.6]), death: clip('death', [1.6, 0.15]) } };
-  for (const localPlayers of [new Map(), new Map([['Wushu', asset]])]) {
+  {
+    const localPlayers = new Map([['Wushu', asset]]);
     const world = new THREE.Scene();
     const view = createView(world, map, { localPlayers });
     const draw = (hp, age, time) => view.draw(renderer, {
       ...pose, bots: [[2, 1, -4, 0.5, 0, hp, true]], botDeathAges: [age],
     }, 'pov', time);
     draw(100, null, 0);
-    const bot = world.children.find(child => child.visible && child.userData.vest);
-    const height = () => localPlayers.size ? bot.getObjectByName('Head').getWorldPosition(new THREE.Vector3()).y :
-      bot.userData.vest.getWorldPosition(new THREE.Vector3()).y;
+    const bot = world.children.find(child => child.visible && child.userData.actor);
+    const height = () => bot.getObjectByName('Head').getWorldPosition(new THREE.Vector3()).y;
     const standing = height();
     draw(0, BOT_FALL_SECONDS, 50);
     assert.equal(bot.visible, true);

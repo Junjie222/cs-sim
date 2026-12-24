@@ -9,7 +9,7 @@ import { mapBadgeUrl, mapGameName, mapImage, mapPictureUrl } from './map-browser
 export const LOAD_STEPS = Object.freeze([
   { label: 'Reading map files', parts: [['read-pack', 3.4]] },
   { label: 'Building the world', parts: [['scene glb', 5.8], ['scene baked-lighting', 0.6], ['scene sky', 0.4], ['scene world', 0.8], ['prepare-scene', 1]] },
-  { label: 'Loading agents and weapons', parts: [['native-assets', 1], ['saved-weapons', 0.6]] },
+  { label: 'Loading players and weapons', parts: [['native-assets', 1], ['saved-weapons', 0.6]] },
   { label: 'Preparing graphics', parts: [['prewarm', 2.6], ['first-draw', 1.8], ['weapon-graphics', 0.4]] },
 ]);
 
@@ -50,6 +50,25 @@ export function createLoadProgress({ resident = false } = {}) {
 
 const cleanMessage = error => String(error?.message ?? error ?? '')
   .replace(/^Error invoking remote method '[^']+': /, '').replace(/^(?:[A-Z]\w*)?Error: /, '').trim();
+
+/**
+ * What to say when a map plays without its guns, its players or both; empty when nothing is missing. `valorant` is for a map that
+ * plays with the prepared Valorant pack.
+ */
+export function missingPartsText({ guns, players, valorant = false }) {
+  const missing = [!guns && 'guns', !players && 'players'].filter(Boolean).join(' or ');
+  if (!missing) return '';
+  return `This map has no ${missing} in it${players ? '' : ', so there are no bots'}. ` +
+    (valorant ? 'The prepared Valorant pack does not hold them.' : 'Set up the maps again to add them.');
+}
+
+/** What to say about a take whose map is not on this computer, or null for any other error. A Valorant map is not named: it is not there. */
+export function missingTakeMapText(error, maps, what = 'take') {
+  const id = /^(?:Replay|Load) map "([^"]+)"/.exec(cleanMessage(error))?.[1];
+  if (!id) return null;
+  const row = maps.find(map => map.id === id && map.external);
+  return row ? `This ${what} was made on ${row.name}, which is not installed.` : `This ${what} was made on a map that is not installed.`;
+}
 
 /** What went wrong with `row` and what the player can do: { title, text, actions } of 'retry', 'folder' and 'check'. */
 export function mapProblem(error, row) {

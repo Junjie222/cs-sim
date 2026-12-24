@@ -14,7 +14,7 @@ const TAPES = { player: '#ff8080', bot: '#9fb3c8' };
 
 /**
  * `host`: replay(), actors (actor-host.mjs), botCount(), botName(n), camera() of the picture, subjectAt(take seconds, camera) (camera-host.mjs),
- * weapons() [[slot, name]], finishes(slot) [{ id, name }] or null, agents() [[code, name]] for maps without CS teams, teams() whether the
+ * weapons(kept) [[slot, name]] with the slot `kept` always in it, whyNoActor() why the map can draw nobody or '', finishes(slot) [{ id, name }] or null, agents() [[code, name]] for maps without CS teams, teams() whether the
  * map has CS teams, takes() a promise of [{ name, detail, open() }] with the saved takes, record() starts playing along
  * (layer-session.mjs), playing().
  */
@@ -87,6 +87,9 @@ export function createActorTools({ editor, shell, host }) {
     return Math.atan2(x - position.x, z - position.z);
   }
   function addActor() {
+    // Without player files nobody could be drawn.
+    const why = host.whyNoActor?.();
+    if (why) return notify(why);
     if (!room()) return;
     shell.openPage('people');
     stageThings.pickPoint({ hint: 'Click where the actor stands', done(at) {

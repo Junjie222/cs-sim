@@ -192,6 +192,9 @@ test('third-person rig loading follows actual practice, match and replay lineups
   assert.ok(visibleAgentCodes('Iris', true, [round, teamRound]).includes('Hunter'));
 });
 
+// One of the player's own Valorant maps, where slots 0, 1 and 12 keep their Valorant weapons.
+const valorantArena = wall => ({ ...arena(wall), id: 'local-skirmish-a' });
+
 function arena(wall) {
   return {
     spawn: player,
@@ -383,7 +386,7 @@ test('the sidearm uses a fresh click and weapons preserve their own magazine sta
   assert.equal(match.ammo, WEAPONS[0].magazine);
   stepMatch(match, player, { weapon: 1, reload: true });
   assert.ok(match.reloading);
-  for (let tick = 0; tick < 250; tick += 1) stepMatch(match, player);
+  for (let tick = 0; tick < 330; tick += 1) stepMatch(match, player);
   assert.equal(match.ammo, WEAPONS[1].magazine);
   assert.equal(match.reserve, WEAPONS[1].reserve - 2);
 });
@@ -396,7 +399,7 @@ test('the buy menu can equip every category without discarding magazine state', 
     'Frenzy', 'Ghost', 'Shorty', 'Bulldog', 'Guardian', 'Marshal', 'Ares', 'Warden',
     'Bandit', 'Stinger', 'Bucky', 'Judge', 'Outlaw', 'Odin',
   ]);
-  assert.deepEqual(WEAPONS.slice(0, 2).map(({ name, magazine }) => [name, magazine]), [['Vandal', 25], ['Sheriff', 6]]);
+  assert.deepEqual(WEAPONS.slice(0, 2).map(({ name, magazine }) => [name, magazine]), [['AK-47', 30], ['Glock-18', 20]]);
   assert.deepEqual(new Set(WEAPONS.map(weapon => weapon.category)), new Set(['Pistol', 'SMG', 'Rifle', 'Shotgun', 'Sniper', 'Heavy', 'Melee', 'Grenade']));
   for (const [index, weapon] of WEAPONS.slice(0, P250_SLOT).entries()) {
     assert.equal(equipWeapon(match, index), true);
@@ -539,7 +542,7 @@ test('practice reuses weapon switching, shot pulses and magazine reload', () => 
   stepPracticeLoadout(loadout, { reload: true });
   assert.equal(loadout.shot, false);
   assert.equal(loadout.reloading, true);
-  for (let tick = 0; tick < 200; tick += 1) stepPracticeLoadout(loadout);
+  for (let tick = 0; tick < 330; tick += 1) stepPracticeLoadout(loadout);
   assert.equal(loadout.reloading, false);
   assert.equal(loadout.ammo, WEAPONS[1].magazine);
   assert.equal(loadout.reserve, WEAPONS[1].reserve - 1);
@@ -610,10 +613,12 @@ test('a compatible clip can set reload duration within sandbox limits', () => {
 });
 
 test('holding either knife attack repeats it at its own cooldown until release', () => {
-  assert.equal(WEAPONS[FIREFLY_SLOT].name, 'RGX 11z Pro Firefly');
+  assert.equal(WEAPONS[FIREFLY_SLOT].name, 'Karambit');
+  const map = { id: 'local-skirmish-a' };
+  assert.equal(weaponFor(map, FIREFLY_SLOT).name, 'RGX 11z Pro Firefly');
   for (const secondary of [false, true]) {
-    const loadout = createPracticeLoadout();
-    const weapon = WEAPONS[FIREFLY_SLOT];
+    const loadout = Object.assign(createPracticeLoadout(map), { map });
+    const weapon = weaponFor(map, FIREFLY_SLOT);
     const interval = Math.ceil((secondary ? weapon.secondary : weapon).interval * TICK_RATE);
     const attack = secondary ? { secondaryAttack: true } : { fire: true };
     stepPracticeLoadout(loadout, { weapon: FIREFLY_SLOT, ...attack });
@@ -1020,7 +1025,7 @@ test('bots escape wall penetration immediately and navigate through off-grid nar
 test('Valorant weapons distinguish head, body, and leg hitboxes with authentic 1-tap headshots and deathZone tracking', () => {
   // Standing player at (0, 0, 9), eyeY = 1.62; enemy bot 4 at (0, 0, -9) -> horizontal distance = 18m.
   // 1. Headshot with Vandal (pitch = 0 hits y = 1.62 inside head zone [1.44..1.78]) => instant 1-tap!
-  const hsMatch = createMatch(arena());
+  const hsMatch = createMatch(valorantArena());
   stepMatch(hsMatch, player, { weapon: 0, fire: true });
   assert.equal(hsMatch.shot.hit, true);
   assert.equal(hsMatch.shot.headshot, true);
@@ -1031,30 +1036,30 @@ test('Valorant weapons distinguish head, body, and leg hitboxes with authentic 1
   assert.equal(hsMatch.lastKill?.headshot, true);
 
   // 2. Sheriff headshot => instant 1-tap!
-  const sheriffMatch = createMatch(arena());
+  const sheriffMatch = createMatch(valorantArena());
   stepMatch(sheriffMatch, player, { weapon: 1, fire: true });
   assert.equal(sheriffMatch.shot.headshot, true);
   assert.equal(sheriffMatch.bots[4].health, 0);
   assert.equal(sheriffMatch.bots[4].deathZone, 'head');
 
   // 3. Body shot with Vandal (aimed at chest y = 1.15) => body damage (28), not a headshot!
-  const bodyMatch = createMatch(arena());
+  const bodyMatch = createMatch(valorantArena());
   const bodyPitch = Math.atan2(1.15 - 1.62, 18);
   stepMatch(bodyMatch, { ...player, pitch: bodyPitch }, { weapon: 0, fire: true });
   assert.equal(bodyMatch.shot.hit, true);
   assert.equal(bodyMatch.shot.headshot, false);
   assert.equal(bodyMatch.shot.hitZone, 'body');
-  assert.equal(bodyMatch.bots[4].health, 100 - WEAPONS[0].damage);
+  assert.equal(bodyMatch.bots[4].health, 100 - weaponFor(valorantArena(), 0).damage);
 
   // 4. Leg shot with Vandal (aimed at shin y = 0.35) => reduced leg damage (23), hitZone = 'leg'!
-  const legMatch = createMatch(arena());
+  const legMatch = createMatch(valorantArena());
   const legPitch = Math.atan2(0.35 - 1.62, 18);
   stepMatch(legMatch, { ...player, pitch: legPitch }, { weapon: 0, fire: true });
   assert.equal(legMatch.shot.hit, true);
   assert.equal(legMatch.shot.headshot, false);
   assert.equal(legMatch.shot.hitZone, 'leg');
-  assert.equal(legMatch.bots[4].health, 100 - WEAPONS[0].legDamage);
-  assert.ok(WEAPONS[0].legDamage < WEAPONS[0].damage);
+  assert.equal(legMatch.bots[4].health, 100 - weaponFor(valorantArena(), 0).legDamage);
+  assert.ok(weaponFor(valorantArena(), 0).legDamage < weaponFor(valorantArena(), 0).damage);
 });
 
 test('resetRound relocates any bot spawn trapped inside a sealed hollow wall pocket onto the main playable component', () => {
@@ -1198,7 +1203,7 @@ test('aim assist bullet magnetism and air accuracy turn near-miss airborne shots
   const airborneNearMiss = { ...player, grounded: false, vx: 6.5, vz: 2.0, yaw: 0.115, pitch: 0.03 };
 
   // 1. Off mode preserves vanilla airborne spread and misses.
-  const vanillaMatch = createMatch(arena());
+  const vanillaMatch = createMatch(valorantArena());
   equipWeapon(vanillaMatch, 1); // Sheriff
   assert.notEqual(shotAim(airborneNearMiss, vanillaMatch, AIM_ASSIST_PRESETS.off).yaw, airborneNearMiss.yaw);
   stepMatch(vanillaMatch, airborneNearMiss, { fire: true, firePressed: true }, { aimAssist: AIM_ASSIST_PRESETS.off });
@@ -1206,7 +1211,7 @@ test('aim assist bullet magnetism and air accuracy turn near-miss airborne shots
   assert.equal(vanillaMatch.bots[4].health, 100);
 
   // 2. Cinematic preset removes air/move spread and curves near-miss shot onto bot 4's head (1-tap kill!).
-  const assistedMatch = createMatch(arena());
+  const assistedMatch = createMatch(valorantArena());
   equipWeapon(assistedMatch, 1); // Sheriff
   assert.equal(shotAim(airborneNearMiss, assistedMatch, AIM_ASSIST_PRESETS.cinematic).yaw, airborneNearMiss.yaw);
   stepMatch(assistedMatch, airborneNearMiss, { fire: true, firePressed: true }, { aimAssist: AIM_ASSIST_PRESETS.cinematic });
@@ -1217,7 +1222,7 @@ test('aim assist bullet magnetism and air accuracy turn near-miss airborne shots
   assert.equal(assistedMatch.bots[4].deathZone, 'head');
 
   // 3. Works identically on placed Practice range bots!
-  const range = createPracticeRange(arena());
+  const range = createPracticeRange(valorantArena());
   placePracticeBot(range, { x: 0, y: 0, z: -9, yaw: Math.PI });
   equipWeapon(range, 1);
   stepPracticeRange(range, airborneNearMiss, { fire: true, firePressed: true }, false, { aimAssist: AIM_ASSIST_PRESETS.cinematic });
@@ -1226,7 +1231,7 @@ test('aim assist bullet magnetism and air accuracy turn near-miss airborne shots
   assert.equal(range.bots[0].health, 0);
 
   // 4. Never curves shots outside the fire assist cone.
-  const farOffMatch = createMatch(arena());
+  const farOffMatch = createMatch(valorantArena());
   for (const bot of farOffMatch.bots.slice(5)) Object.assign(bot, { alive: false, health: 0 });
   equipWeapon(farOffMatch, 1);
   stepMatch(farOffMatch, { ...airborneNearMiss, yaw: 0.9 }, { fire: true, firePressed: true }, { aimAssist: AIM_ASSIST_PRESETS.cinematic });
@@ -1234,7 +1239,7 @@ test('aim assist bullet magnetism and air accuracy turn near-miss airborne shots
   assert.equal(farOffMatch.bots[4].health, 100);
 
   // 5. Never curves shots through solid cover.
-  const walledMatch = createMatch(arena({ x: 0, y: 2, z: 0, w: 24, h: 4, d: 1 }));
+  const walledMatch = createMatch(valorantArena({ x: 0, y: 2, z: 0, w: 24, h: 4, d: 1 }));
   equipWeapon(walledMatch, 1);
   stepMatch(walledMatch, airborneNearMiss, { fire: true, firePressed: true }, { aimAssist: AIM_ASSIST_PRESETS.lock });
   assert.equal(walledMatch.shot.hit, false);
@@ -1395,7 +1400,7 @@ test('enemy bots work with one bomb site, with hostage areas and with no site at
 
 test('firearms pierce lined-up bots for double and triple collateral kills (including through walls)', () => {
   // 1. AWP (Operator slot 7) body-shot double collateral in open lane
-  const map = arena();
+  const map = valorantArena();
   const match = createMatch(map, { includeAllies: false });
   // Line up 3 enemies directly in front of player (0,0,9) along -Z
   match.bots[0].x = 0; match.bots[0].z = 1;
@@ -1420,7 +1425,7 @@ test('firearms pierce lined-up bots for double and triple collateral kills (incl
 
   // 2. Sniper (Operator/AWP) body-shot double collateral through a wall (wallbang + collateral!)
   const wall = { x: 0, y: 1.5, z: 4, w: 6, h: 3, d: 0.35 };
-  const wbMatch = createMatch(arena(wall), { includeAllies: false });
+  const wbMatch = createMatch(valorantArena(wall), { includeAllies: false });
   wbMatch.bots[0].x = 0; wbMatch.bots[0].z = 0;
   wbMatch.bots[1].x = 0; wbMatch.bots[1].z = -3;
   wbMatch.bots[2].x = 7; wbMatch.bots[2].z = -3;

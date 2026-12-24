@@ -2,10 +2,6 @@
  * Native Web Audio weapon sound engine.
  * Plays local weapon WAVs with non-repeating variations.
  */
-const WEAPON_AUDIO_ALIASES = Object.freeze({
-  'Kestrel Bolt': 'Operator',
-});
-
 function toArrayBufferCopy(bytes) {
   if (bytes instanceof ArrayBuffer) return bytes.slice(0);
   if (ArrayBuffer.isView(bytes)) {
@@ -84,11 +80,12 @@ export function createSoundEngine() {
   }
 
   function resolveCatalogKey(weapon) {
-    if (!weapon) return null;
+    // The catalog is Valorant's: a Counter-Strike weapon only has the sounds of its own map pack.
+    if (!weapon || weapon.cs2) return null;
     if (weapon.melee || weapon.category === 'Melee') return 'Melee';
     const name = typeof weapon === 'string' ? weapon : weapon.name;
     if (!name) return null;
-    return catalogWeapons[name] ? name : (WEAPON_AUDIO_ALIASES[name] ?? name);
+    return name;
   }
 
   function preloadWeapon(weapon) {
@@ -105,7 +102,7 @@ export function createSoundEngine() {
   function banksFor(action, weapon, slot) {
     const banks = [];
     const isMelee = Boolean(weapon?.melee || weapon?.category === 'Melee');
-    const mapBank = Number.isInteger(slot) ? mapAudioSlots.get(slot) ?? mapAudioSlots.get(weapon?.fallbackSlot) : undefined;
+    const mapBank = Number.isInteger(slot) ? mapAudioSlots.get(slot) : undefined;
     if (mapBank) {
       const name = action === 'secondary' && !mapBank.secondary?.length ? 'fire' : action;
       const gainScale = { fire: isMelee ? 0.85 : 0.78, secondary: isMelee ? 0.85 : 0.78, zoomIn: 0.55, zoomOut: 0.55 }[name] ?? 0.72;
@@ -286,10 +283,10 @@ export function createSoundEngine() {
       }
       return null;
     },
-    meleeHit(slot = null) {
+    meleeHit(slot = null, weapon = null) {
       const keys = mapAudioSlots.get(slot)?.hit;
       if (playBufferList(`map:${slot}:hit`, keys, { gainScale: 0.85 })) return;
-      playBufferList('val:Melee:hit', catalogWeapons.Melee?.hit, { gainScale: 0.85 });
+      if (!weapon?.cs2) playBufferList('val:Melee:hit', catalogWeapons.Melee?.hit, { gainScale: 0.85 });
     },
   };
 }

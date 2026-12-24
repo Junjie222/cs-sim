@@ -8,7 +8,7 @@ import test from 'node:test';
 import * as tools from '../tools/library-path.mjs';
 
 const require = createRequire(import.meta.url);
-const { gameFilesFolder, libraryFolder, profileFolder, videosFolder } = require('../src/app-folders.cjs');
+const { gameFilesFolder, libraryFolder, profileFolder, takesFolder, videosFolder } = require('../src/app-folders.cjs');
 const read = file => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
 
 async function computer(t) {
@@ -22,6 +22,7 @@ test('a computer without the earlier folders gets the new name, and asking makes
   assert.equal(await libraryFolder(root), path.join(root, 'cs-sim'));
   assert.equal(await videosFolder(root), path.join(root, 'cs-sim'));
   assert.equal(profileFolder(root, existsSync), path.join(root, 'cs-sim'));
+  assert.equal(takesFolder(root, existsSync), path.join(root, 'cs-sim', 'Takes'));
   assert.deepEqual(await readdir(root), []);
 });
 
@@ -29,6 +30,8 @@ test('what was saved under the earlier names stays in use where it is, also besi
   const root = await computer(t);
   for (const name of ['Valorant-Source', 'Strafe Studio']) await mkdir(path.join(root, name));
   await mkdir(path.join(root, 'cs-sim'));
+  await mkdir(path.join(root, 'VALORANT Movie Maker', 'Projects'), { recursive: true });
+  assert.equal(takesFolder(root, existsSync), path.join(root, 'VALORANT Movie Maker', 'Projects'));
   assert.equal(await libraryFolder(root), path.join(root, 'Valorant-Source'));
   assert.equal(await videosFolder(root), path.join(root, 'Strafe Studio'));
   assert.equal(profileFolder(root, folder => folder === path.join(root, 'valorant-source')), path.join(root, 'valorant-source'));

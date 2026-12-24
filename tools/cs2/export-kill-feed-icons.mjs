@@ -5,7 +5,7 @@
 // The kill feed draws Valve's own death-notice icons (weapons, headshot, wallbang, no-scope, ...). They are vector art
 // inside CS2's pak01, so they are exported with Source2Viewer-CLI (a local program), minified, and
 // written as one table: name -> { width, height, svg }, white vector icons drawn at 24 px tall. Without it the kill feed
-// draws the app's own plain icons (src/notice-icons.mjs).
+// writes the weapon's name (src/notice-icons.mjs).
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -27,6 +27,8 @@ const EQUIPMENT = [
   'revolver', 'sawedoff', 'scar20', 'sg556', 'ssg08', 'tec9', 'ump45', 'usp_silencer', 'xm1014', 'hkp2000',
   'knife', 'knife_t', 'bayonet', 'knife_butterfly', 'knife_karambit', 'knife_m9_bayonet', 'knife_flip', 'knife_gut',
   'knife_tactical', 'knife_falchion', 'knife_push', 'knife_survival_bowie', 'knife_ursus',
+  'knife_gypsy_jackknife', 'knife_stiletto', 'knife_widowmaker', 'knife_css', 'knife_cord', 'knife_canis', 'knife_outdoor', 'knife_skeleton',
+  'knife_kukri',
   'hegrenade', 'flashbang', 'smokegrenade', 'decoy', 'inferno', 'taser', 'world', 'planted_c4', 'c4', 'flashbang_assist',
 ];
 const NOTICE = ['icon_headshot', 'penetrate', 'noscope', 'smoke_kill', 'blind_kill', 'inairkill', 'icon_suicide', 'revenge', 'domination'];

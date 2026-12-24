@@ -66,10 +66,15 @@ test('well-known CS2 values, pinned by hand', () => {
 
 test('Valorant slots keep their own numbers', () => {
   const haven = { id: 'local-haven' };
-  assert.deepEqual([WEAPONS[0].name, WEAPONS[0].damage, WEAPONS[0].interval, WEAPONS[0].range], ['Vandal', 28, 0.125, 80]);
+  assert.deepEqual(['name', 'damage', 'interval', 'range'].map(field => weaponFor(haven, 0)[field]), ['Vandal', 28, 0.125, 80]);
   assert.equal(weaponFor(haven, 0).cs2, undefined);
   assert.equal(weaponReadySeconds(0, haven), 1);
-  assert.equal(WEAPONS.slice(0, P250_SLOT).some(weapon => weapon.cs2), false);
+  assert.deepEqual([0, 1, 12].map(slot => weaponFor(haven, slot).name), ['Vandal', 'Sheriff', 'RGX 11z Pro Firefly']);
+  assert.equal(WEAPONS.slice(0, P250_SLOT).some((_, slot) => weaponFor(haven, slot).cs2), false);
+  // Everywhere else, also without any map, these slots are Counter-Strike 2 weapons.
+  for (const map of [undefined, null, {}, { id: 'gone' }, { id: 'local-mirage' }]) {
+    assert.deepEqual([0, 1, 12].map(slot => weaponFor(map, slot).name), ['AK-47', 'Glock-18', 'Karambit']);
+  }
 });
 
 test('the second column is the scoped, bursting, silenced or fanned one', () => {

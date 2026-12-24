@@ -4,9 +4,13 @@
 // half keeps one tile per map for the whole session: an update that changes nothing touches nothing, pictures load only
 // when their tile is near the screen, and nothing runs while a game or the editor is open.
 //
+// The Valorant maps are only listed when at least one of them is installed (offeredMaps).
+//
 // A map row is a src/prepared-catalog.cjs entry. Its group follows from its codename, so a new map needs no entry here;
 // `group` on the row overrides that. Arms race and hostage maps of both games share a group: that is how they are looked
 // for, and a CS:GO tile carries its mark.
+
+import { offeredMaps } from './game-choices.mjs';
 
 export const MAP_GROUPS = Object.freeze([
   { id: 'active', name: 'Active duty' },
@@ -27,6 +31,7 @@ const codeOf = row => String(row?.code ?? '').toLowerCase();
 /** The codename without the CS:GO pack prefix: csgo_de_cache -> de_cache. */
 export const bareMapCode = row => codeOf(row).replace(/^csgo_/, '');
 const isCsgo = row => codeOf(row).startsWith('csgo_');
+const isValorant = row => row?.game === 'valorant';
 
 export function mapGroup(row) {
   if (GROUP_ORDER.has(row?.group)) return row.group;
@@ -40,11 +45,11 @@ export function mapGroup(row) {
 }
 export const mapGroupName = row => MAP_GROUPS[GROUP_ORDER.get(mapGroup(row))].name;
 
-/** The game a map comes from, for the picture beside the Play button and the loading screen. */
+/** The game a map comes from, for the picture beside the Play button and the loading screen. Empty for a map the catalogue does not know. */
 export function mapGameName(row) {
   if (isCsgo(row)) return 'Counter-Strike: Global Offensive';
   if (mapGroup(row) === 'kz') return row.region ?? 'KZ';
-  return row?.external ? 'Counter-Strike 2' : 'Valorant';
+  return row?.external ? 'Counter-Strike 2' : isValorant(row) ? 'Valorant' : '';
 }
 
 /** The mark on a tile, only where a map is not a plain CS2 one. */
@@ -53,7 +58,7 @@ export function mapTag(row) {
   const group = mapGroup(row);
   if (group === 'kz') return bareMapCode(row).split('_')[0].toUpperCase();
   if (isCsgo(row)) return 'CS:GO';
-  return group === 'other' ? 'VAL' : '';
+  return isValorant(row) ? 'VAL' : '';
 }
 
 /** The bomb sites an enemy can be sent to: none on arms race, hostage and KZ maps, three on the larger Valorant ones. */
@@ -110,14 +115,15 @@ const sortGroup = (id, rows) => id === 'active' ? rows : [...rows].sort(byName);
 
 /**
  * What the picker lists.
- *   maps         every catalogue row
+ *   maps         the catalogue rows; those of a game without an installed map are left out (offeredMaps)
  *   installed    Set of the ids whose packs are on this PC
  *   showMissing  also list the maps that are not installed
  * Returns { group, chips: [{ id, name, count }], sections: [{ id, name, maps }], first, total, empty }. A map is listed
  * once: a favourite or recent one leaves its group's section for the top. `empty` says why nothing is listed:
  * 'nothing-installed', 'other-group', 'not-installed' or 'no-match'.
  */
-export function mapBrowserView({ maps, installed, query = '', group = 'all', favourites = [], recents = [], showMissing = false }) {
+export function mapBrowserView({ maps: catalogue, installed, query = '', group = 'all', favourites = [], recents = [], showMissing = false }) {
+  const maps = offeredMaps(catalogue, installed);
   const shown = maps.filter(row => showMissing || installed.has(row.id));
   const chips = MAP_GROUPS.map(({ id, name }) => ({ id, name, count: shown.filter(row => mapGroup(row) === id).length }))
     .filter(chip => chip.count);
@@ -326,7 +332,7 @@ export function createMapBrowser({ search, chips, missingToggle, grid, maps, sta
       return chip;
     });
     if (nodes.length !== chips.children.length || nodes.some((node, index) => node !== chips.children[index])) chips.replaceChildren(...nodes);
-    const missing = maps.filter(row => !installed.has(row.id)).length;
+    const missing = offeredMaps(maps, installed).filter(row => !installed.has(row.id)).length;
     missingToggle.hidden = !missing;
     setAttr(missingToggle, 'aria-pressed', String(state.showMissing));
     setText(missingToggle, `${missing} not installed`);

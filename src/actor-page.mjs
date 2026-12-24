@@ -143,7 +143,7 @@ export function createActorPage(tools) {
     else fillList(agent.input, [['', own ? 'As recorded' : 'Automatic'], ...host.agents()]);
     team.set(actor.team ?? (own ? '' : 't'), off());
     agent.set(actor.agent ?? '', off());
-    fillList(weapon.input, [['', own || actor.blocks ? 'As recorded' : 'Their own rifle'], ...host.weapons()]);
+    fillList(weapon.input, [['', own || actor.blocks ? 'As recorded' : 'Their own rifle'], ...host.weapons(actor.weapon)]);
     weapon.set(String(actor.weapon ?? ''), off());
     const slot = actor.weapon ?? sampleOf(picked)?.weapon, finishes = Number.isInteger(slot) ? host.finishes(slot) : null;
     finish.el.hidden = !finishes?.length;

@@ -989,7 +989,7 @@ input.lobby-search { flex: none; border-radius: 6px; width: 100%; min-height: 36
   display: grid; grid-template-columns: 1fr 16px; column-gap: 8px; justify-items: end;
   align-items: center; color: white;
 }
-.sf-slot b { align-self: start; font-weight: 700; }
+.sf-slot b { grid-area: 1 / 2; align-self: start; font-weight: 700; }
 .sf-slot img { width: auto; height: 48px; max-width: 172px; object-fit: contain; transform: scaleX(-1);
   filter: brightness(0) invert(.35); }
 .sf-slot span { display: none; font: 700 18px/1.15 Stratum2, Bahnschrift, sans-serif; letter-spacing: -.4px; }
@@ -999,6 +999,7 @@ input.lobby-search { flex: none; border-radius: 6px; width: 100%; min-height: 36
 }
 .sf-slot.selected img { filter: brightness(0) invert(1) drop-shadow(0 1px 2px #0009); }
 .sf-slot.selected.finish img { filter: brightness(0) invert(1) drop-shadow(0 0 3px var(--sf-hud-color)); }
+.sf-slot img[hidden] ~ span { display: block; grid-area: 1 / 1; white-space: nowrap; }
 .sf-slot.selected span { display: block; grid-column: 1; max-width: 420px; }
 @keyframes sf-equip { from { opacity: .55; transform: translateX(8px); } }
 #sf-ammo { right: 0; padding: 0 32px 0 85px; background: var(--fade-right); }

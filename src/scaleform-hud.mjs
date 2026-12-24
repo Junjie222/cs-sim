@@ -1,5 +1,7 @@
 // CS:GO (2016-2018) Scaleform HUD helpers: Valve PlaceName zone callouts, kill/round economy, and equipment SVG mapping.
 
+import { weaponIconId } from './kill-notice.mjs';
+
 const METERS_TO_SOURCE_UNITS = 1 / 0.0254;
 
 const CALLOUT_OVERRIDES = Object.freeze({
@@ -138,28 +140,7 @@ export const SCALEFORM_EQUIP_ICONS = new Set([
   'sg556', 'smokegrenade2', 'ssg08', 'taser', 'tec9', 'ump45', 'usp_silencer', 'usp_silencer_off', 'xm1014',
 ]);
 
-const KNIFE_ALIASES = [
-  ['m9', 'knife_m9_bayonet'],
-  ['bayonet', 'bayonet'],
-  ['karambit', 'knife_karambit'],
-  ['butterfly', 'knife_butterfly'],
-  ['bowie', 'knife_survival_bowie'],
-  ['flip', 'knife_flip'],
-  ['gut', 'knife_gut'],
-  ['huntsman', 'knife_tactical'],
-  ['shadow', 'knife_push'],
-  ['falchion', 'knife_falchion'],
-  ['ursus', 'knife_ursus'],
-  ['stiletto', 'knife_stiletto'],
-  ['talon', 'knife_widowmaker'],
-  ['skeleton', 'knife_skeleton'],
-  ['nomad', 'knife_outdoor'],
-  ['paracord', 'knife_cord'],
-  ['survival', 'knife_canis'],
-  ['classic knife', 'knife_css'],
-  ['navaja', 'knife_gypsy_jackknife'],
-];
-
+// Where this folder names a picture differently from the kill feed.
 const EQUIP_ICON_ALIASES = Object.freeze({
   hegrenade: 'hegrenade2',
   flashbang: 'flashbang2',
@@ -168,20 +149,10 @@ const EQUIP_ICON_ALIASES = Object.freeze({
   inferno: 'molotov2',
 });
 
-/** Resolve the CS:GO Scaleform `equipment/*.svg` filename ID for a weapon `{ name, fallbackId }`. */
-export function scaleformEquipmentIconId(name, fallbackId = 'knife') {
-  const lowered = String(name ?? '').trim().toLowerCase();
-  for (let i = 0; i < KNIFE_ALIASES.length; i += 1) {
-    if (lowered.includes(KNIFE_ALIASES[i][0])) return KNIFE_ALIASES[i][1];
-  }
-  if (lowered.includes('m4a1-s') || lowered.includes('phantom')) return 'm4a1_silencer';
-  if (lowered.includes('m4a4') || lowered.includes('m4a1')) return 'm4a1';
-  if (lowered.includes('usp')) return 'usp_silencer';
-  if (lowered.includes('glock')) return 'glock';
-  if (lowered.includes('p250')) return 'p250';
-  if (lowered.includes('dual')) return 'elite';
-  if (lowered.includes('ssg') || lowered.includes('scout') || lowered.includes('marshal')) return 'ssg08';
-  if (lowered.includes('mag-7')) return 'mag7';
-  const mapped = EQUIP_ICON_ALIASES[fallbackId] ?? fallbackId;
-  return SCALEFORM_EQUIP_ICONS.has(mapped) ? mapped : null;
+/** The `equipment/*.svg` filename of a Counter-Strike weapon by its name, or null when it has no picture there. */
+export function scaleformEquipmentIconId(name) {
+  if (String(name ?? '').trim().toLowerCase() === 'incendiary grenade') return 'incgrenade2';
+  const id = weaponIconId(name);
+  const file = EQUIP_ICON_ALIASES[id] ?? id;
+  return SCALEFORM_EQUIP_ICONS.has(file) ? file : null;
 }

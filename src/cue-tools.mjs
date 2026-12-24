@@ -162,9 +162,9 @@ export function createCueTools({ editor, shell, host, actors }) {
     if (!shot) return;
     fillList(who.input, [['', 'Nobody, from a place'], ...actors.everybody().map(key => [actors.subjectOf(key) ?? 'player', actors.nameOf(key)])]);
     who.set(String(cue.who ?? ''), off);
-    fillList(weapon.input, host.weapons().filter(([, , melee]) => !melee));
+    fillList(weapon.input, host.weapons(cue.weapon).filter(([, , melee]) => !melee));
     weapon.set(String(cue.weapon), off);
-    count.set(cueShotTimes(cue).length, off);
+    count.set(cueShotTimes(cue, host.replay()?.mapId).length, off);
   }
 
   registry.commands.add(...Object.entries(CUE_KINDS).map(([kind, label]) => ({ id: `cue-${kind}`, label: `${label} here`, group: 'Scene', menu: 'scene', section: 'cues', keywords: 'cue effect event grenade', when: () => editor.enabled(), run: () => place(kind) })),

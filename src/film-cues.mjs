@@ -12,7 +12,7 @@
 // `silent` leaves the sound out. Everything a cue shows follows from the cue, the map and the time, so a still, playback and an export
 // have the same thing.
 import { DECOY, FLASH, HE, MOLOTOV, SMOKE, seeded } from './utility.mjs';
-import { WEAPONS } from './match.mjs';
+import { WEAPONS, weaponFor } from './match.mjs';
 import { flashAt } from './look-cues.mjs';
 import { LIGHT_COUNT } from './look-extra.mjs';
 
@@ -47,10 +47,13 @@ export function normalizeCues(value) {
     if (!cue || !Object.hasOwn(CUE_KINDS, cue.kind) || !finite(cue.t) || cue.t < 0 || !Number.isInteger(cue.id) || cue.id < 1 || cue.id > 99999 || ids.has(cue.id) || rows.length >= MAX_CUES) continue;
     if (![cue.x, cue.y, cue.z].every(part => finite(part) && Math.abs(part) < 1e5)) continue;
     const row = { id: cue.id, t: Math.round(cue.t * 1e6) / 1e6, kind: cue.kind, x: mm(cue.x), y: mm(cue.y), z: mm(cue.z) };
+    // A gunshot without a gun of the table is left out, not given another gun. Cues from before the choice have none written.
+    const gun = cue.kind === 'shot' ? cue.weapon ?? 0 : null;
+    if (gun !== null && (!Number.isInteger(gun) || !WEAPONS[gun] || WEAPONS[gun].melee || WEAPONS[gun].category === 'Grenade')) continue;
     if (cue.kind === 'shot') {
       row.yaw = finite(cue.yaw) ? Math.round(wrap(cue.yaw) * 1e5) / 1e5 : 0;
       row.pitch = finite(cue.pitch) ? Math.round(Math.max(-1.55, Math.min(1.55, cue.pitch)) * 1e5) / 1e5 : 0;
-      row.weapon = Number.isInteger(cue.weapon) && WEAPONS[cue.weapon] && !WEAPONS[cue.weapon].melee && WEAPONS[cue.weapon].category !== 'Grenade' ? cue.weapon : 0;
+      row.weapon = gun;
       if (cue.count > 1) row.count = Math.min(MAX_SHOTS, Math.round(cue.count));
       if (someone(cue.who)) row.who = cue.who;
     }
@@ -67,9 +70,9 @@ export function normalizeCues(value) {
 export const freeCueId = film => Math.max(0, ...(film.cues ?? []).map(({ id }) => id)) + 1;
 export const cueName = cue => cue.kind === 'sound' ? CUE_SOUNDS.find(([name]) => name === cue.name)?.[1] ?? 'Sound' : cue.kind === 'shot' ? 'Gunshot' : CUE_KINDS[cue.kind];
 
-/** When each shot of a cue falls, in take seconds. */
-export function cueShotTimes({ t, count = 1, weapon }) {
-  const gap = Math.max(0.05, WEAPONS[weapon]?.interval ?? 0.1);
+/** When each shot of a cue falls, in take seconds, on the take's map: the same slot is another gun in another game. */
+export function cueShotTimes({ t, count = 1, weapon }, mapId) {
+  const gap = Math.max(0.05, weaponFor({ id: mapId }, weapon)?.interval ?? 0.1);
   return Array.from({ length: count }, (_, n) => t + n * gap);
 }
 /**
@@ -95,11 +98,11 @@ export function cueEvents(cues, shots = []) {
  * bullet through the map ({ to, impact, impacts }) and `personAt(who, t)` where somebody's eyes are and look ({ x, y, z, yaw, pitch,
  * index }), or null when he cannot shoot.
  */
-export function cueShots(cues, { trace, personAt }) {
+export function cueShots(cues, { trace, personAt, mapId }) {
   const shots = [];
   for (const cue of cues ?? []) {
     if (cue.kind !== 'shot') continue;
-    for (const t of cueShotTimes(cue)) {
+    for (const t of cueShotTimes(cue, mapId)) {
       const from = cue.who === undefined ? cue : personAt(cue.who, t);
       if (!from) continue;
       const { to, impact, impacts } = trace(from, from.yaw, from.pitch);

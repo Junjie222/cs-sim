@@ -8,7 +8,7 @@ import {
 
 const map = (id, name, code, rest = {}) => ({ id, name, code, external: true, ...rest });
 const MAPS = [
-  { id: 'v1', name: 'Ascent', code: 'Ascent', region: 'Venice, Italy', sites: '2 Sites · Mechanical Doors' },
+  { id: 'v1', name: 'Ascent', code: 'Ascent', game: 'valorant', region: 'Venice, Italy', sites: '2 Sites · Mechanical Doors' },
   map('mirage', 'Mirage', 'de_mirage', { pool: 'comp', sites: 'A / B · Mid Window', tagline: 'Window hops' }),
   map('dust2', 'Dust II', 'de_dust2', { pool: 'comp' }),
   map('cache', 'Cache', 'de_cache'),
@@ -54,6 +54,9 @@ test('the CS:GO and CS2 versions of a map can be told apart', () => {
   assert.deepEqual(MAPS.map(mapTag), ['VAL', '', '', '', '', '', 'LJ', 'CS:GO', 'CS:GO', 'CS:GO', 'CS:GO']);
   assert.equal(mapGameName(MAPS[7]), 'Counter-Strike: Global Offensive');
   assert.equal(mapGameName(MAPS[1]), 'Counter-Strike 2');
+  assert.equal(mapGameName(MAPS[0]), 'Valorant');
+  assert.equal(mapGameName({ name: 'Mystery', code: 'mystery' }), '', 'a map the catalogue does not know gets no guessed game');
+  assert.equal(mapTag({ name: 'Mystery', code: 'mystery' }), '');
   // A CS:GO map borrows the badge of its bare codename; a map neither game knows has none.
   assert.equal(mapBadgeUrl(MAPS[7]), 'assets/map-thumbs/badge-de_mirage.png');
   assert.equal(mapBadgeUrl(MAPS[6]), null);
@@ -77,7 +80,11 @@ test('the full list is grouped in order, with only installed maps', () => {
   const some = view({ installed: new Set(['mirage', 'cache']) });
   assert.deepEqual(listed(some), [['active', ['mirage']], ['cs2', ['cache']]]);
   assert.deepEqual(some.chips.map(chip => [chip.id, chip.count]), [['all', 2], ['active', 1], ['cs2', 1]]);
-  assert.equal(view({ installed: new Set(['mirage']), showMissing: true }).total, MAPS.length);
+  // The Valorant map is only listed once one of those is installed.
+  assert.equal(view({ installed: new Set(['mirage']), showMissing: true }).total, MAPS.length - 1);
+  assert.equal(view({ installed: new Set(['v1']), showMissing: true }).total, MAPS.length);
+  const unseen = view({ installed: new Set(['mirage']), query: 'ascent' });
+  assert.deepEqual([unseen.total, unseen.empty], [0, 'no-match']);
 });
 
 test('favourites and recent maps come first and are listed once', () => {

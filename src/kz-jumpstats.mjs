@@ -29,7 +29,7 @@ export function jumpstatModeLabel(physicsPreset) {
   if (physicsPreset === 'csgo-standard') return 'VNL';
   if (physicsPreset === 'csgo-bhop' || physicsPreset === 'css-bhop') return 'BHOP';
   if (physicsPreset === 'csgo-surf') return 'SURF';
-  return 'KZT';
+  return 'Custom';
 }
 
 export function jumpstatTier(type, distance, mode = 'KZT') {

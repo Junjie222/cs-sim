@@ -259,7 +259,7 @@ test('trimming a native armory weapon restores its finish before disposing the a
 
   const events = [], worns = [];
   const finishHandles = new Map();
-  const course = { id: 'local-mirage', nativeArmory: { pending: new Map(), sharedRigs: new Map([[90, 44]]) }, weapons: new Map() };
+  const course = { id: 'local-mirage', nativeArmory: { pending: new Map() }, weapons: new Map() };
   const context = vm.createContext({
     map: course,
     maps: new Map([[course.id, course]]),
@@ -300,7 +300,7 @@ test('trimming a native armory weapon restores its finish before disposing the a
   const scene = new Group().add(new Mesh(new BufferGeometry().setAttribute('position',
     new BufferAttribute(new Uint8Array(LOW_MEMORY_ASSET_BUDGET / 4), 4))));
   const load = async slot => course.weapons.set(slot, await nativeAssets.loadWeapon(slot, async () => ({ slot, scene, animations: [] })));
-  for (const slot of [70, 0, 12, 34, 44]) await load(slot);
+  for (const slot of [70, 0, 12, 34, 90]) await load(slot);
   finishHandles.set(70, { asset: course.weapons.get(70) });
   finishHandles.set(0, { asset: course.weapons.get(0) });
   vm.runInContext('trimNativeMapWeapons();', context);
@@ -308,7 +308,7 @@ test('trimming a native armory weapon restores its finish before disposing the a
   assert.deepEqual(events, ['restore:70', 'release:70', 'dispose:70']);
   assert.deepEqual(worns, [['default', 'sport-green']], 'the chosen gloves keep their previews');
   assert.deepEqual([...finishHandles.keys()], [0], 'the stale finish handle is removed with the asset');
-  assert.deepEqual([...course.weapons.keys()], [0, 12, 34, 44], 'the loadout, thrown grenades and the rig another slot draws are untouched');
+  assert.deepEqual([...course.weapons.keys()], [0, 12, 34, 90], 'the loadout and thrown grenades are untouched');
 
   // A reviewed take and the open armory card keep their weapons too, and give them up when they close.
   events.length = 0;

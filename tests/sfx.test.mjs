@@ -55,7 +55,6 @@ test('native Valorant weapon audio decodes and plays non-repeating variations wi
 
     const loaded = await sfx.preloadWeapon({ name: 'Vandal', category: 'Rifle' });
     assert.equal(loaded, true);
-    await sfx.preloadWeapon({ name: 'Kestrel Bolt', category: 'Sniper' });
     await sfx.preloadWeapon({ name: 'RGX 11z Pro Firefly', category: 'Melee', melee: true });
 
     sfx.shot({ name: 'Vandal', category: 'Rifle' }, false, 0);
@@ -64,11 +63,6 @@ test('native Valorant weapon audio decodes and plays non-repeating variations wi
     assert.equal(played[0].kind, 'buffer');
     assert.equal(played[1].kind, 'buffer');
     assert.notEqual(played[0].buffer.decodedTag, played[1].buffer.decodedTag, 'must not repeat identical clip twice in a row');
-
-    // Kestrel Bolt aliases cleanly to Operator native clip
-    sfx.shot({ name: 'Kestrel Bolt', category: 'Sniper' }, false, 17);
-    assert.equal(played.at(-1).kind, 'buffer');
-    assert.equal(played.at(-1).buffer.decodedTag, 10);
 
     // Melee secondary slash pitches slightly lower when no separate secondary clip exists
     sfx.shot({ name: 'RGX 11z Pro Firefly', category: 'Melee', melee: true }, true, 12);
@@ -183,7 +177,7 @@ test('switching map audio drops stale decodes even when native clips share a nam
   }
 });
 
-test('extra CS2 pistols inherit their shared rig map audio bank via fallbackSlot', async () => {
+test('extra CS2 pistols play their own sounds, never those of another pistol', async () => {
   const prev = globalThis.AudioContext;
   const { FakeAudioContext, played } = makeFakeAudioContext();
   globalThis.AudioContext = FakeAudioContext;
@@ -195,17 +189,16 @@ test('extra CS2 pistols inherit their shared rig map audio bank via fallbackSlot
     await sfx.setMapWeaponAudio([
       { slot: 1, action: 'fire', name: 'glock-fire.wav', bytes: new Uint8Array([11, 1]) },
       { slot: prepared.p250Slot, action: 'fire', name: 'p250-fire.wav', bytes: new Uint8Array([25, 1]) },
-      { slot: prepared.deagleSlot, action: 'fire', name: 'deagle-fire.wav', bytes: new Uint8Array([44, 1]) },
+      { slot: 48, action: 'fire', name: 'cz75-fire.wav', bytes: new Uint8Array([48, 1]) },
     ]);
 
-    const expectedTags = new Map([[1, 11], [prepared.p250Slot, 25], [prepared.deagleSlot, 44]]);
     for (const pistol of prepared.extraPistols) {
       const spec = WEAPONS[pistol.slot];
       assert.equal(spec.name, pistol.name);
       assert.equal(spec.category, 'Pistol');
-      assert.equal(spec.fallbackSlot, pistol.rig);
+      played.length = 0;
       sfx.shot(spec, false, pistol.slot);
-      assert.equal(played.at(-1).buffer.decodedTag, expectedTags.get(pistol.rig), `${pistol.name} uses rig audio`);
+      assert.deepEqual(played.map(entry => entry.buffer.decodedTag), pistol.slot === 48 ? [48] : [], pistol.name);
       const speedUnits = Math.round(mirageMovement(pistol.slot).physics.runSpeed * SOURCE_UNITS_PER_METER);
       assert.equal(speedUnits, pistol.runSpeed, `${pistol.name} movement speed`);
     }

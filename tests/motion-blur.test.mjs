@@ -6,14 +6,14 @@ import { lookForMotionBlur, lookForPreset, normalizeLook } from '../src/editor-l
 import { FRAME_DEFAULTS } from '../src/frame-pipeline.mjs';
 import { maxBlurRadiusPixels, motionBlurTileSize, shutterShare } from '../src/motion-blur.mjs';
 import { createView } from '../src/view.mjs';
-import { fakeWebGL } from './fake-webgl.mjs';
+import { fakeWebGL, plainGuns } from './fake-webgl.mjs';
 
 const start = { x: 0, y: 0, z: 0, vx: 0, vz: 0, yaw: 0, pitch: 0, grounded: true, health: 100, weapon: 0 };
 
 function fixture() {
   const world = new THREE.Scene();
   world.name = 'World';
-  const view = createView(world, { solids: [] });
+  const view = createView(world, { solids: [] }, { localWeapons: plainGuns() });
   const web = fakeWebGL();
   const { renderer } = web;
   // The frame's passes and where each went, then how often the multisampled surface was resolved.

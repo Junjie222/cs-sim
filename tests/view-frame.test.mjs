@@ -5,7 +5,7 @@ import { createFramePipeline } from '../src/frame-pipeline.mjs';
 import { createView } from '../src/view.mjs';
 import { AWP_SLOT } from '../src/match.mjs';
 import { addToTimeline, createTimeline, SMOKE } from '../src/utility.mjs';
-import { fakeWebGL } from './fake-webgl.mjs';
+import { fakeWebGL, plainGuns } from './fake-webgl.mjs';
 
 // Whole frames of the view, drawn with a renderer that records what it is asked to do.
 
@@ -23,7 +23,7 @@ function createStage({ staticScenery = false, solids = [], extra = [], onPicture
   // A map with static scenery always has its culling too (local-scene.mjs).
   if (staticScenery) world.userData.staticVisibility = { cull() {}, restore() {}, dispose() {} };
   world.add(new THREE.Mesh(new THREE.BoxGeometry(40, 1, 40), new THREE.MeshBasicMaterial()), ...extra);
-  const view = createView(world, { solids }, { onPicturesLoaded });
+  const view = createView(world, { solids }, { onPicturesLoaded, localWeapons: plainGuns() });
   view.setFrame(pipeline);
   const draw = (extra = {}, mode = 'pov', time = 0) => {
     gl.clearLog();

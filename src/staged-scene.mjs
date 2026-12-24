@@ -222,7 +222,7 @@ export function createStagedScene({ replay, film, trace = null, floor = null, sc
     return b.cueShots ??= b.cues?.some(({ kind }) => kind === 'shot') ? cueShots(b.cues, { trace: trace ?? ((from, yaw, pitch) => {
       const flat = Math.cos(pitch) * 40;
       return { to: [from.x - Math.sin(yaw) * flat, from.y + Math.sin(pitch) * 40, from.z - Math.cos(yaw) * flat], impact: false, impacts: NONE };
-    }), personAt: shooterAt }) : NONE;
+    }), personAt: shooterAt, mapId: b.take?.mapId }) : NONE;
   }
   function shooterAt(who, t) {
     const index = who === 'player' ? PLAYER_ENTRY : who;

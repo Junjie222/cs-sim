@@ -16,7 +16,7 @@ const box = new THREE.Box3();
  * `sourceFor(entry, pose)` is the rig of somebody and `team` how it is dressed ({ source, side }); `weaponAt(slot)` a loaded gun;
  * `finishFor(slot, id)` the paint of a gun ({ colorTexture, normalTexture }, null for the plain gun), or undefined while it loads.
  */
-export function createStagedActors({ scene, tools, sourceFor, weaponAt, finishFor = () => undefined, ragdollWorld }) {
+export function createStagedActors({ scene, tools, sourceFor, weaponAt, ownGuns = false, finishFor = () => undefined, ragdollWorld }) {
   const { actorModel, useLocalActor, setActorHeldWeapon, poseActor, actorGunFlash, poseActorMuzzleFlash, attachActorMuzzleFlash, poseSilencer, flashShare, fillDeath, settle } = tools;
   const bodies = new Map();      // entry index -> model
   const shown = [];              // the models drawn this frame
@@ -26,7 +26,7 @@ export function createStagedActors({ scene, tools, sourceFor, weaponAt, finishFo
   function bodyOf(index) {
     let model = bodies.get(index);
     if (!model) {
-      model = actorModel(0x8d9a86);
+      model = actorModel();
       model.name = 'StagedActor';
       model.visible = false;
       bodies.set(index, model);
@@ -38,7 +38,6 @@ export function createStagedActors({ scene, tools, sourceFor, weaponAt, finishFo
     const model = bodies.get(index);
     setActorHeldWeapon(model);
     useLocalActor(model);
-    model.userData.fallback.traverse(node => { if (node.isMesh) { node.geometry.dispose(); node.material.dispose(); } });
     model.removeFromParent();
     bodies.delete(index);
   }
@@ -48,10 +47,9 @@ export function createStagedActors({ scene, tools, sourceFor, weaponAt, finishFo
     useLocalActor(model, source, side);
     const local = model.userData.localActor, dead = entry.health === 0;
     const row = WEAPONS[entry.weapon], melee = Boolean(row?.melee);
-    model.userData.weapon.visible = !local && !dead;
     if (local) {
       // The rig carries its own rifle; any other gun, and one that was chosen for him, is the armory's.
-      const asset = Number.isInteger(entry.weapon) && (melee || entry.weapon >= P250_SLOT || entry.weapon === AWP_SLOT || entry.armed || entry.finish !== undefined) ? weaponAt(entry.weapon) : undefined;
+      const asset = Number.isInteger(entry.weapon) && (melee || (ownGuns && entry.weapon !== 0) || entry.weapon >= P250_SLOT || entry.weapon === AWP_SLOT || entry.armed || entry.finish !== undefined) ? weaponAt(entry.weapon) : undefined;
       setActorHeldWeapon(model, asset, melee, entry.weapon);
       paint(local, entry);
     }
@@ -160,7 +158,7 @@ export function createStagedActors({ scene, tools, sourceFor, weaponAt, finishFo
     },
     /** A weapon model is about to go: whoever holds it lets go of it first. */
     releaseWeapon(asset) {
-      for (const model of bodies.values()) if (model.userData.localActor?.heldAsset === asset) setActorHeldWeapon(model);
+      for (const model of bodies.values()) if (model.userData.localActor?.heldAsset === asset) setActorHeldWeapon(model, null);
     },
     /** For checks: how many bodies there are. */
     get count() { return bodies.size; },

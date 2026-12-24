@@ -4,7 +4,7 @@ const heldMaps = new Set(['csgo_de_boyard', 'csgo_de_sugarcane', 'csgo_de_chalic
   'csgo_ar_dizzy', 'csgo_ar_lunacy', 'csgo_ar_monastery', 'csgo_ar_shoots', 'csgo_ar_baggage', 'csgo_de_safehouse']);
 
 const standardMaps = [
-  { id: 'local-haven', name: 'Haven', code: 'Triad', region: 'Thimphu, Bhutan', sites: '3 Sites · A / B / C', accent: '#d8b46c' },
+  { id: 'local-haven', name: 'Haven', code: 'Triad', game: 'valorant', region: 'Thimphu, Bhutan', sites: '3 Sites · A / B / C', accent: '#d8b46c' },
   { id: 'local-bind', name: 'Bind', code: 'Duality', region: 'Rabat, Morocco', sites: '2 Sites · Teleporters', accent: '#e08e52',
     directory: 'packs/bind-20261026/maps/Duality' },
   { id: 'local-corrode', name: 'Corrode', code: 'Rook', region: 'Salt Mines, France', sites: '2 Sites · Multi-Level', accent: '#8ca9c4',
@@ -14,14 +14,14 @@ const standardMaps = [
   // Existing takes recorded Plummet under this ID before its display name was corrected.
   { id: 'local-abyss', name: 'Summit', code: 'Plummet', region: 'Hunan, China', sites: '2 Sites', accent: '#4ecdc4',
     directory: '.local/plummet-environment-complete-20261109/app/packs/maps/Plummet', fromCheckout: true },
-  { id: 'local-infinity', name: 'Abyss', code: 'Infinity', region: 'Sør-Jan, Norway', sites: '2 Sites · No Boundaries', accent: '#6d8fd8' },
-  { id: 'local-ascent', name: 'Ascent', code: 'Ascent', region: 'Venice, Italy', sites: '2 Sites · Mechanical Doors', accent: '#d47c5d' },
-  { id: 'local-breeze', name: 'Breeze', code: 'Foxtrot', region: 'Bermuda Triangle', sites: '2 Sites · Wide Sightlines', accent: '#37b7c4' },
-  { id: 'local-fracture', name: 'Fracture', code: 'Canyon', region: 'Santa Fe, New Mexico', sites: '2 Sites · Ziplines', accent: '#d99152' },
-  { id: 'local-icebox', name: 'Icebox', code: 'Port', region: 'Bennett Island, Russia', sites: '2 Sites · Vertical Ziplines', accent: '#78b4db' },
-  { id: 'local-pearl', name: 'Pearl', code: 'Pitt', region: 'Lisbon, Portugal', sites: '2 Sites · Underwater Dome', accent: '#4a9ec7' },
-  { id: 'local-split', name: 'Split', code: 'Bonsai', region: 'Tokyo, Japan', sites: '2 Sites · Elevated Ropes', accent: '#59b59d' },
-  { id: 'local-sunset', name: 'Sunset', code: 'Juliett', region: 'Los Angeles, California', sites: '2 Sites · Mechanical Door', accent: '#e2845b' },
+  { id: 'local-infinity', name: 'Abyss', code: 'Infinity', game: 'valorant', region: 'Sør-Jan, Norway', sites: '2 Sites · No Boundaries', accent: '#6d8fd8' },
+  { id: 'local-ascent', name: 'Ascent', code: 'Ascent', game: 'valorant', region: 'Venice, Italy', sites: '2 Sites · Mechanical Doors', accent: '#d47c5d' },
+  { id: 'local-breeze', name: 'Breeze', code: 'Foxtrot', game: 'valorant', region: 'Bermuda Triangle', sites: '2 Sites · Wide Sightlines', accent: '#37b7c4' },
+  { id: 'local-fracture', name: 'Fracture', code: 'Canyon', game: 'valorant', region: 'Santa Fe, New Mexico', sites: '2 Sites · Ziplines', accent: '#d99152' },
+  { id: 'local-icebox', name: 'Icebox', code: 'Port', game: 'valorant', region: 'Bennett Island, Russia', sites: '2 Sites · Vertical Ziplines', accent: '#78b4db' },
+  { id: 'local-pearl', name: 'Pearl', code: 'Pitt', game: 'valorant', region: 'Lisbon, Portugal', sites: '2 Sites · Underwater Dome', accent: '#4a9ec7' },
+  { id: 'local-split', name: 'Split', code: 'Bonsai', game: 'valorant', region: 'Tokyo, Japan', sites: '2 Sites · Elevated Ropes', accent: '#59b59d' },
+  { id: 'local-sunset', name: 'Sunset', code: 'Juliett', game: 'valorant', region: 'Los Angeles, California', sites: '2 Sites · Mechanical Door', accent: '#e2845b' },
   { id: 'local-mirage', name: 'Mirage', code: 'de_mirage', region: 'Counter-Strike 2', sites: 'A / B · Mid Window', pool: 'comp', tagline: 'Classic window-to-cat hops and palace peeks', accent: '#c28b57', external: true },
   { id: 'local-nuke', name: 'Nuke', code: 'de_nuke', region: 'Counter-Strike 2', sites: 'A / B · Vertical', pool: 'comp', tagline: 'Silo self-boost, mini strafe and heaven drops', accent: '#7fa1b5', external: true },
   { id: 'local-vertigo', name: 'Vertigo', code: 'de_vertigo', region: 'Counter-Strike 2', sites: 'A / B · Ramp', pool: 'comp', tagline: 'High-altitude scaffolds, ladders and fast lanes', accent: '#6f9bd1', external: true },
@@ -84,20 +84,20 @@ const counterStrikeMapIds = Object.freeze(standardMaps.filter(map => map.externa
 
 const maps = [
   ...standardMaps,
-  { id: 'local-district', name: 'District', code: 'HURM_Alley', levelPath: 'HURM/HURM_Alley/HURM_Alley' },
-  { id: 'local-kasbah', name: 'Kasbah', code: 'HURM_Bowl', levelPath: 'HURM/HURM_Bowl/HURM_Bowl' },
-  { id: 'local-drift', name: 'Drift', code: 'HURM_Helix', levelPath: 'HURM/HURM_Helix/HURM_Helix' },
-  { id: 'local-glitch', name: 'Glitch', code: 'HURM_HighTide', levelPath: 'HURM/HURM_HighTide/HURM_HighTide' },
-  { id: 'local-piazza', name: 'Piazza', code: 'HURM_Yard', levelPath: 'HURM/HURM_Yard/HURM_Yard' },
-  { id: 'local-skirmish-a', name: 'Skirmish A', code: 'Skirmish_A', levelPath: 'Duel/Duel_1/Skirmish_A' },
-  { id: 'local-skirmish-b', name: 'Skirmish B', code: 'Skirmish_B', levelPath: 'Duel/Duel_2/Skirmish_B' },
-  { id: 'local-skirmish-c', name: 'Skirmish C', code: 'Skirmish_C', levelPath: 'Duel/Duel_3/Skirmish_C' },
-  { id: 'local-skirmish-d', name: 'Skirmish D', code: 'Skirmish_D', levelPath: 'Duel/Duel_Platform/Skirmish_D' },
-  { id: 'local-skirmish-e', name: 'Skirmish E', code: 'Skirmish_E', levelPath: 'Duel/Duel_Heady/Skirmish_E' },
-  { id: 'local-gauntlet', name: 'Gauntlet', code: 'AbilityDraft' },
-  { id: 'local-basic-training', name: 'Basic Training', code: 'NPEV2' },
-  { id: 'local-range', name: 'The Range', code: 'RangeV2', levelPath: 'PovegliaV2/RangeV2' },
-  { id: 'local-range-classic', name: 'The Range (Classic)', manifestName: 'The Range', code: 'Range', levelPath: 'Poveglia/Range' },
+  { id: 'local-district', name: 'District', code: 'HURM_Alley', game: 'valorant', levelPath: 'HURM/HURM_Alley/HURM_Alley' },
+  { id: 'local-kasbah', name: 'Kasbah', code: 'HURM_Bowl', game: 'valorant', levelPath: 'HURM/HURM_Bowl/HURM_Bowl' },
+  { id: 'local-drift', name: 'Drift', code: 'HURM_Helix', game: 'valorant', levelPath: 'HURM/HURM_Helix/HURM_Helix' },
+  { id: 'local-glitch', name: 'Glitch', code: 'HURM_HighTide', game: 'valorant', levelPath: 'HURM/HURM_HighTide/HURM_HighTide' },
+  { id: 'local-piazza', name: 'Piazza', code: 'HURM_Yard', game: 'valorant', levelPath: 'HURM/HURM_Yard/HURM_Yard' },
+  { id: 'local-skirmish-a', name: 'Skirmish A', code: 'Skirmish_A', game: 'valorant', levelPath: 'Duel/Duel_1/Skirmish_A' },
+  { id: 'local-skirmish-b', name: 'Skirmish B', code: 'Skirmish_B', game: 'valorant', levelPath: 'Duel/Duel_2/Skirmish_B' },
+  { id: 'local-skirmish-c', name: 'Skirmish C', code: 'Skirmish_C', game: 'valorant', levelPath: 'Duel/Duel_3/Skirmish_C' },
+  { id: 'local-skirmish-d', name: 'Skirmish D', code: 'Skirmish_D', game: 'valorant', levelPath: 'Duel/Duel_Platform/Skirmish_D' },
+  { id: 'local-skirmish-e', name: 'Skirmish E', code: 'Skirmish_E', game: 'valorant', levelPath: 'Duel/Duel_Heady/Skirmish_E' },
+  { id: 'local-gauntlet', name: 'Gauntlet', code: 'AbilityDraft', game: 'valorant' },
+  { id: 'local-basic-training', name: 'Basic Training', code: 'NPEV2', game: 'valorant' },
+  { id: 'local-range', name: 'The Range', code: 'RangeV2', game: 'valorant', levelPath: 'PovegliaV2/RangeV2' },
+  { id: 'local-range-classic', name: 'The Range (Classic)', manifestName: 'The Range', code: 'Range', game: 'valorant', levelPath: 'Poveglia/Range' },
 ];
 
 // Keep the menu's upcoming list in the same order as the default preparation queue.
@@ -206,11 +206,11 @@ const deagleSlot = 44;
 const uspSlot = 45;
 // Append only. Saved takes refer to these slots directly.
 const extraPistols = Object.freeze([
-  { slot: 46, name: 'Five-SeveN', rig: p250Slot, magazine: 20, reserve: 100, damage: 32, armorRatio: 1.82, interval: 0.15, reload: 2.2, runSpeed: 240 },
-  { slot: 47, name: 'Tec-9', rig: 1, magazine: 18, reserve: 90, damage: 33, armorRatio: 1.81, interval: 0.13, reload: 2.3, runSpeed: 240 },
-  { slot: 48, name: 'CZ75-Auto', rig: 1, magazine: 12, reserve: 12, damage: 31, armorRatio: 1.55, interval: 0.1, reload: 2.3, automatic: true, runSpeed: 240 },
-  { slot: 49, name: 'P2000', rig: p250Slot, magazine: 13, reserve: 52, damage: 35, armorRatio: 1.01, interval: 0.17, reload: 2.2, runSpeed: 240 },
-  { slot: 50, name: 'R8 Revolver', rig: deagleSlot, magazine: 8, reserve: 8, damage: 86, armorRatio: 1.864, range: 80, interval: 0.4, reload: 2.3, runSpeed: 220 },
+  { slot: 46, name: 'Five-SeveN', magazine: 20, reserve: 100, damage: 32, armorRatio: 1.82, interval: 0.15, reload: 2.2, runSpeed: 240 },
+  { slot: 47, name: 'Tec-9', magazine: 18, reserve: 90, damage: 33, armorRatio: 1.81, interval: 0.13, reload: 2.3, runSpeed: 240 },
+  { slot: 48, name: 'CZ75-Auto', magazine: 12, reserve: 12, damage: 31, armorRatio: 1.55, interval: 0.1, reload: 2.3, automatic: true, runSpeed: 240 },
+  { slot: 49, name: 'P2000', magazine: 13, reserve: 52, damage: 35, armorRatio: 1.01, interval: 0.17, reload: 2.2, runSpeed: 240 },
+  { slot: 50, name: 'R8 Revolver', magazine: 8, reserve: 8, damage: 86, armorRatio: 1.864, range: 80, interval: 0.4, reload: 2.3, runSpeed: 220 },
 ].map(Object.freeze));
 const mirageEquipment = Object.freeze([
   { slot: 33, name: 'M9 Bayonet', category: 'Melee' },

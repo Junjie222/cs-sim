@@ -100,7 +100,6 @@
                 <option value="csgo-bhop">CS:GO Bhop (150 AA · 600 u/s)</option>
                 <option value="css-bhop">CS:S Classic Bhop</option>
                 <option value="csgo-surf">CS:GO Surf (180 AA)</option>
-                <option value="valorant">Match</option>
               </select>
             </div>
             <div class="lobby-row">
@@ -108,14 +107,12 @@
               <select id="lobby-hud-style">
                 <option value="csgo">CS:GO (2016–2018 · Scaleform)</option>
                 <option value="indicators">Indicators (minimal)</option>
-                <option value="valorant">Match</option>
                 <option value="clean">Clean</option>
               </select>
             </div>
             <div class="lobby-row" hidden>
               <label for="lobby-agent">Agent</label>
               <select id="lobby-agent">
-                <option value="Wushu">Jett (Duelist)</option>
               </select>
             </div>
             <div class="lobby-play-wrap">
@@ -357,7 +354,7 @@
           <i class="ch-top"></i><i class="ch-bottom"></i><i class="ch-left"></i><i class="ch-right"></i><i class="ch-dot"></i><i class="ch-ring" hidden></i>
         </div>
 
-        <!-- Crisp Hitmarker Flash -->
+        <!-- Hitmarker flash -->
         <div id="hitmarker" class="hitmarker" aria-hidden="true" hidden>
           <i class="hm-tl"></i><i class="hm-tr"></i><i class="hm-bl"></i><i class="hm-br"></i>
         </div>
@@ -449,17 +446,17 @@
           </div>
         </section>
 
-        <!-- HUD -->
+        <!-- The HUD of maps, shown when a prepared pack is installed -->
         <div id="val-hud" class="val-hud" hidden aria-hidden="true">
           <!-- Top-Left Tactical Minimap -->
           <div id="val-minimap-wrap" class="val-minimap-wrap">
             <div class="val-radar-frame">
               <canvas id="val-minimap" width="270" height="270"></canvas>
             </div>
-            <span id="val-map-callout" class="val-map-callout">HAVEN</span>
+            <span id="val-map-callout" class="val-map-callout"></span>
           </div>
 
-          <!-- Top-Center Scoreboard -->
+          <!-- Top centre: scoreboard -->
           <div class="val-top-bar">
             <div class="val-team val-allies">
               <div id="val-ally-pips" class="val-roster"></div>
@@ -480,7 +477,7 @@
           <!-- Top-Right Slanted Killfeed -->
           <div id="val-killfeed" class="val-killfeed"></div>
 
-          <!-- Bottom-Center Kill Banner Emblem -->
+          <!-- Bottom centre: kill banner -->
           <div id="val-kill-banner" class="val-kill-banner" hidden aria-hidden="true">
             <div class="val-kb-ring">
               <svg viewBox="0 0 40 40" width="38" height="38" fill="none">
@@ -524,18 +521,18 @@
                 </svg>
               </div>
               <div class="val-ammo-track"><i id="val-ammo-fill" class="val-ammo-fill"></i></div>
-              <span id="val-weapon-name" class="val-weapon-sub">VANDAL</span>
+              <span id="val-weapon-name" class="val-weapon-sub"></span>
             </div>
           </div>
 
-          <!-- Bottom-Right Weapon Slot Stack -->
+          <!-- Bottom right: weapon slots -->
           <div id="val-loadout" class="val-loadout">
             <div class="val-slot-row" data-slot-row="1">
-              <span id="val-slot1-name" class="val-slot-name">VANDAL</span>
+              <span id="val-slot1-name" class="val-slot-name"></span>
               <span class="val-slot-key">1</span>
             </div>
             <div class="val-slot-row" data-slot-row="2">
-              <span id="val-slot2-name" class="val-slot-name">SHERIFF</span>
+              <span id="val-slot2-name" class="val-slot-name"></span>
               <span class="val-slot-key">2</span>
             </div>
             <div class="val-slot-row" data-slot-row="3">
@@ -890,7 +887,7 @@
   <div id="pause" class="overlay side-overlay" hidden>
     <section class="drawer-panel settings-drawer" aria-label="Pause menu">
       <div class="drawer-head">
-        <h2 id="pause-heading">Haven</h2>
+        <h2 id="pause-heading"></h2>
         <button id="engage" type="button" class="primary">Resume</button>
       </div>
       <div class="pause-actions">
@@ -938,6 +935,7 @@
         <section id="settings-practice" data-settings-panel="practice" aria-label="Practice" hidden>
           <div id="practice-bots" class="drawer-group">
             <div class="row between"><h3>Targets</h3><output id="bot-count">0 / 9</output></div>
+            <p id="no-players" class="fine-print" hidden>This map has no player models. Set up the maps again to add them.</p>
             <div class="row">
               <button id="place-bot" type="button">Place at crosshair</button>
               <button id="respawn-targets" type="button">Respawn targets</button>
@@ -1028,7 +1026,6 @@
               <button type="button" data-physics-preset="csgo-bhop" aria-pressed="false">Bhop</button>
               <button type="button" data-physics-preset="css-bhop" aria-pressed="false">CS:S</button>
               <button type="button" data-physics-preset="csgo-surf" aria-pressed="false">Surf</button>
-              <button type="button" data-physics-preset="valorant" aria-pressed="false">Standard</button>
             </div>
             <label class="look" for="air-accel"><span>Air accel</span><input id="air-accel" type="range" min="10" max="250" step="1" value="100"><output id="air-accel-val">100</output></label>
             <label class="look" for="max-speed"><span>Speed cap</span><input id="max-speed" type="range" min="250" max="1200" step="10" value="300"><output id="max-speed-val">300</output></label>
@@ -1184,13 +1181,12 @@
               <button type="button" data-vm-preset="cs-classic">Classic</button>
               <button type="button" data-vm-preset="cs-desktop">Desktop</button>
               <button type="button" data-vm-preset="cs-pro">Extended</button>
-              <button type="button" data-vm-preset="valorant">Standard</button>
               <button type="button" data-vm-preset="cs-couch">Couch</button>
               <button type="button" data-vm-preset="cs-custom-68" title="FOV 68, right 2, forward 2, up -1.7">Custom 68</button>
               <button type="button" data-vm-preset="minimal">Low bob</button>
               <button type="button" data-vm-preset="low-idle" title="FOV 68, right 2, forward 0, up -2">Low idle</button>
             </div>
-            <label id="agent-hands-row" class="look setting-select" for="agent-hands"><span>Agent gloves</span><select id="agent-hands"><option value="Wushu">Jett</option></select></label>
+            <label id="agent-hands-row" class="look setting-select" for="agent-hands"><span>Agent gloves</span><select id="agent-hands"></select></label>
             <label class="check"><input id="left-hand" type="checkbox"> Left-handed viewmodel</label>
             <label class="look" for="viewmodel-fov"><span>viewmodel_fov</span><input id="viewmodel-fov" type="range" min="54" max="68" value="68"><output id="viewmodel-fov-value">68°</output></label>
             <div class="viewmodel-position">
@@ -1247,10 +1243,10 @@
                 <i class="ch-top"></i><i class="ch-bottom"></i><i class="ch-left"></i><i class="ch-right"></i><i class="ch-dot"></i><i class="ch-ring" hidden></i>
               </div>
               <div class="preset-strip" id="crosshair-presets">
-                <button type="button" data-ch-preset="val-pro">Cyan</button>
+                <button type="button" data-ch-preset="cyan">Cyan</button>
                 <button type="button" data-ch-preset="cs-classic">Green</button>
                 <button type="button" data-ch-preset="center-dot">Dot</button>
-                <button type="button" data-ch-preset="val-white">White</button>
+                <button type="button" data-ch-preset="white">White</button>
                 <button type="button" data-ch-preset="cs-yellow">Yellow</button>
                 <button type="button" data-ch-preset="none">Off</button>
               </div>
@@ -1292,7 +1288,6 @@
             <label class="look setting-select" for="hud-style"><span>HUD mode</span><select id="hud-style">
               <option value="csgo">CS:GO (2016–2018 · Scaleform)</option>
               <option value="indicators">Indicators (minimal)</option>
-              <option value="valorant">Match</option>
               <option value="clean">Clean</option>
             </select></label>
             <label class="look setting-select" for="csgo-hud-color"><span>Scaleform color</span><select id="csgo-hud-color">
@@ -1333,13 +1328,13 @@
             <div class="row">
               <label class="look compact-field" for="fake-score-ally"><span>Allies</span><input id="fake-score-ally" type="number" min="0" max="25" value="8"></label>
               <label class="look compact-field" for="fake-score-enemy"><span>Enemies</span><input id="fake-score-enemy" type="number" min="0" max="25" value="6"></label>
-              <label class="look compact-field" for="fake-armor"><span>Shield</span><select id="fake-armor"><option value="100">100</option><option value="50" selected>50</option><option value="25">25</option><option value="0">0</option></select></label>
+              <label class="look compact-field" for="fake-armor"><span>Armor</span><select id="fake-armor"><option value="100">100</option><option value="50" selected>50</option><option value="25">25</option><option value="0">0</option></select></label>
             </div>
             <div class="row">
               <label class="look compact-field" for="fake-player-name"><span>Player</span><input id="fake-player-name" type="text" maxlength="20" value="Player"></label>
               <label class="look compact-field" for="fake-money"><span>Money</span><input id="fake-money" type="number" min="0" max="16000" step="50" value="800"></label>
             </div>
-            <label class="check"><input id="clean-rec-hud" type="checkbox" checked> Hide REC badge in the HUD</label>
+            <label id="clean-rec-row" class="check" hidden><input id="clean-rec-hud" type="checkbox" checked> Hide REC badge in the match HUD</label>
             <button id="trigger-fake-kill" type="button">Test killfeed (K)</button>
           </div>
         </section>
@@ -1436,7 +1431,7 @@
           <p id="skin-status" class="fine-print" role="status"></p>
         </div>
         <div class="row">
-          <select id="buy-agent-hands" aria-label="Agent gloves"><option value="Wushu">Jett</option></select>
+          <select id="buy-agent-hands" aria-label="Agent gloves"></select>
           <button id="buy-done" class="primary" type="button">Resume</button>
         </div>
       </div>

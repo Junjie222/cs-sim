@@ -1,3 +1,4 @@
+import * as THREE from 'three';
 // A renderer that draws nothing but records what a frame asks of it: each render with the target it went to, and each copy
 // out of the multisampled surface. Enough of WebGL 2 for the frame pipeline's own surface (scene-target.mjs).
 
@@ -67,3 +68,6 @@ export function fakeWebGL({ width = 1280, height = 720, maxSamples = 8 } = {}) {
     clearLog() { log.length = 0; },
   };
 }
+
+/** Plain guns for slots 0 to 31, so that a view has something to draw in the hand: without a model nothing stands in for one. */
+export const plainGuns = () => new Map(Array.from({ length: 32 }, (_, slot) => [slot, { scene: new THREE.Group(), animations: [] }]));

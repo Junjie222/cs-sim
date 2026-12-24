@@ -8,6 +8,7 @@ import { process } from './shims/process.mjs'
 import { open, readdir, readFile, rename, rm, stat, writeFile } from './shims/fs-promises.mjs'
 import { randomUUID } from './shims/crypto.mjs'
 import pack from '../located-pack.cjs'
+import folders from '../app-folders.cjs'
 import { validExportName } from '../export-name.cjs'
 
 const {
@@ -20,8 +21,6 @@ const formats = new Map([
   ['json', 'Movement replay'], ['mp4', 'MPEG-4 video'], ['webm', 'WebM video'], ['png', 'PNG image'],
   ['csv', 'FPS log'], ['py', 'Blender script'], ['jsx', 'After Effects script'],
 ])
-// Takes saved beside VALORANT Movie Maker projects by earlier versions stay listed in the take library.
-const directorFolder = 'VALORANT Movie Maker'
 
 async function readJsonText(filename, maxBytes) {
   const handle = await open(filename, 'r')
@@ -37,9 +36,10 @@ async function readJsonText(filename, maxBytes) {
 
 export function createStudio(info) {
   const { documents, userData } = info
-  const projectsFolder = path.join(documents, directorFolder, 'Projects')
 
   async function takeLibraryChoices() {
+    const earlier = await stat(path.join(documents, folders.EARLIER.takes)).then(found => found.isDirectory(), () => false)
+    const projectsFolder = folders.takesFolder(documents, () => earlier)
     const entries = await readdir(projectsFolder, { withFileTypes: true }).catch(() => [])
     const files = []
     for (const entry of entries) {

@@ -139,10 +139,10 @@ function writeScene(tx, record) {
 }
 
 function preparedWeaponRecords(weapons) {
-  if (!Array.isArray(weapons) || weapons.length < 2 || weapons.length > 21) throw new TypeError('The pack needs a Vandal and a Sheriff model.');
+  if (!Array.isArray(weapons) || weapons.length < 2 || weapons.length > 21) throw new TypeError('The pack needs at least two weapon models.');
   const records = weapons.map(weaponRecord);
   const slots = new Set(records.map(({ slot }) => slot));
-  if (slots.size !== records.length || !slots.has(0) || !slots.has(1)) throw new TypeError('The pack needs distinct Vandal and Sheriff slots.');
+  if (slots.size !== records.length || !slots.has(0) || !slots.has(1)) throw new TypeError('The pack needs the models of slots 0 and 1, each slot once.');
   return records;
 }
 

@@ -24,7 +24,7 @@ function createCs2View(rigOptions) {
   const world = new THREE.Scene();
   const teamModels = new Map([['t', cs2Rig('t-rig', rigOptions)], ['ct', cs2Rig('ct-rig', rigOptions)]]);
   const view = createView(world, { solids: [], teamModels });
-  const actors = () => world.children.filter(child => child.userData.vest);
+  const actors = () => world.children.filter(child => child.userData.actor);
   return { world, view, runner: () => actors()[0], bot: (i = 0) => actors()[1 + i], teammate: () => world.getObjectByName('RunboostTeammate'), draw: (pose, time = 0, mode = 'follow') => view.draw(renderer, pose, mode, time) };
 }
 
@@ -388,7 +388,7 @@ test('the legacy rig (no CS2 clips) keeps the old behaviour: three clips, death 
   const world = new THREE.Scene();
   const view = createView(world, { solids: [] }, { localPlayers: new Map([['Wushu', asset]]) });
   view.draw(renderer, { ...base, bots: [[2, 1, -4, 0.5, 0, 0, true]], botDeathAges: [0.6], botDeathZones: ['body'] }, 'pov', 3);
-  const bot = world.children.find(child => child.visible && child.userData.vest);
+  const bot = world.children.find(child => child.visible && child.userData.actor);
   const local = bot.userData.localActor;
   assert.equal(local.cs2, null);
   assert.ok(local.actions.run, 'the run action exists for the legacy path');
@@ -400,7 +400,7 @@ test('the legacy rig (no CS2 clips) keeps the old behaviour: three clips, death 
   const secondWorld = new THREE.Scene();
   const second = createView(secondWorld, { solids: [], teamModels: new Map([['t', partial], ['ct', partial]]) });
   second.draw(renderer, { ...base, bots: [[2, 1, -4, 0.5, 0, 100, true]] }, 'pov', 1);
-  assert.equal(secondWorld.children.find(child => child.visible && child.userData.vest).userData.localActor.cs2, null);
+  assert.equal(secondWorld.children.find(child => child.visible && child.userData.actor).userData.localActor.cs2, null);
   second.dispose();
   view.dispose();
 });

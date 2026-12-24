@@ -92,7 +92,7 @@ test('the dynamic crosshair opens with the real error of the gun and closes agai
   const running = crosshairBloom(range, 1080);
   assert.ok(running > 60, `running opens it ${running} px`);
   assert.ok(Math.abs(crosshairBloom(range, 540) * 2 - running) < 1e-9);
-  const valorant = createPracticeRange({ ...csMap(), id: 'haven', weapons: undefined });
+  const valorant = createPracticeRange({ ...csMap(), id: 'local-haven', weapons: undefined });
   stepPracticeRange(valorant, still, {}, false);
   assert.equal(crosshairBloom(valorant, 1080), undefined);
   setInfiniteAmmo(false);
@@ -129,7 +129,7 @@ test('the match options follow the settings, and each loadout has one seed of it
 test('a gun is ready when its CS2 draw is over', () => {
   const range = createPracticeRange(csMap());
   assert.equal(weaponReadySeconds(1, range), 1, 'the Glock-18 in the slot of a Valorant pistol');
-  assert.equal(weaponReadySeconds(1), 0.75);
+  assert.equal(weaponReadySeconds(1, { id: 'local-haven' }), 0.75);
   assert.ok(weaponReadySeconds(AWP_SLOT) > 1.2 && weaponReadySeconds(AWP_SLOT) < 1.3);
 });
 

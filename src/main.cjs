@@ -26,7 +26,7 @@ const { folderForVideo, outputFolder, registerExportFiles } = require('./export-
 const { validExportName } = require('./export-name.cjs');
 const { registerFfmpegExport } = require('./ffmpeg-export.cjs');
 const { registerRenderStatus } = require('./render-status.cjs');
-const { NAME, gameFilesFolder, libraryFolder, profileFolder } = require('./app-folders.cjs');
+const { NAME, gameFilesFolder, libraryFolder, profileFolder, takesFolder } = require('./app-folders.cjs');
 
 const origin = 'sandbox://studio';
 const entry = `${origin}/index.html`;
@@ -125,8 +125,6 @@ const formats = new Map([
   ['csv', 'FPS log'], ['py', 'Blender script'], ['jsx', 'After Effects script'],
   ['png', 'PNG image'],
 ]);
-// Takes saved beside VALORANT Movie Maker projects by earlier versions stay listed in the take library.
-const directorFolder = 'VALORANT Movie Maker';
 
 async function readJsonText(filename, maxBytes) {
   const handle = await open(filename, 'r');
@@ -153,7 +151,7 @@ let takePictureWrites = Promise.resolve();
 
 // Saved takes live here; Load take and Save take open their dialogs in it, so saves show up in the take library.
 // Automated smoke runs list, rename and delete only what they saved themselves.
-const takeFolder = () => smokeSaveFolder() || path.join(app.getPath('documents'), directorFolder, 'Projects');
+const takeFolder = () => smokeSaveFolder() || takesFolder(app.getPath('documents'), existsSync);
 
 // Crashes of the page or the GPU process go to crash.log in the app's data folder, one line each, so a lost frame or a
 // blank window can be traced afterwards. Kept to the last few hundred kB.

@@ -383,14 +383,14 @@ function loadOrphanNodes(json, parser, pattern) {
 
 async function loadPreparedHavenPng(blob, name, dimensionLimit, colorSpace = THREE.SRGBColorSpace, byteLimit = 2 * 1024 ** 2) {
   if (!(blob instanceof Blob) || blob.size < 24 || blob.size > byteLimit) {
-    throw new Error('Invalid prepared Haven texture.')
+    throw new Error('Invalid prepared texture.')
   }
   const header = new DataView(await blob.slice(0, 24).arrayBuffer())
   const width = header.getUint32(16)
   const height = header.getUint32(20)
   if (header.getUint32(0) !== 0x89504e47 || header.getUint32(4) !== 0x0d0a1a0a ||
       header.getUint32(12) !== 0x49484452 || width < 1 || height < 1 || width > dimensionLimit || height > dimensionLimit) {
-    throw new Error('The prepared Haven texture has invalid PNG dimensions.')
+    throw new Error('The prepared texture has invalid PNG dimensions.')
   }
   const bitmap = await decodePreparedMapBitmap(blob)
   const texture = new THREE.Texture(bitmap)

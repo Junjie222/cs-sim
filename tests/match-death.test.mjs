@@ -9,6 +9,7 @@ import { createRecorder, parseReplay, sampleReplay } from '../src/replay.mjs';
 const player = { x: 0, y: 0, z: 9, yaw: 0, pitch: 0, crouched: false };
 const ground = { x: 0, y: -0.5, z: 0, w: 28, h: 1, d: 30 };
 const arena = () => ({
+  id: 'local-skirmish-a',
   spawn: player,
   solids: [ground],
   matchSpawns: [

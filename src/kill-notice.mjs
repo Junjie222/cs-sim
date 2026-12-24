@@ -3,7 +3,8 @@
 // clip export (canvas): geometry, colours, timing, the order of icons and names, and the weapon icons.
 //
 // A notice is { killer: { name, team }, victim: { name, team }, weapon, headshot, penetrate, noscope, throughSmoke,
-// attackerBlind, inAir, suicide, local } with team 'ct' | 't', `weapon` an icon id from `weaponIconId`, and `local`
+// attackerBlind, inAir, suicide, local } with team 'ct' | 't', `weapon` an icon id from `weaponIconId` (`weaponName` is
+// written in its place when there is no such icon), and `local`
 // 'killer' (the player made the kill: red outline) or 'victim' (the player died: dark red) or null.
 import { iconUrl, noticeIcon } from './notice-icons.mjs';
 
@@ -17,7 +18,7 @@ export const NOTICE = Object.freeze({
   // The in-air mark: `margin-right: -4px; margin-top: -14px` on a middle-aligned icon, which lifts it 7 px.
   inAir: Object.freeze({ marginRight: -4, lift: -7 }),
   colors: Object.freeze({
-    ct: '#6f9ce6', t: '#eabe54',
+    ct: '#6f9ce6', t: '#eabe54', weapon: '#ffffff',
     background: 'rgba(0, 0, 0, 0.627)', victim: 'rgba(99, 6, 6, 0.824)', killer: 'rgba(0, 0, 0, 0.906)', outline: '#e10000',
     shadow: '#000000',
   }),
@@ -272,30 +273,24 @@ export function takeNameBook(replay, ownName) {
 // Weapon icons: Counter-Strike 2's own `panorama/images/icons/equipment` art, by the name the app gives the weapon.
 
 const WEAPON_ICONS = Object.freeze({
-  'ak-47': 'ak47', 'glock-18': 'glock', 'usp-s': 'usp_silencer', 'p250': 'p250', 'awp': 'awp', 'desert eagle': 'deagle',
-  'five-seven': 'fiveseven', 'tec-9': 'tec9', 'cz75-auto': 'cz75a', 'p2000': 'hkp2000', 'r8 revolver': 'revolver',
-  'karambit': 'knife_karambit', 'm9 bayonet': 'knife_m9_bayonet', 'butterfly knife': 'knife_butterfly',
-  't default knife': 'knife_t', 'ct default knife': 'knife',
+  'ak-47': 'ak47', 'm4a4': 'm4a1', 'm4a1-s': 'm4a1_silencer', 'galil ar': 'galilar', 'famas': 'famas', 'sg 553': 'sg556', 'aug': 'aug',
+  'awp': 'awp', 'ssg 08': 'ssg08', 'g3sg1': 'g3sg1', 'scar-20': 'scar20',
+  'glock-18': 'glock', 'usp-s': 'usp_silencer', 'p250': 'p250', 'desert eagle': 'deagle', 'five-seven': 'fiveseven', 'tec-9': 'tec9',
+  'cz75-auto': 'cz75a', 'p2000': 'hkp2000', 'r8 revolver': 'revolver', 'dual berettas': 'elite',
+  'mp9': 'mp9', 'mac-10': 'mac10', 'mp7': 'mp7', 'mp5-sd': 'mp5sd', 'ump-45': 'ump45', 'p90': 'p90', 'pp-bizon': 'bizon',
+  'nova': 'nova', 'xm1014': 'xm1014', 'sawed-off': 'sawedoff', 'mag-7': 'mag7', 'm249': 'm249', 'negev': 'negev',
+  't default knife': 'knife_t', 'ct default knife': 'knife', 'karambit': 'knife_karambit', 'm9 bayonet': 'knife_m9_bayonet',
+  'butterfly knife': 'knife_butterfly', 'bayonet': 'bayonet', 'flip knife': 'knife_flip', 'gut knife': 'knife_gut',
+  'huntsman knife': 'knife_tactical', 'falchion knife': 'knife_falchion', 'bowie knife': 'knife_survival_bowie',
+  'shadow daggers': 'knife_push', 'ursus knife': 'knife_ursus', 'navaja knife': 'knife_gypsy_jackknife',
+  'stiletto knife': 'knife_stiletto', 'talon knife': 'knife_widowmaker', 'classic knife': 'knife_css', 'paracord knife': 'knife_cord',
+  'survival knife': 'knife_canis', 'nomad knife': 'knife_outdoor', 'skeleton knife': 'knife_skeleton', 'kukri knife': 'knife_kukri',
   'he grenade': 'hegrenade', 'flashbang': 'flashbang', 'smoke grenade': 'smokegrenade', 'decoy grenade': 'decoy',
   'molotov': 'inferno', 'incendiary grenade': 'inferno',
-  // The other game's guns get the Counter-Strike gun that does the same job.
-  vandal: 'ak47', phantom: 'm4a1', sheriff: 'revolver', classic: 'glock', ghost: 'usp_silencer', frenzy: 'cz75a',
-  shorty: 'sawedoff', bulldog: 'famas', guardian: 'scar20', marshal: 'ssg08', ares: 'm249', warden: 'aug',
-  bandit: 'fiveseven', stinger: 'mp7', spectre: 'mp5sd', bucky: 'nova', judge: 'xm1014', outlaw: 'awp', odin: 'negev',
-  operator: 'awp', 'kestrel bolt': 'ssg08',
-});
-const CATEGORY_ICONS = Object.freeze({
-  Rifle: 'ak47', Pistol: 'glock', SMG: 'mp9', Shotgun: 'nova', Sniper: 'awp', Heavy: 'm249', Melee: 'knife', Grenade: 'hegrenade',
 });
 
-/** The equipment icon id for a weapon `{ name, category }`; always one that exists in the icon set. */
-export function weaponIconId({ name = '', category = '' } = {}) {
-  const key = String(name).trim().toLowerCase();
-  let id = WEAPON_ICONS[key];
-  if (!id && category === 'Melee') id = key.includes('karambit') ? 'knife_karambit' : key.includes('butterfly') ? 'knife_butterfly' : 'knife';
-  id ??= CATEGORY_ICONS[category] ?? 'knife';
-  return noticeIcon(id) ? id : 'knife';
-}
+/** The equipment icon id of a Counter-Strike weapon by its name, or null: a weapon without an icon of its own is shown by name. */
+export const weaponIconId = name => WEAPON_ICONS[String(name ?? '').trim().toLowerCase()] ?? null;
 
 const iconUrls = new Map();
 /** A data: URL for an icon, for <img> and canvas drawing. Null for an id that is not in the set. */
@@ -315,7 +310,7 @@ export function noticeIconWidth(id) {
 /**
  * What a notice shows, left to right, in the order of Panorama's snippet: [blind mark] killer [in-air mark] weapon
  * [no-scope] [through-smoke] [wallbang] [headshot] [suicide mark] victim. Icons are { kind: 'icon', id, ... } and names
- * { kind: 'name', text, team, killer }.
+ * { kind: 'name', text, team, killer }. A weapon without an icon is { kind: 'weapon', text }.
  */
 export function noticeParts(notice) {
   const parts = [];
@@ -323,7 +318,10 @@ export function noticeParts(notice) {
   if (notice.attackerBlind) icon('blind_kill');
   if (!notice.suicide) parts.push({ kind: 'name', text: notice.killer.name, team: notice.killer.team, killer: true });
   if (notice.inAir) icon('inairkill', { marginRight: NOTICE.inAir.marginRight, lift: NOTICE.inAir.lift });
-  if (!notice.suicide) icon(notice.weapon);
+  if (!notice.suicide) {
+    if (noticeIcon(notice.weapon)) icon(notice.weapon);
+    else if (notice.weaponName) parts.push({ kind: 'weapon', text: notice.weaponName });
+  }
   if (notice.noscope) icon('noscope');
   if (notice.throughSmoke) icon('smoke_kill');
   if (notice.penetrate) icon('penetrate');

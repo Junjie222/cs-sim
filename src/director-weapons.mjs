@@ -197,7 +197,7 @@ async function readDirectorWeapons(files, supplemental) {
       records.push(record);
     }
   }
-  if (!records.length) throw new Error('The selected Director folder has no prepared Vandal or Sheriff.');
+  if (!records.length) throw new Error('The selected folder has no prepared weapons.');
   const handsRoot = supplemental ? directory.slice(0, -'local/'.length) : directory;
   const handsModel = paths.get(`${handsRoot}${preparedHands.model}`);
   const handsTexture = paths.get(`${handsRoot}${preparedHands.texture}`);
@@ -576,7 +576,7 @@ export async function loadDirectorWeapon({ slot, model, texture, magazine, magaz
     }
     if (silencerModel) {
       const muzzle = weapon.scene.getObjectByName('Muzzle');
-      if (!muzzle) throw new Error('The Ghost is missing its prepared muzzle socket.');
+      if (!muzzle) throw new Error('A prepared pistol is missing its muzzle socket.');
       const { scene: silencer } = await loadModel(silencerModel);
       await checkPng(silencerTexture);
       textures.push(await diffuseTexture(silencerTexture));

@@ -100,11 +100,30 @@ const VALORANT_HITZONE_DAMAGE = Object.freeze({
   Odin:     { head: 95,  leg: 32 },
 });
 
+function finishSpec(weapon) {
+  const category = weapon.pellets ? 'Shotgun' : weapon.category;
+  const recoilRecovery = weapon.recoilRecovery ?? categoryRecovery[category] ??
+    (category === 'Sniper' && weapon.zoom ? 0.45 : weapon.automatic ? 0.34 : 0.28);
+  const hitzone = VALORANT_HITZONE_DAMAGE[weapon.name];
+  const headDamage = hitzone?.head ?? weapon.headDamage ?? weapon.damage;
+  const legDamage = hitzone?.leg ?? weapon.legDamage ?? weapon.damage;
+  return Object.freeze({ ...weapon, headDamage, legDamage, recoilRecovery });
+}
+
+// Slots 0, 1 and 12 hold another weapon on the player's own Valorant maps (weaponFor). Nowhere else is one of these used.
+const VALORANT_WEAPON_SPECS = Object.freeze({
+  0: finishSpec({ name: 'Vandal', category: 'Rifle', magazine: 25, reserve: 75,
+    damage: 28, range: 80, interval: 0.125, reload: 1.65, equip: 0.65, ready: 1, automatic: true, recoilRecovery: 0.375 }),
+  1: finishSpec({ name: 'Sheriff', category: 'Pistol', magazine: 6, reserve: 24,
+    damage: 37, range: 45, interval: 0.23, reload: 1.2, equip: 0.5, ready: 0.75, automatic: false, recoilRecovery: 0.30 }),
+  12: finishSpec({ name: 'RGX 11z Pro Firefly', category: 'Melee', magazine: 0, reserve: 0,
+    damage: 38, range: 1.85, interval: 0.48, equip: 0.45, automatic: false, melee: true,
+    secondary: Object.freeze({ damage: 70, range: 1.65, interval: 0.85 }) }),
+});
+
 export const WEAPONS = Object.freeze([
-  { name: 'Vandal', category: 'Rifle', magazine: 25, reserve: 75,
-    damage: 28, range: 80, interval: 0.125, reload: 1.65, equip: 0.65, ready: 1, automatic: true, recoilRecovery: 0.375 },
-  { name: 'Sheriff', category: 'Pistol', magazine: 6, reserve: 24,
-    damage: 37, range: 45, interval: 0.23, reload: 1.2, equip: 0.5, ready: 0.75, automatic: false, recoilRecovery: 0.30 },
+  { name: 'AK-47', category: 'Rifle', ...cs2Spec('AK-47', { equip: 0.65 }), recoilRecovery: 0.375 },
+  { name: 'Glock-18', category: 'Pistol', ...cs2Spec('Glock-18', { equip: 0.5 }), recoilRecovery: 0.30 },
   { name: 'Marrow', category: 'Pistol', magazine: 6, reserve: 24,
     damage: 55, range: 57, interval: 0.43, reload: 1.55, automatic: false },
   { name: 'Matchlight', category: 'Pistol', magazine: 16, reserve: 48,
@@ -125,9 +144,7 @@ export const WEAPONS = Object.freeze([
     damage: 110, range: 140, interval: 1.28, reload: 2.45, automatic: false },
   { name: 'Ballast', category: 'Heavy', magazine: 72, reserve: 144,
     damage: 25, range: 66, interval: 0.092, reload: 3.05, automatic: true },
-  { name: 'RGX 11z Pro Firefly', category: 'Melee', magazine: 0, reserve: 0,
-    damage: 38, range: 1.85, interval: 0.48, equip: 0.45, automatic: false, melee: true,
-    secondary: Object.freeze({ damage: 70, range: 1.65, interval: 0.85 }) },
+  { name: 'Karambit', category: 'Melee', ...cs2KnifeSpec() },
   { name: 'Phantom', category: 'Rifle', magazine: 30, reserve: 90,
     damage: 29, range: 75, interval: 0.091, reload: 2.2, automatic: true },
   { name: 'Classic', category: 'Pistol', magazine: 12, reserve: 36,
@@ -150,19 +167,11 @@ export const WEAPONS = Object.freeze([
   { name: 'AWP', category: 'Sniper', ...cs2Spec('AWP', { equip: 0.9, zoom: [2.05, 8.52] }) },
   { name: 'Desert Eagle', category: 'Pistol', ...cs2Spec('Desert Eagle'), recoilRecovery: 0.45 },
   { name: 'USP-S', category: 'Pistol', ...cs2Spec('USP-S', { equip: 0.65 }) },
-  ...prepared.extraPistols.map(({ name, rig }) => ({ name, category: 'Pistol', ...cs2Spec(name), fallbackSlot: rig })),
+  ...prepared.extraPistols.map(({ name }) => ({ name, category: 'Pistol', ...cs2Spec(name) })),
   // The catalog's magnifications stay for the takes made before the scope's own FOV was recorded.
   ...prepared.cs2Roster.map(({ name, category, reload, zoom }) => category === 'Melee'
     ? { name, category, ...cs2KnifeSpec() } : { name, category, ...cs2Spec(name, { reload, zoom }) }),
-].map(weapon => {
-  const category = weapon.pellets ? 'Shotgun' : weapon.category;
-  const recoilRecovery = weapon.recoilRecovery ?? categoryRecovery[category] ??
-    (category === 'Sniper' && weapon.zoom ? 0.45 : weapon.automatic ? 0.34 : 0.28);
-  const hitzone = VALORANT_HITZONE_DAMAGE[weapon.name];
-  const headDamage = hitzone?.head ?? weapon.headDamage ?? weapon.damage;
-  const legDamage = hitzone?.leg ?? weapon.legDamage ?? weapon.damage;
-  return Object.freeze({ ...weapon, headDamage, legDamage, recoilRecovery });
-}));
+].map(finishSpec));
 
 export const usesScope = slot => Boolean(WEAPONS[slot]?.zoom?.length);
 
@@ -172,16 +181,15 @@ let infiniteAmmo = false;
 export function setInfiniteAmmo(enabled) { infiniteAmmo = Boolean(enabled); }
 export function infiniteAmmoEnabled() { return infiniteAmmo; }
 
-// Counter-Strike map packs share the CS2 armory, so they share its weapon specs.
+// A sandbox rule on Counter-Strike maps, not CS2: any AWP hit kills, legs and armour included.
 const CS_WEAPON_SPECS = Object.freeze({
-  0: Object.freeze({ ...WEAPONS[0], name: 'AK-47', ...cs2Spec('AK-47', { equip: WEAPONS[0].equip }) }),
-  1: Object.freeze({ ...WEAPONS[1], name: 'Glock-18', ...cs2Spec('Glock-18', { equip: WEAPONS[1].equip }) }),
-  12: Object.freeze({ ...WEAPONS[12], name: 'Karambit', ...cs2KnifeSpec() }),
-  // A sandbox rule, not CS2: any AWP hit kills, legs and armour included.
   [AWP_SLOT]: Object.freeze({ ...WEAPONS[AWP_SLOT], legDamage: 115, oneShot: true }),
 });
-const MAP_WEAPON_SPECS = Object.freeze(Object.fromEntries(prepared.counterStrikeMapIds.map(id => [id, CS_WEAPON_SPECS])));
+const counterStrikeMaps = new Set(prepared.counterStrikeMapIds);
+const MAP_WEAPON_SPECS = Object.freeze(Object.fromEntries(prepared.maps.map(({ id }) =>
+  [id, counterStrikeMaps.has(id) ? CS_WEAPON_SPECS : VALORANT_WEAPON_SPECS])));
 
+/** The weapon a slot holds on a map: the Counter-Strike 2 one everywhere but on the player's own Valorant maps. */
 export function weaponFor(mapOrLoadout, slot) {
   const mapId = mapOrLoadout?.map?.id ?? mapOrLoadout?.id;
   return MAP_WEAPON_SPECS[mapId]?.[slot] ?? WEAPONS[slot];
@@ -735,7 +743,7 @@ function intersectActorZones(from, vector, actor, maxDistance) {
 
 // Counter-Strike maps use the CS2 agents' own capsules, everything else the three boxes above. `match.hitboxPose(index)` gives
 // the ones on a bot's drawn bones; a bot that is not drawn stands or crouches in its rest pose.
-export const usesCapsules = match => Boolean(MAP_WEAPON_SPECS[match.map?.id]);
+export const usesCapsules = match => counterStrikeMaps.has(match.map?.id);
 export const hitboxEnds = (match, actor, index) => (index >= 0 && actor.health > 0 && match.hitboxPose?.(index)) ||
   stanceHitboxes(actor.stanceBlend ?? Number(Boolean(actor.crouched)));
 function intersectActor(match, from, vector, actor, index, maxDistance) {
@@ -978,7 +986,7 @@ function shoot(match, actor, team, yaw, pitch, damage, range = MAX_RANGE, { head
     : { walls: 1, depth: MAX_EXIT_HOLE_THICKNESS });
   const firstWallDist = spans.length ? spans[0].enter : range;
 
-  const profile = penetrationProfile(weapon ?? WEAPONS[match.weapon ?? 0]);
+  const profile = penetrationProfile(weapon ?? weaponFor(match, match.weapon ?? 0));
   // On Counter-Strike maps bots keep their own damage numbers, but their bullets weaken over distance and slow whom they hit
   // like the runner's: as an AK-47, or as the pistol of a pistol round.
   const botGun = actor !== match.player && usesCapsules(match) ? weapon?.cs2 ?? 'AK-47' : null;
@@ -1268,7 +1276,7 @@ export function findAimAssistTarget(world, pose, options = {}, { maxRange = 95, 
   const fallbackBone = preferredBone === 'chest' ? 'head' : 'chest';
   const bones = auto ? ['head', 'chest'] : [preferredBone, fallbackBone];
   const wallbang = Boolean(options.wallbang);
-  const profile = penetrationProfile(WEAPONS[world.weapon ?? 0]);
+  const profile = penetrationProfile(weaponFor(world, world.weapon ?? 0));
   const from = [pose.x, eyeY ?? pose.eyeY ?? pose.y + (pose.crouched ? 1.02 : 1.62), pose.z];
   const look = direction(pose.yaw, pose.pitch);
 
@@ -3066,6 +3074,8 @@ export const pistolRoundAllows = weapon => weapon?.category === 'Pistol' || Bool
 export function equipWeapon(loadout, index) {
   if (!Number.isInteger(index) || index < 0 || index >= WEAPONS.length) return false;
   if (index >= P250_SLOT && !loadout.map?.weapons?.has(index)) return false;
+  // Between the starting weapons and those lie the Valorant guns.
+  if (index < P250_SLOT && ![0, 1, FIREFLY_SLOT].includes(index) && counterStrikeMaps.has(loadout.map?.id)) return false;
   const weapon = weaponFor(loadout, index);
   if (loadout.pistolRound && !pistolRoundAllows(weapon)) return false;
   if (index !== loadout.weapon) Object.assign(loadout.inventory[loadout.weapon], { reloadUntil: 0, burstLeft: 0 });

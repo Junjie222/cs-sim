@@ -118,7 +118,7 @@ test('in the view the runner holds the armory gun by its own bone, in the hand, 
   const view = createView(world, { solids: [], teamModels: new Map([['t', rig], ['ct', rig]]), weapons: new Map([[32, { scene: gun, animations: [] }]]) });
   const renderer = { domElement: { width: 1280, height: 720 }, render(scene) { scene.updateMatrixWorld(true); }, clearDepth() {} };
   const pose = { x: 1, y: 0, z: 2, vx: 0, vz: 0, yaw: 0.6, pitch: 0, grounded: true, health: 100, weapon: 32, team: 'ct', equipAge: Infinity };
-  const runner = () => world.children.find(child => child.userData.vest);
+  const runner = () => world.children.find(child => child.userData.actor);
   for (const change of [{}, { pitch: 1.2 }, { pitch: -1.2 }, { ladder: true, anim: { fwd: 0, left: 0, crouch: 0, phase: 0, landAge: 99, ladder: true, ladderWeight: 1, ladderAngle: -60, ladderPhase: 0.3 } }, {}]) {
     view.draw(renderer, { ...pose, ...change }, 'follow', 1);
     runner().updateMatrixWorld(true);

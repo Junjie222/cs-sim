@@ -5,7 +5,7 @@ const path = require('node:path');
 
 const NAME = 'cs-sim';
 /** The earlier folder names: under Documents (map packs, weapons), Videos (exports) and %APPDATA% (settings, takes). */
-const EARLIER = { library: 'Valorant-Source', videos: 'Strafe Studio', profile: 'valorant-source' };
+const EARLIER = { library: 'Valorant-Source', videos: 'Strafe Studio', profile: 'valorant-source', takes: path.join('VALORANT Movie Maker', 'Projects') };
 
 const isFolder = folder => stat(folder).then(info => info.isDirectory(), () => false);
 async function named(parent, earlier) {
@@ -23,10 +23,16 @@ const gameFilesFolder = async documents => process.env.CSSIM_GAME_FILES || path.
 /** The folder in Videos exports go to until another one is chosen. */
 const videosFolder = videos => named(videos, EARLIER.videos);
 
+/** The folder in Documents with the saved takes. The first ones were kept beside the projects of another program. `exists` answers at once. */
+function takesFolder(documents, exists) {
+  const old = path.join(documents, EARLIER.takes);
+  return exists(old) ? old : path.join(documents, NAME, 'Takes');
+}
+
 /** The profile folder for `appData`. `exists` answers at once: it is chosen before anything else of the app starts. */
 function profileFolder(appData, exists) {
   const old = path.join(appData, EARLIER.profile);
   return exists(old) ? old : path.join(appData, NAME);
 }
 
-module.exports = { NAME, EARLIER, gameFilesFolder, libraryFolder, profileFolder, videosFolder };
+module.exports = { NAME, EARLIER, gameFilesFolder, libraryFolder, profileFolder, takesFolder, videosFolder };

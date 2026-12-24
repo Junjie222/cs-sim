@@ -244,10 +244,10 @@ export function stepRoutePlayback(playback, dt) {
 }
 
 export const CROSSHAIR_PRESETS = Object.freeze({
-  'val-pro': Object.freeze({ name: 'Cyan', color: '#00f5d4', length: 4, thickness: 2, gap: 3, outline: true, dot: false, dynamic: false }),
+  'cyan': Object.freeze({ name: 'Cyan', color: '#00f5d4', length: 4, thickness: 2, gap: 3, outline: true, dot: false, dynamic: false }),
   'cs-classic': Object.freeze({ name: 'CS:GO Classic Green', color: '#4cff4c', length: 6, thickness: 2, gap: 4, outline: true, dot: false, dynamic: true }),
   'center-dot': Object.freeze({ name: 'Crisp Center Dot', color: '#ffffff', length: 0, thickness: 2, gap: 0, outline: true, dot: true, dynamic: false }),
-  'val-white': Object.freeze({ name: 'Tactical White', color: '#ece8e1', length: 5, thickness: 2, gap: 2, outline: true, dot: false, dynamic: false }),
+  'white': Object.freeze({ name: 'White', color: '#ece8e1', length: 5, thickness: 2, gap: 2, outline: true, dot: false, dynamic: false }),
   'cs-yellow': Object.freeze({ name: 'CS Yellow Small', color: '#ffe84d', length: 4, thickness: 1, gap: 2, outline: true, dot: false, dynamic: true }),
   'none': Object.freeze({ name: 'Hidden', color: '#ffffff', length: 0, thickness: 0, gap: 0, outline: false, dot: false, dynamic: false }),
 });

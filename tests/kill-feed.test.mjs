@@ -5,7 +5,8 @@ import { killFeedLayout } from '../src/clip-hud.mjs';
 import { killClips, killFeedAt, killWindow, neighbourHighlight, takeKills } from '../src/kill-feed.mjs';
 import { createNameBook, LOCAL_NOTICE_MULTIPLIER, NOTICE, NOTICE_FADE_IN, NOTICE_FADE_OUT, NOTICE_LIMIT, NOTICE_SECONDS, noticeLifetime, noticeOpacity,
   noticeIconUrl, noticeParts, noticeTotalSeconds, takeNameBook, weaponIconId } from '../src/kill-notice.mjs';
-import { iconUrl, loadNoticeIcons, noticeIcon, NOTICE_ICON_IDS, plainIcon, PLAIN_ICONS, standInForMissingIcons, useNoticeIcons } from '../src/notice-icons.mjs';
+import { iconUrl, loadNoticeIcons, noticeIcon, NOTICE_ICON_IDS, PLAIN_MARKS, useNoticeIcons } from '../src/notice-icons.mjs';
+import { WEAPONS, weaponFor } from '../src/match.mjs';
 import { gameFile } from './game-files.mjs';
 
 const bot = hp => [0, 0, 0, 0, 0, hp, false];
@@ -111,50 +112,52 @@ test('opponents get random handles that are stable per seed, distinct from each 
   assert.equal(takeNameBook(replay, 'Me')(3), takeNameBook({ ...replay }, 'Me')(3), 'the same take gives the same names');
 });
 
-test('weapons get Counter-Strike 2 icons, and every icon the feed can name exists', () => {
-  const named = [['AK-47'], ['Glock-18'], ['USP-S'], ['AWP'], ['Desert Eagle'], ['Five-SeveN'], ['Tec-9'], ['CZ75-Auto'], ['P2000'], ['R8 Revolver'],
-    ['Karambit'], ['M9 Bayonet'], ['T Default Knife'], ['CT Default Knife'],
-    ['Butterfly Knife'], ['HE Grenade'], ['Flashbang'], ['Smoke Grenade'], ['Molotov'], ['Decoy Grenade'], ['P250'],
-    ['Vandal'], ['Phantom'], ['Sheriff'], ['Operator'], ['Ghost'], ['Reaver Karambit', 'Melee'], ['Something New', 'Sniper'], ['Unknown']];
-  for (const [name, category] of named) assert.ok(noticeIcon(weaponIconId({ name, category })), name);
-  assert.equal(weaponIconId({ name: 'AK-47' }), 'ak47');
-  assert.equal(weaponIconId({ name: 'USP-S' }), 'usp_silencer');
-  assert.equal(weaponIconId({ name: 'Five-SeveN' }), 'fiveseven');
-  assert.equal(weaponIconId({ name: 'Tec-9' }), 'tec9');
-  assert.equal(weaponIconId({ name: 'CZ75-Auto' }), 'cz75a');
-  assert.equal(weaponIconId({ name: 'P2000' }), 'hkp2000');
-  assert.equal(weaponIconId({ name: 'R8 Revolver' }), 'revolver');
-  assert.equal(weaponIconId({ name: 'Reaver Karambit', category: 'Melee' }), 'knife_karambit');
-  assert.equal(weaponIconId({ name: 'Mystery', category: 'Sniper' }), 'awp');
+test('weapons get their own Counter-Strike 2 icon, and a weapon without one gets none', () => {
+  for (const [name, id] of [['AK-47', 'ak47'], ['M4A4', 'm4a1'], ['M4A1-S', 'm4a1_silencer'], ['Galil AR', 'galilar'], ['USP-S', 'usp_silencer'],
+    ['Five-SeveN', 'fiveseven'], ['Tec-9', 'tec9'], ['CZ75-Auto', 'cz75a'], ['P2000', 'hkp2000'], ['R8 Revolver', 'revolver'], ['MAC-10', 'mac10'],
+    ['Nova', 'nova'], ['Negev', 'negev'], ['T Default Knife', 'knife_t'], ['Kukri Knife', 'knife_kukri'], ['Molotov', 'inferno']]) {
+    assert.equal(weaponIconId(name), id, name);
+  }
+  for (const { index } of WEAPONS.map((spec, index) => ({ spec, index })).filter(({ spec }) => spec?.cs2)) {
+    const { name } = weaponFor({ id: 'local-mirage' }, index);
+    assert.ok(NOTICE_ICON_IDS.includes(weaponIconId(name)), name);
+  }
+  for (const name of ['Vandal', 'Sheriff', 'Operator', 'Reaver Karambit', 'Something New', '', undefined]) assert.equal(weaponIconId(name), null, name);
   for (const id of ['icon_headshot', 'penetrate', 'noscope', 'smoke_kill', 'blind_kill', 'inairkill', 'icon_suicide']) assert.ok(noticeIcon(id), id);
-  for (const icon of Object.values(PLAIN_ICONS)) assert.ok(icon.width > 0 && icon.height > 0 && icon.svg.startsWith('<svg'));
+  for (const icon of Object.values(PLAIN_MARKS)) assert.ok(icon.width > 0 && icon.height > 0 && icon.svg.startsWith('<svg'));
 });
 
-test('the game\'s icons take over from the plain drawings when they are on this computer', async () => {
+test('a weapon only has a picture when the game\'s own is on this computer', async () => {
   const own = { width: 50, height: 32, svg: '<svg></svg>' };
   try {
-    assert.equal(noticeIcon('ak47'), PLAIN_ICONS.rifle);
+    assert.equal(noticeIcon('ak47'), null);
     assert.equal(await loadNoticeIcons(async file => { assert.equal(file, 'assets/kill-feed/icons.json'); return Response.json({ ak47: own, awp: { svg: 'no' }, evil: own }); }), true);
-    assert.deepEqual([noticeIcon('ak47'), noticeIcon('awp'), noticeIcon('evil')], [own, PLAIN_ICONS.sniper, null]);
+    assert.deepEqual([noticeIcon('ak47'), noticeIcon('awp'), noticeIcon('evil')], [own, null, null]);
     assert.equal(noticeIconUrl('ak47'), iconUrl(own));
     for (const missing of [async () => new Response('', { status: 404 }), async () => { throw new Error('offline'); }, async () => new Response('{')]) {
       assert.equal(await loadNoticeIcons(missing), false);
     }
   } finally { useNoticeIcons({}); }
-  assert.equal(noticeIconUrl('ak47'), iconUrl(PLAIN_ICONS.rifle));
+  assert.equal(noticeIconUrl('ak47'), null);
 });
 
-test('a missing picture of the game gets the drawing of its kind', () => {
-  const kinds = { hegrenade2: 'grenade', molotov2: 'grenade', knife_canis: 'knife', m4a1_silencer_off: 'rifle', usp_silencer_off: 'pistol', p2000: 'pistol', c4: 'bomb', defuser: 'mark', kill_pip_default: 'headshot' };
-  for (const [file, kind] of Object.entries(kinds)) assert.equal(plainIcon(file), PLAIN_ICONS[kind], file);
-});
-
-test('the extracted icons cover every id the feed can name', { skip: !gameFile('assets/kill-feed/icons.json') }, () => {
+test('the extracted icons cover the weapons of the starting loadout and all marks', { skip: !gameFile('assets/kill-feed/icons.json') }, () => {
   const table = JSON.parse(readFileSync(gameFile('assets/kill-feed/icons.json'), 'utf8'));
-  try { assert.equal(useNoticeIcons(table), NOTICE_ICON_IDS.length); } finally { useNoticeIcons({}); }
+  try {
+    assert.ok(useNoticeIcons(table) > 40);
+    for (const id of ['ak47', 'm4a1', 'glock', 'usp_silencer', 'awp', 'knife', 'knife_t', 'icon_headshot', 'penetrate']) assert.equal(noticeIcon(id).svg, table[id].svg, id);
+  } finally { useNoticeIcons({}); }
 });
 
-test('a notice reads killer, in-air, weapon, no-scope, wallbang, headshot, victim, in the game\'s order', () => {
+test('a weapon without a picture is written by its name', () => {
+  const parts = noticeParts({ killer: { name: 'A', team: 't' }, victim: { name: 'B', team: 'ct' }, weapon: null, weaponName: 'Vandal' });
+  assert.deepEqual(parts.map(part => [part.kind, part.text]), [['name', 'A'], ['weapon', 'Vandal'], ['name', 'B']]);
+});
+
+test('a notice reads killer, in-air, weapon, no-scope, wallbang, headshot, victim, in the game\'s order', t => {
+  const own = { width: 50, height: 32, svg: '<svg></svg>' };
+  useNoticeIcons({ awp: own, ak47: own });
+  t.after(() => useNoticeIcons({}));
   const notice = { killer: { name: 'Me', team: 'ct' }, victim: { name: 'Them', team: 't' }, weapon: 'awp', headshot: true,
     penetrate: true, noscope: true, inAir: true, attackerBlind: true, throughSmoke: true, local: 'killer' };
   assert.deepEqual(noticeParts(notice).map(part => part.kind === 'name' ? part.text : part.id),
@@ -202,14 +205,4 @@ test('the highlight jump steps through highlights and kills in order and skips p
   assert.equal(neighbourHighlight(replay, 5, 1), undefined);
   assert.equal(neighbourHighlight(replay, 5, -1), 3);
   assert.equal(neighbourHighlight(replay, 1, -1), undefined);
-});
-
-test('a weapon picture that fails to load is replaced where it stands, and any other image is left to its owner', () => {
-  let listen;
-  standInForMissingIcons({ addEventListener: (type, run, capture) => { assert.deepEqual([type, capture], ['error', true]); listen = run; } }, slot => slot === 32 ? 'p250' : 'ak47');
-  const fail = src => { const event = { target: { src }, stopped: false, stopPropagation() { this.stopped = true; } }; listen(event); return [event.target.src, event.stopped]; };
-  assert.deepEqual(fail('sandbox://studio/assets/weapon-icons/32.svg'), [iconUrl(PLAIN_ICONS.pistol), true]);
-  assert.deepEqual(fail('sandbox://studio/assets/scaleform/equipment/hegrenade2.svg'), [iconUrl(PLAIN_ICONS.grenade), true]);
-  assert.deepEqual(fail('sandbox://studio/assets/map-thumbs/de_nuke.jpg'), ['sandbox://studio/assets/map-thumbs/de_nuke.jpg', false]);
-  assert.deepEqual(fail(iconUrl(PLAIN_ICONS.pistol)), [iconUrl(PLAIN_ICONS.pistol), false], 'and a drawing never replaces itself');
 });

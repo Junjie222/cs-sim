@@ -229,7 +229,7 @@ function drawKillFeed(context, entries, s, width) {
       context.shadowColor = NOTICE.colors.shadow;
       context.shadowOffsetX = context.shadowOffsetY = NOTICE.shadow * s;
       context.shadowBlur = NOTICE.shadow * s;
-      context.fillStyle = NOTICE.colors[part.team === 'ct' ? 'ct' : 't'];
+      context.fillStyle = part.kind === 'weapon' ? NOTICE.colors.weapon : NOTICE.colors[part.team === 'ct' ? 'ct' : 't'];
       const middle = contentTop + NOTICE.labelHeight / 2 * s;
       if (part.natural > part.w) context.fillText(ellipsize(context, part.text, part.w), cursor, middle);
       else context.fillText(part.text, cursor, middle);
