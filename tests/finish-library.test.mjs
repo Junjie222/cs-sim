@@ -4,6 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { finishSlotForWeapon, loadFinishLibrary } from '../src/finish-library.mjs';
+import { gameFile } from './game-files.mjs';
 
 const BASE = 'https://strafe.test/build/finishes/';
 const FILE_BASE = 'file:///C:/proj/build/finishes/';
@@ -744,6 +745,8 @@ test('build/finishes kits.json and textures/manifest.json load with existing PNG
     assert.equal(fileURLToPath(library.manifest.swatchesUrl), swatchesPath);
   }
 
+  // The workspace names its swatches in assets/finishes, which the player's library holds.
+  const onDisk = url => existsSync(fileURLToPath(url)) || Boolean(gameFile(path.relative(ROOT, fileURLToPath(url)).replaceAll('\\', '/')));
   const loadedIds = new Set();
   for (const [slot, finishes] of library) {
     for (const finish of finishes) {
@@ -756,8 +759,8 @@ test('build/finishes kits.json and textures/manifest.json load with existing PNG
       if (finish.normalUrl) {
         assert.equal(existsSync(fileURLToPath(finish.normalUrl)), true, `normal PNG exists for ${finish.id}`);
       }
-      assert.equal(existsSync(fileURLToPath(finish.swatchUrl)), true, `swatch exists for ${finish.id}`);
-      assert.equal(existsSync(fileURLToPath(finish.previewUrl)), true, `preview exists for ${finish.id}`);
+      assert.equal(onDisk(finish.swatchUrl), true, `swatch exists for ${finish.id}`);
+      assert.equal(onDisk(finish.previewUrl), true, `preview exists for ${finish.id}`);
       assert.equal(finish.image, finish.swatchUrl);
     }
   }

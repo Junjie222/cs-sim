@@ -57,6 +57,7 @@ import { createKillFeedView } from './kill-feed-view.mjs';
 import { createBuyMenu } from './buy-menu.mjs';
 import { decodeFinish, loadFinishLibrary, releaseFinishTextures } from './finish-library.mjs';
 import { applyWeaponFinish } from './weapon-finish.mjs';
+import { loadNoticeIcons, standInForMissingIcons } from './notice-icons.mjs';
 import { createNameBook, noticeIconUrl, takeNameBook, weaponIconId } from './kill-notice.mjs';
 import { scaleformEquipmentIconId, weaponBuyPrice, weaponKillReward } from './scaleform-hud.mjs';
 import { createSettingsModel } from './settings-model.mjs';
@@ -293,8 +294,8 @@ const ARMORY_TAB_BY_CATEGORY = new Map([
   ['pistol', 'Pistol'], ['heavy', 'Shotgun'], ['smg', 'SMG'],
   ['rifle', 'Rifle'], ['equipment', 'Melee'], ['grenade', 'Grenade'],
 ]);
-// The packaged silhouettes exist for all 62 installed CS2 armory slots
-// (assets/weapon-icons/<slot>.svg). Anything else keeps the kill-notice icon.
+// Silhouettes exist for all 62 installed CS2 armory slots
+// (assets/weapon-icons/<slot>.svg, one of the game files). Anything else keeps the kill-notice icon.
 const ARMORY_SILHOUETTE_SLOTS = Object.freeze(new Set([
   0, 1, 12, ...Array.from({ length: 59 }, (_, offset) => 32 + offset),
 ]));
@@ -311,6 +312,7 @@ let armorySkinPickToken = 0;
 let armorySkinCache = null;
 let armoryFinishLibrary = null;
 let armoryFinishLibraryPromise = null;
+let armoryFinishesMissing = false;
 // The buy overlay is a side panel and does not manage focus like a <dialog>, so the app moves
 // focus into it, hands focus back to the control that opened it, and keeps a card selected in
 // the armory through the list's re-renders. `focusOverlayState` is the last overlay value
@@ -1081,7 +1083,12 @@ let activeSettingsPage = 'session';
 const tacticalHud = createTacticalHud($('csgo-hud'));
 const feedRoot = $('val-killfeed');
 const killFeedView = createKillFeedView(feedRoot);
-preloadNoticeIcons();
+standInForMissingIcons(document, slot => weaponIcon(slot));
+// Counter-Strike's pictures and typeface are read from this computer's game files. Without them the HUD draws its own.
+const noticeIconsReady = loadNoticeIcons().then(found => {
+  document.documentElement.classList.toggle('plain-hud', !found);
+  return preloadNoticeIcons();
+});
 
 function getCpStack(mapId = map?.id) {
   if (!mapId) return createCheckpointStack();
@@ -2024,8 +2031,8 @@ function loadArmoryFinishLibrary() {
   if (!map?.nativeArmory) return Promise.resolve(null);
   if (armoryFinishLibrary) return Promise.resolve(armoryFinishLibrary);
   armoryFinishLibraryPromise ??= (async () => {
-    // Packaged builds carry the swatches under assets/finishes; an unpackaged checkout can
-    // serve the generated build/finishes workspace. Either can provide kits.json/manifest.json.
+    // The player's game files hold the swatches under assets/finishes; a checkout can also serve the generated
+    // build/finishes workspace. Either can provide kits.json/manifest.json. Without them there are no finishes.
     for (const relative of ['assets/finishes/', 'build/finishes/']) {
       try {
         const library = await loadFinishLibrary({ weaponsDir: new URL(relative, document.baseURI).href });
@@ -2035,6 +2042,7 @@ function loadArmoryFinishLibrary() {
         }
       } catch { /* The sandbox route may not serve the finish workspace yet. */ }
     }
+    armoryFinishesMissing = true;
     return null;
   })();
   return armoryFinishLibraryPromise;
@@ -2542,8 +2550,8 @@ function openBuy() {
   }
   unlock();
   refresh();
-  void loadArmoryFinishLibrary().then(library => {
-    if (library && overlay === 'buy') renderArmory();
+  void loadArmoryFinishLibrary().then(() => {
+    if (overlay === 'buy') renderArmory();
   });
   if (!mapExclusiveArmory()) {
     void refreshArmoryCatalog();
@@ -3083,7 +3091,7 @@ function renderArmory() {
   let skins = null;
   if (filtered.includes(armoryFocusedSlot)) {
     const finishes = armoryFinishList(armoryFocusedSlot);
-    const busy = Boolean(map?.nativeArmory) && !armoryFinishLibrary;
+    const busy = Boolean(map?.nativeArmory) && !armoryFinishLibrary && !armoryFinishesMissing;
     if (finishes.length > 1 || busy) {
       skins = {
         key: String(armoryFocusedSlot),
@@ -6521,7 +6529,7 @@ const filmExport = createFilmExport({
   plainLook: view => { if (appliedLooks.get(view) !== DEFAULT_LOOK) { view.setLook(DEFAULT_LOOK); appliedLooks.set(view, DEFAULT_LOOK); } },
   applyFrame: (view, scale, { samples } = {}) => samples === undefined ? applyFrame(view, scale)
     : view.setFrame?.(framePipeline ??= createFramePipeline(), normalizeFrameSettings({ mode: 'off', scale, sharpness: 0, samples })),
-  prepare: async ({ killFeed }) => { await ensureDirectorPlayerModels(replay); if (killFeed) await preloadNoticeIcons(); },
+  prepare: async ({ killFeed }) => { await ensureDirectorPlayerModels(replay); if (killFeed) { await noticeIconsReady; await preloadNoticeIcons(); } },
   usesUtility: () => takeTimeline(takeEventRows(actorHost.scene.take(replay)), replay.tickRate).effects.length > 0,
   freeMemory: () => window.studio?.freeMemory?.() ?? Infinity,
   videoStream: videoStreamFactory,

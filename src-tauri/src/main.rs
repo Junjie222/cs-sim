@@ -193,6 +193,12 @@ fn cursor_guard_executable(app: &tauri::App) -> Option<PathBuf> {
     candidates.into_iter().find(|path| path.is_file())
 }
 
+/// `earlier` in `parent` while that folder exists, else `name`: what an earlier version saved keeps being used where it is.
+pub(crate) fn kept_folder(parent: &Path, earlier: &str, name: &str) -> PathBuf {
+    let old = parent.join(earlier);
+    if old.is_dir() { old } else { parent.join(name) }
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -205,9 +211,11 @@ fn main() {
             let paths = app.path();
             let documents = paths.document_dir()?;
             let app_data = paths.data_dir()?;
-            // Electron stored the profile under %APPDATA%\valorant-source; keep using it.
+            // The Electron build's profile: the one that is there from before the app was renamed, else a new one (app-folders.cjs).
             // STRAFE_USER_DATA points automated runs at a scratch profile instead.
-            let user_data = std::env::var_os("STRAFE_USER_DATA").map(PathBuf::from).unwrap_or_else(|| app_data.join("valorant-source"));
+            let user_data = std::env::var_os("STRAFE_USER_DATA").map(PathBuf::from).unwrap_or_else(|| kept_folder(&app_data, "valorant-source", "cs-sim"));
+            // What the page stores itself (IndexedDB) lies in a folder named after the app's identifier, which changed too.
+            let page_data = kept_folder(&paths.local_data_dir()?, "local.valorantsource.sandbox", &app.config().identifier);
             std::fs::create_dir_all(&user_data)?;
             app.manage(files::Files::new(&[&documents, &app_data], &[&documents, &user_data]));
             app.manage(settings::Settings::new());
@@ -219,6 +227,7 @@ fn main() {
                 .title(format!("cs-sim {version}"))
                 .inner_size(1440.0, 960.0)
                 .min_inner_size(840.0, 690.0)
+                .data_directory(page_data)
                 .background_color(tauri::window::Color(0x17, 0x1b, 0x22, 0xff))
                 .disable_drag_drop_handler()
                 // The studio only ever shows its own bundled page.
@@ -259,6 +268,6 @@ fn main() {
             files::fs_rename,
             files::fs_unlink,
         ])
-        .run(assets::with_folders_beside_exe(tauri::generate_context!()))
+        .run(assets::with_game_files(tauri::generate_context!()))
         .expect("cs-sim failed to start");
 }

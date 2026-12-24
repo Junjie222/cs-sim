@@ -286,7 +286,7 @@ function makeTile(row, label) {
 }
 
 const EMPTY_TEXT = {
-  'nothing-installed': 'No maps are installed. A map pack is a folder in Documents\\cs-sim\\maps.',
+  'nothing-installed': 'No maps are installed. Each map pack is a folder in your maps folder.',
   'other-group': 'No map in this group matches.',
   'not-installed': 'That map is not installed.',
   'no-match': 'No map matches this search.',

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
+import { mapsFolder } from '../tools/library-path.mjs';
 import test from 'node:test';
 import * as THREE from 'three';
 import { createCs2Rig, detectCs2Clips, poseCs2Alive, syntheticAnim } from '../src/actor-anim.mjs';
@@ -13,7 +13,7 @@ import { loadLocalWeapon } from '../src/local-weapon.mjs';
 // stay above the floor with the lift, and the blends must land where the FK analysis of the clips says. The pack is user data, so every
 // test skips when it is absent or still holds the un-animated rig (same convention as team-animations.test.mjs).
 
-const maps = process.env.STRAFE_MAPS_DIR || path.join(os.homedir(), 'Documents', 'cs-sim', 'maps')
+const maps = process.env.STRAFE_MAPS_DIR || mapsFolder()
 const near = (actual, expected, epsilon) => assert.ok(Math.abs(actual - expected) <= epsilon, `${actual} !~ ${expected}`)
 
 async function loadTeam(team) {

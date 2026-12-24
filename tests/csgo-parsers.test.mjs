@@ -6,9 +6,10 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { python, pythonMissing } from './python.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const python = process.env.PYTHON || (process.platform === 'win32' ? 'python.exe' : 'python3')
+const NEEDS_PYTHON = { skip: pythonMissing('numpy', 'PIL') }
 
 const PRELUDE = String.raw`
 import json, lzma, struct, sys, zlib
@@ -44,7 +45,7 @@ function run(t, script) {
   return JSON.parse(result.stdout, (key, value) => value === 0 ? 0 : value) // no negative zeros
 }
 
-test('reads VPK entries and refuses data that is still zeros', t => {
+test('reads VPK entries and refuses data that is still zeros', NEEDS_PYTHON, t => {
   const found = run(t, String.raw`
 from vpkfile import Vpk
 text, late = b'"LightmappedGeneric" {}', b'x' * 40
@@ -63,7 +64,7 @@ answer([vpk.read('Materials/A/wall.vmt').decode(), vpk.read('materials/a/wall.vm
   assert.deepEqual(found, ['"LightmappedGeneric" {}', '"LightmappedGeneric" {}', null, true, 1, 1])
 })
 
-test('finds the mips of a VTF and decodes its blocks', t => {
+test('finds the mips of a VTF and decodes its blocks', NEEDS_PYTHON, t => {
   const found = run(t, String.raw`
 import vtf
 def header(width, height, flags, image_format, mips, minor=2):
@@ -82,7 +83,7 @@ answer([source.pixels(0)[7, 7], source.pixels(1)[0, 0], source.mip_for(4), len(s
   assert.deepEqual(found, [[0, 0, 255, 255], [255, 0, 0, 255], 1, 32, [255, 0, 0, 200], [30, 20, 10, 40], [3.5, 0.25, 0, 1]])
 })
 
-test('resolves patched materials, colours and texture transforms', t => {
+test('resolves patched materials, colours and texture transforms', NEEDS_PYTHON, t => {
   const found = run(t, String.raw`
 import vmt
 files = Files({
@@ -103,7 +104,7 @@ answer([m.shader, m.texture('$basetexture'), m.texture('$basetexture2'), m.textu
   assert.deepEqual(found, ['worldvertextransition', 'a/ground', 'a/moss', null, [1, 0, 0.2], 'dirt', [[1, 0, 0], [0, 2, 0]], false])
 })
 
-test('reads a BSP: packed lumps, entities, faces and their light', t => {
+test('reads a BSP: packed lumps, entities, faces and their light', NEEDS_PYTHON, t => {
   const found = run(t, String.raw`
 import vbsp, environment
 text = b'{\n"classname" "worldspawn"\n"skyname" "sky_test"\n}\n{\n"classname" "light_environment"\n"_light" "255 255 255 510"\n"_ambient" "128 128 255 100"\n"angles" "0 90 0"\n"pitch" "-30"\n"OnA" "x"\n"OnA" "y"\n}\n\0'
@@ -138,7 +139,7 @@ answer([bsp.entities[1]['ona'], bsp.face_vertices(bsp.faces[0])[:, :2], total[0,
   assert.deepEqual(found[8], [0, 0, -1], 'the plane a face names already looks its way: the side flag does not turn it')
 })
 
-test('clips brushes, builds displacements and reads scaled static props', t => {
+test('clips brushes, builds displacements and reads scaled static props', NEEDS_PYTHON, t => {
   const found = run(t, String.raw`
 import vbsp
 box = [((1, 0, 0), 8), ((-1, 0, 0), 8), ((0, 1, 0), 8), ((0, -1, 0), 8), ((0, 0, 1), 4), ((0, 0, -1), 0)]
@@ -174,7 +175,7 @@ answer([[f is not None for f in faces], points.min(0), points.max(0), side, grid
   assert.deepEqual(found.slice(8), [['models/props/crate.mdl'], [1, 2, 3], 2, [255, 128, 0, 255], 1.5])
 })
 
-test('reads a studio model through its strips and turns angles as Source does', t => {
+test('reads a studio model through its strips and turns angles as Source does', NEEDS_PYTHON, t => {
   const found = run(t, String.raw`
 import studiomdl
 mdl = bytearray(1400)
@@ -207,7 +208,7 @@ answer([model.static, model.material_paths(0), mesh.positions[mesh.indices[0]], 
   assert.deepEqual(found.slice(3), [[0, 1, 0], [0, 0, -1], [0, 0, 1]])
 })
 
-test('takes the sun out of a lightmap and packs the rest as RGBM', t => {
+test('takes the sun out of a lightmap and packs the rest as RGBM', NEEDS_PYTHON, t => {
   const found = run(t, String.raw`
 import lightmap
 sun = np.array([2.0, 1.8, 1.5], np.float32)
@@ -224,7 +225,7 @@ answer([np.round(rest.astype(np.float64), 4), np.round(occlusion.astype(np.float
   assert.deepEqual([found[3], found[4]], [[[0, 0], [0, 4], [4, 0], [0, 6]], 7])
 })
 
-test('lays the sky faces out by the engine\'s axes and keeps Sky colours linear', t => {
+test('lays the sky faces out by the engine\'s axes and keeps Sky colours linear', NEEDS_PYTHON, t => {
   const found = run(t, String.raw`
 import environment
 names = {'rt': (255, 0, 0), 'lf': (0, 255, 0), 'bk': (0, 0, 255), 'ft': (255, 255, 0), 'up': (255, 255, 255), 'dn': (0, 0, 0)}
@@ -243,7 +244,7 @@ answer([picture[16, 0], picture[16, 16], picture[16, 32], picture[16, 48], pictu
   assert.deepEqual(found, [[level, 0, 0], [level, level, 0], [0, level, 0], [0, 0, level], [level, level, level], [0, 0, 0]])
 })
 
-test('sets one exposure from what the game would settle on around the map', t => {
+test('sets one exposure from what the game would settle on around the map', NEEDS_PYTHON, t => {
   const found = run(t, String.raw`
 import exposure
 def auto(*outputs):
@@ -282,7 +283,7 @@ answer([exposure.targets(auto(('SetTonemapPercentTarget', 80), ('SetTonemapPerce
   assert.deepEqual(found.slice(8), [1, null])
 })
 
-test('meters surfaces by the colour they are drawn in', t => {
+test('meters surfaces by the colour they are drawn in', NEEDS_PYTHON, t => {
   const found = run(t, String.raw`
 import exposure
 def picture(level):
@@ -312,7 +313,7 @@ answer([[float(scene.world_color(i)[0]) for i in range(4)], [float(scene.color(M
   near(found[1], [0.08, 0.8])
 })
 
-test('takes the fog of the master controller and gives the 3D skybox its own', t => {
+test('takes the fog of the master controller and gives the 3D skybox its own', NEEDS_PYTHON, t => {
   const found = run(t, String.raw`
 import environment
 def fog(kind, end, on='1', **more):
@@ -326,7 +327,7 @@ answer([layers(near, master), layers(near, far), layers(near, fog('sky_camera', 
   assert.deepEqual(found, [[50.8, null, null], [25.4, 101.6, 0.5], [25.4, 101.6, 0.5], [null, 101.6, 0.5], [25.4, 25.4, 0], [25.4, null, null]])
 })
 
-test('hangs ropes with their slack and turns their sides outwards', t => {
+test('hangs ropes with their slack and turns their sides outwards', NEEDS_PYTHON, t => {
   const found = run(t, String.raw`
 import ropes
 entities = [
@@ -356,7 +357,7 @@ print(json.dumps({'ropes': len(rows), 'material': material, 'taut': taut.tolist(
   assert.ok(Math.abs(found.last - 220 * 4 / 64) < 0.01)
 })
 
-test('scales the ambient cubes as the engine does and places props whatever their no-draw flag says', t => {
+test('scales the ambient cubes as the engine does and places props whatever their no-draw flag says', NEEDS_PYTHON, t => {
   const found = run(t, String.raw`
 import vbsp
 from props import Props
@@ -382,7 +383,7 @@ answer([vbsp.ambient_cube(bsp, 0, np.array([1.0, 1, 1])), props.stats])
   assert.deepEqual(found[1], { static: 1, 'in the map': 1 })
 })
 
-test('reads baked vertex light blue first, one or three streams of it', t => {
+test('reads baked vertex light blue first, one or three streams of it', NEEDS_PYTHON, t => {
   const found = run(t, String.raw`
 from studiomdl import parse_vhv
 def vhv(size, *meshes):
@@ -398,7 +399,7 @@ answer([checksum, one[(0, 0)], one[(1, 1)], three[(0, 0)]])
   assert.deepEqual(found, [77, [[[3, 2, 1, 4]], [[7, 6, 5, 8]]], [[[11, 10, 9, 12]]], [[[2, 1, 0, 3], [6, 5, 4, 7], [10, 9, 8, 11]]]])
 })
 
-test('writes pictures made on other threads in the order they were asked for', t => {
+test('writes pictures made on other threads in the order they were asked for', NEEDS_PYTHON, t => {
   const found = run(t, String.raw`
 import tempfile, time
 from pathlib import Path
@@ -422,7 +423,7 @@ answer([[image['name'] for image in doc['images']] == [f'p{i}' for i in range(12
   assert.deepEqual(found, [true, true, true])
 })
 
-test('tinted copies of a prop share one material', t => {
+test('tinted copies of a prop share one material', NEEDS_PYTHON, t => {
   const found = run(t, String.raw`
 from materials import Materials
 class Files:
@@ -441,7 +442,7 @@ answer([[red[0].index, blue[0].index, plain[0].index, fixed[0].index], [red[1], 
   assert.deepEqual(found, [[0, 0, 0, 1], [[255, 0, 0], [0, 0, 255], null, null], 2, []])
 })
 
-test('beach foam is marked and keeps its channels apart', t => {
+test('beach foam is marked and keeps its channels apart', NEEDS_PYTHON, t => {
   const found = run(t, String.raw`
 import io
 from PIL import Image
@@ -466,7 +467,7 @@ answer([vmat['IntParams'], row['emissiveTexture'], row['pbrMetallicRoughness']['
     [[1, 1], [1, 1], [1, 1]], [4, 4]])
 })
 
-test('glass and windows are told from metal, with the numbers of the game shaders', t => {
+test('glass and windows are told from metal, with the numbers of the game shaders', NEEDS_PYTHON, t => {
   const found = run(t, String.raw`
 import vmt, windows
 files = Files({'materials/' + name + '.vmt': text for name, text in {
@@ -486,7 +487,7 @@ answer([[name for name in ('a/window_row', 'a/pane', 'a/pipe', 'a/grate', 'a/pla
     { env: { tint: [0.5, 0.5, 0.5], contrast: 0, saturation: 1, fresnel: [0.3, 0.7, 4], light: [1, 0, 300], clamp: 1 }, blend: 1 }, false])
 })
 
-test('the glass of $phong models mirrors by its own rim, and only where it is clear when the mask is turned round', t => {
+test('the glass of $phong models mirrors by its own rim, and only where it is clear when the mask is turned round', NEEDS_PYTHON, t => {
   const found = run(t, String.raw`
 import types, vmt, vtf, windows
 glass = '"VertexLitGeneric" { "$basetexture" "a/car" "$bumpmap" "a/flat" "$translucent" "1" "$envmap" "env_cubemap" "$envmaptint" "[.8 .8 .8]" "$envmapcontrast" "1" "$phong" "1" "$phongfresnelranges" "[.3 .6 4]" %s }'
@@ -502,7 +503,7 @@ answer([[windows.describe(load(name), 'model')['env'] for name in ('glass', 'hal
   assert.deepEqual(found, [[{ ...env, rim: [0.3, 0.6, 4] }, { ...env, rim: [0.65, 0.8, 2.5] }, env], [[0, 71], [255, 184], [255, 255]]])
 })
 
-test('a cube map is held as one picture of six faces with its range', t => {
+test('a cube map is held as one picture of six faces with its range', NEEDS_PYTHON, t => {
   const found = run(t, String.raw`
 import base64, io
 from PIL import Image
@@ -518,7 +519,7 @@ answer([side, reach, picture.shape, bool(np.abs(back - 0.5 * np.arange(1, 7)).ma
   assert.deepEqual(found, [16, 3, [96, 16, 3], true, 200000, 200000, true])
 })
 
-test('the exposure grid sees the panes that glow and not the bars between them', t => {
+test('the exposure grid sees the panes that glow and not the bars between them', NEEDS_PYTHON, t => {
   const found = run(t, String.raw`
 import vmt, windows
 from exposure import texels, window_glow
@@ -532,7 +533,7 @@ answer([window_glow(files, vmt.load(files, 'p'), np.ones(3)) is None, own[at].me
   assert.deepEqual(found, [true, [1, 0], [[0, 0, 0], [8, 4, 4]]])
 })
 
-test('a cube map is read from its .hdr file, as the plain one the compiler leaves is black', t => {
+test('a cube map is read from its .hdr file, as the plain one the compiler leaves is black', NEEDS_PYTHON, t => {
   const found = run(t, String.raw`
 import struct, windows
 def cube(code, texel):

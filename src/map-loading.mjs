@@ -50,13 +50,12 @@ export function createLoadProgress({ resident = false } = {}) {
 
 const cleanMessage = error => String(error?.message ?? error ?? '')
   .replace(/^Error invoking remote method '[^']+': /, '').replace(/^(?:[A-Z]\w*)?Error: /, '').trim();
-export const mapFolderOf = row => `Documents\\cs-sim\\maps\\${row.code}`;
 
 /** What went wrong with `row` and what the player can do: { title, text, actions } of 'retry', 'folder' and 'check'. */
 export function mapProblem(error, row) {
   const message = cleanMessage(error);
   if (/^No prepared .+ pack was found/.test(message) || message === 'not installed') {
-    return { title: `${row.name} is not installed`, text: `Its map pack belongs in ${mapFolderOf(row)}.`, actions: ['folder', 'check'] };
+    return { title: `${row.name} is not installed`, text: `Its map pack is the folder ${row.code} in your maps folder.`, actions: ['folder', 'check'] };
   }
   if (/changed (?:while|during) loading|changed during loading/.test(message)) {
     return { title: `${row.name} changed while it was loading`,

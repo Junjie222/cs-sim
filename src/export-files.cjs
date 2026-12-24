@@ -3,6 +3,7 @@
 const { randomUUID } = require('node:crypto');
 const { mkdir, readFile, rm, rmdir, stat, statfs, writeFile } = require('node:fs/promises');
 const path = require('node:path');
+const { videosFolder } = require('./app-folders.cjs');
 const { validExportName } = require('./export-name.cjs');
 
 const FILE = /^(?:([a-z]{1,16})\/)?[a-z0-9_-]{1,64}\.(?:png|json|wav)$/;
@@ -14,7 +15,7 @@ const validFrameFile = file => typeof file === 'string' && FILE.test(file);
 
 const smokeFolder = app => !app.isPackaged && process.env.STRAFE_SMOKE === '1' && process.env.STRAFE_SMOKE_SAVE_DIR;
 const choiceFile = app => path.join(app.getPath('userData'), 'output-folder.json');
-const standardFolder = app => smokeFolder(app) || path.join(app.getPath('videos'), 'cs-sim');
+const standardFolder = app => smokeFolder(app) || videosFolder(app.getPath('videos'));
 
 // What the user chose: { folder, separate }, either of them left out while it is as it comes.
 async function choices(app) {
@@ -27,7 +28,7 @@ async function chosenFolder(app) {
     return typeof folder === 'string' && path.isAbsolute(folder) && (await stat(folder)).isDirectory() ? folder : null;
   } catch { return null; }
 }
-/** Where renders and frames saved without asking go: the folder the user chose, while it is there, else Videos\cs-sim. */
+/** Where renders and frames saved without asking go: the folder the user chose, while it is there, else the app's own in Videos. */
 async function outputFolder(app) {
   return smokeFolder(app) || await chosenFolder(app) || standardFolder(app);
 }
@@ -119,7 +120,7 @@ function registerExportFiles({ app, ipcMain, dialog, clipboard, nativeImage, win
     const folder = await outputFolder(app);
     // The folder itself may not be made yet: ask the drive.
     const disk = await statfs(folder).catch(() => statfs(path.parse(folder).root)).catch(() => null);
-    return { folder, custom: folder !== standardFolder(app), separate: (await choices(app)).separate === true, freeBytes: disk ? disk.bavail * disk.bsize : null };
+    return { folder, custom: folder !== await standardFolder(app), separate: (await choices(app)).separate === true, freeBytes: disk ? disk.bavail * disk.bsize : null };
   });
 
   ipcMain.handle('export-copy-image', (event, data) => {

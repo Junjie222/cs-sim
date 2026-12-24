@@ -2,15 +2,15 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
-import os from 'node:os'
 import path from 'node:path'
+import { mapsFolder } from '../tools/library-path.mjs'
 import test from 'node:test'
 
 // The installed CS2 team rigs (tools/cs2/build-team-animations.py + install-team-animations.py) carry the native CS2 third-person
 // clips next to the three original ones. The pack is user data, not part of the repo, so every test skips when it is absent
 // (or still holds the un-animated rig) and the expectations below are the clip contract written out by hand.
 
-const maps = process.env.STRAFE_MAPS_DIR || path.join(os.homedir(), 'Documents', 'cs-sim', 'maps')
+const maps = process.env.STRAFE_MAPS_DIR || mapsFolder()
 const teamsDir = path.join(maps, 'de_mirage', 'source-teams')
 const manifestFile = path.join(maps, 'de_mirage', 'map-manifest.json')
 const DIRECTIONS = ['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw']

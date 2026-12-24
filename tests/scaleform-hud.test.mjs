@@ -9,13 +9,22 @@ import {
   weaponBuyPrice,
   weaponKillReward,
 } from '../src/scaleform-hud.mjs';
+import { gameFile } from './game-files.mjs';
 
-test('lookupCallout resolves real Mirage zones from callouts.json in glTF meters', async () => {
-  const raw = await fs.readFile(new URL('../assets/scaleform/overviews/callouts.json', import.meta.url), 'utf8');
-  const callouts = JSON.parse(raw);
-
+test('callout names are written in words, and a map without zones uses its own name', () => {
   assert.equal(formatCalloutName('TopofMid'), 'Top of Mid');
   assert.equal(formatCalloutName('CTSpawn'), 'CT Spawn');
+  assert.equal(lookupCallout({}, 'de_mirage', { x: 0, y: 0, z: 0 }, 'Mirage'), 'Mirage');
+  // One box of 10 metres around the origin, in Source units: [nx, ny, nz, distance] planes.
+  const reach = 5 / 0.0254, box = [[1, 0, 0, reach], [-1, 0, 0, reach], [0, 1, 0, reach], [0, -1, 0, reach], [0, 0, 1, reach], [0, 0, -1, reach]];
+  const callouts = { de_test: [{ name: 'BombsiteA', planes: box }] };
+  assert.equal(lookupCallout(callouts, 'de_test', { x: 4, y: 0, z: -4 }, 'Test'), formatCalloutName('BombsiteA'));
+  assert.equal(lookupCallout(callouts, 'de_test', { x: 6, y: 0, z: 0 }, 'Test'), 'Test');
+});
+
+const CALLOUTS = gameFile('assets/scaleform/overviews/callouts.json');
+test('lookupCallout resolves real Mirage zones from callouts.json in glTF meters', { skip: !CALLOUTS }, async () => {
+  const callouts = JSON.parse(await fs.readFile(CALLOUTS, 'utf8'));
   assert.equal(lookupCallout(callouts, 'de_mirage', { x: -40.96, y: -3.02, z: -16.83 }, 'Mirage'), 'Bombsite A');
   assert.equal(lookupCallout(callouts, 'de_mirage', { x: 4.13, y: -2.82, z: -64.77 }, 'Mirage'), 'Bombsite B');
   assert.equal(lookupCallout(callouts, 'de_mirage', { x: 999, y: 0, z: 999 }, 'Mirage'), 'Mirage');

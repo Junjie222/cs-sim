@@ -205,7 +205,8 @@ export function createStepPlayer({ base = 'assets/audio/steps' } = {}) {
     const url = `${base}/${bank}-${sample}.mp3`;
     if (buffers.has(url)) return Promise.resolve(buffers.get(url));
     if (!loading.has(url)) {
-      loading.set(url, fetch(url).then(response => response.arrayBuffer()).then(bytes => context.decodeAudioData(bytes))
+      // Without the game's samples on this computer the steps are silent, and are not asked for again.
+      loading.set(url, fetch(url).then(response => (response.ok ? response.arrayBuffer().then(bytes => context.decodeAudioData(bytes)) : null))
         .then(buffer => { buffers.set(url, buffer); return buffer; }).catch(() => null)
         .finally(() => loading.delete(url)));
     }

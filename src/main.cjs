@@ -8,6 +8,7 @@ app.commandLine.appendSwitch('disable-gpu-vsync');
 // skip the vblank wait): a check of whether the uncapped loop is behind late aim, beside the in-app FPS limit.
 if (process.env.STRAFE_FRAME_LIMITER !== '1') app.commandLine.appendSwitch('disable-frame-rate-limit');
 const { access, appendFile, constants: fsConstants, copyFile, mkdir, open, readdir, readFile, rename, rm, rmdir, stat, writeFile } = require('node:fs/promises');
+const { existsSync } = require('node:fs');
 const { randomUUID } = require('node:crypto');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -25,6 +26,7 @@ const { folderForVideo, outputFolder, registerExportFiles } = require('./export-
 const { validExportName } = require('./export-name.cjs');
 const { registerFfmpegExport } = require('./ffmpeg-export.cjs');
 const { registerRenderStatus } = require('./render-status.cjs');
+const { NAME, gameFilesFolder, libraryFolder, profileFolder } = require('./app-folders.cjs');
 
 const origin = 'sandbox://studio';
 const entry = `${origin}/index.html`;
@@ -32,10 +34,11 @@ const files = new Set(['/index.html', '/src/styles.css', '/build/renderer.js', '
 // The stock weapon sheets are served by name (legacy-pov-maps.json); their folder is not an open route.
 const legacySheetFolder = '/assets/legacy-pov/';
 for (const file of Object.values(require('./legacy-pov-maps.json')).flat().flatMap(Object.values)) files.add(legacySheetFolder + file);
-// Read-only data assets live under their own folders rather than an arbitrary file route. asset-folders.json is the one
-// list of them: this route, electron-builder (`build.files`), the Tauri build and tests/packaged-assets.test.mjs share it.
+// The player's own game files (gameFilesFolder) live under their own folders rather than an arbitrary file route. asset-folders.json
+// is the one list of them: this route, the Tauri build (assets.rs) and tests/packaged-assets.test.mjs share it.
 const assetFolders = require('./asset-folders.json').map(({ folder }) => `/${folder}/`).filter(folder => folder !== legacySheetFolder);
-// Resolve a sandbox:// URL to a file inside the app directory, or null when the route is not allowlisted.
+const isGameFile = pathname => assetFolders.some(folder => pathname.startsWith(folder)) || pathname.startsWith(legacySheetFolder);
+// Resolve a sandbox:// URL to a file inside `appPath`, or null when the route is not allowlisted.
 // The resolved path must stay inside a listed asset folder, so dot segments, backslashes and encoded
 // separators cannot escape the packaged assets even on Windows.
 function resolveSandboxAsset(appPath, rawUrl) {
@@ -56,6 +59,13 @@ function resolveSandboxAsset(appPath, rawUrl) {
   const target = path.resolve(root, pathname.slice(1));
   return target.startsWith(base + path.sep) ? target : null;
 }
+// Game files come from the player's library; a checkout may still hold some of its own.
+async function servedFile(appPath, gameFiles, rawUrl) {
+  const file = resolveSandboxAsset(appPath, rawUrl);
+  if (!file || !isGameFile(new URL(rawUrl).pathname)) return file;
+  const own = resolveSandboxAsset(gameFiles, rawUrl);
+  return await access(own).then(() => true, () => false) ? own : file;
+}
 const smokeSaveFolder = () => !app.isPackaged && process.env.STRAFE_SMOKE === '1' && process.env.STRAFE_SMOKE_SAVE_DIR;
 // Automated smoke runs save into a folder instead of opening a dialog on the user's screen.
 async function showSaveDialog(window, options) {
@@ -64,7 +74,7 @@ async function showSaveDialog(window, options) {
   return dialog.showSaveDialog(window, options);
 }
 
-// Renders and frames saved without asking go to the output folder (export-files.cjs: Videos\cs-sim until another is
+// Renders and frames saved without asking go to the output folder (export-files.cjs: a folder in Videos until another is
 // chosen, the smoke folder in automated checks), never replacing an earlier file.
 async function quickSavePath(name, extension) {
   const folder = await outputFolder(app);
@@ -217,18 +227,23 @@ async function takeLibraryChoices() {
 // XHR and <img> already work with the standard/secure privileges alone.
 protocol.registerSchemesAsPrivileged([{ scheme: 'sandbox', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
 
+// Settings, takes and the page's own storage: the profile that is already there, whatever it was called. Everything below uses it, the
+// lock included. --user-data-dir (automated checks) wins.
+if (!app.commandLine.hasSwitch('user-data-dir')) app.setPath('userData', profileFolder(app.getPath('appData'), existsSync));
+
 const ownsInstance = !app.isPackaged || app.requestSingleInstanceLock();
 if (!ownsInstance) app.quit();
 
 app.whenReady().then(() => {
   if (!ownsInstance) return;
+  const gameFiles = gameFilesFolder(app.getPath('documents'));
   protocol.handle('sandbox', async request => {
     const packFile = packFileFor(request.url);
     if (packFile) {
       if (!await fileStillMatches(packFile)) return new Response(null, { status: 409 });
       return net.fetch(pathToFileURL(packFile.filename).href).catch(() => new Response(null, { status: 404 }));
     }
-    const file = resolveSandboxAsset(app.getAppPath(), request.url);
+    const file = await servedFile(app.getAppPath(), await gameFiles, request.url);
     if (!file) return new Response(null, { status: 404 });
     return net.fetch(pathToFileURL(file).href).catch(() => new Response(null, { status: 404 }));
   });
@@ -416,7 +431,7 @@ app.whenReady().then(() => {
   // Where map packs are installed, for the lobby's "not installed" message. Automated checks never open Explorer.
   ipcMain.handle('open-maps-folder', async event => {
     if (!fromStudio(event)) throw new Error('Prepared maps are unavailable.');
-    const folder = path.join(app.getPath('documents'), 'cs-sim', 'maps');
+    const folder = path.join(await libraryFolder(app.getPath('documents')), 'maps');
     await mkdir(folder, { recursive: true });
     if (!app.isPackaged && process.env.STRAFE_SMOKE === '1') return folder;
     const failure = await shell.openPath(folder);
@@ -686,7 +701,7 @@ app.whenReady().then(() => {
   // STRAFE_SMOKE_SIZE=<w>x<h> sizes a smoke window, so benchmarks can run at a player's resolution.
   const smokeSize = smoke && /^(\d{3,4})x(\d{3,4})$/.exec(process.env.STRAFE_SMOKE_SIZE ?? '');
   const window = new BrowserWindow({
-    title: `cs-sim ${app.getVersion()}`, width: smokeSize ? Number(smokeSize[1]) : 1440, height: smokeSize ? Number(smokeSize[2]) : 960,
+    title: `${NAME} ${app.getVersion()}`, width: smokeSize ? Number(smokeSize[1]) : 1440, height: smokeSize ? Number(smokeSize[2]) : 960,
     minWidth: 840, minHeight: 690,
     backgroundColor: '#15171a',
     ...(smoke && { show: false, focusable: false, skipTaskbar: true }),

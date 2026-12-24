@@ -4,15 +4,15 @@
 // usage: node tools/smoke/map-smoke.mjs <output dir> [map id ...]   (default: every CS2 map that is installed)
 import { createRequire } from 'node:module';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
+import { mapsFolder } from '../library-path.mjs';
 import { launchApp, sleep } from './app-session.mjs';
 
 const require = createRequire(import.meta.url);
 const prepared = require('../../src/prepared-catalog.cjs');
 const [outRoot, ...requested] = process.argv.slice(2);
 if (!outRoot) throw new Error('usage: node tools/smoke/map-smoke.mjs <output dir> [map id ...]');
-const packs = path.join(os.homedir(), 'Documents', 'cs-sim', 'maps');
+const packs = mapsFolder();
 const EYE_HEIGHT = 1.6256;
 const TICK_RATE = 128;
 

@@ -3,6 +3,7 @@
   "version": "0.29.43",
   "private": true,
   "description": "An offline movement sandbox and cinematic replay studio.",
+  "author": "Junjie222",
   "main": "src/main.cjs",
   "scripts": {
     "build": "esbuild src/app.mjs --bundle --platform=browser --format=iife --outfile=build/renderer.js",
@@ -18,7 +19,7 @@
     "package:tauri": "node tools/package-tauri.cjs"
   },
   "build": {
-    "appId": "local.cssim.sandbox",
+    "appId": "io.github.junjie222.cssim",
     "productName": "cs-sim",
     "artifactName": "cs-sim-${version}-Windows-x64.${ext}",
     "directories": {
@@ -36,43 +37,31 @@
       "src/located-pack.cjs",
       "src/director-clip-data.cjs",
       "src/prepared-catalog.cjs",
-    "src/recent-takes.cjs",
-    "src/take-files.cjs",
-    "src/take-key.cjs",
-    "src/take-pictures.cjs",
+      "src/recent-takes.cjs",
+      "src/take-files.cjs",
+      "src/take-key.cjs",
+      "src/take-pictures.cjs",
+      "src/app-folders.cjs",
       "src/export-files.cjs",
       "src/export-name.cjs",
       "src/render-status.cjs",
       "src/ffmpeg-export.cjs",
       "src/styles.css",
       "assets/icon.svg",
-      "assets/glove-skins/**/*.png",
-      "assets/blood-decals/**/*.png",
-      "assets/finishes/**/*.png",
-      "assets/finishes/**/*.json",
-      "assets/weapon-icons/**/*.svg",
-      "assets/legacy-pov/**/*.png",
-      "assets/map-thumbs/**/*.jpg",
-      "assets/map-thumbs/**/*.png",
-      "assets/audio/gokz/*.mp3",
-      "assets/audio/steps/*.mp3",
-      "assets/audio/world/**/*.ogg",
-      "assets/audio/world/**/*.json",
-      "assets/impact-fx/**/*.png",
-      "assets/impact-fx/**/*.json",
-      "assets/utility/*.webp",
-      "assets/utility/*.png",
-      "assets/scaleform/**/*",
       "!node_modules/**"
     ],
     "win": {
+      "icon": "assets/icon.ico",
+      "extraFiles": [
+        "THIRD_PARTY_NOTICES.md"
+      ],
       "extraResources": [
         {
           "from": "build/cursor-guard/StrafeCursorGuard.exe",
           "to": "StrafeCursorGuard.exe"
         }
       ],
-      "signAndEditExecutable": false
+      "signAndEditExecutable": true
     }
   },
   "devDependencies": {

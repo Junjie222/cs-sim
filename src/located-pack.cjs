@@ -4,6 +4,7 @@ const { createHash } = require('node:crypto');
 const path = require('node:path');
 const { maps, addedFirearms, weaponCodeToSlot, agentCatalog, skinDisplayNames, meleeDisplayNames, butterflyCombVariant, p250Slot, awpSlot, deagleSlot, uspSlot, extraPistols, mirageEquipment, cs2Roster } = require('./prepared-catalog.cjs');
 const { selectClipRanges } = require('./director-clip-data.cjs');
+const { libraryFolder } = require('./app-folders.cjs');
 
 const directorProject = ['Director'];
 const directorPreview = ['preview', 'app'];
@@ -253,7 +254,7 @@ async function directorAssetRoot(documents) {
 
 // Index the documented pack layouts once per request. Only selected maps transfer scene bytes.
 async function mapLocations(documents) {
-  const source = await exactPath(path.join(await realpath(documents), 'cs-sim', 'maps')).catch(() => null);
+  const source = await exactPath(path.join(await libraryFolder(await realpath(documents)), 'maps')).catch(() => null);
   const data = await directorDataRoot(documents).catch(() => null);
   const preview = data && await exactPath(path.join(data, ...directorPreview)).catch(() => null);
   const locations = new Map(maps.map(map => [map.code, []]));
@@ -722,7 +723,7 @@ async function readMapProps(read, layer, documents, map, scenePath, sceneHash) {
     if (layer.file !== 'source-props/props.json') return [];
     get = (name, limit) => read('source-props/' + name, limit);
   } else {
-    const root = await exactPath(path.join(documents, 'cs-sim', 'map-props'));
+    const root = await exactPath(path.join(await libraryFolder(documents), 'map-props'));
     get = async (name, limit) => {
       const file = await readBoundedFile(await inspectFile(root, `${map.code}/${sceneHash}/${name}`, limit));
       return { ...file, relativePath: `${path.posix.dirname(scenePath)}/source-props/${name}` };
@@ -749,7 +750,7 @@ async function readMapProps(read, layer, documents, map, scenePath, sceneHash) {
 }
 
 async function readSourceTraversal(documents, map, scenePath, sceneHash) {
-  const root = await exactPath(path.join(documents, 'cs-sim', 'traversal'));
+  const root = await exactPath(path.join(await libraryFolder(documents), 'traversal'));
   const record = await readBoundedFile(await inspectFile(root, `${map.code}/${sceneHash}.json`, 32 * 1024));
   const data = parseLocalJson(record);
   if (data?.schema !== 'valorant-source-traversal-1' || data.codename !== map.code || data.scene !== sceneHash) return [];
@@ -1202,7 +1203,7 @@ function cosmeticDisplayName(variant) {
 }
 
 async function meleeLibraryRoot(documents) {
-  return exactPath(path.join(await realpath(documents), 'cs-sim', 'melee'));
+  return exactPath(path.join(await libraryFolder(await realpath(documents)), 'melee'));
 }
 
 async function listDirectorCosmetics(documents, previousSignature) {
@@ -1612,7 +1613,7 @@ async function weaponAudioRoots(documents) {
   const roots = [];
   const docReal = await realpath(documents).catch(() => null);
   if (docReal) {
-    const localRoot = await exactPath(path.join(docReal, 'cs-sim', 'source-weapon-audio')).catch(() => null);
+    const localRoot = await exactPath(path.join(await libraryFolder(docReal), 'source-weapon-audio')).catch(() => null);
     if (localRoot) roots.push(localRoot);
   }
   const preview = await directorAssetRoot(documents).catch(() => null);

@@ -1,14 +1,16 @@
 [
   { "folder": "assets/glove-skins", "files": ["**/*.png"] },
-  { "folder": "assets/blood-decals", "files": ["**/*.png"], "optional": true },
-  { "folder": "assets/finishes", "files": ["**/*.png", "**/*.json"], "besideExe": true },
+  { "folder": "assets/blood-decals", "files": ["**/*.png"] },
+  { "folder": "assets/finishes", "files": ["**/*.png", "**/*.json"] },
   { "folder": "assets/weapon-icons", "files": ["**/*.svg"] },
   { "folder": "assets/legacy-pov", "files": ["**/*.png"] },
   { "folder": "assets/map-thumbs", "files": ["**/*.jpg", "**/*.png"] },
   { "folder": "assets/audio/gokz", "files": ["*.mp3"] },
   { "folder": "assets/audio/steps", "files": ["*.mp3"] },
-  { "folder": "assets/audio/world", "files": ["**/*.ogg", "**/*.json"], "optional": true },
-  { "folder": "assets/impact-fx", "files": ["**/*.png", "**/*.json"], "optional": true },
-  { "folder": "assets/utility", "files": ["*.webp", "*.png"], "optional": true },
+  { "folder": "assets/audio/world", "files": ["**/*.ogg", "**/*.json"] },
+  { "folder": "assets/impact-fx", "files": ["**/*.png", "**/*.json"] },
+  { "folder": "assets/utility", "files": ["*.webp", "*.png"] },
+  { "folder": "assets/kill-feed", "files": ["icons.json"] },
+  { "folder": "assets/scope", "files": ["circle.png", "lens.jpg"] },
   { "folder": "assets/scaleform", "files": ["**/*"] }
 ]

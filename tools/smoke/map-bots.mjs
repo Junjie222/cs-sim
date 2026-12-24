@@ -6,8 +6,8 @@
 // Exit code 1 when fewer than 95 of 100 bots arrive. Run it alone: it loads the whole map.
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
 import path from 'node:path';
+import { mapsFolder } from '../library-path.mjs';
 import v8 from 'node:v8';
 
 import { Group } from 'three';
@@ -26,7 +26,7 @@ const [code, seedText = '3', secondText = '60'] = process.argv.slice(2);
 const definition = prepared.standardMaps.find(map => map.code === code);
 if (!definition) throw new Error('usage: node tools/smoke/map-bots.mjs <map code> [seeds] [seconds]');
 const seeds = Number(seedText), limit = Number(secondText) * TICK_RATE;
-const root = path.join(homedir(), 'Documents', 'cs-sim', 'maps', code);
+const root = path.join(mapsFolder(), code);
 const sceneBytes = () => readFile(path.join(root, 'scene.glb'));
 const cacheFolder = process.env.COLLISION_CACHE;
 // The pack's manifest names its scene's hash; without a cache the scene is read and hashed itself.

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';
+import path from 'node:path';
 import { attenuationAt, bulletPass, createClipStore, createWorldSound, gunSoundEvent, hitSoundEvent, listenerAxes, listenerFor, muffle, nearShare,
   pickVoice, planCue, slowSoundRate, variantAt, wallBetween } from '../src/world-sound.mjs';
 import { BOMB_ACTIONS, createWorldCueReader, grenadeSound, GRENADE_SOUNDS, ricochets, worldTakeCues } from '../src/world-sound-cues.mjs';
@@ -10,6 +11,10 @@ import { WEAPONS } from '../src/match.mjs';
 import { CS2_WEAPON_DATA } from '../src/cs2-weapon-data.mjs';
 import { wallSurfaceFor } from '../src/wall-surfaces.mjs';
 import { STEP_SURFACES } from '../src/step-sounds.mjs';
+import { gameFile } from './game-files.mjs';
+
+// The table of the game's own sounds, when it was extracted on this computer.
+const EXTRACTED = gameFile('assets/audio/world/index.json');
 
 // The falloff of Weapon_AK47.Single in metres, as tools/cs2/extract-world-audio.py writes it.
 const AK = [[0.635, 0.8, 1.5748, 1.5748], [0.762, 1, 0.05224, 0.05224], [4.463, 1, -0.03736, -0.02543], [11.176, 0.7353, -0.0237, -0.0237],
@@ -272,7 +277,7 @@ test('a fire that began before the clip is still heard in it, and its end is a s
 // --- Surfaces ---------------------------------------------------------------------------------------------------------
 
 test('every surface a map can name has a sound, a mark and debris', () => {
-  const table = existsSync('assets/audio/world/index.json') ? JSON.parse(readFileSync('assets/audio/world/index.json', 'utf8')) : null;
+  const table = EXTRACTED ? JSON.parse(readFileSync(EXTRACTED, 'utf8')) : null;
   for (const name of ['wood_door01', 'metal_oil_barrel', 'airduct_vent', 'garage_door', 'shipping_container', 'computer', 'claypot', 'cardboard_box', 'sheetrock',
     'plaster_wall', 'brick_wall', 'plastic_crate', 'sofa', 'rock_cliff', 'asphalt', 'bush_leaves', 'anything else']) {
     const surface = wallSurfaceFor(name);
@@ -297,8 +302,8 @@ test('an impact is on what its event says, or what the map has there', () => {
   assert.equal(ricochets('Wood_Plank.BulletImpact', [1, 2, 3], [0, 0, 1], [0, 0, 9]), false);
 });
 
-test('the extracted table has everything the game asks it for', { skip: !existsSync('assets/audio/world/index.json') }, () => {
-  const { events, files } = JSON.parse(readFileSync('assets/audio/world/index.json', 'utf8'));
+test('the extracted table has everything the game asks it for', { skip: !EXTRACTED }, () => {
+  const { events, files } = JSON.parse(readFileSync(EXTRACTED, 'utf8'));
   for (const name of Object.keys(CS2_WEAPON_DATA)) {
     const event = gunSoundEvent(name);
     if (event) assert.ok(events[event]?.files.length, name);
@@ -313,7 +318,7 @@ test('the extracted table has everything the game asks it for', { skip: !existsS
     assert.ok(events[cue.name]?.files.length, cue.name);
   }
   for (const [name, row] of Object.entries(events)) {
-    for (const file of row.files) assert.ok(existsSync(`assets/audio/world/${files[file]}`), `${name}: ${files[file]}`);
+    for (const file of row.files) assert.ok(existsSync(path.join(path.dirname(EXTRACTED), files[file])), `${name}: ${files[file]}`);
     for (const child of row.children ?? []) assert.ok(events[child], `${name} -> ${child}`);
     if (row.curve) assert.ok(row.curve.every(([metres], i) => i === 0 || metres >= row.curve[i - 1][0]), name);
   }

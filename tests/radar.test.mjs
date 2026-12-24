@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import test from 'node:test';
 import { lowerLevelBelow, overviewImage, overviewPoint } from '../src/radar-hud.mjs';
 import { clearRadarSpotting, createRadarSpotting, LAST_SEEN_SECONDS, noteRadarShot, pointInView, radarMarks, radarShowsAll, stepRadarSpotting } from '../src/radar-spotting.mjs';
+import { gameFile } from './game-files.mjs';
 
 const pose = { x: 0, y: 0, z: 0, eyeY: 1.62, yaw: 0, pitch: 0 };
 const view = { tanH: 4 / 3, tanV: 0.75 };
@@ -90,17 +92,9 @@ test('marks say who is above, below, on the other level and shooting', () => {
   assert.equal(radarMarks(spotting, { now: 10.1, pose, bots, showAll: true })[2].firing, false);
 });
 
-test('the maps with two levels have both pictures and switch at the game\'s own heights', async () => {
-  const folder = new URL('../assets/scaleform/overviews/', import.meta.url);
-  const overviews = JSON.parse(await readFile(new URL('overviews.json', folder), 'utf8'));
-  for (const code of ['de_nuke', 'de_train', 'de_vertigo']) {
-    const row = overviews[code];
-    for (const file of [row.image, row.lower]) {
-      const png = await readFile(new URL(file, folder));
-      assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [512, 512], file);
-    }
-  }
-  const { de_nuke: nuke, de_mirage: mirage } = overviews;
+test('a map with two levels switches its picture at the height its row gives', () => {
+  const nuke = { posX: -3453, posY: 2887, scale: 7, image: 'de_nuke_radar.png', lower: 'de_nuke_lower_radar.png', lowerMax: -495 };
+  const mirage = { posX: -3230, posY: 1713, scale: 5, image: 'de_mirage_radar.png' };
   assert.ok(Math.abs(lowerLevelBelow(nuke) - -12.57) < 0.01);
   // Nuke's A site is upstairs and its B site under it.
   assert.equal(overviewImage(nuke, 'de_nuke', -8.96), 'de_nuke_radar.png');
@@ -109,4 +103,16 @@ test('the maps with two levels have both pictures and switch at the game\'s own 
   assert.equal(overviewImage({ posX: 0, posY: 0, scale: 4 }, 'de_old', 0), 'de_old.png', 'a row without a picture name uses the map\'s');
   const [x, y] = overviewPoint(nuke, -26.34, 10.14);
   assert.ok(x > 250 && x < 300 && y > 260 && y < 300, `A site at ${x},${y}`);
+});
+
+test('the game\'s maps with two levels have both pictures', { skip: !gameFile('assets/scaleform/overviews') }, async () => {
+  const folder = gameFile('assets/scaleform/overviews');
+  const overviews = JSON.parse(await readFile(path.join(folder, 'overviews.json'), 'utf8'));
+  for (const code of ['de_nuke', 'de_train', 'de_vertigo']) {
+    const row = overviews[code];
+    for (const file of [row.image, row.lower]) {
+      const png = await readFile(path.join(folder, file));
+      assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [512, 512], file);
+    }
+  }
 });

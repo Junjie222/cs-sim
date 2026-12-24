@@ -3,8 +3,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
 import path from 'node:path';
+import { mapsFolder } from '../library-path.mjs';
 import { buildBenchmarkTour } from '../../src/benchmark.mjs';
 import { loadEmbeddedGlb, loadMapLocations } from '../../src/local-scene.mjs';
 import { loadMapTraversal, stepLadder } from '../../src/map-traversal.mjs';
@@ -12,7 +12,7 @@ import { createMatch, MAP_SITES, selectCourseTeam, stepMatch } from '../../src/m
 import { deriveMeshCollision, resolveTeamSpawns } from '../../src/mesh-collision.mjs';
 import { createPlayer, MOVEMENT_PRESETS, standingPosition, stepPlayer, TICK_RATE } from '../../src/movement.mjs';
 
-const root = path.join(homedir(), 'Documents', 'cs-sim', 'maps', 'de_vertigo');
+const root = path.join(mapsFolder(), 'de_vertigo');
 const id = 'local-vertigo';
 const bytes = await readFile(path.join(root, 'scene.glb'));
 const hash = createHash('sha256').update(bytes).digest('hex');

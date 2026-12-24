@@ -1,9 +1,9 @@
 // Builds the Tauri frontend into build/tauri-web: the unchanged game renderer, plus build/studio.js,
-// which provides window.studio by running the pack readers over the Rust file primitives.
+// which provides window.studio by running the pack readers over the Rust file primitives. Pictures and sounds of the game are not
+// embedded: src-tauri/src/assets.rs reads the player's own.
 const esbuild = require('esbuild');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const assetFolders = require('../src/asset-folders.json');
 
 const root = path.resolve(__dirname, '..');
 const out = path.join(root, 'build', 'tauri-web');
@@ -24,25 +24,12 @@ const nodeShims = {
   },
 };
 
-// The same folders as the Electron build. One marked besideExe is too large to embed in the exe (the finishes are
-// 5.9 GB): tools/package-tauri.cjs puts it beside the exe, where src-tauri/src/assets.rs serves it from. An optional
-// one may be missing: without CS2's blood decals (tools/cs2/export-blood-decals.py) the game shows blood mist only.
-async function copyAssetFolders(from, to) {
-  for (const { folder, besideExe, optional } of assetFolders) {
-    if (besideExe) continue;
-    await fs.cp(path.join(from, folder), path.join(to, folder), { recursive: true }).catch(error => {
-      if (!optional || error.code !== 'ENOENT') throw error;
-    });
-  }
-}
-
 async function main() {
   await fs.rm(out, { recursive: true, force: true });
   for (const rel of ['src/styles.css', 'assets/icon.svg']) {
     await fs.mkdir(path.dirname(path.join(out, rel)), { recursive: true });
     await fs.copyFile(path.join(root, rel), path.join(out, rel));
   }
-  await copyAssetFolders(root, out);
   const html = await fs.readFile(path.join(root, 'index.html'), 'utf8');
   const tauriHtml = html
     .replace("connect-src 'self' sandbox: blob: data:", "connect-src 'self' sandbox: blob: data: ipc: http://ipc.localhost")
@@ -64,5 +51,4 @@ async function main() {
   });
 }
 
-module.exports = { copyAssetFolders };
-if (require.main === module) main().catch(error => { console.error(error); process.exitCode = 1; });
+main().catch(error => { console.error(error); process.exitCode = 1; });

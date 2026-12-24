@@ -5,9 +5,10 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { python, pythonMissing } from './python.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const python = process.env.PYTHON || (process.platform === 'win32' ? 'python.exe' : 'python3')
+const NEEDS_PYTHON = { skip: pythonMissing('numpy') }
 
 const PY_HARNESS = String.raw`
 import importlib.util, json, struct, sys
@@ -273,7 +274,7 @@ function withTemp(run) {
   }
 }
 
-test('gun profile computes the merged Muzzle as inverse(bind_weapon_in_held) * muzzle_in_held', () => {
+test('gun profile computes the merged Muzzle as inverse(bind_weapon_in_held) * muzzle_in_held', NEEDS_PYTHON, () => {
   const result = withTemp(directory => runHarness('transform', directory))
   assert.equal(result.moved, result.muzzle_index)
   assert.equal(result.parent, 'Weapon_weapon')
@@ -286,7 +287,7 @@ test('gun profile computes the merged Muzzle as inverse(bind_weapon_in_held) * m
     `old hand-expanded math unexpectedly close: ${result.old_expected_distance}`)
 })
 
-test('gun profile leaves a held model without Muzzle unchanged (knife behavior preserved)', () => {
+test('gun profile leaves a held model without Muzzle unchanged (knife behavior preserved)', NEEDS_PYTHON, () => {
   const result = withTemp(directory => runHarness('no_muzzle', directory))
   assert.equal(result.moved, null)
   assert.equal(result.has_muzzle, false)
@@ -295,7 +296,7 @@ test('gun profile leaves a held model without Muzzle unchanged (knife behavior p
   assert.ok(result.by_name.includes('Weapon_HeldModel'))
 })
 
-test('verify() passes a corrected Muzzle frame and reports the runtime frame error', () => {
+test('verify() passes a corrected Muzzle frame and reports the runtime frame error', NEEDS_PYTHON, () => {
   const result = withTemp(directory => runHarness('verify_ok', directory))
   assert.equal(result.passed, true, result.error)
   assert.ok(result.muzzle, 'muzzle metrics missing')
@@ -304,19 +305,19 @@ test('verify() passes a corrected Muzzle frame and reports the runtime frame err
     `frame error ${result.muzzle.frame_error_m} > ${result.tolerance}`)
 })
 
-test('verify() fails when the Muzzle runtime frame error exceeds tolerance', () => {
+test('verify() fails when the Muzzle runtime frame error exceeds tolerance', NEEDS_PYTHON, () => {
   const result = withTemp(directory => runHarness('verify_error', directory))
   assert.equal(result.passed, false)
   assert.match(result.error, /Muzzle runtime frame error/)
 })
 
-test('verify() fails when the output has multiple Muzzle nodes', () => {
+test('verify() fails when the output has multiple Muzzle nodes', NEEDS_PYTHON, () => {
   const result = withTemp(directory => runHarness('verify_multi', directory))
   assert.equal(result.passed, false)
   assert.match(result.error, /multiple Muzzle nodes/)
 })
 
-test('verify() fails a gun output with no Muzzle node', () => {
+test('verify() fails a gun output with no Muzzle node', NEEDS_PYTHON, () => {
   const result = withTemp(directory => runHarness('verify_missing', directory))
   assert.equal(result.passed, false)
   assert.match(result.error, /no Muzzle node/)

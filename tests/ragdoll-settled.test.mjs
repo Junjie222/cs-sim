@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
+import { mapsFolder } from '../tools/library-path.mjs';
 import test from 'node:test';
 import * as THREE from 'three';
 import { createCs2Rig, detectCs2Clips, poseCs2Alive, syntheticAnim } from '../src/actor-anim.mjs';
@@ -14,7 +14,7 @@ import { loadLocalWeapon } from '../src/local-weapon.mjs';
 // as the simulation would pose it, and an unchanged settled corpse reports that nothing moved. Skips without the pack,
 // like actor-anim-real.test.mjs.
 
-const maps = process.env.STRAFE_MAPS_DIR || path.join(os.homedir(), 'Documents', 'cs-sim', 'maps');
+const maps = process.env.STRAFE_MAPS_DIR || mapsFolder();
 
 async function loadRig() {
   const file = path.join(maps, 'de_mirage', 'source-teams', 'ct.glb');

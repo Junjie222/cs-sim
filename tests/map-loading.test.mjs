@@ -57,7 +57,7 @@ test('a load error says what the player can do', () => {
   const row = { name: 'Cache', code: 'de_cache' };
   const remote = "Error invoking remote method 'read-director-map': Error: No prepared Cache pack was found.";
   assert.deepEqual(mapProblem(new Error(remote), row), { title: 'Cache is not installed',
-    text: 'Its map pack belongs in Documents\\cs-sim\\maps\\de_cache.', actions: ['folder', 'check'] });
+    text: 'Its map pack is the folder de_cache in your maps folder.', actions: ['folder', 'check'] });
   assert.equal(mapProblem('not installed', row).title, 'Cache is not installed');
   assert.deepEqual(mapProblem(new Error('A map file changed while loading. Try again.'), row).actions, ['retry']);
   assert.deepEqual(mapProblem(new Error('The prepared file changed during loading: scene.glb. Try again.'), row).actions, ['retry']);

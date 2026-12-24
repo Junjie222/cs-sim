@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { GLOVE_SKIN_BY_ID, GLOVE_SKINS } from '../src/glove-skins.mjs';
+import { gameFile } from './game-files.mjs';
+
+// The decoded pictures are made from the games' files and are not in the repository.
+const NEEDS_PICTURES = { skip: gameFile('assets/glove-skins') ? false : 'the decoded glove pictures (assets/glove-skins) are not on this PC' };
 
 // The five sets extracted by the glove-skins worker. The preview PNGs are decoded from the
 // exact .vtex inputs below; the module keeps those depot paths in colorTexture/normalTexture.
@@ -33,29 +37,38 @@ const SAMPLE = [
   },
 ];
 
-function pngSize(file) {
+function pngSize(relativePath) {
+  const file = gameFile(relativePath);
+  assert.ok(file, `${relativePath} is missing`);
   const bytes = readFileSync(file);
   assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a', `${file} is not a PNG`);
   return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20), bytes: bytes.length };
 }
 
-test('five glove sets keep their exact depot texture paths and decoded 2K previews', () => {
+test('five glove sets keep their exact depot texture paths', () => {
   for (const sample of SAMPLE) {
     const skin = GLOVE_SKIN_BY_ID.get(sample.id);
     assert.ok(skin, `missing ${sample.id}`);
     assert.equal(skin.colorTexture, sample.color, `${sample.id} colour source`);
     assert.equal(skin.normalTexture, sample.normal, `${sample.id} normal source`);
-
     for (const key of ['previewColorTexture', 'previewNormalTexture']) {
       assert.match(skin[key], /^assets\/glove-skins\/.+\.png$/, `${sample.id} ${key}`);
-      const png = pngSize(skin[key]);
-      assert.ok(png.width >= 1024 && png.height >= 1024, `${sample.id} ${key} is ${png.width}x${png.height}`);
-      assert.ok(png.bytes > 100 * 1024, `${sample.id} ${key} looks like a placeholder`);
     }
   }
 });
 
-test('every glove kit preview points at a real decoded PNG for its recorded depot texture', () => {
+test('the five glove sets have decoded 2K previews', NEEDS_PICTURES, () => {
+  for (const { id } of SAMPLE) {
+    const skin = GLOVE_SKIN_BY_ID.get(id);
+    for (const key of ['previewColorTexture', 'previewNormalTexture']) {
+      const png = pngSize(skin[key]);
+      assert.ok(png.width >= 1024 && png.height >= 1024, `${id} ${key} is ${png.width}x${png.height}`);
+      assert.ok(png.bytes > 100 * 1024, `${id} ${key} looks like a placeholder`);
+    }
+  }
+});
+
+test('every glove kit preview is named after its recorded depot texture', () => {
   const shared = (vtex) => `assets/glove-skins/textures/${vtex.replace(/\.vtex$/, '').replaceAll('/', '_')}.png`;
   const counts = { color: 0, normal: 0 };
   for (const skin of GLOVE_SKINS) {
@@ -71,10 +84,6 @@ test('every glove kit preview points at a real decoded PNG for its recorded depo
         continue;
       }
       counts[kind]++;
-      assert.ok(existsSync(preview), `${skin.id} ${key} file missing: ${preview}`);
-      const png = pngSize(preview);
-      assert.ok(png.width >= 256 && png.height >= 256, `${skin.id} ${key} is ${png.width}x${png.height}`);
-      assert.ok(png.bytes > 10 * 1024, `${skin.id} ${key} looks like a placeholder`);
       if (preview.startsWith('assets/glove-skins/textures/')) {
         assert.equal(preview, shared(skin[sourceKey]), `${skin.id} ${key} names its recorded vtex decode`);
       }
@@ -83,8 +92,21 @@ test('every glove kit preview points at a real decoded PNG for its recorded depo
       `${skin.id} colour preview matches colour source presence`);
   }
   assert.deepEqual(counts, { color: 79, normal: 96 });
+});
 
-  const sharedFiles = readdirSync('assets/glove-skins/textures').filter(name => name.endsWith('.png')).sort();
+test('every glove kit preview is a real decoded PNG', NEEDS_PICTURES, () => {
+  for (const skin of GLOVE_SKINS) {
+    for (const key of ['previewColorTexture', 'previewNormalTexture']) {
+      if (!skin[key]) continue;
+      const png = pngSize(skin[key]);
+      assert.ok(png.width >= 256 && png.height >= 256, `${skin.id} ${key} is ${png.width}x${png.height}`);
+      assert.ok(png.bytes > 10 * 1024, `${skin.id} ${key} looks like a placeholder`);
+    }
+  }
+
+  const textures = gameFile('assets/glove-skins/textures');
+  assert.ok(textures, 'assets/glove-skins/textures is missing');
+  const sharedFiles = readdirSync(textures).filter(name => name.endsWith('.png')).sort();
   assert.equal(sharedFiles.length, 88, 'one shared decode per unique paint-kit colour/normal vtex');
   for (const name of sharedFiles) {
     const png = pngSize(`assets/glove-skins/textures/${name}`);

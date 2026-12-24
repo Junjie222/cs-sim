@@ -5,7 +5,7 @@
 // A notice is { killer: { name, team }, victim: { name, team }, weapon, headshot, penetrate, noscope, throughSmoke,
 // attackerBlind, inAir, suicide, local } with team 'ct' | 't', `weapon` an icon id from `weaponIconId`, and `local`
 // 'killer' (the player made the kill: red outline) or 'victim' (the player died: dark red) or null.
-import { KILL_FEED_ICONS } from './kill-feed-icons.mjs';
+import { iconUrl, noticeIcon } from './notice-icons.mjs';
 
 /** huddeathnotice.css, in px at 1080p. Padding and margins read top, right, bottom, left. */
 export const NOTICE = Object.freeze({
@@ -24,7 +24,7 @@ export const NOTICE = Object.freeze({
   worldBlur: 2,
 });
 
-/** Stratum2 Bold is Valve's face and is not shipped; Bahnschrift (Windows) is the closest DIN-style match. A machine with Stratum2 installed uses it. */
+/** Stratum2 comes from the game files of this computer (styles.css) or is installed; Bahnschrift (Windows) is the closest match without it. */
 export const NOTICE_FONT = 'Stratum2, "Stratum2 Bold", Bahnschrift, "DIN Alternate", "Segoe UI", sans-serif';
 
 /** DeathNoticeLifetime 5.0 s, DeathNoticeLocalPlayerLifetimeMod 1.5, DeathNoticeFadeOutTime 1.0 s, `.Available` fade-in 0.2 s. */
@@ -71,42 +71,104 @@ export const noticeTotalSeconds = local => noticeLifetime(local) + NOTICE_FADE_O
 // ---------------------------------------------------------------------------------------------------------
 // Player names. Opponents (and the bots that killed you) are random handles; the player's own name is never one.
 
+// Invented nicknames, mostly plain words put together; none was taken from a real player.
 const HANDLES = [
-  'Vortex', 'n0tion', 'frostbyte', 'krillz', 'Sinister', 'mAgnus', 'tr1ckshot', 'Lunar',
-  'Havoc', 'pixel', 'Zephyr', 'rav3n', 'Kestrel', 'stxrm', 'Obsidian', 'jinx',
-  'Mirage_', 'ph4ntom', 'Cobalt', 'drift', 'Nyx', 'slyfox', 'Wraith', 'b1tter',
-  'Echo', 'Fenrir', 'quasar', 'Lynx', 'ZeroCool', 'molten', 'Atlas', 'rift',
-  'Specter', 'kodiak', 'Halcyon', 'v0id', 'Jackal', 'nomad', 'Riot_', 'solaris',
-  'Talon', 'whisper', 'Onyx', 'z3ro', 'Maverick', 'cipher', 'Banshee', 'flux',
-  'Dagger', 'kyro', 'Tundra', 'rogue', 'Ember', 'blaze', 'Cypher_', 'ghost',
-  'Apex', 'smokey', 'Lotus', 'hexx', 'Orbit', 'ricochet', 'Valkyrie', 'tilt',
-  'Zenith', 'ashen', 'Marauder', 'nitro', 'Pyro', 'static', 'Reaper', 'k1ng',
-  'Falcon', 'sh4de', 'Titan', 'glitch', 'Viper_', 'moonlit', 'Brawler', 'swift',
-  'Octane', 'daze', 'Nebula', 'crux', 'Sable', 'ripley', 'Warlock', 'frag',
-  'Hydra', 'bishop', 'Inferno_', 'tempo', 'Sentinel', 'quill', 'Rook', 'dusk',
-  'Paladin', 'neon', 'Gambit', 'ozone', 'Radiant', 'clutch', 'Bolt', 'ivory',
-  'Oracle', 'flicker', 'Saber', 'mosaic', 'Typhoon', 'pulse', 'Corsair', 'axiom',
-  'Nightfall', 'bravo', 'Spartan', 'prism', 'Anvil', 'ninja', 'Cinder', 'lotus',
-  'Rampage', 'tango', 'Harbinger', 'wisp', 'Zodiac', 'gravel', 'Mythic', 'ranger',
-  'Torque', 'sparks', 'Vandal_', 'oasis', 'Kraken', 'lowkey', 'Iron', 'vesper',
-  'Tempest', 'halo', 'Basilisk', 'nimbus', 'Raptor', 'sonic', 'Cascade', 'trace',
-  'Jester', 'bounty', 'Phoenix_', 'ricky', 'Mantis', 'echoes', 'Goliath', 'dash',
-  'Argon', 'lucky', 'Condor', 'nacho', 'Tarantula', 'pogo', 'Bandit_', 'grim',
-  'Ironside', 'mochi', 'Cobra', 'peaches', 'Gunner', 'sleet', 'Stallion', 'tofu',
-  'Hunter', 'razor', 'Bruiser', 'sundown', 'Lancer', 'butter', 'Rhino', 'scout',
-  'Vector_', 'jolt', 'Cadet', 'rumble',
+  'mossKettle', 'paperotter', 'n0rthlamp', 'Tinfoil_Tim', 'gravelsoup', 'velvetbrick', 'snowplow77', 'oatmilk_andy',
+  'LanternFish', 'bentspoon', 'qu1etstorm', 'Marblefoot', 'copperyak', 'dustbunny_', 'WaxPaper', 'tr0utlake',
+  'PebbleJack', 'staticmoss', 'h0llowpine', 'CoalPigeon', 'wetsocks42', 'brassMoth', 'OrbitGoose', 'fernwhistle',
+  'saltyplank', 'Moonbucket', 'r1verstone', 'CinderCone', 'tallgrass44', 'lampshade_joe', 'OwlTunnel', 'frostedbolt',
+  'turnip_king', 'HazelByte', 'drywallfan', 's0ftthunder', 'PlumRocket', 'gutterball', 'IvoryAnvil', 'pinecone12',
+  'cloudhammer', 'RustyMitten', 'j4mjar', 'SleetFox', 'marshlight', 'BrickOtter', 'toasted_owl', 'ziplineZed',
+  'FogMachine9', 'cobaltgoose', 'n1ghtbus', 'GrapeSoda', 'knotweed', 'AmberCrow', 'slowkettle', 'WoolyBolt',
+  't1mberwolfie', 'CandleSmoke', 'pocketlint_', 'DriftWagon', 'birchbark9', 'HexagonGoose', 'magnetmoth', 'V3lvetfox',
+  'stonefruit17', 'LemonAnvil', 'wh1skerjack', 'PaperPlane_X', 'tidepool', 'RavenCrate', 'buttonmash_ed', 'GlassHeron',
+  'mudskipper7', 'IronTeapot', 'f0ggybottom', 'SparrowHawk_9', 'crumbsnatch', 'TundraToad', 'quietmango', 'NeonWalrus',
+  'stapler_steve', 'Emberquill', 'sandpaper', 'c0ldbrewed', 'VioletYak', 'boxofrain', 'MapleGrit', 'lowtide3',
+  'gumdropper', 'ThornBasket', 'p1xelmoss', 'SaffronOwl', 'hallwaykid', 'OnyxPancake', 'dimlight', 'TurboSnail',
+  'wickerchair', 'BlueGranite', 'haybale99', 'M1styCreek', 'pondwater', 'Cricketbat_', 'dustycrate', 'ZigzagZoe',
+  'applecart5', 'ShaleRunner', 'g1ngertea', 'CactusPhil', 'northernmoth', 'PolarKettle_', 'rainboot', 'SilkHammer',
+  'plankton_', 'GoldenYam', 'owlpellet42', 'StormMitten', 'b0ttlecap', 'VelcroVic', 'mildsalsa', 'QuartzOtter',
+  'cornerlamp', 'Rainbarrel_', 'tiremark_sam', 'TealTractor', 'l0stglove', 'WindowSeat', 'coppertoad', 'FrostBagel',
+  'sidewalkchalk', 'DuneBuggy', 'r4dishpatch', 'MidnightToast', 'twigsnap', 'CrimsonYak', 'ferrybell', 'IronBiscuit',
+  'bluefuse_', 'GraniteGus', 'tapwater17', 'OwlishOtto', 'k1ndling', 'SlateSparrow', 'warmsocks', 'ViolinCrab',
+  'gr4yheron', 'CedarSpark', 'halfmoon_hal', 'NickelPig', 'birdseed_', 'StaticOtter', 'marmalade7', 'DeepFryerDan',
+  'snorkel', 'Hailstone', 'w1llowbark', 'TinRobot_', 'ketchupstain', 'BronzeBadger', 'latebloomer', 'FlintMuffin',
+  'offwhite', 'GeckoRadio', 'puddlejump_', 'ArcticPlum', 'n00dlebowl', 'CharcoalKid', 'seasalt42', 'RocketTurnip',
+  'swampcooler', 'KiteString', 'meadowlark8', 'BrokenCompass', 'foxglove11', 'f1replace', 'LunarTaxi', 'doorstop',
+  'SandstonePete', 'vinegar', 'PixelHeron', 'rustbucket_', 'CopperCanoe', 'hushpuppy17', 'StormPickle', 'mothballs',
+  'b4mboozle', 'GravyTrain', 'silentradish', 'TopazTurtle', 'wafflecone3', 'HighwayMoss', 'oddsock', 'IronPelican',
+  'spudgun', 'VelvetMoose', 'camp0ut5', 'ObsidianYam', 'lakeeffect', 'TrafficCone', 'mintyfog_', 'QuailTrap',
+  'drainpipe42', 'SnowglobeSid', 'c0balt_kite', 'NimbusNed', 'hotglue', 'PepperOwl_', 'slingshot_sal', 'FossilFred',
+  'goosebump_', 'TimberTaxi', 'rainy_monday', 'BlizzardBen', 'w0odpecker11', 'CloverCrash', 'inkblot', 'HollowDrum',
+  'teaspoon', 'RidgeRunner', 'm0lasses17', 'AcornArmy', 'fogbound', 'JunkDrawer', 'grapefruit_g', 'SteelTulip',
+  'bookend_', 'LoudLibrary', 'parkbench3', 'DesertKoi', 'yarnball', 'CometCrumb', 's1destreet', 'MudflapMax',
+  'hummus_', 'TeapotTiger', 'nightheron', 'BasaltBob', 'paperclip_p', 'EchoOtter', 'tumbledry', 'ViperNoodle',
+  'oldradio_', 'PluckyDuck_', 's4wdust', 'ThunderYam', 'curbstone_', 'MossyBrick', 'freightcat11', 'LimeWagon',
+  'c4rdigan', 'BeaconBill', 'softserve', 'GlacierGoat', 'wanderpig_', 'CopperLynx', 'ashtree', 'BubblewrapBo',
+  'dr1zzle', 'HarborFox', 'potholder3', 'StarlingX', 'mapfold', 'CrunchyLeaf', 'tinwhistle_', 'DuskWagon',
+  'p0rchlight', 'OtterSpace', 'sundial', 'KnobbyKnees', 'bramble', 'RadiatorRay', 'chalkdust_', 'VelvetCrane',
+  'hedgemaze', 'PlasmaPear', 'sm0kedham', 'LadderLarry', 'crosswalk_', 'WinterMoth', 'tugboat', 'MarbleRye',
+  'gumtree_', 'FlannelFrank', 'st0plight17', 'RaccoonTax', 'duckpond', 'CobblerCole', 'windchime', 'GrizzlyPlum',
+  'moonmilk_', 'TurbineTed', 'quicksand_q', 'HazyHornet', 'l4dybird', 'PineappleP', 'stormdrain', 'OakenShoe',
+  'featherlite_', 'RubberAnchor_', 'frypan', 'CanyonCat', 'toolshed_', 'GhostPepperG', 't1cketstub', 'SableOtter',
+  'longweekend', 'PewterPuma', 'crab_apple', 'BoulderBetty', 'mistlewool_', 'HotAirBaboon', 'sn0wdrift_s', 'CorkBoard',
+  'leftovers', 'BicycleThief', 'mudpie_', 'SapphireSloth', 'nailgun_ned', 'PrairieFox', 'bathmat', 'VoltageVole',
+  'fishstick', 'RogueTeacup', 'kn1tcap_', 'MapleMoth', 'eggtimer', 'CoconutCrabby', 'barnowl', 'DieselDaisy',
+  'gr1ndstone_', 'LavaLampLou', 'papercut', 'TwilightTuna', 'swingset', 'BadgerByte', 'nutmeg42', 'StoneOtter',
+  'oilslick', 'FrozenPeas_', 'camelbell11', 'RowboatRon', 'jigsaw_j', 'VantageYak', 'c1nnamon', 'GarageGoblin',
+  'lampwick', 'SilverSpud', 'tr4mstop17', 'HickoryHank', 'ripplechip', 'OutbackOwl', 'wetcement', 'PolygonPig',
+  'foghorn_', 'CrystalCarp_', 'snailmail', 'BuffaloBen', 'tarmac_', 'RhubarbRex', 'v4nillabean', 'TrenchCoot',
+  'seagullsteal5', 'AlpineAsh', 'gravyboat', 'MeteorMike', 'bogwater_', 'QuillPig', 'sp4rkplug', 'DoubleDecaf',
+  'hillside_', 'PaperTiger_9', 'clothesline11', 'NutcrackerN', 'dampmatch', 'OceanOnion', 'b1rdbath_', 'SaddleSam',
+  'chimneysoot', 'RoundaboutR', 'walnutwill', 'ElectricEmu', 'ovenmitt3', 'ParkingLotP', 'thistle_t', 'MarmotMayor',
+  'w1ndsock', 'TempleToad', 'cr0ssword', 'VinylVulture', 'reedbed_', 'BootlegBear', 'shoelace', 'LighthouseLen',
+  'canoetrip', 'StaticSwan_', 'jellyjar42', 'FalconFluff', 'handrail', 'MammothMilk', 'gl0wstick_', 'CarpetShark',
+  'overcast_o', 'PuffinPunch', 'nightlight_n', 'RiverRadish', 'lintroller', 'SunnyShark', 'yardsale_', 'KettleKraken',
+  'drumroll17', 'OrchidOx', 'st1cker', 'MuskratMo', 'quarryman_', 'TropicTaxi', 'fencepost3', 'BlueberryBrawl',
+  'dewdrop_d', 'ArcadeAcorn', 'm0sscarpet', 'CoyoteCart', 'hailmary_h', 'PlaidPanda', 'rusthook_', 'SnowboundSeb',
+  'teacup_t', 'VortexVole', 'f1shhook', 'CabinCreek', 'greasefire_', 'WalrusWagon', 'loafers42', 'TangerineTom',
+  'snooze_btn', 'IcebergIan', 'p1llowfort', 'DesertDonut', 'earlybird_e', 'HammockHenry', 'wildoats', 'RetroRhino',
+  'cobweb_c', 'JackdawJoe', 'sl1pstream', 'PantryMoth', 'halfpipe_h', 'WhiskerWill', 'breadknife', 'OzoneOwl',
+  'thumbtack_', 'GullGang', 'ox1dized', 'SycamoreSy', 'lockernumber9', 'MangroveMax', 'drywinter_', 'TeakTiger',
+  'saucepan3', 'FirewoodFin', 'sh0ebox', 'NorthwindN', 'hopscotch', 'BanjoBadger_', 'streetlamp5', 'PeachPit',
+  'waterbed', 'KoalaKart', 'r0ofrack42', 'DustDevilDee', 'elbowroom', 'RyeBreadRy', 'campstove_', 'TinselToad',
+  'puffjacket11', 'LagoonLlama', 'quiltpatch', 'ZeppelinZak', 'mailbox_m', 'CoralComet', 'g4rlicknot', 'BisonBrew',
+  'spilledink17', 'HarvestHog', 'upstairs', 'YonderYak', 'vendingmach1ne', 'OystersOnly', 'ratchet_r', 'PlumpSwan',
+  'dirtroad_', 'FiddleFern', 'sn4pdragon', 'ToucanTim', 'coldtoast_', 'IronwoodIvy', 'treehouse_t', 'BuzzardBus',
+  'muffintin', 'RainforestRob', 'n1ckeljar9', 'CrateDigger', 'sleepytrain_', 'PistachioPat', 'halogen_h', 'ElkOnIce',
+  'cardindex', 'MintCondor_', 'sinkhole_', 'GondolaGus', 'toadstool11', 'UmbrellaUma', 'pinwheel', 'SquidInkSid',
+  'f4rmgate', 'TulipTank', 'wardrobe_w', 'CrowbarCarl', 'jumpercable', 'OtterlyDone', 'bubblebath', 'HyenaHat_',
+  'trapdoor_t', 'AniseedAl', 'scarecrow_s', 'MothOnFire', 'dishsoap', 'VolcanoVal', 'pl4tform9', 'GiraffeGrip',
+  'wetnoodle5', 'BriskWalk', 'patchcable', 'LlamaLoop', 'backporch42', 'SeaweedSean', 'cl1ffnote', 'RustedRobin',
+  'tablelamp_', 'OnionRingO', 'fluorescent', 'PelicanPie', 'squeakywheel', 'NachoAverageJoe', 't0llbooth_', 'CricketCliff',
+  'lukewarm_l', 'DriveThruDrew', 'ebbandflow17', 'BeetleBailer_', 'upsidecake', 'MuleTrain', 'cardb0ard_c', 'JuniperJay',
+  'stepladder', 'FerretFax', 'coinpurse_', 'PorcupineP', 'skylark_s', 'HotCocoaCo', 'w00denspoon', 'AvalancheAl',
+  'bargainbin', 'StingrayStu', 'dustjacket_', 'CurlyKale', 'k3ttlecorn', 'MooseCaboose', 'rumbleseat_', 'TidalTim',
+  'nosebleed_n', 'GrassyGnoll', 'pothole_p', 'InchwormIke', 'longjohns', 'LobsterLift', 'bricklayer_b', 'ZebraZone_',
+  'tr4shpanda17', 'HedgehogHal', 'coldfront', 'SundaySnail', 'rainjacket3', 'BarnacleBo', 'l1ghtbulb', 'DozerDog',
+  'TeapotTony', 'gr4velroad', 'CobbleKid', 'ShyLighthouse', 'twowetboots', 'PapayaPilot', 'lostumbrella', 'FoggyFerris',
+  'bikewithoutwheels', 'SirSoggy', 'MrHaystack', 'dadsoldcoat', 'YetiInJune', 'notyourtoast', 'HalfABagel', 'BearOnABus',
+  'sleeptil9', 'GooseOnDuty', 'mopbucket5', 'aLittleMoss', 'tenthcoffee', 'CornerTable', 'LateForDinner', 'redumbrella3',
+  'JustOneOtter', 'wrongstaircase', 'PocketGravel', 'Sixteen_Spoons', 'backseatbear', 'VeryTallShed', 'lowbattery4', 'HumbleBeet',
+  'PlankInspector', 'OakAndRye', 'squintyfox', 'BeigeAlert', 'TheSpareTire', 'warmpuddle', 'm1ntgarage', 'TaxiToNowhere',
+  'LostMyRemote', 'FridayFerry', 'c0ldporch', 'GrimCarrot', 'HeavyFeather', 'loudmoth', 'WoodenShark', 'sandy_keyboard',
+  'RainOnTuesday', 'MossyMike', 'OneMoreTram', 'FlatPancho', 'dimmerswitch', 'LongWayRound', 'softgravel', 'TinyTrombone',
+  'KettleCorny', 'brokenstapler', 'BusStopBob', 'NoSignal_Nora', 'slowelevator', 'ElevenOwls', 'WetCement88', 'lemonstaircase',
+  'QuarterPastFox', 'DryDockDan', 'rustyspoke', 'OtherwiseOtter', 'cr4ckedmug', 'GentleCrab', 'floorboard9', 'TwoLeftGloves',
+  'SmallTalkSam', 'ParcelPete', 'creakydoor', 'MondayMoose', 'hidinginahedge', 'BorrowedLadder', 'JamOnBothSides', 'pinkthermos',
+  'StuckZipper', 'WindyWendell', 'k1tchenlight', 'CousinOfOtter', 'emptyfishtank', 'PlainBiscuit', 'OverdueBook', 'sockthief',
 ];
 // Steam-style personas: made up in the way people name their accounts (plain words, jokes, leetspeak, gun and
 // map talk), so the feed reads like a public server without naming anyone.
 const PERSONAS = [
-  'big chungus', 'doinkdoink', 'xX_sn1per_Xx', 'ttv/ferret', 'certified hood classic', 'moms credit card',
+  'big chungus', 'doinkdoink', 'xX_sn1per_Xx', 'ferret in a hat', 'certified hood classic', 'moms credit card',
   'just a chill guy', '1tap merchant', 'silver forever', 'dad gamer 43', 'awp or nothing', 'kebab',
   'Sir Peeksalot', 'skins > aim', 'no mic sorry', 'eco round', 'smurfing again', 'boost me pls',
   'unranked andy', 'fps_dips', 'polish jerry', 'baguette', 'Mr. Wallbang', 'nade stack',
   'grandmas glock', 'retake king', 'tilted tuesday', 'lurk lord', 'ninja defuse', 'baiter',
   'clutch or kick', 'hold w', 'deagle diva', 'spray n pray', 'flashbang fred', 'smoke criminal',
-  'the entry frag', 'molly mayhem', 'rush b cyka', 'csgo veteran', 'boomer aim', 'tap tap tap',
-  'one deag', 'kobe', 'pls no kick', 'i carry', 'ez4me', 'wifi warrior', 'ping 240',
+  'the entry frag', 'molly mayhem', 'rush b no stop', 'csgo veteran', 'boomer aim', 'tap tap tap',
+  'one deag', 'full send', 'pls no kick', 'i carry', 'ez4me', 'wifi warrior', 'ping 240',
   'lag compensator', 'bunny hopper', 'strafe god', 'jumpthrow', 'bhop andy', 'surf daddy',
   'rat main', 'vent peeker', 'plant on me', 'save gun', 'force buy', 'full eco', 'drop me awp',
   'stack a', 'b site only', 'mid to b', 'long doors', 'catwalk', 'banana enjoyer', 'ivy rat',
@@ -115,13 +177,13 @@ const PERSONAS = [
   'xd', 'lol', 'gg wp', 'gl hf', 'nt', 'ns', 'wp', 'ff', 'brb', 'afk', 'ggez', 'ty',
   'kevin', 'steve from accounting', 'gary', 'big mike', 'lil timmy', 'uncle bob', 'tommy',
   'dmitri', 'sasha', 'vova', 'igor', 'pavel', 'alexei', 'kuba', 'mateusz', 'jonas', 'lukas',
-  'felix', 'emil', 'oskar', 'henrik', 'mads', 'rasmus', 'tobias', 'jesper', 'mikkel', 'pierre',
-  'theo', 'lucas_fr', 'diego', 'pablo', 'mateo', 'joao', 'gabriel', 'rafael', 'thiago',
+  'felix', 'emil', 'otto', 'henrik', 'mads', 'rasmus', 'tobias', 'jesper', 'mikkel', 'pierre',
+  'theo', 'gaston', 'diego', 'pablo', 'mateo', 'joao', 'gabriel', 'rafael', 'thiago',
   'kenji', 'haruto', 'minjun', 'jiho', 'wei', 'chen', 'arjun', 'rohan', 'ahmed', 'omar',
   'yusuf', 'emre', 'kaan', 'burak', 'nikola', 'luka', 'marko', 'stefan', 'andrei', 'bogdan',
   'pepega', 'kekw', 'monkaS', 'copium', 'sadge', 'pog', 'catJAM', 'peepoHappy', 'omegalul',
   'shrek', 'donkey', 'sigma', 'goblin', 'gremlin', 'potato', 'toaster', 'microwave',
-  'fridge', 'lamp', 'chair', 'carrot', 'pickle', 'noodle', 'dumpling', 'burrito', 'taco',
+  'fridge', 'lamp', 'chair', 'carrot', 'pickle', 'noodle', 'dumpling', 'burrito', 'quesadilla',
   'nugget', 'waffle', 'pancake', 'muffin', 'cookie', 'brownie', 'donut', 'bagel', 'pretzel',
   'mango', 'kiwi', 'banana', 'coconut', 'avocado', 'cabbage', 'onion', 'garlic', 'pepper',
   'xX_Dark_Xx', 'xXProSniperXx', 'x_Shadow_x', 'NoScope420', 'HeadHunter99', 'Killer2007',
@@ -135,7 +197,7 @@ const PERSONAS = [
   'old man jenkins', 'wife said 1 more', 'gf is calling', 'mom says bed', 'homework later',
   'school tomorrow', 'night shift', 'work at 6', 'insomnia', 'caffeine', 'energy drink',
   'monster', 'redbull', 'coffee', 'tea time', 'milk', 'juice', 'soda', 'water bottle',
-  'Swedish Chef', 'Danish Pastry', 'Finnish Line', 'Polish Cow', 'French Toast', 'German Engineering',
+  'Swedish Meatball', 'Danish Pastry', 'Finnish Line', 'Polish Cow', 'French Toast', 'German Engineering',
   'Brazilian Ping', 'Russian Roulette', 'Aussie Mate', 'Kiwi Bird', 'Canadian Sorry', 'Texas Toast',
   'bot jeff', 'not a bot', 'definitely human', 'real player', 'trust me', 'vac proof',
   'overwatch victim', 'reported', 'prime', 'non prime', 'fresh account', 'level 1',
@@ -232,21 +294,21 @@ export function weaponIconId({ name = '', category = '' } = {}) {
   let id = WEAPON_ICONS[key];
   if (!id && category === 'Melee') id = key.includes('karambit') ? 'knife_karambit' : key.includes('butterfly') ? 'knife_butterfly' : 'knife';
   id ??= CATEGORY_ICONS[category] ?? 'knife';
-  return KILL_FEED_ICONS[id] ? id : 'knife';
+  return noticeIcon(id) ? id : 'knife';
 }
 
 const iconUrls = new Map();
 /** A data: URL for an icon, for <img> and canvas drawing. Null for an id that is not in the set. */
 export function noticeIconUrl(id) {
-  const icon = KILL_FEED_ICONS[id];
+  const icon = noticeIcon(id);
   if (!icon) return null;
-  if (!iconUrls.has(id)) iconUrls.set(id, `data:image/svg+xml;charset=utf-8,${encodeURIComponent(icon.svg)}`);
-  return iconUrls.get(id);
+  if (!iconUrls.has(icon)) iconUrls.set(icon, iconUrl(icon));
+  return iconUrls.get(icon);
 }
 
 /** An icon's width at the notice's 24 px height, in 1080p px. */
 export function noticeIconWidth(id) {
-  const icon = KILL_FEED_ICONS[id];
+  const icon = noticeIcon(id);
   return icon ? icon.width * NOTICE.iconHeight / icon.height : 0;
 }
 
@@ -257,7 +319,7 @@ export function noticeIconWidth(id) {
  */
 export function noticeParts(notice) {
   const parts = [];
-  const icon = (id, extra) => { if (KILL_FEED_ICONS[id]) parts.push({ kind: 'icon', id, ...extra }); };
+  const icon = (id, extra) => { if (noticeIcon(id)) parts.push({ kind: 'icon', id, ...extra }); };
   if (notice.attackerBlind) icon('blind_kill');
   if (!notice.suicide) parts.push({ kind: 'name', text: notice.killer.name, team: notice.killer.team, killer: true });
   if (notice.inAir) icon('inairkill', { marginRight: NOTICE.inAir.marginRight, lift: NOTICE.inAir.lift });

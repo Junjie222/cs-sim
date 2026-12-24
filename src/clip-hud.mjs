@@ -2,7 +2,7 @@
 // movement key overlay, the player's crosshair, a kill feed and a caption. All draw on a 2D canvas so the preview and the export match exactly.
 
 import { drawCrosshair } from './crosshair.mjs';
-import { KILL_FEED_ICONS } from './kill-feed-icons.mjs';
+import { NOTICE_ICON_IDS } from './notice-icons.mjs';
 import { labelFont, NOTICE, NOTICE_FONT, noticeIconUrl, noticeIconWidth, noticeParts } from './kill-notice.mjs';
 
 export const KEY_BITS = Object.freeze({ forward: 1, back: 2, left: 4, right: 8, jump: 16, crouch: 32, walk: 64 });
@@ -149,18 +149,18 @@ export function drawClipHud(context, { speed = null, keys = null, crosshair = nu
 
 const noticeImages = new Map();
 function noticeImage(id) {
-  if (!noticeImages.has(id)) {
-    const url = noticeIconUrl(id);
+  const url = noticeIconUrl(id);
+  if (!noticeImages.has(url)) {
     if (!url || typeof Image === 'undefined') return null;
     const image = new Image();
     image.src = url;
-    noticeImages.set(id, image);
+    noticeImages.set(url, image);
   }
-  return noticeImages.get(id);
+  return noticeImages.get(url);
 }
 
 /** Starts decoding every kill feed icon; resolves when they can all be drawn. Await it before rendering frames. */
-export function preloadNoticeIcons(ids = Object.keys(KILL_FEED_ICONS)) {
+export function preloadNoticeIcons(ids = NOTICE_ICON_IDS) {
   return Promise.all(ids.map(id => noticeImage(id)?.decode().catch(() => {})));
 }
 

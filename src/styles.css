@@ -1,4 +1,5 @@
-/* The in-game HUDs keep their own faces (Stratum2 for CS:GO Scaleform, Nexa when installed). */
+/* The in-game HUDs keep their own faces: the game's Stratum2 when it is among this computer's game files (assets/scaleform), else what
+   the font lists name after it; Nexa when installed. */
 @font-face {
   font-family: 'Stratum2';
   src: url('../assets/scaleform/fonts/Stratum2Regular.ttf') format('truetype');
@@ -169,14 +170,7 @@ body:not(.screen-menu) .lobby,
   backdrop-filter: blur(10px);
 }
 .brand-lockup { display: flex; align-items: center; gap: 10px; }
-.brand-mark { display: grid; place-items: center; }
-.brand-mark-cs {
-  width: 28px;
-  height: 28px;
-  border-radius: 6px;
-  background: linear-gradient(135deg, rgba(53, 133, 230, 0.22), rgba(245, 176, 65, 0.18));
-  border: 1px solid rgba(226, 232, 240, 0.14);
-}
+.brand-mark { display: block; }
 .brand-lockup h1 { font-size: 16px; letter-spacing: 0.01em; }
 .lobby-badge {
   padding: 2px 8px;
@@ -1165,7 +1159,7 @@ body:not(.screen-menu) .lobby,
   --mid-shade: rgb(5 7 9 / calc(.86 * var(--sf-bg-alpha)));
   --fade: linear-gradient(90deg, var(--shade), var(--mid-shade) 62%, transparent);
   --fade-right: linear-gradient(270deg, var(--shade), var(--mid-shade) 48%, transparent);
-  color: var(--sf-hud-color, #96c8ff); font: 700 18px/1 Stratum2, sans-serif;
+  color: var(--sf-hud-color, #96c8ff); font: 700 18px/1 Stratum2, Bahnschrift, sans-serif;
   text-shadow: 0 1px 2px #000a;
 }
 #csgo-hud > [id^="sf-"] { position: absolute; zoom: var(--sf-scale, 1); }
@@ -1238,7 +1232,7 @@ body:not(.screen-menu) .lobby,
 .sf-slot b { align-self: start; font-weight: 700; }
 .sf-slot img { width: auto; height: 48px; max-width: 172px; object-fit: contain; transform: scaleX(-1);
   filter: brightness(0) invert(.35); }
-.sf-slot span { display: none; font: 700 18px/1.15 Stratum2, sans-serif; letter-spacing: -.4px; }
+.sf-slot span { display: none; font: 700 18px/1.15 Stratum2, Bahnschrift, sans-serif; letter-spacing: -.4px; }
 .sf-slot.selected {
   background: linear-gradient(270deg, rgb(8 10 12 / calc(.46 * var(--sf-bg-alpha))), transparent);
   animation: sf-equip .15s ease-out;
@@ -1257,6 +1251,10 @@ body:not(.screen-menu) .lobby,
   width: 22px; height: 22px; background: currentColor;
   mask: url('../assets/scaleform/ui/bullet.svg') center / contain no-repeat;
 }
+/* Without the game files (assets/scaleform) the HUD has a plain bullet and team colours behind the counters. */
+.plain-hud #sf-rounds i { mask: none; width: 6px; height: 18px; margin: 2px 8px; border-radius: 4px 4px 1px 1px; }
+.plain-hud #sf-ct { background: linear-gradient(#5b8fc266, #1a2c40cc); }
+.plain-hud #sf-t { background: linear-gradient(#c9a24a66, #40330fcc); }
 #sf-rounds .spent { opacity: .2; }
 #sf-ammo.loading #sf-rounds { animation: sf-reload .4s alternate infinite; }
 @keyframes sf-reload { to { opacity: .25; } }

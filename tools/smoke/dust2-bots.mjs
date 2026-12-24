@@ -3,8 +3,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
 import path from 'node:path';
+import { mapsFolder } from '../library-path.mjs';
 
 import { loadPlayerClips } from '../../src/player-clips.mjs';
 import { loadEmbeddedGlb, loadMapLocations } from '../../src/local-scene.mjs';
@@ -13,7 +13,7 @@ import { createMatch, MAP_SITES, resetRound, selectCourseTeam, stepMatch } from 
 import { deriveMeshCollision, resolveTeamSpawns } from '../../src/mesh-collision.mjs';
 import { createPlayer, TICK_RATE } from '../../src/movement.mjs';
 
-const root = path.join(homedir(), 'Documents', 'cs-sim', 'maps', 'de_dust2');
+const root = path.join(mapsFolder(), 'de_dust2');
 const id = 'local-dust2';
 const bytes = await readFile(path.join(root, 'scene.glb'));
 const hash = createHash('sha256').update(bytes).digest('hex');

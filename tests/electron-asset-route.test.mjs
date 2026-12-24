@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -16,24 +17,24 @@ function loadResolver() {
   const cut = source.indexOf('app.whenReady()')
   assert.ok(cut > 0, 'main.cjs should still register the sandbox handler in app.whenReady()')
   const electron = {
-    app: { commandLine: { appendSwitch() {} }, isPackaged: false, requestSingleInstanceLock: () => true, quit() {} },
+    app: { commandLine: { appendSwitch() {}, hasSwitch: () => false }, isPackaged: false, requestSingleInstanceLock: () => true, quit() {}, setPath() {}, getPath: name => name },
     BrowserWindow: class {}, dialog: {}, net: {}, protocol: { registerSchemesAsPrivileged() {} }, session: {}, shell: {},
   }
   const fakeRequire = id => {
     if (id === 'electron') return electron
-    if (id === './legacy-pov-maps.json' || id === './asset-folders.json') return require(`../src/${id.slice(2)}`)
+    if (['./legacy-pov-maps.json', './asset-folders.json', './app-folders.cjs'].includes(id)) return require(`../src/${id.slice(2)}`)
     if (id.startsWith('node:')) return require(id)
     return {}
   }
   const context = vm.createContext({ URL, require: fakeRequire, process: { env: {} } })
   vm.runInContext(
-    `${source.slice(0, cut)}\n;globalThis.__route = { resolveSandboxAsset, files, assetFolders, registerPackFile, packFileFor, mapLoadFiles };`,
+    `${source.slice(0, cut)}\n;globalThis.__route = { resolveSandboxAsset, servedFile, files, assetFolders, registerPackFile, packFileFor, mapLoadFiles };`,
     context,
   )
   return context.__route
 }
 
-const { resolveSandboxAsset, files, assetFolders, registerPackFile, packFileFor, mapLoadFiles } = loadResolver()
+const { resolveSandboxAsset, servedFile, files, assetFolders, registerPackFile, packFileFor, mapLoadFiles } = loadResolver()
 const appRoot = path.resolve(root, 'test-app-root')
 
 test('armory only exposes the listed local material sheets', () => {
@@ -45,7 +46,7 @@ test('armory only exposes the listed local material sheets', () => {
 })
 
 test('sandbox asset folders allow glove skins, weapon icons, finish swatches and blood decals', () => {
-  assert.deepEqual([...assetFolders].sort(), ['/assets/audio/gokz/', '/assets/audio/steps/', '/assets/audio/world/', '/assets/blood-decals/', '/assets/finishes/', '/assets/glove-skins/', '/assets/impact-fx/', '/assets/map-thumbs/', '/assets/scaleform/', '/assets/utility/', '/assets/weapon-icons/'])
+  assert.deepEqual([...assetFolders].sort(), ['/assets/audio/gokz/', '/assets/audio/steps/', '/assets/audio/world/', '/assets/blood-decals/', '/assets/finishes/', '/assets/glove-skins/', '/assets/impact-fx/', '/assets/kill-feed/', '/assets/map-thumbs/', '/assets/scaleform/', '/assets/scope/', '/assets/utility/', '/assets/weapon-icons/'])
   assert.equal(resolveSandboxAsset(appRoot, 'sandbox://studio/assets/glove-skins/sport-frosty/sport_frosty_color.png'),
     path.join(appRoot, 'assets', 'glove-skins', 'sport-frosty', 'sport_frosty_color.png'))
   assert.equal(resolveSandboxAsset(appRoot, 'sandbox://studio/assets/weapon-icons/0.svg'),
@@ -81,17 +82,28 @@ test('sandbox asset traversal cannot escape the allowlisted folder', () => {
   ]) assert.equal(resolveSandboxAsset(appRoot, url), null, url)
 })
 
-test('sandbox protocol handler uses the shared resolver and packaged builds include every asset folder', () => {
+test('sandbox protocol handler uses the shared resolver and asks the player\'s library for game files', () => {
   assert.match(source, /protocol\.registerSchemesAsPrivileged\(\[\{ scheme: 'sandbox', privileges: \{[^}]*standard: true,[^}]*secure: true,[^}]*supportFetchAPI: true[^}]*\} \}\]\)/)
-  assert.match(source, /protocol\.handle\('sandbox', async request => \{[\s\S]*?const file = resolveSandboxAsset\(app\.getAppPath\(\), request\.url\);\s*if \(!file\) return new Response\(null, \{ status: 404 \}\);/)
+  assert.match(source, /protocol\.handle\('sandbox', async request => \{[\s\S]*?const file = await servedFile\(app\.getAppPath\(\), await gameFiles, request\.url\);\s*if \(!file\) return new Response\(null, \{ status: 404 \}\);/)
   // Pack files are served only by registered token, and only while the checked file is unchanged.
   assert.match(source, /const packFile = packFileFor\(request\.url\);\s*if \(packFile\) \{\s*if \(!await fileStillMatches\(packFile\)\) return new Response\(null, \{ status: 409 \}\);/)
   assert.match(source, /\/\^\\\/pack\\\/\(\[0-9a-f-\]\{36\}\)\$\//)
-  const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'))
-  for (const glob of ['assets/glove-skins/**/*.png', 'assets/finishes/**/*.png', 'assets/weapon-icons/**/*.svg']) {
-    assert.ok(pkg.build.files.includes(glob), `package.json build.files includes ${glob}`)
-  }
-  // tests/packaged-assets.test.mjs runs the shared folder list against every asset path the renderer asks for.
+  assert.match(source, /const gameFiles = gameFilesFolder\(app\.getPath\('documents'\)\);/)
+})
+
+test('a game file is served from the library when it is there, and nothing else ever is', async t => {
+  const work = mkdtempSync(path.join(tmpdir(), 'cs-sim-route-'))
+  t.after(() => rmSync(work, { recursive: true, force: true }))
+  const library = path.join(work, 'game-files')
+  const put = file => { mkdirSync(path.dirname(path.join(library, file)), { recursive: true }); writeFileSync(path.join(library, file), 'x') }
+  const sheet = 'assets/legacy-pov/ak47/ak47_color_psd_1f318532.png'
+  for (const file of ['assets/scope/circle.png', sheet, 'assets/icon.svg', 'index.html', 'build/renderer.js']) put(file)
+  const served = file => servedFile(appRoot, library, `sandbox://studio/${file}`)
+  assert.equal(await served('assets/scope/circle.png'), path.join(library, 'assets', 'scope', 'circle.png'))
+  assert.equal(await served(sheet), path.join(library, sheet))
+  assert.equal(await served('assets/scope/lens.jpg'), path.join(appRoot, 'assets', 'scope', 'lens.jpg'), 'a missing one falls to the checkout')
+  for (const own of ['assets/icon.svg', 'index.html', 'build/renderer.js']) assert.equal(await served(own), path.join(appRoot, own), 'the library cannot replace the app')
+  assert.equal(await served('assets/scope/..%2f..%2findex.html'), null)
 })
 
 test('a map read keeps its own pack tokens, so armory files never push a loading map\'s layers out', () => {

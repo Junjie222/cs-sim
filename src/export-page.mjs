@@ -109,7 +109,7 @@ export function createExportPage({ $, editor, host }) {
   let folderName = '';
   const fileName = field({ label: 'File name', title: 'The name of what this take saves. Empty, it says the map, the kills or the movement, and the day. A number is added when the name is taken.',
     commit(text) { host.setName(text); refresh(); } });
-  const folderRow = buttons([{ text: 'Change…', title: 'Choose where renders and frames go', run: () => folder('choose') }, { text: 'Use Videos', title: 'Back to Videos\\cs-sim', run: () => folder('reset') }]);
+  const folderRow = buttons([{ text: 'Change…', title: 'Choose where renders and frames go', run: () => folder('choose') }, { text: 'Use Videos', title: 'Back to the folder in Videos', run: () => folder('reset') }]);
   const ownFolder = check({ label: 'Make a folder for each video', title: 'Each video goes in a new folder with its name, together with its look and layers',
     change: on => folder(on ? 'separate' : 'together') });
   if (studio.outputFolder) saving.append(fileName.el, where, folderRow, ownFolder.el); else saving.hidden = true;

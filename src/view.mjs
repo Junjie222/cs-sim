@@ -44,8 +44,6 @@ import { followPieces, gripRig, holdClipNames, holdStance, reachLeftHand, restor
 import { normalizeRagdollTuning } from './ragdoll-tuning.mjs';
 import { poseRagdoll, warmRagdoll } from './actor-ragdoll.mjs';
 import { applyGloveStyle, bindTeamSleeves, gloveRigFor as gloveRigForMap, gloveStyleId, sleeveForStyle } from './gloves.mjs';
-import { SCOPE_CIRCLE_URL } from './scope-circle.mjs';
-import { SCOPE_LENS_URL } from './scope-lens.mjs';
 import { createImpactFx } from './impact-fx.mjs';
 import { createUtilityFx } from './utility-fx.mjs';
 import { LONG_DEAD_SECONDS } from './death-clips.mjs';
@@ -1395,12 +1393,13 @@ function createScopeView() {
   const scene = new THREE.Scene();
   scene.name = 'OperatorScope';
   const camera = new THREE.Camera();
+  // The game's scope ring and lens dirt, from this computer's game files. Without them the shader draws a plain ring.
   const scopeCircle = typeof document === 'undefined'
     ? new THREE.Texture()
-    : new THREE.TextureLoader().load(SCOPE_CIRCLE_URL);
+    : new THREE.TextureLoader().load('assets/scope/circle.png');
   const scopeLens = typeof document === 'undefined'
     ? new THREE.Texture()
-    : new THREE.TextureLoader().load(SCOPE_LENS_URL);
+    : new THREE.TextureLoader().load('assets/scope/lens.jpg');
   for (const texture of [scopeCircle, scopeLens]) {
     texture.colorSpace = THREE.NoColorSpace;
     texture.minFilter = texture.magFilter = THREE.LinearFilter;
@@ -1463,7 +1462,7 @@ function createScopeView() {
   // scope does. Call with the target the warm-up draws into bound, so the program matches the screen's.
   function warm(renderer) {
     return renderer.compileAsync(scene, camera).then(() => {
-      for (const texture of [scopeCircle, scopeLens]) renderer.initTexture(texture);
+      for (const texture of [scopeCircle, scopeLens]) if (texture.image) renderer.initTexture(texture);
     });
   }
   return { draw, warm, dispose() {
