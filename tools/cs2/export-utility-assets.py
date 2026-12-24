@@ -1,6 +1,6 @@
 """Packs what CS2's grenades look like into two textures for src/utility-fx.mjs.
 
-    py -3 tools/cs2/export-utility-assets.py [--s2v <Source2Viewer-CLI.exe>] [--vpk <pak01_dir.vpk>] [--work <folder>]
+    py -3 tools/cs2/export-utility-assets.py [--s2v <Source2Viewer-CLI.exe>] [--cs2 <CS2 folder> | --vpk <pak01_dir.vpk>] [--work <folder>]
 
 Decompiles the game's own flipbooks and noise (or reuses a decompiled copy in --work), then writes:
   assets/utility/sprites.webp  16 x 14 cells of 128 px: fire, explosion and smoke flipbooks, 16 evenly spaced frames each,
@@ -17,6 +17,12 @@ import sys
 from pathlib import Path
 
 from PIL import Image
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cs2_game import HELP as CS2_HELP, game_vpk  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from library_path import game_files  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 CELL, MARGIN, COLUMNS, FRAMES = 128, 2, 16, 16
@@ -99,7 +105,8 @@ def noise_volume(folder, size=64):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--s2v', default=str(ROOT / 'build/counter-strike-export/source2viewer-cli/Source2Viewer-CLI.exe'))
-    parser.add_argument('--vpk', default=str(ROOT / 'build/counter-strike-export/cs2-live/game/csgo/pak01_dir.vpk'))
+    parser.add_argument('--cs2', help=CS2_HELP)
+    parser.add_argument('--vpk', help='pak01_dir.vpk to read instead of the one in the CS2 folder')
     parser.add_argument('--work', default=str(ROOT / 'build/cs2-utility'))
     args = parser.parse_args()
     work = Path(args.work)
@@ -107,7 +114,7 @@ def main():
     for part in [PARTICLE + name for name in FOLDERS] + [NOISE]:
         parent = (work / part) if part.endswith('/') else (work / part).parent
         if not parent.exists() or not any(parent.rglob('*.png')):
-            subprocess.run([args.s2v, '-i', args.vpk, '-f', part, '-d', '-o', str(work), '-q'], check=True)
+            subprocess.run([args.s2v, '-i', args.vpk or str(game_vpk(args.cs2)), '-f', part, '-d', '-o', str(work), '-q'], check=True)
 
     cells, table = [], {}
     for name, file, sequences in BOOKS:
@@ -123,7 +130,7 @@ def main():
     for index, cell in enumerate(cells):
         atlas.paste(cell, (index % COLUMNS * CELL, index // COLUMNS * CELL))
 
-    out = ROOT / 'assets/utility'
+    out = game_files('assets/utility')
     out.mkdir(parents=True, exist_ok=True)
     atlas.save(out / 'sprites.webp', quality=90, alpha_quality=95, method=6, exact=True)
     noise_volume(work / 'materials/dev/noise').save(out / 'noise.png', optimize=True)

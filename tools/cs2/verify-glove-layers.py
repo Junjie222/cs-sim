@@ -14,10 +14,12 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import struct
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from library_path import maps_folder  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 LAYERS = [
@@ -215,7 +217,7 @@ def verify_packed_structure(layer: str, glove: str, expected_joints: int, data: 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--maps-dir", type=Path, default=Path(os.environ.get("USERPROFILE", Path.home())) / "Documents" / "cs-sim" / "maps")
+    parser.add_argument("--maps-dir", type=Path, default=maps_folder())
     parser.add_argument("--json", type=Path)
     args = parser.parse_args()
     maps = args.maps_dir

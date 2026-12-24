@@ -26,7 +26,10 @@ import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
 HERE = Path(__file__).resolve().parent
-OUT = HERE.parents[1] / 'assets/scaleform/overviews'
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from library_path import game_files  # noqa: E402
+
+OUT = game_files('assets/scaleform/overviews')
 SIZE = 512
 IMAGES = 'panorama/images/overheadmaps'
 

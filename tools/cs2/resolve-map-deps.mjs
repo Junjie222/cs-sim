@@ -1,6 +1,6 @@
-// Lists the pak01 archives a CS2 map export still needs.
-// usage: node resolve-map-deps.mjs <world.glb> <export.log> <entities.vents|-> <pak01 index> <csgo dir> <out filelist>
-// The index lines are "NNN path" (tools in build/counter-strike-export/index-vpk.py print them).
+// Lists the pak01 archives a CS2 map export needs that the installed game lacks.
+// usage: node resolve-map-deps.mjs <world.glb> <export.log> <entities.vents|-> <pak01 index> <csgo dir> <out list>
+// The index lines are "NNN path" (index-vpk.py prints them).
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -63,4 +63,4 @@ const missing = [...needed].sort((a, b) => a - b)
   .map(archive => `pak01_${String(archive).padStart(3, '0')}.vpk`)
   .filter(file => !fs.existsSync(path.join(csgoDir, file)));
 fs.writeFileSync(out, missing.map(file => `game/csgo/${file}`).join('\n') + (missing.length ? '\n' : ''));
-console.log(JSON.stringify({ ...reasons, unmatchedTextures: reasons.unmatchedTextures.length, archives: needed.size, download: missing.length }));
+console.log(JSON.stringify({ ...reasons, unmatchedTextures: reasons.unmatchedTextures.length, archives: needed.size, missing: missing.length }));

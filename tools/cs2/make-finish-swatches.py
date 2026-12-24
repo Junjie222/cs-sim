@@ -37,10 +37,13 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from library_path import game_files  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_TEXTURES = ROOT / "build" / "finishes" / "textures"
 DEFAULT_KITS = ROOT / "build" / "finishes" / "kits.json"
-DEFAULT_OUT = ROOT / "assets" / "finishes"
+DEFAULT_OUT = game_files("assets/finishes")
 DEFAULT_REPORT = ROOT / "build" / "finishes" / "swatches-report.json"
 
 SWATCH_SIZE = 96

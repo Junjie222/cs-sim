@@ -15,16 +15,16 @@
 // for pins, vents, labels and speaker grilles. No textures, materials or animation data are read.
 
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gameFiles, mapsFolder } from '../library-path.mjs';
 
 const USAGE = `Usage: node tools/cs2/render-weapon-icons.mjs [options]
 
   --map <name>       Installed pack to read (default de_mirage)
   --maps-dir <dir>   Directory holding the installed packs
-                     (default %USERPROFILE%\\Documents\\cs-sim\\maps)
-  --out <dir>        Output directory (default assets/weapon-icons)
+                     (default: the app's maps folder, tools/library-path.mjs)
+  --out <dir>        Output directory (default assets/weapon-icons in the app's game-files folder)
   --slots <list>     Only render these comma-separated slots, e.g. 0,1,12,74
   --help             Show this help
 
@@ -45,10 +45,9 @@ if (args.has('--help')) { console.log(USAGE); process.exit(0); }
 const KNOWN_OPTIONS = new Set(['--map', '--maps-dir', '--out', '--slots']);
 for (const key of args.keys()) if (!KNOWN_OPTIONS.has(key)) throw new Error(`Unknown option: ${key}`);
 
-const mapsDir = path.resolve(args.get('--maps-dir') ?? process.env.VALORANT_SOURCE_MAPS ??
-  path.join(os.homedir(), 'Documents', 'cs-sim', 'maps'));
+const mapsDir = path.resolve(args.get('--maps-dir') ?? process.env.VALORANT_SOURCE_MAPS ?? mapsFolder());
 const mapName = args.get('--map') ?? 'de_mirage';
-const outDir = path.resolve(args.get('--out') ?? path.join(root, 'assets', 'weapon-icons'));
+const outDir = path.resolve(args.get('--out') ?? gameFiles('assets/weapon-icons'));
 const slotFilter = args.has('--slots')
   ? new Set(String(args.get('--slots')).split(',').map(value => {
     const slot = Number(value.trim());

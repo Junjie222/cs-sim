@@ -15,6 +15,7 @@ import { createRequire } from 'node:module';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { gameFiles } from '../library-path.mjs';
 import { launchApp, sleep } from './app-session.mjs';
 
 const require = createRequire(import.meta.url);
@@ -34,7 +35,7 @@ const codes = args.filter(arg => !arg.startsWith('--'));
 const unknown = args.find(arg => arg.startsWith('--') && arg !== '--all');
 if (unknown) throw new Error(`Unknown option ${unknown}: the options are --all, --limit <n> and --pick <n>.`);
 
-const thumbDir = path.resolve('assets/map-thumbs');
+const thumbDir = gameFiles('assets/map-thumbs');
 const outDir = path.resolve('build/thumb-capture');
 await fs.mkdir(thumbDir, { recursive: true });
 await fs.mkdir(outDir, { recursive: true });

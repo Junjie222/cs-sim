@@ -23,7 +23,7 @@ Writes:
 The pictures are the game's, so they stay out of git like the other CS2 textures.
 
 Usage:
-  python tools/cs2/export-impact-fx.py [--game <pak01_dir.vpk>] [--cache build/cs2-impact-fx]
+  python tools/cs2/export-impact-fx.py [--cs2 <CS2 folder> | --game <pak01_dir.vpk>] [--cache build/cs2-impact-fx]
 """
 
 from __future__ import annotations
@@ -35,10 +35,17 @@ import math
 import re
 import struct
 import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
 from PIL import Image
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cs2_game import HELP as CS2_HELP, game_vpk  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from library_path import game_files  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 UNIT = 0.0254
@@ -133,8 +140,8 @@ def decompile(args, prefixes, *extra, stamp):
     if done.exists():
         return
     for start in range(0, len(prefixes), 40):
-        # The viewer's exit code also counts files whose archive is not here; what is missing is reported when it is used.
-        subprocess.run([str(args.viewer), '-i', str(args.game), '-f', ','.join(prefixes[start:start + 40]), '-d',
+        # The viewer's exit code also counts files it could not read; what is missing is reported when it is used.
+        subprocess.run([str(args.viewer), '-i', str(args.game or game_vpk(args.cs2)), '-f', ','.join(prefixes[start:start + 40]), '-d',
                         '-o', str(args.cache), '-q', *extra], cwd=args.cache, stdout=subprocess.DEVNULL)
     done.write_text('')
 
@@ -664,9 +671,10 @@ def weapon_rows(folder, missing):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--viewer', type=Path, default=ROOT / 'build/counter-strike-export/source2viewer-cli/Source2Viewer-CLI.exe')
-    parser.add_argument('--game', type=Path, default=ROOT / 'build/counter-strike-export/cs2-live/game/csgo/pak01_dir.vpk')
+    parser.add_argument('--cs2', help=CS2_HELP)
+    parser.add_argument('--game', type=Path, help='pak01_dir.vpk to read instead of the one in the CS2 folder')
     parser.add_argument('--cache', type=Path, default=ROOT / 'build/cs2-impact-fx')
-    parser.add_argument('--out', type=Path, default=ROOT / 'assets/impact-fx')
+    parser.add_argument('--out', type=Path, default=game_files('assets/impact-fx'))
     parser.add_argument('--table', type=Path, default=ROOT / 'src/impact-fx-table.mjs')
     args = parser.parse_args()
     args.cache = args.cache.resolve()

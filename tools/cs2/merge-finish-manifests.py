@@ -148,7 +148,6 @@ def result_quality(result: dict) -> tuple:
 
 def merge(manifests: list[tuple[Path, dict]], kits_by_id: dict[str, dict]) -> tuple[dict, dict]:
     best: dict[str, tuple[tuple, dict, Path]] = {}
-    downloads: list[dict] = []
     errors: list[str] = []
     sources: list[dict] = []
     for path, manifest in manifests:
@@ -157,10 +156,8 @@ def merge(manifests: list[tuple[Path, dict]], kits_by_id: dict[str, dict]) -> tu
             "slot": manifest.get("slot"),
             "weapon": manifest.get("weapon"),
             "selected": (manifest.get("counts") or {}).get("selected", 0),
-            "downloads": len(manifest.get("downloads") or []),
             "errors": len(manifest.get("errors") or []),
         })
-        downloads.extend(manifest.get("downloads") or [])
         for error in manifest.get("errors") or []:
             errors.append(f"{path.name}: {error}")
         for result in manifest.get("results") or []:
@@ -193,7 +190,6 @@ def merge(manifests: list[tuple[Path, dict]], kits_by_id: dict[str, dict]) -> tu
         "sources": sources,
         "counts": counts,
         "results": merged_results,
-        "downloads": downloads,
         "errors": errors,
     }, {"sources": sources}
 
@@ -305,7 +301,7 @@ def main(argv: list[str] | None = None) -> int:
     for row in sorted(report["slots"].values(), key=lambda item: item["slot"]):
         print(f"  slot {row['slot']:>3} {row['name']:<14} {row['extractedComplete']}/{row['declaredComplete']} "
               f"pngBytes={row['pngBytes']:,}")
-    print(f"downloads recorded: {len(merged['downloads'])}, errors: {len(merged['errors'])}")
+    print(f"errors: {len(merged['errors'])}")
 
     if args.dry_run:
         return 0

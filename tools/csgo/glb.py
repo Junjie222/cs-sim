@@ -33,6 +33,8 @@ class Glb:
         self.offset = 0
         self.shared = {}
         self.pool, self.pictures = ThreadPoolExecutor(4), []
+        # The generator keeps the project's first name: it is part of the file, so of the scene hashes that recorded takes and the
+        # map layers refer to.
         self.doc = {'asset': {'version': '2.0', 'generator': 'strafe-studio csgo converter'}, 'scene': 0,
                     'scenes': [{'nodes': []}], 'nodes': [], 'meshes': [], 'materials': [], 'textures': [], 'images': [],
                     'samplers': [], 'accessors': [], 'bufferViews': [],

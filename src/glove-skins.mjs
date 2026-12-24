@@ -1,14 +1,14 @@
-// Real CS2 glove materials and glove skins, read from depot 2347770 (app 730,
-// manifest 5999080774450858427, 2026-12-07) with Source2Viewer-CLI.
+// Real CS2 glove materials and glove skins, read from the game files of 2026-12-07
+// with Source2Viewer-CLI.
 //
-// Paths are Source resource paths. The depot stores each as `<path>_c`
+// Paths are Source resource paths. The game stores each as `<path>_c`
 // (foo.vtex -> foo.vtex_c, foo.vmat -> foo.vmat_c), which is what `sourcePath`
 // and `compositePath` already use. A paint kit builds its colour from its own
 // texture set; when `colorTexture` is null the shader uses `colorTints`
 // (g_vColorTint* / g_vId*Color) instead of an authored colour map.
 // `previewColorTexture` / `previewNormalTexture` are real Source2Viewer-CLI PNG
 // decodes under assets/glove-skins: shared color/normal maps live in
-// assets/glove-skins/textures (one file per depot .vtex), and the original
+// assets/glove-skins/textures (one file per .vtex), and the original
 // per-kit sample previews stay in assets/glove-skins/<id>/. Every paint kit has
 // a normal preview; kits whose `colorTexture` is null (tint-only shaders) have
 // only a normal preview.

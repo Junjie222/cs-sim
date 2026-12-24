@@ -18,9 +18,12 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from library_path import game_files  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / 'build/counter-strike-export/weapon-export-raw/weapons/models'
-TARGET = ROOT / 'assets/legacy-pov'
+TARGET = game_files('assets/legacy-pov')
 COLOR_WIDTH, DATA_WIDTH = 1024, 512
 AWP_STOCK, AWP_BARE = 'awp/awp_stock_color.png', 'awp/awp_substrate_color_psd_5f931239.png'
 

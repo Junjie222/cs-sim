@@ -6,18 +6,18 @@
 // (the app drops a pinned layer whose hash does not match), keeping the old manifest as map-manifest.before-reach.json.
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { loadEmbeddedGlb } from '../../src/local-scene.mjs';
 import { deriveMeshCollision } from '../../src/mesh-collision.mjs';
 import { loadMapTraversal, stepLadder } from '../../src/map-traversal.mjs';
 import { createPlayer, MOVEMENT_PRESETS, stepPlayer } from '../../src/movement.mjs';
+import { mapsFolder } from '../library-path.mjs';
 
 globalThis.self = globalThis;
 globalThis.createImageBitmap = async () => ({ width: 1, height: 1 });
 const [codename, mapId] = process.argv.slice(2);
 const write = process.argv.includes('--write');
-const pack = path.join(os.homedir(), 'Documents', 'cs-sim', 'maps', codename);
+const pack = path.join(mapsFolder(), codename);
 const file = path.join(pack, 'source-traversal', 'traversal.json');
 const manifest = JSON.parse(await fs.readFile(path.join(pack, 'map-manifest.json'), 'utf8'));
 const bytes = await fs.readFile(path.join(pack, 'scene.glb'));

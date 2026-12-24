@@ -1,6 +1,6 @@
 """Packs CS2's blood decals into one texture atlas for the game's blood splats.
 
-    py -3 tools/cs2/export-blood-decals.py [--s2v <Source2Viewer-CLI.exe>] [--vpk <pak01_dir.vpk>] [--work <folder>]
+    py -3 tools/cs2/export-blood-decals.py [--s2v <Source2Viewer-CLI.exe>] [--cs2 <CS2 folder> | --vpk <pak01_dir.vpk>] [--work <folder>]
 
 Decompiles materials/decals/blood/ from the CS2 game files (or reuses a decompiled copy in --work), then writes:
   assets/blood-decals/blood-atlas.png  8 x 8 tiles of 256 px: colour from each material's colour texture, alpha from
@@ -12,13 +12,18 @@ Tiles 0-7 are the eight floor sprays CS2's blood particles project (blood_decals
 """
 import argparse
 import json
-import os
 import re
 import subprocess
 import sys
 from pathlib import Path
 
 from PIL import Image
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cs2_game import HELP as CS2_HELP, game_vpk  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from library_path import game_files  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 UNIT = 0.0254  # metres per Source unit
@@ -46,13 +51,14 @@ def material(folder, name):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--s2v', default=str(ROOT / 'build/counter-strike-export/source2viewer-cli/Source2Viewer-CLI.exe'))
-    parser.add_argument('--vpk', default=str(ROOT / 'build/counter-strike-export/mirage-steam/game/csgo/pak01_dir.vpk'))
+    parser.add_argument('--cs2', help=CS2_HELP)
+    parser.add_argument('--vpk', help='pak01_dir.vpk to read instead of the one in the CS2 folder')
     parser.add_argument('--work', default=str(ROOT / 'build/cs2-blood'))
     args = parser.parse_args()
     work = Path(args.work)
     folder = work / 'materials/decals/blood'
     if not (folder / 'blood_decals_spray_high.vmat').exists():
-        subprocess.run([args.s2v, '-i', args.vpk, '-f', 'materials/decals/blood/', '-d', '-o', str(work), '-q'], check=True)
+        subprocess.run([args.s2v, '-i', args.vpk or str(game_vpk(args.cs2)), '-f', 'materials/decals/blood/', '-d', '-o', str(work), '-q'], check=True)
 
     entries = [material(folder, name) for name in SPRAYS]
     entries += [material(folder, f'{group}_{index:02d}') for group in WALL_SETS for index in WALL_VARIANTS]
@@ -65,7 +71,7 @@ def main():
         alpha = Image.open(entry['alpha']).convert('L').resize((TILE, TILE), Image.LANCZOS)
         color.putalpha(alpha)
         atlas.paste(color, ((tile % GRID) * TILE, (tile // GRID) * TILE))
-    out = ROOT / 'assets/blood-decals'
+    out = game_files('assets/blood-decals')
     out.mkdir(parents=True, exist_ok=True)
     atlas.save(out / 'blood-atlas.png', optimize=True)
 

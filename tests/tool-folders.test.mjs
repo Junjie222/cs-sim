@@ -1,0 +1,77 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { spawnSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { gameFolder, gameVpk } from '../tools/cs2/cs2-game.mjs'
+import { mapsFolder } from '../tools/library-path.mjs'
+import { python, pythonMissing } from './python.mjs'
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const NEEDS_PYTHON = { skip: pythonMissing() }
+
+function scratch(t) {
+  const folder = mkdtempSync(path.join(os.tmpdir(), 'tool-folders-'))
+  t.after(() => rmSync(folder, { recursive: true, force: true }))
+  return folder
+}
+
+/** Runs one line of Python with the tools' folders on the path; `env` replaces CS2_DIR. */
+function py(line, env = {}) {
+  const { CS2_DIR: _, ...rest } = process.env
+  const head = `import sys; sys.dont_write_bytecode = True; sys.path[:0] = ${JSON.stringify([path.join(root, 'tools'), path.join(root, 'tools/cs2')])}`
+  return spawnSync(python, ['-c', `${head}; ${line}`], { encoding: 'utf8', env: { ...rest, ...env } })
+}
+
+test('the Python tools find the same library folder as the others', NEEDS_PYTHON, t => {
+  const documents = scratch(t)
+  const maps = () => py(`from library_path import maps_folder; print(maps_folder(${JSON.stringify(documents)}))`).stdout.trim()
+  assert.equal(maps(), mapsFolder(documents))
+  mkdirSync(path.join(documents, 'Valorant-Source'))
+  assert.equal(maps(), mapsFolder(documents))
+})
+
+test('the game is taken from its folder or from game/csgo, and a wrong folder is refused', t => {
+  const game = scratch(t), csgo = path.join(game, 'game', 'csgo')
+  mkdirSync(csgo, { recursive: true })
+  assert.throws(() => gameFolder(game), /holds no game\/csgo\/pak01_dir\.vpk/)
+  writeFileSync(path.join(csgo, 'pak01_dir.vpk'), '')
+  assert.equal(gameFolder(game), csgo)
+  assert.equal(gameFolder(csgo), csgo)
+  assert.equal(gameVpk(game), path.join(csgo, 'pak01_dir.vpk'))
+})
+
+test('the Python tools stop with what to do when the game or an archive is missing', NEEDS_PYTHON, t => {
+  const game = scratch(t), csgo = path.join(game, 'game', 'csgo')
+  mkdirSync(csgo, { recursive: true })
+  for (const name of ['pak01_dir.vpk', 'pak01_007.vpk']) writeFileSync(path.join(csgo, name), '')
+  assert.match(py('from cs2_game import game_folder; game_folder()').stderr, /CS2_DIR/)
+  const check = numbers => py(`from cs2_game import game_folder, need_archives; need_archives(game_folder(), ${numbers})`, { CS2_DIR: game })
+  assert.equal(check('[7, 0x7fff]').status, 0)
+  const missing = check('[7, 123]')
+  assert.equal(missing.status, 1)
+  assert.equal(missing.stderr.trim(), 'pak01_123.vpk is missing. Verify the game files in Steam.')
+})
+
+test('no tool writes game files into the repository, or names a folder of one computer', () => {
+  const folders = ['tools', 'tools/cs2', 'tools/cs2/base', 'tools/csgo', 'tools/smoke']
+  for (const folder of folders) for (const name of readdirSync(path.join(root, folder))) {
+    if (!/\.(?:py|mjs|cjs|sh)$/.test(name)) continue
+    const text = readFileSync(path.join(root, folder, name), 'utf8')
+    assert.doesNotMatch(text, /(?:ROOT|REPO|parents\[\d\])\s*\/\s*['"]assets\b|path\.(?:join\(root, |resolve\()'assets\b(?!\/icon)/, `${folder}/${name}`)
+    assert.doesNotMatch(text, /[A-Z]:[\\/]+Users[\\/]|\/c\/Users\//, `${folder}/${name}`)
+  }
+})
+
+test('every weapon of the base scripts has what they need', () => {
+  const { slots } = JSON.parse(readFileSync(path.join(root, 'tools/cs2/base/slots.json'), 'utf8'))
+  assert.deepEqual(slots.map(row => row.slot), [0, 1, 12, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45])
+  for (const row of slots) {
+    assert.match(row.model, /^weapons\/models\/[\w/]+\.glb$/, row.name)
+    assert.ok(['plain', 'animated', 'adapted'].includes(row.export), row.name)
+    assert.equal(Array.isArray(row.muzzle), row.kind === 'gun', row.name)
+    for (const clip of ['idle', 'equip', 'fire', 'inspect']) assert.ok(row.clips[clip], `${row.name} ${clip}`)
+  }
+})

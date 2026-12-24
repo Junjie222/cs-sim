@@ -16,6 +16,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from library_path import maps_folder  # noqa: E402
+
 # slot, display name, exported model folder (CS2 code name)
 KNIVES = [
     (74, "Bayonet", "knife_bayonet"),
@@ -57,7 +60,7 @@ def main():
     knife_assembler = Path(__file__).resolve().parent / "assemble-knife-pov.py"
     assembler = knife_assembler if knife_assembler.is_file() else Path(__file__).resolve().parent / "assemble-weapon-pov.py"
     installer = Path(__file__).resolve().parent / "install-weapon.py"
-    template = Path.home() / "Documents" / "cs-sim" / "maps" / "de_mirage" / "source-armory" / "slot-12-pov.glb"
+    template = maps_folder() / "de_mirage" / "source-armory" / "slot-12-pov.glb"
     args.stage.mkdir(parents=True, exist_ok=True)
 
     built, failed = [], []

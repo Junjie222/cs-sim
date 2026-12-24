@@ -2,17 +2,17 @@
 // whether it attaches, reaches the top and ends standing on the floor above.
 // usage: node tools/cs2/ladder-check.mjs <codename> <map id>
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { loadEmbeddedGlb } from '../../src/local-scene.mjs';
 import { deriveMeshCollision } from '../../src/mesh-collision.mjs';
 import { loadMapTraversal, stepLadder } from '../../src/map-traversal.mjs';
 import { createPlayer, MOVEMENT_PRESETS, stepPlayer } from '../../src/movement.mjs';
+import { mapsFolder } from '../library-path.mjs';
 
 globalThis.self = globalThis;
 globalThis.createImageBitmap = async () => ({ width: 1, height: 1 });
 const [codename, mapId] = process.argv.slice(2);
-const pack = path.join(os.homedir(), 'Documents', 'cs-sim', 'maps', codename);
+const pack = path.join(mapsFolder(), codename);
 const manifest = JSON.parse(await fs.readFile(path.join(pack, 'map-manifest.json'), 'utf8'));
 const bytes = await fs.readFile(path.join(pack, 'scene.glb'));
 const { scene } = await loadEmbeddedGlb(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));

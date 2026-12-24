@@ -3,7 +3,7 @@
 usage: python -I tools/cs2/install-team-animations.py [--built DIR] [--maps DIR] [--apply] [--rollback]
 
 --built  folder with the ct.glb / t.glb that build-team-animations.py wrote (default build/counter-strike-export/team-animations)
---maps   the maps root (default ~/Documents/cs-sim/maps); the packs are every de_* folder holding source-teams/ct.glb + t.glb
+--maps   the maps root (default: the app's maps folder, tools/library_path.py); the packs are every de_* folder holding source-teams/ct.glb + t.glb
 --apply  do it; without it the script only checks and reports (a dry run)
 --previous  folder with the animated rigs installed now (an earlier build): their hashes are replaced too, so a rebuilt clip
           set (e.g. the added draw_* deploys) upgrades the packs; the backups keep naming the un-animated rig
@@ -27,6 +27,9 @@ import shutil
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from library_path import maps_folder  # noqa: E402
+
 REPO = Path(__file__).resolve().parents[2]
 TEAMS = ("ct", "t")
 
@@ -46,7 +49,7 @@ def staged(dest, make):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--built", type=Path, default=REPO / "build" / "counter-strike-export" / "team-animations")
-    ap.add_argument("--maps", type=Path, default=Path.home() / "Documents" / "cs-sim" / "maps")
+    ap.add_argument("--maps", type=Path, default=maps_folder())
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--rollback", action="store_true")
     ap.add_argument("--previous", type=Path, default=None)

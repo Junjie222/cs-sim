@@ -2,10 +2,10 @@
 
 usage: python convert-map.py <csgo folder> <map> <codename> <prepared folder> [--cache <folder>] [--bsp <file>]
 
-<csgo folder> is the depot's csgo folder (maps/<map>.bsp, pak01_dir.vpk and its archives). It writes scene.glb,
+<csgo folder> is the game's own csgo folder (maps/<map>.bsp, pak01_dir.vpk and its archives). It writes scene.glb,
 baked-lighting-layers/, sky-panorama.png, environment.json, player-clips.json, physics-ladders.json and report.json (what
 is missing or left out). Nothing is invented: a texture the game files lack leaves its material in the average colour the
-map compiler recorded for it, and the report names it. Exit code 3 means archives are still missing.
+map compiler recorded for it, and the report names it. Exit code 3 means archives are missing.
 """
 import argparse
 import json

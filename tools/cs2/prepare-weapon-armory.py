@@ -17,6 +17,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from library_path import maps_folder  # noqa: E402
+
 # slot, display name, exported model folder under weapons/models/
 WEAPONS = [
     (46, "Five-SeveN", "fiveseven"),
@@ -63,7 +66,7 @@ def main():
     parser.add_argument("--only", default="")
     args = parser.parse_args()
 
-    templates = args.templates or Path.home() / "Documents" / "cs-sim" / "maps" / "de_mirage" / "source-armory"
+    templates = args.templates or maps_folder() / "de_mirage" / "source-armory"
     # Pistols pose in the one-handed pistol rig; everything else uses the two-handed rifle rig.
     PISTOL_SLOTS = {46, 47, 48, 49, 50, 71}
 

@@ -1,10 +1,11 @@
 """Lists the pak01 (and engine) archives a set of CS2 maps needs, by following the compiled resources' own references.
 
-usage: python resolve-map-closure.py <game dir> <out filelist> <map name or vpk path> [...]
+usage: python resolve-map-closure.py <game dir> <out list> <map name or vpk path> [...]
 
-<game dir> holds csgo/ and core/ as DepotDownloader lays them out. Prints how many archives are missing and writes them
-as a DepotDownloader file list. References live inside the archives, so run it, fetch the list and run it again until it
-reports none (two or three rounds): map files name materials and models, materials name textures.
+<game dir> is the game/ folder of the installed Counter-Strike 2, with csgo/ and core/. Prints how many archives are missing
+and writes their names to <out list>; it is empty when the installation is whole. Map files name materials and models,
+materials name textures, and those references live inside the archives: once Steam has restored the missing ones ("Verify
+integrity of game files"), run it again.
 """
 import json
 import sys

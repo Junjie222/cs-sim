@@ -1,4 +1,4 @@
-"""Extract real CS2 finish names and descriptions from depot localization data.
+"""Extract real CS2 finish names and descriptions from the game's own texts.
 
 Every paint kit in `scripts/items/items_game.txt` declares two localization
 tokens:
@@ -6,7 +6,7 @@ tokens:
   * `description_tag`     -> `#PaintKit_<kit>_Tag`  (short finish name)
   * `description_string`  -> `#PaintKit_<kit>`      (flavor description)
 
-The strings live in `resource/csgo_english.txt` (depot app 730, depot 2347770).
+The strings live in `resource/csgo_english.txt` of the installed game.
 This tool joins the three sources and writes one JSON map keyed by kitId:
 
   build/finish-name-map.json
@@ -38,6 +38,9 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from library_path import game_files  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 
 DEFAULT_ITEMS = ROOT / "build/finish-schema-evidence/items_game.txt"
@@ -45,7 +48,7 @@ DEFAULT_LOCALIZATION = (
     ROOT / "build/counter-strike-export/glove-lang/resource/csgo_english.txt"
 )
 DEFAULT_KITS = ROOT / "build/finishes/kits.json"
-DEFAULT_EXTRACTED = ROOT / "assets/finishes"
+DEFAULT_EXTRACTED = game_files("assets/finishes")
 DEFAULT_OUT = ROOT / "build/finish-name-map.json"
 
 _ESCAPES = {"n": "\n", "t": "\t", "r": "\r", '"': '"', "\\": "\\"}

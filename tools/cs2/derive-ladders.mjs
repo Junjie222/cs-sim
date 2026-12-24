@@ -3,19 +3,19 @@
 // usage: node tools/cs2/derive-ladders.mjs <codename> <map id> [--physics <physics-ladders.json>] [--write <traversal.json>]
 import fs from 'node:fs/promises';
 import { Vector3 } from 'three';
-import os from 'node:os';
 import path from 'node:path';
 import { loadEmbeddedGlb } from '../../src/local-scene.mjs';
 import { deriveMeshCollision } from '../../src/mesh-collision.mjs';
 import { createPlayer, MOVEMENT_PRESETS, standingPosition, stepPlayer } from '../../src/movement.mjs';
 import { landingHasFloor, stepLadder } from '../../src/map-traversal.mjs';
 import { loadPlayerClips } from '../../src/player-clips.mjs';
+import { mapsFolder } from '../library-path.mjs';
 import { findLadderLanding } from './ladder-landing.mjs';
 
 globalThis.self = globalThis;
 globalThis.createImageBitmap = async () => ({ width: 1, height: 1 });
 const [codename, mapId] = process.argv.slice(2);
-const pack = path.join(os.homedir(), 'Documents', 'cs-sim', 'maps', codename);
+const pack = path.join(mapsFolder(), codename);
 const bytes = await fs.readFile(`${pack}/scene.glb`);
 const { scene } = await loadEmbeddedGlb(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
 scene.updateMatrixWorld(true);

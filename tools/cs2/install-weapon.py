@@ -12,10 +12,10 @@ Glock-18, P250, AWP, Deagle, USP-S and Karambit:
 
 Usage:
   py -3 tools/cs2/install-weapon.py --slot 51 --name "M4A4" --model <held.glb>
-      [--pov <pov.glb>] [--first-person-offset x,y,z] [--maps-dir <Documents>/cs-sim/maps]
+      [--pov <pov.glb>] [--first-person-offset x,y,z] [--maps-dir <maps folder>]
       [--only de_mirage,de_nuke]
 
-The maps directory defaults to `%USERPROFILE%/Documents/cs-sim/maps`.
+The maps directory defaults to the app's maps folder (tools/library_path.py).
 """
 
 import argparse
@@ -25,6 +25,9 @@ import os
 import shutil
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from library_path import maps_folder  # noqa: E402
 
 
 # Bomb, hostage, arms-race and KZ packs all carry the CS2 armory, and so do the CS:GO maps (csgo_de_cache).
@@ -70,7 +73,7 @@ def main():
     parser.add_argument("--pov", type=Path)
     parser.add_argument("--first-person-offset")
     parser.add_argument("--maps-dir", type=Path,
-                        default=Path(os.environ.get("USERPROFILE", Path.home())) / "Documents" / "cs-sim" / "maps")
+                        default=maps_folder())
     parser.add_argument("--only", default="")
     args = parser.parse_args()
 

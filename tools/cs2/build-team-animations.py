@@ -9,7 +9,7 @@ appends the clips below to a COPY and writes {out-dir}/{team}.glb plus {out-dir}
 loop, frames, source ... for every clip). Nothing in the installed packs is touched; installing the files (hard links,
 manifest sha256) is a separate step. The output is deterministic: the same inputs give the same bytes.
 
-Defaults (R = this repository, packs = ~/Documents/cs-sim/maps):
+Defaults (R = this repository, packs = the app's map packs, tools/library_path.py):
   --source-dir  packs/de_mirage/source-teams                      (the 9 CS2 packs hold hard links to the same two files)
   --out-dir     R/build/counter-strike-export/team-animations
   --dmx-root    R/build/counter-strike-export/team-anim-dmx        (a Source2Viewer export root, see below)
@@ -17,7 +17,7 @@ Defaults (R = this repository, packs = ~/Documents/cs-sim/maps):
   --contract    {out-dir}/clip-contract.json
 
 DMX sources are the CS2 worldmodel clips (rifle stance + shared deaths) decompiled with Source2Viewer-CLI from the local
-game files, nothing is downloaded:
+game files:
   Source2Viewer-CLI.exe -i <csgo>/pak01_dir.vpk -f animation/anims/world/rifle/_default_rifle/ -d -o <dmx-root> -q
   Source2Viewer-CLI.exe -i <csgo>/pak01_dir.vpk -f animation/anims/world/shared/death_ -d -o <dmx-root> -q
 The DMX files land in <dmx-root>/phase2/animation/anims/world/... ; any directory layout works, files are found by name.
@@ -61,8 +61,11 @@ from pathlib import Path
 
 import numpy as np
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from library_path import maps_folder  # noqa: E402
+
 REPO = Path(__file__).resolve().parents[2]
-DEFAULT_MAPS = Path.home() / "Documents" / "cs-sim" / "maps"
+DEFAULT_MAPS = maps_folder()
 DIRS = ["n", "ne", "e", "se", "s", "sw", "w", "nw"]
 AIR = ["stand", "n", "e", "s", "w"]
 LADDER_ANGLES = ["neg135", "neg90", "neg45", "", "45", "90", "135"]

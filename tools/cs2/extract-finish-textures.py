@@ -5,10 +5,9 @@ Kit ids and their resolved texture paths come from `build/finishes/kits.json`
 kit's color and normal `.vtex_c` files to PNG, keeping Source 2 Viewer's VPK
 folder layout under one output folder per kit.
 
-Source 2 Viewer stops when a texture lives in a `pak01` archive that is not in
-the local depot. When that happens the tool runs
-`tools/cs2/resolve-export-chunks.mjs` on the archives named in `exceptions.txt`
-and retries, which is the same loop the weapon and map exports use.
+The game folder comes from --cs2 or CS2_DIR and is only read. When a `pak01`
+archive is missing the tool stops and names it: verify the game files in Steam
+and run it again, the PNGs already decoded are kept.
 
 usage:
   py -3 tools/cs2/extract-finish-textures.py
@@ -17,8 +16,7 @@ usage:
   py -3 tools/cs2/extract-finish-textures.py --dry-run
 
 The default output is `build/finishes/textures/`; a `manifest.json` there records
-the selected kits, every decoded PNG, its size, PNG dimensions and sha256, plus
-the archives the resolver downloaded.
+the selected kits, every decoded PNG, its size, PNG dimensions and sha256.
 """
 
 from __future__ import annotations
@@ -27,7 +25,6 @@ import argparse
 import hashlib
 import json
 import re
-import shutil
 import struct
 import subprocess
 import sys
@@ -35,15 +32,13 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cs2_game import HELP as CS2_HELP, archives_named, game_folder, missing_message  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_KITS = ROOT / "build" / "finishes" / "kits.json"
 DEFAULT_OUT = ROOT / "build" / "finishes" / "textures"
 DEFAULT_S2V = ROOT / "build" / "counter-strike-export" / "source2viewer-cli" / "Source2Viewer-CLI.exe"
-DEFAULT_DEPOT = ROOT / "build" / "counter-strike-export" / "weapon-depot2"
-DEFAULT_FILELIST = ROOT / "build" / "counter-strike-export" / "weapon-base-chunks-padded.txt"
-DEFAULT_DOWNLOADER = ROOT / "build" / "counter-strike-export" / "depot-downloader" / "DepotDownloader.exe"
-DEFAULT_RESOLVER = ROOT / "tools" / "cs2" / "resolve-export-chunks.mjs"
-DEFAULT_DEPOT_ID = "2347770"
 
 # Stable app slot -> CS2 weapon entity (src/prepared-catalog.cjs). Slot 0 is the AK-47.
 SLOT_WEAPONS = {
@@ -114,17 +109,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="filter kits by textures declared in kits.json before taking --limit",
     )
     parser.add_argument("--s2v", type=Path, default=DEFAULT_S2V, help="Source2Viewer-CLI.exe")
-    parser.add_argument("--depot", type=Path, default=DEFAULT_DEPOT, help="DepotDownloader game folder (contains game/csgo)")
-    parser.add_argument("--filelist", type=Path, default=DEFAULT_FILELIST, help="VPK chunk file list used by the resolver")
+    parser.add_argument("--cs2", type=Path, default=None, help=CS2_HELP)
     parser.add_argument("--exceptions", type=Path, default=None, help="exceptions.txt path; default <out>/.work/exceptions.txt")
-    parser.add_argument("--downloader", type=Path, default=DEFAULT_DOWNLOADER, help="DepotDownloader.exe")
-    parser.add_argument("--resolve-script", type=Path, default=DEFAULT_RESOLVER, help="resolve-export-chunks.mjs")
-    parser.add_argument("--depot-id", default=DEFAULT_DEPOT_ID, help="Steam depot id passed to DepotDownloader")
-    parser.add_argument("--max-rounds", type=int, default=6, help="download/retry rounds for one Source2Viewer call")
     parser.add_argument("--manifest", type=Path, default=None, help="manifest path; default <out>/manifest.json")
     parser.add_argument("--force", action="store_true", help="re-decode textures that already exist")
     parser.add_argument("--dry-run", action="store_true", help="print the selection and texture paths without extracting")
-    parser.add_argument("--verbose", action="store_true", help="print resolver output")
+    parser.add_argument("--verbose", action="store_true", help="print the output of failed Source2Viewer calls")
     return parser.parse_args(argv)
 
 
@@ -385,48 +375,16 @@ class Extractor:
         self.exceptions.write_text("", encoding="utf-8")
 
         self.s2v = args.s2v.resolve()
-        self.depot = args.depot.resolve()
-        self.game_dir = self.depot / "game" / "csgo"
+        self.game_dir = game_folder(args.cs2)
         self.vpk = self.game_dir / "pak01_dir.vpk"
-        self.downloader = args.downloader.resolve()
-        self.resolver = args.resolve_script.resolve()
-        self.chunks = self.work / "chunks.txt"
-        self._prepare_filelist(args.filelist.resolve())
 
-        self.downloads: list[dict] = []
         self.errors: list[str] = []
-
-    def _prepare_filelist(self, source: Path) -> None:
-        """Work on a copy so a run cannot race another export over the shared list."""
-        if source.is_file():
-            shutil.copyfile(source, self.chunks)
-            return
-        names = sorted(path.name for path in self.game_dir.glob("pak01_*.vpk") if path.name != "pak01_dir.vpk")
-        self.chunks.write_text("".join(f"game/csgo/{name}\n" for name in names), encoding="utf-8")
 
     def check_inputs(self) -> None:
         if not self.kits_path.is_file():
             raise ExtractionError(f"kits.json not found: {self.kits_path}")
         if not self.s2v.is_file():
             raise ExtractionError(f"Source2Viewer-CLI not found: {self.s2v}")
-        if not self.vpk.is_file():
-            raise ExtractionError(f"VPK not found: {self.vpk}")
-        if not self.downloader.is_file():
-            raise ExtractionError(f"DepotDownloader not found: {self.downloader}")
-        if not self.resolver.is_file():
-            raise ExtractionError(f"resolver not found: {self.resolver}")
-        self.clear_placeholder_archives()
-
-    def clear_placeholder_archives(self) -> None:
-        """Remove zero-filled preallocated chunks so S2V reports them as missing."""
-        for path in sorted(self.game_dir.glob("pak01_*.vpk")):
-            if path.name == "pak01_dir.vpk":
-                continue
-            if not self.archive_ready(path.name):
-                try:
-                    path.unlink()
-                except OSError:
-                    pass
 
     def run(self, command: list[object], cwd: Path | None = None) -> subprocess.CompletedProcess:
         return subprocess.run(
@@ -437,112 +395,27 @@ class Extractor:
             errors="replace",
         )
 
-    def archive_ready(self, name: str) -> bool:
-        """An archive is usable only when present and not an all-zero placeholder.
-
-        An interrupted DepotDownloader run leaves preallocated, zero-filled
-        pak01_###.vpk files behind. The resolver treats any existing file as
-        downloaded, so those placeholders have to be removed before a retry.
-        """
-        path = self.game_dir / name
-        if not path.is_file():
-            return False
-        try:
-            size = path.stat().st_size
-            if size <= 0:
-                return False
-            with path.open("rb") as handle:
-                head = handle.read(65536)
-                if not any(head):
-                    return False
-                handle.seek(max(0, size - 65536))
-                tail = handle.read(65536)
-                if not any(tail):
-                    return False
-                return True
-        except OSError:
-            return False
-        return False
-
-    def missing_archives(self) -> list[str]:
-        if not self.exceptions.is_file():
-            return []
-        text = self.exceptions.read_text(encoding="utf-8", errors="replace")
-        names = {f"pak01_{match}.vpk" for match in re.findall(r"pak01_(\d{3})\.vpk", text)}
-        return sorted(name for name in names if not self.archive_ready(name))
-
-    def resolve_missing(self, missing: list[str]) -> bool:
-        if not missing:
-            return False
-        # Drop zero-filled placeholders so the resolver sees these archives as missing.
-        for name in missing:
-            path = self.game_dir / name
-            if path.is_file() and not self.archive_ready(name):
-                try:
-                    path.unlink()
-                except OSError:
-                    return False
-        self.exceptions.write_text(
-            "".join(f"missing archive: {name}\n" for name in missing),
-            encoding="utf-8",
-        )
-        result = self.run(
-            [
-                "node",
-                self.resolver,
-                "--depot",
-                self.depot,
-                "--filelist",
-                self.chunks,
-                "--exceptions",
-                self.exceptions,
-                "--downloader",
-                self.downloader,
-                "--depot-id",
-                self.args.depot_id,
-                "--rounds",
-                "1",
-            ],
-            cwd=ROOT,
-        )
-        still = [name for name in missing if not self.archive_ready(name)]
-        self.downloads.append(
-            {
-                "archives": missing,
-                "resolverExit": result.returncode,
-                "stillMissing": still,
-            }
-        )
-        if self.args.verbose:
-            sys.stderr.write((result.stdout or "") + (result.stderr or ""))
-        return not still
-
-    def with_resolve(self, label: str, action, success) -> subprocess.CompletedProcess | None:
-        """Run an S2V action, fetching archives it reports missing until it works."""
+    def with_viewer(self, label: str, action, success) -> subprocess.CompletedProcess | None:
+        """Run a Source 2 Viewer action; a missing archive stops the tool, any other failure is noted."""
         transient = 0
-        for attempt in range(1, self.args.max_rounds + 1):
+        while True:
             self.exceptions.write_text("", encoding="utf-8")
             result = action()
             if success(result):
                 return result
-            missing = self.missing_archives()
-            if not missing:
-                output = (result.stderr or result.stdout or "").strip()
-                if transient < 2 and ("Failed to create CoreCLR" in output or "0x80004005" in output):
-                    transient += 1
-                    time.sleep(0.75)
-                    continue
-                detail = output.splitlines()
-                detail = detail[-1] if detail else "no output"
-                self.errors.append(f"{label}: {detail}")
-                return None
-            if not self.resolve_missing(missing):
-                self.errors.append(f"{label}: could not fetch {', '.join(missing)}")
-                return None
+            output = (result.stderr or result.stdout or "").strip()
+            missing = archives_named(self.game_dir, self.exceptions.read_text(encoding="utf-8", errors="replace") + output)
+            if missing:
+                raise SystemExit(missing_message(missing))
+            if transient < 2 and ("Failed to create CoreCLR" in output or "0x80004005" in output):
+                transient += 1
+                time.sleep(0.75)
+                continue
             if self.args.verbose:
-                sys.stderr.write(f"retry {label} after fetching {', '.join(missing)}\n")
-        self.errors.append(f"{label}: gave up after {self.args.max_rounds} download rounds")
-        return None
+                sys.stderr.write(output + "\n")
+            detail = output.splitlines()
+            self.errors.append(f"{label}: {detail[-1] if detail else 'no output'}")
+            return None
 
     def dump(self, entry: str) -> str:
         def action() -> subprocess.CompletedProcess:
@@ -551,7 +424,7 @@ class Extractor:
         def success(result: subprocess.CompletedProcess) -> bool:
             return result.returncode == 0 and "Resource Type:" in (result.stdout or "")
 
-        result = self.with_resolve(f"dump {entry}", action, success)
+        result = self.with_viewer(f"dump {entry}", action, success)
         return (result.stdout or "") if result is not None else ""
 
     def extract_texture(self, entry: str, destination: Path) -> Path | None:
@@ -573,7 +446,7 @@ class Extractor:
                     return True
             return False
 
-        if self.with_resolve(f"extract {entry}", action, success) is not None:
+        if self.with_viewer(f"extract {entry}", action, success) is not None:
             if expected.is_file() and png_info(expected):
                 return expected
             stem = Path(expected).stem.lower()
@@ -671,11 +544,8 @@ class Extractor:
                 "force": self.args.force,
             },
             "vpk": str(self.vpk),
-            "depot": str(self.depot),
-            "chunkFileList": str(self.chunks),
             "counts": counts,
             "results": results,
-            "downloads": self.downloads,
             "errors": self.errors,
         }
 
@@ -690,9 +560,6 @@ def print_report(manifest: dict) -> None:
         f"\nselected {counts['selected']}: both={counts['both']} color-only={counts['color-only']} "
         f"normal-only={counts['normal-only']} missing={counts['missing']}"
     )
-    if manifest["downloads"]:
-        fetched = sorted({name for row in manifest["downloads"] for name in row["archives"]})
-        print(f"archives fetched by resolver: {', '.join(fetched)}")
     if manifest["errors"]:
         print(f"errors: {len(manifest['errors'])} (see manifest.json)")
         for error in manifest["errors"][:8]:

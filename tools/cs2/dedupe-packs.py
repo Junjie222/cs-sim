@@ -14,14 +14,16 @@ into one pack never edits the others.
 """
 import argparse
 import hashlib
-import os
 import sys
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from library_path import maps_folder  # noqa: E402
+
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-parser.add_argument('--maps-dir', type=Path, default=Path(os.environ.get('USERPROFILE', '~')).expanduser() / 'Documents/cs-sim/maps')
+parser.add_argument('--maps-dir', type=Path, default=maps_folder())
 parser.add_argument('--min-kib', type=int, default=64, help='ignore files smaller than this')
 parser.add_argument('--apply', action='store_true', help='replace the duplicates; the default only reports them')
 args = parser.parse_args()

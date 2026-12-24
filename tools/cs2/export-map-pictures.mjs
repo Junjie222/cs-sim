@@ -1,9 +1,9 @@
 // Writes the lobby's pictures and badges of the games' own maps from the Counter-Strike files on this PC.
 //
-//   node tools/cs2/export-map-pictures.mjs [--s2v <Source2Viewer-CLI.exe>] [--vpk <CS2 pak01_dir.vpk>] [--csgo <CS:GO pak01_dir.vpk>] [code ...]
+//   node tools/cs2/export-map-pictures.mjs [--s2v <Source2Viewer-CLI.exe>] [--cs2 <CS2 folder> | --vpk <CS2 pak01_dir.vpk>] [--csgo <CS:GO pak01_dir.vpk>] [code ...]
 //
 // Both games' map selection shows a screenshot and a vector badge per map (panorama/images/map_icons in pak01).
-// Source2Viewer exports them from the local files (nothing is downloaded), and an off-screen window of the app, the only
+// Source2Viewer exports them from the installed game, and an off-screen window of the app, the only
 // image encoder this project has, shrinks them to assets/map-thumbs/<code>.jpg (1280 x 720) and badge-<code>.png.
 // CS:GO maps (csgo_<map> in the catalogue) are done only with --csgo; a map in both games keeps CS2's badge.
 // Maps without a picture in either game are photographed in the app instead: tools/smoke/capture-map-thumbs.mjs.
@@ -15,7 +15,9 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MAP_BADGES } from '../../src/map-browser.mjs';
+import { gameFiles } from '../library-path.mjs';
 import { launchApp } from '../smoke/app-session.mjs';
+import { gameVpk } from './cs2-game.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const options = new Map();
@@ -26,7 +28,7 @@ for (let index = 2; index < process.argv.length; index++) {
   else wanted.push(value);
 }
 const s2v = options.get('--s2v') ?? path.join(root, 'build/counter-strike-export/source2viewer-cli/Source2Viewer-CLI.exe');
-const vpk = options.get('--vpk') ?? path.join(root, 'build/counter-strike-export/cs2-live/game/csgo/pak01_dir.vpk');
+const vpk = options.get('--vpk') ?? gameVpk(options.get('--cs2'));
 const csgoVpk = options.get('--csgo') && path.resolve(options.get('--csgo'));
 const { standardMaps } = createRequire(import.meta.url)('../../src/prepared-catalog.cjs');
 const csgoCodes = standardMaps.map(row => row.code).filter(code => code.startsWith('csgo_'));
@@ -36,7 +38,7 @@ const BADGE = 96;
 const PICTURE = [1280, 720];
 
 const work = mkdtempSync(path.join(tmpdir(), 'strafe-map-pictures-'));
-// Source2Viewer leaves an exceptions file in its working folder when an archive is missing, so it runs in `work`.
+// Source2Viewer leaves an exceptions file in its working folder when it cannot read something, so it runs in `work`.
 const exportFile = async (inside, extension) => {
   try { execFileSync(s2v, ['-i', vpk, '-f', `${inside}_c`, '-d', '-o', work], { cwd: work, stdio: 'ignore' }); } catch { return null; }
   return fs.readFile(path.join(work, inside.replace(/\.\w+$/, extension))).catch(() => null);
@@ -47,14 +49,14 @@ const csgoFile = async inside => {
   return fs.readFile(path.join(work, inside)).catch(() => null);
 };
 const csgoIcons = 'materials/panorama/images/map_icons';
-async function gameFiles(code) {
+async function picturesOf(code) {
   if (code.startsWith('csgo_')) {
     const map = code.slice(5);
     // The wingman half of Cobblestone has no screenshot of its own.
     const picture = await csgoFile(`${csgoIcons}/screenshots/1080p/${map}.png`) ?? await csgoFile(`${csgoIcons}/screenshots/1080p/${map.replace(/^gd_/, 'de_')}.png`);
     return { picture, badge: cs2Codes.includes(map) ? null : await csgoFile(`${csgoIcons}/map_icon_${map}.svg`), badgeCode: map };
   }
-  // Some archives of a partial depot hold only one of the two sizes.
+  // Not every map has both sizes.
   let picture = null;
   for (const size of ['720p', '1080p']) picture ??= await exportFile(`panorama/images/map_icons/screenshots/${size}/${code}_png.vtex`, '.png');
   return { picture, badge: await exportFile(`panorama/images/map_icons/map_icon_${code}.vsvg`, '.svg'), badgeCode: code };
@@ -73,14 +75,14 @@ async function encodeImage(source, mime, width, height, type, quality) {
   return canvas.toDataURL(type, quality).split(',')[1];
 }
 
-const target = path.join(root, 'assets/map-thumbs');
+const target = gameFiles('assets/map-thumbs');
 await fs.mkdir(target, { recursive: true });
 const app = await launchApp(path.join(root, 'build/map-pictures'), { size: '1280x720' });
 const encode = async (bytes, mime, width, height, type, quality) => Buffer.from(await app.evaluate(
   `(${encodeImage})(${[bytes.toString('base64'), mime, width, height, type, quality].map(value => JSON.stringify(value)).join(',')})`), 'base64');
 try {
   for (const code of codes) {
-    const { picture, badge, badgeCode } = await gameFiles(code);
+    const { picture, badge, badgeCode } = await picturesOf(code);
     if (picture) await fs.writeFile(path.join(target, `${code}.jpg`), await encode(picture, 'image/png', ...PICTURE, 'image/jpeg', 0.84));
     if (badge) {
       // Without a size of its own an SVG image draws at 300 x 150. The rest of the tag and the lines above it stay: some

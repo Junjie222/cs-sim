@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Audits per-slot weapon audio coverage and content-hash distinctness.
 
-Reads installed map packs read-only (never writes to Documents/cs-sim) and reports:
+Reads installed map packs read-only (never writes to the app's maps folder) and reports:
   * per-slot action coverage against the armory contract (guns, zoom guns, knives, grenades)
   * per-slot and global content-hash distinctness (sha256 groups shared across slots/actions)
   * integrity of every referenced source-audio WAV (presence, RIFF/WAVE, size, sha256)
@@ -21,13 +21,15 @@ import argparse
 import collections
 import hashlib
 import json
-import os
 import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from library_path import maps_folder  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_MAPS_ROOT = Path.home() / "Documents" / "cs-sim" / "maps"
+DEFAULT_MAPS_ROOT = maps_folder()
 DEFAULT_STAGE = ROOT / "build" / "weapon-audio-parity" / "stage"
 ACTION_ORDER = ("fire", "secondary", "equip", "reload", "hit", "zoomIn", "zoomOut")
 WAV_FILE_RE = re.compile(r"^source-audio/[a-z0-9_.-]+\.wav$")
@@ -678,7 +680,7 @@ def render_markdown(result: dict) -> str:
     push("- A shared content hash is not automatically a defect: CS2 clips/events can genuinely reuse one sample or event "
          "bank across weapons (for example one shared swish event, one shared draw clip, or zoom-in/out bound to the same "
          "`.vsnd`). Those still count as duplicate content above; the staged-projection section shows which groups are "
-         "actually resolved by real depot replacements.")
+         "actually resolved by the game's own sounds.")
     push("- Within-slot duplicate groups with two actions (e.g. zoomIn/zoomOut on SSG 08 and SCAR-20) are flagged "
          "separately because the same real sample is intentionally bound to both actions in `weapons.vdata`.")
     push("- Stage projections are computed in memory from the primary pack's armoryAudio plus the stage patches; no map "
@@ -690,7 +692,7 @@ def render_markdown(result: dict) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--maps-root", type=Path, default=DEFAULT_MAPS_ROOT,
-                        help="installed maps folder (default Documents/cs-sim/maps)")
+                        help="installed maps folder (default: the app's maps folder)")
     parser.add_argument("--map", default=None, help="audit a single pack folder, e.g. de_mirage")
     parser.add_argument("--all-maps", action="store_true",
                         help="include all map packs with armoryAudio (default: de_* packs only)")

@@ -1,6 +1,6 @@
 """Reads Valve VPK archives (versions 1 and 2): the directory of pak01_dir.vpk and its files in pak01_NNN.vpk.
 
-G: is a slow USB disk, so whole reads are cached: `Vpk(dir, cache=...)` keeps every file it reads under the cache folder,
+The game may lie on a slow USB disk, so whole reads are cached: `Vpk(dir, cache=...)` keeps every file it reads under the cache folder,
 and `prefetch(names)` reads a map's files in archive and offset order, which is one sweep over the disk.
 """
 import hashlib
@@ -96,7 +96,7 @@ class Vpk:
         if len(data) != len(head) + length:
             raise EOFError(f'{self.archive_path(archive).name} ends inside {name}')
         if zlib.crc32(data) != crc:
-            # An archive that is still downloading has its full size already, with zeros where data is to come.
+            # An archive Steam is still updating has its full size already, with zeros where data is to come.
             raise EOFError(f'{self.archive_path(archive).name} has no valid data for {name}')
         if cached is not None:
             cached.parent.mkdir(parents=True, exist_ok=True)

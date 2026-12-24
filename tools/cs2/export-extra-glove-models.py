@@ -1,12 +1,10 @@
-"""Export and verify the six remaining CS2 glove models from the local depot.
+"""Export and verify the six remaining CS2 glove models from the installed game.
 
 The app already ships `glove_hardknuckle`, `glove_fingerless` and `glove_sporty`.
-This tool exports the other six glove families that exist in the local CS2 depot
+This tool exports the other six glove families of the installed game
 (`glove_slick`, `glove_specialist`, `glove_handwrap`, `glove_motorcycle`,
-`glove_bloodhound`, `glove_brokenfang`) with Source2Viewer-CLI, resolving any
-`pak01` archive the viewer names in `exceptions.txt` through DepotDownloader
-(the same workflow as `tools/cs2/resolve-export-chunks.mjs`). It then verifies
-each GLB against the existing `glove_sporty` export:
+`glove_bloodhound`, `glove_brokenfang`) with Source2Viewer-CLI. The game folder
+comes from --cs2 or CS2_DIR and is only read. It then verifies each GLB against the existing `glove_sporty` export:
 
   * GLB v2 header, JSON/BIN chunk sizes and single embedded buffer,
   * 52-joint arms skeleton (node names, hierarchy, joints, inverse bind
@@ -33,7 +31,6 @@ Outputs live under `build/glove-export-extra/`:
   <glove>/agents/models/shared/arms/<glove>/<glove>.glb + PNGs
   manifest.json          machine-readable paths, sizes, hashes, checks
   REPORT.md              short human-readable table
-  extra-glove-chunks.txt archives fetched to complete the export
 """
 
 from __future__ import annotations
@@ -41,25 +38,23 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import re
 import shutil
 import struct
 import subprocess
 import sys
-import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cs2_game import HELP as CS2_HELP, archives_named, game_folder, missing_message  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 S2V = ROOT / "build/counter-strike-export/source2viewer-cli/Source2Viewer-CLI.exe"
-DEPOT = ROOT / "build/counter-strike-export/weapon-depot2"
-DOWNLOADER = ROOT / "build/counter-strike-export/depot-downloader/DepotDownloader.exe"
 BASELINE = (
     ROOT
     / "build/counter-strike-export/glove-export/agents/models/shared/arms/glove_sporty/glove_sporty.glb"
 )
 OUT = ROOT / "build/glove-export-extra"
-DEPOT_ID = "2347770"
 
 GLOVES = [
     "glove_slick",
@@ -226,23 +221,8 @@ def run_command(cmd: list[str], cwd: Path | None = None, timeout: int | None = N
     )
 
 
-def record_chunks(out: Path, chunks: list[str]) -> None:
-    path = out / "extra-glove-chunks.txt"
-    existing = []
-    if path.exists():
-        existing = [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
-    for chunk in chunks:
-        line = f"game/csgo/{chunk}"
-        if line not in existing:
-            existing.append(line)
-    path.write_text("\n".join(sorted(set(existing))) + ("\n" if existing else ""), encoding="utf-8")
-
-
 def export_glove(glove: str, out: Path, args: argparse.Namespace) -> dict:
-    game_dir = args.depot / "game" / "csgo"
-    vpk = game_dir / "pak01_dir.vpk"
-    if not vpk.exists():
-        raise ExportError(f"Missing depot dir VPK: {vpk}")
+    game = game_folder(args.cs2)
     dest = out / glove
     glb_path = dest / "agents/models/shared/arms" / glove / f"{glove}.glb"
     if args.force and dest.exists():
@@ -252,48 +232,27 @@ def export_glove(glove: str, out: Path, args: argparse.Namespace) -> dict:
     exceptions = work / "exceptions.txt"
     cmd = [
         str(args.s2v),
-        "-i", str(vpk),
+        "-i", str(game / "pak01_dir.vpk"),
         "-f", f"agents/models/shared/arms/{glove}/",
         "--gltf_export_format", "glb",
         "--gltf_export_materials",
         "-o", str(dest),
         "--threads", str(args.threads),
     ]
-    downloaded: list[str] = []
-    last_output = ""
-    for round_index in range(1, args.max_rounds + 1):
-        if exceptions.exists():
-            exceptions.unlink()
-        proc = run_command(cmd, cwd=work)
-        last_output = proc.stdout or ""
-        if proc.returncode == 0 and glb_path.exists():
-            return {"exported": True, "rounds": round_index, "downloaded": downloaded, "logTail": last_output[-1200:]}
-        text = exceptions.read_text(encoding="utf-8", errors="replace") if exceptions.exists() else ""
-        names = sorted({f"pak01_{n.zfill(3)}.vpk" for n in re.findall(r"pak01_(\d+)\.vpk", text)})
-        missing = [n for n in names if not (game_dir / n).exists()]
-        if not missing:
-            raise ExportError(
-                f"{glove}: Source2Viewer-CLI exited {proc.returncode} and named no missing archive.\n"
-                f"exceptions.txt: {text[-800:]}\noutput tail:\n{last_output[-1200:]}"
-            )
-        round_list = work / "missing-chunks.txt"
-        round_list.write_text("".join(f"game/csgo/{name}\n" for name in missing), encoding="utf-8")
-        print(f"  {glove}: round {round_index} missing {', '.join(missing)}; downloading", flush=True)
-        dl = run_command([
-            str(args.downloader),
-            "-app", "730",
-            "-depot", DEPOT_ID,
-            "-filelist", str(round_list),
-            "-dir", str(args.depot),
-        ])
-        if dl.returncode != 0:
-            raise ExportError(f"{glove}: DepotDownloader exited {dl.returncode}\n{(dl.stdout or '')[-1200:]}")
-        still = [n for n in missing if not (game_dir / n).exists()]
-        if still:
-            raise ExportError(f"{glove}: DepotDownloader finished but archives are still missing: {', '.join(still)}")
-        downloaded.extend(missing)
-        record_chunks(out, missing)
-    raise ExportError(f"{glove}: export failed after {args.max_rounds} rounds\n{last_output[-1200:]}")
+    if exceptions.exists():
+        exceptions.unlink()
+    proc = run_command(cmd, cwd=work)
+    output = proc.stdout or ""
+    if proc.returncode == 0 and glb_path.exists():
+        return {"exported": True, "logTail": output[-1200:]}
+    text = exceptions.read_text(encoding="utf-8", errors="replace") if exceptions.exists() else ""
+    missing = archives_named(game, text + output)
+    if missing:
+        raise ExportError(f"{glove}: {missing_message(missing)}")
+    raise ExportError(
+        f"{glove}: Source2Viewer-CLI exited {proc.returncode}.\n"
+        f"exceptions.txt: {text[-800:]}\noutput tail:\n{output[-1200:]}"
+    )
 
 
 def verify_glove(glove: str, out: Path, baseline: dict) -> dict:
@@ -710,9 +669,6 @@ def write_report(out: Path, manifest: dict) -> None:
         f"Baseline: `{manifest['source']['baseline']}`.",
         "",
     ]
-    if manifest["source"]["downloadedArchives"]:
-        lines.append("Archives fetched to complete the export: " + ", ".join(f"`{c}`" for c in manifest["source"]["downloadedArchives"]) + ".")
-        lines.append("")
     lines += [
         "| Glove | GLB bytes | sha256 (12) | Nodes / joints | Viewmodel tris | Materials | Normal map | First-person layer | Verified |",
         "| --- | ---: | --- | --- | ---: | --- | --- | --- | --- |",
@@ -761,14 +717,12 @@ def write_report(out: Path, manifest: dict) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--out", type=Path, default=OUT)
-    parser.add_argument("--depot", type=Path, default=DEPOT)
+    parser.add_argument("--cs2", type=Path, help=CS2_HELP)
     parser.add_argument("--s2v", type=Path, default=S2V)
-    parser.add_argument("--downloader", type=Path, default=DOWNLOADER)
     parser.add_argument("--only", default="", help="comma-separated glove names (default: all six)")
     parser.add_argument("--force", action="store_true", help="delete and re-export the selected gloves")
     parser.add_argument("--verify-only", action="store_true", help="skip Source2Viewer and verify existing exports")
     parser.add_argument("--threads", type=int, default=4)
-    parser.add_argument("--max-rounds", type=int, default=6)
     args = parser.parse_args()
 
     out = args.out.resolve()
@@ -804,24 +758,16 @@ def main() -> int:
                     continue
         records.append(verify_glove(glove, out, baseline))
 
-    chunks_path = out / "extra-glove-chunks.txt"
-    chunks = []
-    if chunks_path.exists():
-        chunks = [Path(line.strip()).name for line in chunks_path.read_text(encoding="utf-8").splitlines() if line.strip()]
-
     manifest = {
         "schema": "glove-extra-models-export/v1",
         "generatedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "source": {
-            "depot": str(args.depot),
-            "vpk": str(args.depot / "game/csgo/pak01_dir.vpk"),
+            "vpk": "game/csgo/pak01_dir.vpk",
             "source2viewer": str(args.s2v),
-            "downloader": str(args.downloader),
             "generator": baseline["glb"]["doc"].get("asset", {}).get("generator"),
-            "exportCommand": "Source2Viewer-CLI.exe -i <depot>/game/csgo/pak01_dir.vpk -f agents/models/shared/arms/<glove>/ --gltf_export_format glb --gltf_export_materials -o <out>/<glove> --threads 4",
+            "exportCommand": "Source2Viewer-CLI.exe -i <cs2>/game/csgo/pak01_dir.vpk -f agents/models/shared/arms/<glove>/ --gltf_export_format glb --gltf_export_materials -o <out>/<glove> --threads 4",
             "baseline": baseline["path"],
             "baselineSha256": baseline["sha256"],
-            "downloadedArchives": chunks,
         },
         "exports": export_results,
         "gloves": records,

@@ -3,7 +3,6 @@
 // usage: node tools/csgo/check-breakables.mjs <codename> [--props <props.json>] [--walk <prop id> ...]
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
 import path from 'node:path';
 import prepared from '../../src/prepared-catalog.cjs';
 import { loadEmbeddedGlb, loadMapLocations } from '../../src/local-scene.mjs';
@@ -15,6 +14,7 @@ import { createPlayer, MOVEMENT_PRESETS, stepPlayer } from '../../src/movement.m
 import { loadPlayerClips } from '../../src/player-clips.mjs';
 import { takeSceneCollision } from '../../src/scene-collision.mjs';
 import { deriveWallSurfaces } from '../../src/wall-surfaces.mjs';
+import { mapsFolder } from '../library-path.mjs';
 
 const [code, ...rest] = process.argv.slice(2);
 const option = name => { const at = rest.indexOf(name); return at < 0 ? undefined : rest[at + 1]; };
@@ -24,7 +24,7 @@ globalThis.createImageBitmap = async () => ({ width: 1, height: 1 });
 
 // A pack that is held back from the map list is checked the same way.
 const definition = prepared.standardMaps.find(map => map.code === code) ?? { id: `local-csgo-${code.slice(8)}`, name: code };
-const pack = path.join(homedir(), 'Documents', 'cs-sim', 'maps', code);
+const pack = path.join(mapsFolder(), code);
 const read = name => readFile(path.join(pack, name));
 const hash = JSON.parse(await read('map-manifest.json')).scene.sha256;
 const bytes = await read('scene.glb');

@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
-# Exports, packs and installs CS2 maps from a local depot download.
+# Exports, packs and installs CS2 maps from the installed game.
 # usage (from the repository root, in Git Bash):
-#   tools/cs2/build-cs-maps.sh <work dir> <codename:Name> [<codename:Name> ...]
-# The work dir holds mirage-steam/game/csgo (the depot files) and pak01-full-index.txt (index-vpk.py output; built from
-# pak01_dir.vpk when missing). depot-downloader/ and source2viewer-cli/ come from $CS_TOOLS, by default the work dir.
-# $CS_DEPOT names another depot folder (the one that holds game/csgo), by default <work dir>/mirage-steam. When $CS_PY is a
-# Python with lz4, resolve-map-closure.py finds every archive the maps need before the first export.
-# $CS_SEED names another csgo folder whose pak01 archives are copied and validated before anything is downloaded.
+#   CS2_DIR="<Counter-Strike 2>" tools/cs2/build-cs-maps.sh <work dir> <codename:Name> [<codename:Name> ...]
+# $CS2_DIR is the folder of the installed game, the one that holds game/csgo. It is only read, never written to: everything
+# made here goes to the work dir (build/<name> in the repository will do). An archive that is missing stops the build, and
+# "Verify integrity of game files" in Steam brings it back. pak01-full-index.txt in the work dir (index-vpk.py output) is
+# built from the game's pak01_dir.vpk when missing or older than that. source2viewer-cli/ comes from $CS_TOOLS, by default
+# the work dir. When $CS_PY is a Python with lz4, resolve-map-closure.py checks before the first export that every archive
+# the maps need is there.
 # $CS_STAGE=export stops after the world export. $CS_STAGE=install packs and installs a map whose export is already in the
 # work dir (<codename>-export/maps/<codename>/world.glb) and exports only the ones that have none.
 # $CS_LOCK names a script that runs a command while nothing else heavy does (<script> <command...>); the steps that take
 # gigabytes of memory go through it. $CS_EXPORTS names a folder (another drive) that a map's export moves to once the map is
-# installed, with a junction left in the work dir. Map packs install under Documents\cs-sim\maps.
+# installed, with a junction left in the work dir. Map packs install in the app's maps folder (see tools/library_path.py).
 # $CS_STEPS (with CS_STAGE=install) runs a part of the build: any of bake, pack and finish, in that order over several calls.
 # Each map is packed with its lightmap coordinates and gets a baked-lighting layer (bake-lightmap.py, plus the
 # CS2-fidelity sun-shadow and RGBM layers of --layers), its sky
@@ -21,41 +22,38 @@
 # lights CS2 evaluates live.
 set -uo pipefail
 REPO="$(pwd)"
-WORK="$(cd "$1" && pwd)"; shift
+if [ $# -lt 2 ]; then echo 'usage: CS2_DIR="<Counter-Strike 2>" tools/cs2/build-cs-maps.sh <work dir> <codename:Name> [...]' >&2; exit 2; fi
+if [ ! -f "${CS2_DIR:-}/game/csgo/pak01_dir.vpk" ]; then
+  echo "Where is Counter-Strike 2? Set CS2_DIR to the folder of the installed game, the one that holds game/csgo." >&2; exit 1
+fi
+GAME_ROOT="$(cd "$CS2_DIR/game" && pwd)"
+mkdir -p "$1"; WORK="$(cd "$1" && pwd)"; shift
 TOOLS="$(cd "${CS_TOOLS:-$WORK}" && pwd)"
-DEPOT="$(cd "${CS_DEPOT:-$WORK/mirage-steam}" && pwd)"
-SEED="${CS_SEED:-}"
-[ -n "$TOOLS" ] && [ -n "$DEPOT" ] || exit 1
+[ -n "$TOOLS" ] && [ -n "$WORK" ] || exit 1
+case "$WORK/" in "$(dirname "$GAME_ROOT")"/*) echo "The work dir must not lie inside the game folder." >&2; exit 1;; esac
 # Source 2 Viewer writes stray textures and exceptions.txt to its working directory.
 cd "$WORK" || exit 1
 S2V="$TOOLS/source2viewer-cli/Source2Viewer-CLI.exe"
-DD="$TOOLS/depot-downloader/DepotDownloader.exe"
-GAME="$DEPOT/game/csgo"
+GAME="$GAME_ROOT/csgo"
 PY="${CS_PY:-}"
 INDEX="$WORK/pak01-full-index.txt"
-MAPS_ROOT="$USERPROFILE/Documents/cs-sim/maps"
+# The same rule as tools/library_path.py: the folder of the earlier name is used where it exists.
+LIBRARY="$USERPROFILE/Documents/cs-sim"; [ -d "$LIBRARY" ] || LIBRARY="$USERPROFILE/Documents/cs-sim"
+MAPS_ROOT="$LIBRARY/maps"
 
 log() { echo "[$(date +%H:%M:%S)] $*"; }
 LOCK="${CS_LOCK:+$(cd "$REPO" && realpath "$CS_LOCK")}"
 heavy() { if [ -n "$LOCK" ]; then bash "$LOCK" "$@"; else "$@"; fi; }
 
-if [ ! -s "$INDEX" ]; then
+if [ ! -s "$INDEX" ] || [ "$GAME/pak01_dir.vpk" -nt "$INDEX" ]; then
   py -3 "$REPO/tools/cs2/index-vpk.py" "$GAME/pak01_dir.vpk" '.' > "$INDEX.tmp" && mv "$INDEX.tmp" "$INDEX"
 fi
 
-# Fetches the depot files a list names. An archive the seed folder has is copied first; DepotDownloader then validates
-# it chunk by chunk and downloads only what changed since the seed was taken.
-fetch() {
-  local list="$1" steam_log="$2" file validate=()
-  if [ -n "$SEED" ]; then
-    while read -r file; do
-      [ -n "$file" ] && [ ! -f "$DEPOT/$file" ] && [ -f "$SEED/${file#game/csgo/}" ] || continue
-      mkdir -p "$(dirname "$DEPOT/$file")"
-      cp "$SEED/${file#game/csgo/}" "$DEPOT/$file"
-      validate=(-validate)
-    done < "$list"
-  fi
-  "$DD" -app 730 -depot 2347770 -filelist "$list" -dir "$DEPOT" "${validate[@]}" > "$steam_log" 2>&1
+# Reports the archives of a list ("game/csgo/pak01_123.vpk" per line) that the installation lacks.
+missing_archives() {
+  local names verb=is; names="$(sed 's|.*/||' "$1" | tr -d '\r' | sort -u | paste -sd' ')"
+  case "$names" in *' '*) verb=are;; esac
+  log "${names// /, } $verb missing. Verify the game files in Steam."
 }
 
 export_world() {
@@ -70,15 +68,11 @@ step() { [[ ",${CS_STEPS:-bake,pack,finish}," = *",$1,"* ]]; }
 unfinished=0
 for entry in "$@"; do exported "${entry%%:*}" || unfinished=1; done
 
-# Source 2 Viewer names one missing archive per run; following the references first finds them all in two or three rounds.
+# Source 2 Viewer stops at the first archive it cannot open; following the references first names them all.
 if [ -n "$PY" ] && [ "$unfinished" = 1 ]; then
-  for round in 1 2 3 4 5 6; do
-    codes=(); for entry in "$@"; do codes+=("${entry%%:*}"); done
-    "$PY" "$REPO/tools/cs2/resolve-map-closure.py" "$DEPOT/game" "$WORK/closure.txt" "${codes[@]}" || break
-    [ -s "$WORK/closure.txt" ] || break
-    log "closure round $round: $(wc -l < "$WORK/closure.txt") archives"
-    fetch "$WORK/closure.txt" "$WORK/closure-steam.log"
-  done
+  codes=(); for entry in "$@"; do codes+=("${entry%%:*}"); done
+  "$PY" "$REPO/tools/cs2/resolve-map-closure.py" "$GAME_ROOT" "$WORK/closure.txt" "${codes[@]}" \
+    && [ -s "$WORK/closure.txt" ] && { missing_archives "$WORK/closure.txt"; exit 1; }
 fi
 
 for entry in "$@"; do
@@ -94,30 +88,14 @@ for entry in "$@"; do
   # Old maps keep their physics in a .vphys instead of the model's PHYS block.
   [ -s "$physics" ] && exported "$code" || "$S2V" -i "$GAME/maps/$code.vpk" -f "maps/$code/world_physics.vmdl_c" -b PHYS > "$physics" 2> /dev/null
   if ! exported "$code"; then
-  # Source 2 Viewer stops at the first archive it cannot open, so keep fetching what it names.
-  node "$REPO/tools/cs2/resolve-map-deps.mjs" - - "$entities" "$INDEX" "$GAME" "$WORK/$code-deps.txt"
-  if [ -s "$WORK/$code-deps.txt" ]; then
-    log "$code: entity models need $(wc -l < "$WORK/$code-deps.txt") archives"
-    fetch "$WORK/$code-deps.txt" "$WORK/$code-deps-steam.log"
-  fi
-  previous=""
-  for pass in $(seq 1 200); do
-    export_world "$code" "$out"
-    # The archive can be the game's own (csgo) or the engine's (core).
-    missing=$(grep -oE "(core|csgo)[\\/]+pak01_[0-9]{3}\.vpk'" "$out.log.err" | head -1 | tr -d "'" | tr -s '\\' '/')
-    if [ -z "$missing" ]; then
-      node "$REPO/tools/cs2/resolve-map-deps.mjs" "$out/maps/$code/world.glb" "$out.log" - "$INDEX" "$GAME" "$WORK/$code-deps.txt"
-      [ -s "$WORK/$code-deps.txt" ] || break
-    else
-      echo "game/$missing" > "$WORK/$code-deps.txt"
-    fi
-    if [ "$(cat "$WORK/$code-deps.txt")" = "$previous" ]; then log "$code: could not fetch $previous"; break; fi
-    previous="$(cat "$WORK/$code-deps.txt")"
-    free_gb=$(df -BG --output=avail "$WORK" | tail -1 | tr -dc '0-9')
-    if [ "$free_gb" -lt 8 ]; then log "$code: stopping, only ${free_gb} GB free"; break 2; fi
-    log "$code: pass $pass needs $(paste -sd' ' "$WORK/$code-deps.txt")"
-    fetch "$WORK/$code-deps.txt" "$WORK/$code-deps-steam.log"
-  done
+  free_gb=$(df -BG --output=avail "$WORK" | tail -1 | tr -dc '0-9')
+  if [ "$free_gb" -lt 8 ]; then log "$code: stopping, only ${free_gb} GB free"; break; fi
+  log "$code: export"
+  export_world "$code" "$out"
+  # The archive can be the game's own (csgo) or the engine's (core).
+  grep -oE "(core|csgo)[\\/]+pak01_[0-9]{3}\.vpk'" "$out.log.err" | tr -d "'" | tr -s '\\' '/' | sort -u > "$WORK/$code-deps.txt"
+  [ -s "$WORK/$code-deps.txt" ] || node "$REPO/tools/cs2/resolve-map-deps.mjs" "$out/maps/$code/world.glb" "$out.log" "$entities" "$INDEX" "$GAME" "$WORK/$code-deps.txt"
+  if [ -s "$WORK/$code-deps.txt" ]; then missing_archives "$WORK/$code-deps.txt"; exit 1; fi
   fi
   if [ ! -s "$out/maps/$code/world.glb" ]; then log "$code: export failed"; continue; fi
   log "$code: exported $(du -sh "$out" | cut -f1)"
@@ -153,11 +131,6 @@ for entry in "$@"; do
     rm -rf "$WORK/$code-post"
     "$S2V" -i "$GAME/maps/$code.vpk" -f "${vpost}_c" -d -o "$WORK/$code-post" > /dev/null 2>&1
     if [ ! -s "$WORK/$code-post/$vpost" ]; then
-      archive=$(grep -m1 -F " ${vpost}_c" "$INDEX" | cut -d' ' -f1)
-      if [ -n "$archive" ] && [ ! -f "$GAME/pak01_$archive.vpk" ]; then
-        echo "game/csgo/pak01_$archive.vpk" > "$WORK/$code-post-deps.txt"
-        fetch "$WORK/$code-post-deps.txt" "$WORK/$code-deps-steam.log"
-      fi
       "$S2V" -i "$GAME/pak01_dir.vpk" -f "${vpost}_c" -d -o "$WORK/$code-post" > /dev/null 2>&1
     fi
     [ -s "$WORK/$code-post/$vpost" ] && post_args=(--vpost "$WORK/$code-post/$vpost") || log "$code: no $vpost, environment without tone curve and LUT"

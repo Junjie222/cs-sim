@@ -30,7 +30,7 @@ What the swap fixes in the assembled GLB:
 Usage:
   py -3 tools/cs2/assemble-weapon-pov.py --slot 51 \
       --held build/counter-strike-export/weapon-stage/slot-51-pov-source.glb \
-      --template "<Documents>/cs-sim/maps/de_mirage/source-armory/slot-0-pov.glb" \
+      --template "<maps folder>/de_mirage/source-armory/slot-0-pov.glb" \
       --out build/counter-strike-export/weapon-stage/slot-51-pov.glb
 """
 

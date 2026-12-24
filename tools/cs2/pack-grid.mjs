@@ -2,7 +2,6 @@
 // clips. For headless tools. COLLISION_CACHE=<folder> keeps the grids, under the names tools/smoke/map-bots.mjs uses.
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
 import path from 'node:path';
 import v8 from 'node:v8';
 import prepared from '../../src/prepared-catalog.cjs';
@@ -10,12 +9,13 @@ import { loadEmbeddedGlb, loadMapLocations } from '../../src/local-scene.mjs';
 import { MAP_SITES } from '../../src/match.mjs';
 import { COLLISION_CACHE_VERSION, deriveMeshCollision, restoreMeshCollision } from '../../src/mesh-collision.mjs';
 import { loadPlayerClips } from '../../src/player-clips.mjs';
+import { mapsFolder } from '../library-path.mjs';
 
 export async function loadPackGrid(code, { cacheFolder = process.env.COLLISION_CACHE } = {}) {
   // A converted CS:GO map that is held out of the menu has no entry; it has no rules of its own either.
   const definition = prepared.standardMaps.find(map => map.code === code) ?? (code.startsWith('csgo_') ? { id: 'local-csgo', code } : undefined);
   if (!definition) throw new Error(`${code} is not in the map catalog`);
-  const pack = path.join(homedir(), 'Documents', 'cs-sim', 'maps', code);
+  const pack = path.join(mapsFolder(), code);
   const manifest = JSON.parse(await readFile(path.join(pack, 'map-manifest.json'), 'utf8'));
   const hash = manifest.scene.sha256;
   const layer = name => readFile(path.join(pack, name)).then(data => new Blob([data]), () => undefined);

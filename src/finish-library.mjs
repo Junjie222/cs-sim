@@ -3,7 +3,7 @@ import { gpuBytes } from './asset-textures.mjs';
 
 // Runtime finish (paint kit) library for the skin menu.
 //
-// This module does not touch the CS2 depot. It reads the manifest emitted by
+// This module does not touch the CS2 files. It reads the manifest emitted by
 // `tools/cs2/map-finish-textures.py` / `tools/cs2/extract-finish-textures.py`
 // (by default `build/finishes/kits.json` plus the decoded PNG manifest at
 // `build/finishes/textures/manifest.json`) and returns the usable finishes
@@ -40,8 +40,8 @@ import { gpuBytes } from './asset-textures.mjs';
 // map is also accepted (or give `weapon` and let the slot table map it), as is
 // the older compact kits.json shape (`name`, `weapon`, `files`)
 // when a decoded texture manifest is present. URLs may be absolute or relative
-// to weaponsDir. `.vtex`/`.vmat` source paths are ignored: they are depot
-// inputs, not decodes. `swatches-report.json` from make-finish-swatches.py is
+// to weaponsDir. `.vtex`/`.vmat` source paths are ignored: they are game
+// files, not decodes. `swatches-report.json` from make-finish-swatches.py is
 // read when present so the menu gets the 96 px swatch and 256 px preview
 // instead of the atlas.
 //

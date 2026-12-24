@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Converts and installs CS:GO maps from a legacy depot download (app 730, depot 731).
+# Converts and installs CS:GO maps from the game files of CS:GO.
 # usage (from the repository root, in Git Bash):
 #   tools/csgo/build-csgo-maps.sh <csgo folder> <work dir> [<map> ...]
-# <csgo folder> holds maps/*.bsp and *.nav and pak01_*.vpk. Without map names it takes every map of the folder that
+# <csgo folder> is the game's own csgo folder, which is only read: it holds maps/*.bsp and *.nav and pak01_*.vpk. Without map names it takes every map of the folder that
 # src/prepared-catalog.cjs lists as csgo_<map>. Each map gets a log in <work dir>/logs; one that fails does not stop the rest.
 # The display name comes from the catalog. The armory, sounds and team models are hard links to the installed de_mirage pack.
 # $CSGO_PY is a Python with numpy and Pillow (default: python). $CSGO_MIN_FREE_GB (default 12) must stay free on the drive the
@@ -12,12 +12,14 @@
 # dir does everything, which takes several times as long when that is a USB disk.
 set -uo pipefail
 REPO="$(pwd)"
-# Python needs a drive path (G:/...), which only Git Bash's pwd -W gives.
+# Python needs a drive path (C:/...), which only Git Bash's pwd -W gives.
 drive_path() { (cd "$1" && { pwd -W 2> /dev/null || pwd; }); }
 GAME="$(drive_path "$1")"; shift
 mkdir -p "$1/logs"; WORK="$(drive_path "$1")"; shift
 PY="${CSGO_PY:-python}"
-MAPS_ROOT="${CSGO_MAPS_ROOT:-$USERPROFILE/Documents/cs-sim/maps}"
+# The same rule as tools/library_path.py: the folder of the earlier name is used where it exists.
+LIBRARY="$USERPROFILE/Documents/cs-sim"; [ -d "$LIBRARY" ] || LIBRARY="$USERPROFILE/Documents/cs-sim"
+MAPS_ROOT="${CSGO_MAPS_ROOT:-$LIBRARY/maps}"
 MIN_FREE="${CSGO_MIN_FREE_GB:-12}"
 log() { echo "[$(date +%H:%M:%S)] $*" | tee -a "$WORK/logs/build.log"; }
 heavy() { if [ -n "${CSGO_LOCK:-}" ]; then bash "$CSGO_LOCK" "$@"; else "$@"; fi; }

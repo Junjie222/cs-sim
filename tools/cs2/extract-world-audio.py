@@ -17,7 +17,7 @@ Footstep samples are already shipped in assets/audio/steps; this table only adds
 "Step", "Land" and "Ladder" events without samples.
 
 Usage:
-  python tools/cs2/extract-world-audio.py [--game <pak01_dir.vpk>] [--out assets/audio/world] [--cache build/cs2-world-audio]
+  python tools/cs2/extract-world-audio.py [--cs2 <CS2 folder> | --game <pak01_dir.vpk>] [--out assets/audio/world] [--cache build/cs2-world-audio]
 """
 
 from __future__ import annotations
@@ -30,6 +30,12 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cs2_game import HELP as CS2_HELP, game_vpk  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from library_path import game_files  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 UNIT = 0.0254
@@ -159,10 +165,10 @@ def decompile(args, names, out):
         while pending and size + len(pending[0]) + 1 < 7000:  # Windows limits a command line's length
             size += len(pending[0]) + 1
             batch.append(pending.pop(0))
-        # Files in an archive that is not on this disk fail one by one; main() reports what is missing. The viewer
+        # Files that cannot be read fail one by one; main() reports what is missing. The viewer
         # writes its error log to the working folder, so that is the cache.
         out.mkdir(parents=True, exist_ok=True)
-        subprocess.run([str(args.viewer.resolve()), '-i', str(args.game.resolve()), '-o', str(out.resolve()), '-d', '-f', ','.join(batch)],
+        subprocess.run([str(args.viewer.resolve()), '-i', str((args.game or game_vpk(args.cs2)).resolve()), '-o', str(out.resolve()), '-d', '-f', ','.join(batch)],
                        cwd=out, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
@@ -235,8 +241,9 @@ def describe(events, name, files):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    parser.add_argument('--game', type=Path, default=ROOT / 'build/counter-strike-export/cs2-live/game/csgo/pak01_dir.vpk')
-    parser.add_argument('--out', type=Path, default=ROOT / 'assets/audio/world')
+    parser.add_argument('--cs2', help=CS2_HELP)
+    parser.add_argument('--game', type=Path, help='pak01_dir.vpk to read instead of the one in the CS2 folder')
+    parser.add_argument('--out', type=Path, default=game_files('assets/audio/world'))
     parser.add_argument('--cache', type=Path, default=ROOT / 'build/cs2-world-audio')
     parser.add_argument('--viewer', type=Path, default=ROOT / 'build/counter-strike-export/source2viewer-cli/Source2Viewer-CLI.exe')
     parser.add_argument('--ffmpeg', default='ffmpeg')

@@ -9,7 +9,7 @@ the merged weapon bones, so the bolt, magazine, trigger and hands animate for th
 of borrowing another gun's motion.
 
 The clips are the DMX files Source2Viewer writes when it decompiles a `vnmclip_c`. Decode them once
-per weapon from the local CS2 files (nothing is downloaded):
+per weapon from the installed game:
 
   Source2Viewer-CLI.exe -i <csgo folder> --recursive_vpk \
       -f animation/anims/viewmodel/rifle/rifle_m4a4/ -o build/counter-strike-export/m4a4-clips -d
@@ -59,13 +59,13 @@ the decoded clips too, rather than being left on hidden template nodes.
 Usage:
   py -3 tools/cs2/swap-pov-clips.py --slot 51 \
       --held build/counter-strike-export/weapon-stage/slot-51.glb \
-      --template "<Documents>/cs-sim/maps/de_mirage/source-armory/slot-0-pov.glb" \
+      --template "<maps folder>/de_mirage/source-armory/slot-0-pov.glb" \
       --clips build/counter-strike-export/m4a4-clips --weapon m4a4 \
       --out build/counter-strike-export/weapon-stage/slot-51-pov-clips.glb
 
   py -3 tools/cs2/swap-pov-clips.py --profile knife --slot 82 \
       --held build/counter-strike-export/weapon-stage/slot-82.glb \
-      --template "<Documents>/cs-sim/maps/de_mirage/source-armory/slot-12-pov.glb" \
+      --template "<maps folder>/de_mirage/source-armory/slot-12-pov.glb" \
       --clips build/counter-strike-export/knife-clips --weapon navaja \
       --out build/counter-strike-export/weapon-stage/slot-82-pov-clips.glb
 

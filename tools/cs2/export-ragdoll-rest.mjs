@@ -2,13 +2,13 @@
 // poses of an installed CS2 team rig (feet on y = 0, the actor faces -z). The unit tests use it as the real skeleton without needing the
 // map pack. Usage (repo root): node tools/cs2/export-ragdoll-rest.mjs [path/to/ct.glb]
 import { readFile, writeFile } from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import * as THREE from 'three';
 import { loadLocalWeapon } from '../../src/local-weapon.mjs';
 import { RAGDOLL_BONES } from '../../src/ragdoll.mjs';
+import { mapsFolder } from '../library-path.mjs';
 
-const file = process.argv[2] ?? path.join(os.homedir(), 'Documents', 'cs-sim', 'maps', 'de_mirage', 'source-teams', 'ct.glb');
+const file = process.argv[2] ?? path.join(mapsFolder(), 'de_mirage', 'source-teams', 'ct.glb');
 globalThis.self ??= globalThis;
 globalThis.createImageBitmap = async () => ({ width: 1, height: 1, close() {} });
 const bytes = await readFile(file);

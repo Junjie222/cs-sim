@@ -2,9 +2,9 @@
 """Extracts real Counter-Strike 2 weapon audio for armory slots 46-90.
 
 Covers the 28 newer guns (slots 46-73) and 17 newer knives (slots 74-90). Every output WAV is
-built only from real CS2 depot files:
+built only from the game's own files:
 
-* fire / zoom / knife swing / knife stab / knife hit banks are the decoded depot ``.vsnd`` samples
+* fire / zoom / knife swing / knife stab / knife hit banks are the decoded ``.vsnd`` samples
   named by the weapon script (``scripts/weapons.vdata``) and the sound event table
   (``soundevents/game_sounds_weapons.vsndevts``). Bytes are copied from Source 2 Viewer's WAV
   decode unchanged.
@@ -13,11 +13,10 @@ built only from real CS2 depot files:
   and gained by the event's declared ``volume``. No sample is synthesised, time-stretched or
   pitch-shifted; the clip only supplies timing and the event table supplies the level.
 
-The required viewmodel clips, the sound event table and ``scripts/weapons.vdata`` are extracted
-from the depot automatically when missing (the clips are decompiled text under
-``raw/clips/animation/anims/viewmodel``). Missing ``pak01_###.vpk`` archives are fetched by
-``--download`` into ``<out>/depot`` with the manifest pinned to the one the shared depot's
-``pak01_dir.vpk`` was indexed from (``--manifest``; pass an empty string to use the live one).
+The game folder comes from ``--cs2`` or ``CS2_DIR`` and is only read. The viewmodel clips, the
+sound event table and ``scripts/weapons.vdata`` are extracted from it when missing (the clips are
+decompiled text under ``raw/clips/animation/anims/viewmodel``). A missing ``pak01_###.vpk`` stops
+the tool: verify the game files in Steam and run it again.
 
 The tool only writes under ``--out`` (default ``build/cs2-audio-extra``). It never writes a map
 pack or ``src``. Outputs:
@@ -25,16 +24,15 @@ pack or ``src``. Outputs:
   wav/<name>.wav            final per-slot clips ready for a pack's source-audio/ folder
   armoryAudio.json          45 entries (slots 46-90) in the mvm-map-pack-1 armoryAudio shape
   manifest.json             full provenance: sha256, bytes, duration, events, vsnd paths, archives
-  report.md                 coverage, sizes, source paths, verification and install commands
-  raw/wav/...               decoded depot source WAVs (cache)
-  work/vpk-stage/           hardlinked VPK stage (pak01_dir.vpk + only the archives needed)
+  report.md                 coverage, sizes and source paths
+  raw/wav/...               decoded source WAVs (cache)
 
 Usage:
   python.exe tools/cs2/extract-weapon-audio.py
-  python.exe tools/cs2/extract-weapon-audio.py --download --refresh-index
+  python.exe tools/cs2/extract-weapon-audio.py --cs2 <Counter-Strike 2> --refresh-index
   python.exe tools/cs2/extract-weapon-audio.py --verify-only
 
---download fetches missing pak01 archives with DepotDownloader into <out>/depot (depot 2347770).
+tools/cs2/base/install-base.py --sounds <out> puts the result into the map packs.
 """
 
 from __future__ import annotations
@@ -44,7 +42,6 @@ import array
 import hashlib
 import json
 import math
-import os
 import re
 import shutil
 import subprocess
@@ -54,23 +51,14 @@ import wave
 from datetime import datetime, timezone
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cs2_game import HELP as CS2_HELP, archives_named, game_folder, missing_message, need_archives  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_OUT = ROOT / "build/cs2-audio-extra"
-DEFAULT_DEPOT = ROOT / "build/counter-strike-export/weapon-depot2"
 DEFAULT_S2V = ROOT / "build/counter-strike-export/source2viewer-cli/Source2Viewer-CLI.exe"
-DEFAULT_DOWNLOADER = ROOT / "build/counter-strike-export/depot-downloader/DepotDownloader.exe"
-APP_ID = "730"
-DEPOT_ID = "2347770"
-# Manifest of depot 2347770 that the shared depot's pak01_dir.vpk (12/13/2026) and the chunks in
-# <out>/depot were fetched from. DepotDownloader defaults to the live manifest, which on
-# 12/20/2026 had already moved on (pak01_543.vpk changed), so pinning it keeps downloads in step
-# with the shared dir VPK. Pass --manifest "" to use the live manifest instead.
-DEFAULT_MANIFEST = "5999080774450858427"
 CLIP_FPS = 30.0
 SAMPLE_RATE = 44100
-# Weapon skeletons needed to decompile the primary knife draw clips live in pak01_543.vpk
-# (animation/skeletons/weapons/knife_{canis,cord,kukri,outdoor,skeleton,ursus}.vnmskel_c).
-CLIP_DEPENDENCY_ARCHIVES = (543,)
 
 # Mirrors src/located-pack.cjs: mapAudioActions, WAV regex, SHA regex, clip/size caps.
 AUDIO_ACTIONS = ("fire", "secondary", "equip", "reload", "hit", "zoomIn", "zoomOut")
@@ -307,7 +295,7 @@ def parse_clip(path: Path) -> dict:
 
 
 # --------------------------------------------------------------------------------------
-# VPK index / depot / Source 2 Viewer
+# VPK index / Source 2 Viewer
 # --------------------------------------------------------------------------------------
 
 def s2v_lookup(s2v: Path, dir_vpk: Path, filters: str, cwd: Path) -> dict:
@@ -401,84 +389,6 @@ def load_or_refresh_clip_index(out: Path, dir_vpk: Path, s2v: Path, refresh: boo
     return index
 
 
-def depot_roots(out: Path, shared_depot: Path) -> list:
-    return [out / "depot", shared_depot]
-
-
-def find_game_file(out: Path, shared_depot: Path, name: str):
-    for root in depot_roots(out, shared_depot):
-        candidate = root / "game" / "csgo" / name
-        if candidate.is_file():
-            return candidate
-    return None
-
-
-def ensure_chunks(out: Path, shared_depot: Path, archives: list, args) -> dict:
-    """Makes sure every needed pak01 archive exists locally; optionally downloads missing ones."""
-    def locate():
-        found = {}
-        for archive in archives:
-            path = find_game_file(out, shared_depot, f"pak01_{archive:03d}.vpk")
-            if path:
-                found[archive] = path
-        return found
-
-    found = locate()
-    missing = sorted(set(archives) - set(found))
-    if missing and args.download:
-        filelist = out / "evidence" / "audio-chunks.txt"
-        filelist.parent.mkdir(parents=True, exist_ok=True)
-        filelist.write_text("".join(f"game/csgo/pak01_{a:03d}.vpk\n" for a in missing), encoding="utf-8")
-        downloader = Path(args.downloader)
-        if not downloader.is_file():
-            raise ToolError(f"DepotDownloader not found: {downloader}")
-        manifest = getattr(args, "manifest", None)
-        command = [str(downloader), "-app", APP_ID, "-depot", DEPOT_ID]
-        if manifest:
-            command += ["-manifest", str(manifest)]
-        command += ["-filelist", str(filelist), "-dir", str(out / "depot")]
-        print(f"Downloading {len(missing)} missing archive(s) into {rel(out / 'depot')} "
-              + (f"(manifest {manifest}): " if manifest else "(live manifest): ")
-              + ", ".join(f"pak01_{a:03d}" for a in missing), flush=True)
-        run = subprocess.run(command, cwd=str(out), timeout=3600)
-        log_path = out / "evidence" / "depot-downloads.json"
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            log = json.loads(log_path.read_text(encoding="utf-8")) if log_path.is_file() else []
-        except json.JSONDecodeError:
-            log = []
-        log.append({
-            "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "manifest": manifest or "live", "archives": [f"pak01_{a:03d}.vpk" for a in missing],
-            "command": command, "exit": run.returncode, "depot": DEPOT_ID, "app": APP_ID,
-        })
-        log_path.write_text(json.dumps(log, indent=2) + "\n", encoding="utf-8")
-        if run.returncode != 0:
-            raise ToolError(f"DepotDownloader exited with {run.returncode}")
-        found = locate()
-        missing = sorted(set(archives) - set(found))
-    if missing:
-        fl = rel(out / "evidence" / "audio-chunks.txt")
-        raise ToolError(
-            "Missing depot archive(s): " + ", ".join(f"pak01_{a:03d}.vpk" for a in missing) +
-            f"\nRun with --download, or download manually:\n  DepotDownloader.exe -app {APP_ID} -depot {DEPOT_ID} "
-            f"-filelist {fl} -dir {rel(out / 'depot')}"
-        )
-    return found
-
-
-def stage_vpk(out: Path, shared_depot: Path, dir_vpk: Path, chunk_paths: dict) -> Path:
-    stage_root = out / "work" / "vpk-stage"
-    stage_game = stage_root / "game" / "csgo"
-    if stage_root.exists():
-        shutil.rmtree(stage_root)
-    stage_game.mkdir(parents=True, exist_ok=True)
-    os.link(dir_vpk, stage_game / "pak01_dir.vpk")
-    for archive, source in sorted(chunk_paths.items()):
-        os.link(source, stage_game / f"pak01_{archive:03d}.vpk")
-    return stage_game
-
-
 def collect_s2v_outputs(tmp: Path) -> dict:
     """Maps normalized relative paths (e.g. sounds/weapons/...) to files S2V wrote under tmp."""
     produced = {}
@@ -494,48 +404,29 @@ def collect_s2v_outputs(tmp: Path) -> dict:
     return produced
 
 
-def run_s2v(s2v: Path, stage_game: Path, filters: list, out: Path, tmp_name: str, threads: int, decompile: bool):
+def run_s2v(s2v: Path, dir_vpk: Path, filters: list, out: Path, tmp_name: str, threads: int, decompile: bool):
     tmp = out / "work" / tmp_name
     if tmp.exists():
         shutil.rmtree(tmp)
     tmp.mkdir(parents=True, exist_ok=True)
-    command = [str(s2v), "-i", str(stage_game), "--recursive_vpk", "-f", ",".join(filters),
+    command = [str(s2v), "-i", str(dir_vpk), "-f", ",".join(filters),
                "-o", str(tmp), "--threads", str(threads)]
     if decompile:
         command.append("-d")
     run = subprocess.run(command, capture_output=True, text=True, cwd=str(out / "work"), timeout=1800)
+    missing = archives_named(dir_vpk.parent, (run.stderr or "") + (run.stdout or ""))
+    if missing:
+        raise ToolError(missing_message(missing))
     if run.returncode != 0:
         raise ToolError(f"Source 2 Viewer failed ({run.returncode}) for {len(filters)} filter(s):\n"
                         f"{(run.stderr or run.stdout or '')[-2000:]}")
     return tmp, collect_s2v_outputs(tmp), (run.stderr or "") + (run.stdout or "")
 
 
-def stage_all_vpks(out: Path, shared_depot: Path, dir_vpk: Path) -> Path:
-    """Hardlinks pak01_dir.vpk plus every locally available archive (private depot first).
-
-    Viewmodel clips depend on weapon skeleton resources outside the clip's own archive, so clip
-    extraction needs all available chunks mounted, with <out>/depot overriding shared archives.
-    """
-    stage_root = out / "work" / "vpk-stage"
-    stage_game = stage_root / "game" / "csgo"
-    if stage_root.exists():
-        shutil.rmtree(stage_root)
-    stage_game.mkdir(parents=True, exist_ok=True)
-    os.link(dir_vpk, stage_game / "pak01_dir.vpk")
-    seen = {"pak01_dir.vpk"}
-    for root in depot_roots(out, shared_depot):
-        for source in sorted(root.glob("game/csgo/pak01_*.vpk")):
-            if source.name in seen:
-                continue
-            seen.add(source.name)
-            os.link(source, stage_game / source.name)
-    return stage_game
-
-
-def ensure_clips(out: Path, args, dir_vpk: Path, shared_depot: Path) -> dict:
-    """Extracts missing viewmodel clip text (and its skeleton dependencies) from the depot."""
+def ensure_clips(out: Path, args, dir_vpk: Path, needed: list | None = None) -> dict:
+    """Extracts missing viewmodel clip text from the game."""
     root = clips_root(out)
-    needed = required_clips()
+    needed = required_clips() if needed is None else needed
     missing = []
     for rel_clip in needed:
         target = root / (rel_clip + ".vnmclip")
@@ -559,10 +450,8 @@ def ensure_clips(out: Path, args, dir_vpk: Path, shared_depot: Path) -> dict:
     absent = [name for name in filters if name not in clip_index]
     if absent:
         raise ToolError("Viewmodel clip(s) absent from VPK index: " + ", ".join(absent[:10]))
-    archives = sorted({clip_index[name]["archive"] for name in filters} | set(CLIP_DEPENDENCY_ARCHIVES))
-    ensure_chunks(out, shared_depot, archives, args)
-    stage_game = stage_all_vpks(out, shared_depot, dir_vpk)
-    tmp, produced, _ = run_s2v(s2v, stage_game, filters, out, "s2v-clips", args.threads, True)
+    need_archives(dir_vpk.parent, {clip_index[name]["archive"] for name in filters})
+    tmp, produced, _ = run_s2v(s2v, dir_vpk, filters, out, "s2v-clips", args.threads, True)
     for rel_clip in missing:
         found = produced.get(prefix + rel_clip + ".vnmclip")
         if not found or not found.is_file():
@@ -596,17 +485,46 @@ def raw_rel_for_vsnd(vsnd: str) -> str:
     return "raw/wav/" + vsnd[: -len(".vsnd")] + ".wav"
 
 
-def build_plan(events: dict, vdata: dict, clips_dir: Path) -> list:
-    lower = {name.lower(): name for name in events}
+def find_event(events: dict, name: str) -> dict:
+    key = next((key for key in events if key.lower() == name.lower()), None)
+    if key is None:
+        raise ToolError(f"Sound event {name!r} not found in game_sounds_weapons.vsndevts")
+    if not events[key]["files"]:
+        raise ToolError(f"Sound event {name!r} has no vsnd files")
+    return events[key]
 
+
+def clip_mix(events: dict, output: str, clip_rel: str, clip: dict) -> dict:
+    """The plan of one WAV that holds every sound a viewmodel clip fires, at its time and level."""
+    counters = {}
+    layers = []
+    for frame, name in clip["events"]:
+        event = find_event(events, name)
+        key = event["name"].lower()
+        occurrence = counters.get(key, 0)
+        counters[key] = occurrence + 1
+        files = unique_files(event, limit=1 << 30)
+        layers.append({
+            "frame": frame,
+            "at": round(frame / CLIP_FPS, 6),
+            "event": event["name"],
+            "vsnd": files[occurrence % len(files)],
+            "volume": event["volume"],
+            "pitch": event["pitch"],
+        })
+    return {
+        "kind": "composite",
+        "output": output,
+        "clip": "animation/anims/viewmodel/" + clip_rel + ".vnmclip",
+        "durationFrames": clip["duration_frames"],
+        "clipSeconds": round(clip["duration_frames"] / CLIP_FPS, 6),
+        "layers": layers,
+    }
+
+
+def build_plan(events: dict, vdata: dict, clips_dir: Path) -> list:
     def lookup(name: str) -> dict:
-        key = lower.get(name.lower())
-        if key is None:
-            raise ToolError(f"Sound event {name!r} not found in game_sounds_weapons.vsndevts")
-        event = events[key]
-        if not event["files"]:
-            raise ToolError(f"Sound event {name!r} has no vsnd files")
-        return event
+        return find_event(events, name)
 
     def load_clip(clip_rel: str) -> dict:
         path = clips_dir / (clip_rel + ".vnmclip")
@@ -622,31 +540,7 @@ def build_plan(events: dict, vdata: dict, clips_dir: Path) -> list:
         return [sample_clip(f"{prefix}-{i}.wav", event, vsnd) for i, vsnd in enumerate(files)]
 
     def composite_clip(output: str, clip_rel: str, clip: dict) -> dict:
-        counters = {}
-        layers = []
-        for frame, name in clip["events"]:
-            event = lookup(name)
-            key = event["name"].lower()
-            occurrence = counters.get(key, 0)
-            counters[key] = occurrence + 1
-            files = unique_files(event, limit=1 << 30)
-            vsnd = files[occurrence % len(files)]
-            layers.append({
-                "frame": frame,
-                "at": round(frame / CLIP_FPS, 6),
-                "event": event["name"],
-                "vsnd": vsnd,
-                "volume": event["volume"],
-                "pitch": event["pitch"],
-            })
-        return {
-            "kind": "composite",
-            "output": output,
-            "clip": "animation/anims/viewmodel/" + clip_rel + ".vnmclip",
-            "durationFrames": clip["duration_frames"],
-            "clipSeconds": round(clip["duration_frames"] / CLIP_FPS, 6),
-            "layers": layers,
-        }
+        return clip_mix(events, output, clip_rel, clip)
 
     plan = []
     seen_slugs = set()
@@ -794,7 +688,7 @@ def mix_composite(clip: dict, out: Path, dest: Path) -> dict:
         if channels not in (1, 2):
             raise ToolError(f"{raw}: unsupported channel count {channels}")
         if rate != SAMPLE_RATE:
-            # Only a few real depot sounds are 22050 Hz (e.g. knife_deploy1). Upsample with linear
+            # Only a few of the game's sounds are 22050 Hz (e.g. knife_deploy1). Upsample with linear
             # interpolation so they can be summed into the 44100 Hz composite; raw sample banks
             # are never resampled.
             ratio = SAMPLE_RATE / rate
@@ -854,8 +748,8 @@ def mix_composite(clip: dict, out: Path, dest: Path) -> dict:
 # Extraction
 # --------------------------------------------------------------------------------------
 
-def ensure_metadata(out: Path, args, dir_vpk: Path, shared_depot: Path) -> None:
-    """Extracts the sound event table / weapon scripts from the depot when they are missing."""
+def ensure_metadata(out: Path, args, dir_vpk: Path) -> None:
+    """Extracts the sound event table / weapon scripts from the game when they are missing."""
     events_path = Path(args.events)
     vdata_path = Path(args.vdata)
     if events_path.is_file() and vdata_path.is_file():
@@ -868,9 +762,8 @@ def ensure_metadata(out: Path, args, dir_vpk: Path, shared_depot: Path) -> None:
     archives = sorted({info["archive"] for info in wanted.values()})
     if not archives:
         raise ToolError("Could not resolve soundevents/scripts archives from pak01_dir.vpk")
-    chunks = ensure_chunks(out, shared_depot, archives, args)
-    stage_game = stage_vpk(out, shared_depot, dir_vpk, chunks)
-    tmp, produced, _ = run_s2v(s2v, stage_game, filters.split(","), out, "s2v-meta", args.threads, True)
+    need_archives(dir_vpk.parent, archives)
+    tmp, produced, _ = run_s2v(s2v, dir_vpk, filters.split(","), out, "s2v-meta", args.threads, True)
     for source_key, target in (
         ("soundevents/game_sounds_weapons.vsndevts", events_path),
         ("scripts/weapons.vdata", vdata_path),
@@ -891,8 +784,8 @@ def tally_transports(raw_sources: dict) -> dict:
     return counts
 
 
-def extract_raw_wavs(out: Path, args, shared_depot: Path, dir_vpk: Path, index: dict, vsnd_paths: list) -> dict:
-    """Decodes the requested vsnd files from the depot into <out>/raw/wav.
+def extract_raw_wavs(out: Path, args, dir_vpk: Path, index: dict, vsnd_paths: list) -> dict:
+    """Decodes the requested vsnd files from the game into <out>/raw/wav.
 
     Source 2 Viewer writes PCM16 sounds as .wav directly; MP3-compressed sounds come out as
     .mp3 plus .vsnd metadata. Those MP3s are decoded to PCM16 WAV with ffmpeg, preserving the
@@ -918,8 +811,7 @@ def extract_raw_wavs(out: Path, args, shared_depot: Path, dir_vpk: Path, index: 
     if missing_index:
         raise ToolError("vsnd paths absent from VPK index: " + ", ".join(missing_index[:10]))
     archives = sorted({index[v + "_c"]["archive"] for v in pending})
-    chunks = ensure_chunks(out, shared_depot, archives, args)
-    stage_game = stage_vpk(out, shared_depot, dir_vpk, chunks)
+    need_archives(dir_vpk.parent, archives)
     ffmpeg = resolve_ffmpeg(args)
     batch_size = 60
     batches = 0
@@ -927,7 +819,7 @@ def extract_raw_wavs(out: Path, args, shared_depot: Path, dir_vpk: Path, index: 
     for start in range(0, len(pending), batch_size):
         batch = pending[start:start + batch_size]
         batches += 1
-        tmp, produced, log = run_s2v(s2v, stage_game, batch, out, "s2v-tmp", args.threads, True)
+        tmp, produced, log = run_s2v(s2v, dir_vpk, batch, out, "s2v-tmp", args.threads, True)
         for vsnd in batch:
             base = vsnd[: -len(".vsnd")]
             dest = raw_map[vsnd]
@@ -947,7 +839,7 @@ def extract_raw_wavs(out: Path, args, shared_depot: Path, dir_vpk: Path, index: 
                     raise ToolError(f"{vsnd}: unexpected compressed format {meta['format']!r}")
                 if not ffmpeg:
                     raise ToolError(
-                        f"{vsnd} is MP3-compressed in the depot and needs ffmpeg to decode to PCM16 WAV.\n"
+                        f"{vsnd} is MP3-compressed in the game and needs ffmpeg to decode to PCM16 WAV.\n"
                         "Install ffmpeg on PATH or pass --ffmpeg <path-to-ffmpeg.exe>."
                     )
                 channels = meta["channels"] if meta["channels"] in (1, 2) else 2
@@ -1198,18 +1090,13 @@ def build_manifest(out: Path, plan: list, records: list, index: dict, raw_summar
         "generatedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "elapsedSeconds": round(elapsed, 2),
         "sources": {
-            "app": int(APP_ID), "depot": int(DEPOT_ID), "clipFrameRate": CLIP_FPS,
-            "sharedDepot": rel(Path(args.depot)),
-            "downloadedChunkDepot": rel(out / "depot"),
-            "depotManifest": args.manifest or "live",
-            "depotDownloadsLog": rel(out / "evidence" / "depot-downloads.json"),
+            "clipFrameRate": CLIP_FPS,
             "soundEventsTable": rel(Path(args.events)),
             "weaponScript": rel(Path(args.vdata)),
             "clips": rel(Path(args.clips)),
             "clipIndex": rel(out / "evidence" / "vpk-viewmodel-clips-dir.txt"),
             "clipExtraction": clip_summary,
             "vpkIndex": rel(out / "evidence" / "vpk-sounds-weapons-dir.txt"),
-            "stagedVpk": rel(out / "work" / "vpk-stage" / "game" / "csgo"),
             "rawWavDir": rel(out / "raw" / "wav"),
             "indexArchives": len(archives),
         },
@@ -1246,25 +1133,11 @@ def format_bytes(value: int) -> str:
     return f"{value} B"
 
 
-def render_report(out: Path, manifest: dict, validation: dict, chunk_files: list) -> str:
+def render_report(manifest: dict, validation: dict) -> str:
     totals = manifest["totals"]
     lines = []
     push = lines.append
 
-    def push_evidence(name: str, fallback: str) -> None:
-        path = out / "evidence" / name
-        if path.is_file():
-            raw = path.read_bytes()
-            if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
-                text = raw.decode("utf-16", errors="replace").lstrip("\ufeff")
-            else:
-                text = raw.decode("utf-8-sig", errors="replace")
-            captured = [line for line in text.splitlines() if line.strip()]
-            if captured:
-                for line in captured[:12]:
-                    push(line)
-                return
-        push(fallback)
     push("# CS2 weapon audio extraction — slots 46-90")
     push("")
     push(f"Generated {manifest['generatedAt']} by `{manifest['tool']}`.")
@@ -1273,7 +1146,7 @@ def render_report(out: Path, manifest: dict, validation: dict, chunk_files: list
     push("")
     push(f"- **Slots covered:** {totals['slots']} / 45 (28 guns: 46-73, 17 knives: 74-90)")
     push(f"- **Final WAV files:** {totals['wavFiles']} ({format_bytes(totals['totalBytes'])}, {totals['totalBytes']:,} bytes)")
-    push(f"- **Unique depot .vsnd sources:** {totals['uniqueVsndSources']}")
+    push(f"- **Unique .vsnd sources:** {totals['uniqueVsndSources']}")
     push(f"- **VPK archives holding those vsnd files:** {len(totals['archivesUsed'])}")
     push(f"- **Raw decode pass:** {totals['rawDecode']['extracted']} decoded, {totals['rawDecode']['cached']} cached, "
          f"{totals['rawDecode']['batches']} Source 2 Viewer batch(es); transports: {totals['rawDecode']['transports']}")
@@ -1281,34 +1154,20 @@ def render_report(out: Path, manifest: dict, validation: dict, chunk_files: list
     push("")
     push("## Sources")
     push("")
-    push(f"- Shared depot (read-only): `{manifest['sources']['sharedDepot']}` (app {manifest['sources']['app']}, depot {manifest['sources']['depot']})")
-    push(f"- Downloaded archive depot: `{manifest['sources']['downloadedChunkDepot']}` — archives fetched with DepotDownloader at manifest "
-         f"`{manifest['sources']['depotManifest']}` (pinned to the manifest of the shared `pak01_dir.vpk`; pass `--manifest \"\"` for the live manifest)")
     push(f"- Sound event table: `{manifest['sources']['soundEventsTable']}`")
     push(f"- Weapon scripts: `{manifest['sources']['weaponScript']}`")
     push(f"- Viewmodel clips: `{manifest['sources']['clips']}` (30 fps frame times; extracted automatically when missing — "
          f"{manifest['sources']['clipExtraction']['cached']} cached, {manifest['sources']['clipExtraction']['extracted']} extracted this run)")
     push(f"- VPK listing caches: `{manifest['sources']['vpkIndex']}` (weapon sounds), `{manifest['sources']['clipIndex']}` (viewmodel clips)")
     push(f"- Decoded raw WAV cache: `{manifest['sources']['rawWavDir']}/sounds/weapons/...`")
-    push(f"- VPK stage: `{manifest['sources']['stagedVpk']}` — transient hardlink view of pak01_dir.vpk plus only the "
-         "needed archives; it is removed after each successful extraction and recreated on the next run.")
     ffmpeg_info = totals["rawDecode"].get("ffmpeg")
     if ffmpeg_info:
         push(f"- MP3->PCM16 decoder: `{ffmpeg_info['path']}` — {ffmpeg_info['version']}")
     push("")
-    push("Chunks present in the downloaded archive depot (not in the shared depot, or overriding a shared archive of the same name):")
-    push("")
-    for item in chunk_files:
-        push(f"- `{item['file']}` — {item['bytes']:,} bytes")
-    push("")
-    push("`pak01_543.vpk` carries the weapon skeleton resources (`animation/skeletons/weapons/knife_*.vnmskel_c`) that Source 2 Viewer "
-         "loads while decompiling the primary `draw_*.vnmclip_c` files for Ursus, Paracord, Survival, Nomad, Skeleton and Kukri. "
-         "The downloaded archive overrides any mismatched same-named chunk in the shared depot when the VPK stage is built.")
-    push("")
     push("## How each action is built")
     push("")
     push("- **fire** — all samples (up to 8 variants) of the weapon's fire sound event, copied byte-for-byte from Source 2 Viewer's "
-         "WAV decode (or its ffmpeg PCM16 decode for MP3-compressed depot sounds). The event comes from `WEAPON_SOUND_SINGLE`, "
+         "WAV decode (or its ffmpeg PCM16 decode for MP3-compressed sounds). The event comes from `WEAPON_SOUND_SINGLE`, "
          "except for weapons whose `weapons.vdata` block declares a silencer (`m_eSilencerType` not `WEAPONSILENCER_NONE`): "
          "M4A1-S uses `WEAPON_SOUND_SPECIAL1` = `Weapon_M4A1.Silenced`, and MP5-SD's SPECIAL1 names the same `Weapon_MP5.Single` "
          "as its SINGLE. M4A4 also lists a SPECIAL1 silenced event in vdata but is `WEAPONSILENCER_NONE`, so it fires `Weapon_M4A4.Single`.")
@@ -1322,25 +1181,25 @@ def render_report(out: Path, manifest: dict, validation: dict, chunk_files: list
          "linearly upsampled inside a mix; single-sample banks are never resampled.")
     push("- **Viewmodel clip source** — each gun uses its own `rifle_*` / `pistol_*` clip folder; M4A1-S shares "
          "`rifle/rifle_m4a4` (`draw_m4a4`, `reload_silent_m4a4`), matching `tools/cs2/extract-viewmodel-clips.py`. Each knife uses its own "
-         "primary `draw_*` clip (Ursus/Paracord/Survival/Nomad/Skeleton/Kukri `draw_*` need the `pak01_543.vpk` weapon skeletons) and its "
+         "primary `draw_*` clip and its "
          "`light_miss1_*` clip for the swing event.")
     push("- **knife fire** — samples of the swish event fired by the knife's `light_miss1_*.vnmclip` "
          "(e.g. `KnifePush.Swish.Light` for Shadow Daggers, otherwise `Weapon_Knife.Swish.Light`). "
          "`Weapon_Knife.Swish.Light` declares 9 vsnd variants; the bank ships the first 8 to stay within "
          "`readMapArmoryAudio`'s 8-clips-per-action cap.")
     push("- **knife secondary** — `Weapon_Knife.Stab` sample. **knife hit** — `Weapon_Knife.Hit` samples (2). "
-         "These 51 sample files are 22,050 Hz mono in the depot, exactly as the existing knife slots 12/33-36 store them. "
+         "These 51 sample files are 22,050 Hz mono in the game, exactly as the existing knife slots 12/33-36 store them. "
          "The heavy/hit viewmodel clips also name per-knife or heavy events (`Weapon_Knife.Swish.Heavy`, `KnifePush.Swish.Heavy` / "
          "`KnifePush.Hit.Light` for Shadow Daggers, `Weapon_Knife.Hit.Heavy`); they are not shipped because the pack's armoryAudio "
          "knife shape takes the shared stab and hit banks that existing knife slots already use.")
     push("- **knife equip** — mixed from the knife's own primary `draw_*.vnmclip` events (e.g. `KnifeBowie.draw`, `Knife.Flip.Draw`, "
          "`KnifeNavaja.Open`, `Weapon_Knife.Skeleton.Spin`).")
-    push("- **Depot event cross-references kept verbatim** — some CS2 event files name samples from another weapon's folder; the tool "
+    push("- **Event cross-references kept verbatim** — some CS2 event files name samples from another weapon's folder; the tool "
          "does not reassign them: `Weapon_G3SG1.Zoom` names `sounds/weapons/scar20/scar20_zoom_in.vsnd`, `Weapon_SCAR20.Zoom` names "
          "`g3sg1_zoom_in.vsnd`, `Weapon_SG556.ZoomIn` names `aug_zoom_in.vsnd`, `Weapon_SSG08.ZoomOut` is the same `Weapon_SSG08.Zoom` "
          "event (`ssg08_zoom_in.vsnd`), and `draw_g3sg1.vnmclip` fires `Weapon_FAMAS.Draw` as its first sound event.")
-    push("- **Compressed depot sounds** — Source 2 Viewer writes PCM16 sounds as WAV directly; sounds stored as MP3 in the "
-         "depot come out as `.mp3` plus `.vsnd` metadata. Those are decoded to PCM16 WAV with ffmpeg at the channel count, "
+    push("- **Compressed sounds** — Source 2 Viewer writes PCM16 sounds as WAV directly; sounds stored as MP3 in the "
+         "game come out as `.mp3` plus `.vsnd` metadata. Those are decoded to PCM16 WAV with ffmpeg at the channel count, "
          "rate and exact `m_nSampleCount` declared in the game's `.vsnd` metadata. No resampling, synthesis or pitch change; "
          "the manifest marks each raw sample's `transport` (`s2v-wav-pcm16` or `mp3-decoded-to-pcm16-wav`).")
     push("")
@@ -1384,116 +1243,13 @@ def render_report(out: Path, manifest: dict, validation: dict, chunk_files: list
                 src = f"clip `{source['clip']}` ({source['durationFrames']:g} frames): {evs}"
             push(f"- **{action}** `{clip['file']}` — {clip['bytes']:,} B, {clip['duration']:.3f}s, sha256 `{clip['sha256'][:16]}…` — {src}")
         push("")
-    push("## Verification performed")
+    push("## Checks")
     push("")
-    push(f"- Slot coverage 46-90 complete: {validation['slots']} slots ({validation['guns']} guns, {validation['knives']} knives).")
-    push(f"- Required actions present (guns: fire/equip/reload; zoom guns 55-59: zoomIn+zoomOut; knives: fire/secondary/equip/hit).")
-    push(f"- {validation['wavFiles']} WAV files re-hashed: every sha256 matches `manifest.json` / `armoryAudio.json`.")
-    push(f"- Every WAV starts with RIFF/WAVE, is 16-bit PCM mono/stereo at 44100 Hz (22050 Hz only for the 51 real knife stab/hit "
-         f"samples copied byte-for-byte, matching the existing knife audio), is <= 8 MiB, and has non-zero frames and peak.")
-    push("- Composite mixes sum their layers into 44100 Hz PCM16 (mono unless a layer is stereo); any 22050 Hz layer is linearly "
-         "upsampled only inside the mix, raw sample banks stay at their original rate and bytes.")
-    push("- `armoryAudio` shape checked against `readMapArmoryAudio`: unique slots, allowed action keys, 1-8 clips per action, "
-         "`source-audio/<lowercase>.wav` names, 64-hex sha256, 45 entries <= 62.")
-    push("")
-    push("Stage verification runs against this output (recorded 2026-12-20; no real map pack was written by this stage):")
-    push("")
-    push("```text")
-    push("> python.exe tools/cs2/extract-weapon-audio.py --verify-only")
-    push(f"OK: {validation['slots']} slots, {validation['wavFiles']} WAV files, {validation['bytes']} bytes, 0 errors")
-    push("")
-    push("> node build/cs2-audio-extra/_test/loader-check.mjs")
-    push_evidence("verify-loader-check.txt", "(transcript evidence/verify-loader-check.txt not present)")
-    push("# synthetic pack under build/cs2-audio-extra/_test/loader-pack read through the real src/located-pack.cjs")
-    push("# readDirectorMap -> readMapArmoryAudio (slots 0-45 from the real Mirage manifest + staged slots 46-90).")
-    push("# The real Mirage manifest already holds 62 armoryAudio entries from the earlier pack install; the check")
-    push("# keeps only its 17 old entries for the baseline and proves the loader cap (63 entries -> 0 records).")
-    push("")
-    push("> python.exe build/cs2-audio-extra/_test/merge-check.py")
-    push_evidence("verify-merge-check.txt", "(transcript evidence/verify-merge-check.txt not present)")
-    push("# State A = current real Mirage manifest (62 -> 62: all 45 staged slots replaced; knife equips 81, 86-90")
-    push("# differ from the earlier install and pick up their new hashes and WAVs).")
-    push("# State B = fresh 17-entry manifest (17 -> 62: +45 added, 0 replaced), byte-identical to state A.")
-    push("```")
-    push("")
-    push("- Metadata auto-extraction (`ensure_metadata`), viewmodel-clip auto-extraction (`ensure_clips`, with the pak01_543.vpk "
-         "skeleton dependency resolved through the pinned manifest) and raw-WAV decoding are exercised by the rerun below. "
-         "Chunk fetches are logged to `evidence/depot-downloads.json` when the tool runs them; the manual 2026-12-14 and 2026-12-20 "
-         "fetches are documented in `evidence/download-notes.md` (`evidence/audio-chunks.txt`, `evidence/clip-chunks.txt`).")
-    e2e_path = out / "evidence" / "verify-e2e.json"
-    if e2e_path.is_file():
-        try:
-            e2e = json.loads(e2e_path.read_text(encoding="utf-8"))
-            push(f"- Rerun (`evidence/verify-e2e.json`): fresh `--out _test/e2e-out`, only the seven depot chunk files "
-                 f"available locally, `--refresh-index` — extracted {e2e.get('clipsExtracted')} viewmodel clips, both metadata files and "
-                 f"{e2e.get('rawDecoded')} raw WAVs, rebuilt {e2e.get('wavFiles')} final WAVs ({e2e.get('bytes'):,} bytes) with "
-                 f"{e2e.get('wavShaMismatchesVsMain')} sha256 differences and identical `armoryAudio.json` ({e2e.get('elapsedSeconds')} s).")
-        except (OSError, ValueError, TypeError, KeyError):
-            pass
-    push("- Pack state observed read-only on 2026-12-20 (`evidence/pack-state-2026-12-20.json`): all 9 `de_*` packs already hold 62 "
-         "`armoryAudio` entries (17 old + 45 installed from an earlier run of these stages). 39/45 staged entries match byte-for-byte; "
-         "the `equip` bank for slots 81 (Ursus), 86 (Paracord), 87 (Survival), 88 (Nomad), 89 (Skeleton) and 90 (Kukri) was re-mixed "
-         "from the primary `draw_*.vnmclip` clips (instead of the `draw2_*` fallback used before pak01_543.vpk was staged), so those "
-         "6 WAVs and their pinned hashes supersede the installed copies.")
-    push("- Not run here: writing any real map pack, Electron/Web Audio playback, or a live in-game listen test.")
-    push("")
-    push("## Reproduction")
-    push("")
-    push("```powershell")
-    push("# Full fresh run: re-list the VPK indices, fetch any missing chunk (pinned manifest), extract")
-    push("# metadata + the required viewmodel clips from the depot, decode raw WAVs, rebuild wav/ manifest/.")
-    push("python.exe tools/cs2/extract-weapon-audio.py --download --refresh-index")
-    push("")
-    push("# Subsequent run against the caches (no downloads needed once chunks/clips/raw WAVs exist):")
-    push("python.exe tools/cs2/extract-weapon-audio.py")
-    push("")
-    push("# Validate the staged outputs without touching depot or packs:")
-    push("python.exe tools/cs2/extract-weapon-audio.py --verify-only")
-    push("```")
-    push("")
-    push("Exact DepotDownloader command the tool runs when a chunk is missing (manifest pinned to the shared dir VPK's manifest):")
-    push("")
-    push("```powershell")
-    push("& 'build/counter-strike-export/depot-downloader/DepotDownloader.exe' -app 730 -depot 2347770 `")
-    push("  -manifest 5999080774450858427 -filelist 'build/cs2-audio-extra/evidence/audio-chunks.txt' `")
-    push("  -dir 'build/cs2-audio-extra/depot'")
-    push("```")
-    push("")
-    push("## Exact commands for the later install task (not run by this stage)")
-    push("")
-    push("Preconditions: run from the repo root. The staged clips are `build/cs2-audio-extra/wav/*.wav`; "
-         "`build/cs2-audio-extra/armoryAudio.json` holds the 45 armoryAudio entries (slots 46-90).")
-    push("")
-    push("```powershell")
-    push("# 0. Validate the staged audio and re-hash every clip.")
-    push("python.exe tools/cs2/extract-weapon-audio.py --verify-only")
-    push("")
-    push("# 1. Copy every staged WAV into each CS2 pack's source-audio/ folder.")
-    push("$wav = Resolve-Path 'build/cs2-audio-extra/wav'")
-    push("$maps = Join-Path $env:USERPROFILE 'Documents\\cs-sim\\maps'")
-    push("Get-ChildItem -LiteralPath $maps -Directory -Filter 'de_*' | ForEach-Object {")
-    push("  Copy-Item -Path (Join-Path $wav '*.wav') -Destination (Join-Path $_.FullName 'source-audio') -Force")
-    push("}")
-    push("")
-    push("# 2. Dry-run the armoryAudio merge into every de_* map-manifest.json, then apply it.")
-    push("python.exe build/cs2-audio-extra/merge-armory-audio.py --armory build/cs2-audio-extra/armoryAudio.json --dry-run")
-    push("python.exe build/cs2-audio-extra/merge-armory-audio.py --armory build/cs2-audio-extra/armoryAudio.json")
-    push("")
-    push("# 3. Re-run the existing armory hash audit (GLBs are untouched; this proves nothing else moved).")
-    push("python.exe build/armory_audit.py")
-    push("```")
-    push("")
-    push("Install notes:")
-    push("- `merge-armory-audio.py` replaces/inserts armoryAudio entries by slot, so slots 0-45 written previously stay byte-identical. "
-         "Each pack's resulting array is 17 existing + 45 new = 62 entries, exactly the loader cap `mapArmorySlots.size`; "
-         "`readMapArmoryAudio` rejects arrays longer than 62.")
-    push("- Current packs already contain an earlier install of slots 46-90: steps 1 and 2 are still required so the 6 re-mixed knife "
-         "equip WAVs (slots 81, 86-90) replace the older draw2-based files and every pinned sha256 in the manifest is updated. "
-         "`merge-armory-audio.py --dry-run` reports `62 -> 62 entries (+0 added, 45 replaced, 17 old kept, 326 wavs verified)` "
-         "against the current packs; on a fresh pack without slots 46-90 it reports `17 -> 62 entries (+45 added, 0 replaced, ...)`.")
-    push("- Never rename a staged WAV without regenerating `armoryAudio.json`; every entry pins the file's sha256.")
-    push("- `_test/loader-check.mjs` and `_test/merge-check.py` live under `build/cs2-audio-extra/_test/` (gitignored); they write "
-         "only under `_test/` and never touch a real map pack.")
+    push(f"- {validation['slots']} slots ({validation['guns']} guns, {validation['knives']} knives) have the actions they need.")
+    push(f"- {validation['wavFiles']} WAV files re-hashed: every sha256 matches `manifest.json` / `armoryAudio.json`, every file is 16-bit PCM, "
+         "is not silent and stays under 8 MiB.")
+    push("- `extract-weapon-audio.py --verify-only` repeats these checks. `tools/cs2/base/install-base.py --sounds <this folder>` installs the "
+         "WAVs and the `armoryAudio` rows into the map packs. Never rename a WAV: every row pins its sha256.")
     push("")
     return "\n".join(lines) + "\n"
 
@@ -1501,29 +1257,23 @@ def render_report(out: Path, manifest: dict, validation: dict, chunk_files: list
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help="output root (default build/cs2-audio-extra)")
-    parser.add_argument("--depot", type=Path, default=DEFAULT_DEPOT, help="existing CS2 depot root holding game/csgo VPKs")
+    parser.add_argument("--cs2", type=Path, default=None, help=CS2_HELP)
     parser.add_argument("--s2v", type=Path, default=DEFAULT_S2V, help="Source2Viewer-CLI.exe")
-    parser.add_argument("--downloader", type=Path, default=DEFAULT_DOWNLOADER, help="DepotDownloader.exe")
     parser.add_argument("--events", type=Path, default=None, help="game_sounds_weapons.vsndevts (decompiled)")
     parser.add_argument("--vdata", type=Path, default=None, help="scripts/weapons.vdata (decompiled)")
     parser.add_argument("--clips", type=Path, default=None,
                         help="viewmodel clip text root holding rifle/, pistol/, knife/ "
                              "(default <out>/raw/clips/animation/anims/viewmodel; extracted when missing)")
-    parser.add_argument("--download", action="store_true", help="download missing pak01 archives with DepotDownloader into <out>/depot")
-    parser.add_argument("--manifest", default=DEFAULT_MANIFEST,
-                        help="depot manifest id pinned for DepotDownloader (default matches the shared dir VPK; '' = live manifest)")
     parser.add_argument("--refresh-index", action="store_true", help="re-list sounds/weapons/ and viewmodel clips from pak01_dir.vpk with Source 2 Viewer")
     parser.add_argument("--force", action="store_true", help="re-decode raw WAVs even if cached copies exist")
-    parser.add_argument("--ffmpeg", default="ffmpeg", help="ffmpeg executable used to decode MP3-compressed depot sounds to PCM16 WAV")
+    parser.add_argument("--ffmpeg", default="ffmpeg", help="ffmpeg executable used to decode MP3-compressed sounds to PCM16 WAV")
     parser.add_argument("--threads", type=int, default=8, help="Source 2 Viewer thread count (default 8)")
     parser.add_argument("--verify-only", action="store_true", help="validate an existing manifest/ wav/ output tree and exit")
     args = parser.parse_args()
 
     out = args.out if args.out.is_absolute() else (ROOT / args.out)
     out = out.resolve()
-    args.depot = (args.depot if args.depot.is_absolute() else ROOT / args.depot).resolve()
     args.s2v = (args.s2v if args.s2v.is_absolute() else ROOT / args.s2v).resolve()
-    args.downloader = (args.downloader if args.downloader.is_absolute() else ROOT / args.downloader).resolve()
     args.events = (args.events if args.events is not None else out / "evidence" / "soundevents" / "game_sounds_weapons.vsndevts")
     args.events = args.events if args.events.is_absolute() else (ROOT / args.events)
     args.events = args.events.resolve()
@@ -1539,27 +1289,23 @@ def main() -> int:
         return verify_only(out)
 
     started = time.time()
-    shared_depot = args.depot
-    dir_vpk = find_game_file(out, shared_depot, "pak01_dir.vpk")
-    if not dir_vpk:
-        print(f"FAIL: pak01_dir.vpk not found under {rel(out / 'depot')} or {rel(shared_depot)}", file=sys.stderr)
-        return 2
+    dir_vpk = game_folder(args.cs2) / "pak01_dir.vpk"
     for directory in ("evidence", "work", "raw/wav", "wav"):
         (out / directory).mkdir(parents=True, exist_ok=True)
 
     try:
         index = load_or_refresh_index(out, dir_vpk, args.s2v, args.refresh_index)
         print(f"VPK index: {len(index)} sounds/weapons entries", flush=True)
-        ensure_metadata(out, args, dir_vpk, shared_depot)
+        ensure_metadata(out, args, dir_vpk)
         clip_summary = {"extracted": 0, "cached": 0, "missing": []}
         if not clips_explicit:
-            clip_summary = ensure_clips(out, args, dir_vpk, shared_depot)
+            clip_summary = ensure_clips(out, args, dir_vpk)
             if clip_summary["extracted"]:
                 print(f"Viewmodel clips: extracted {clip_summary['extracted']} missing clip(s)", flush=True)
         if not args.clips.is_dir():
             raise ToolError(
                 f"Viewmodel clip root missing: {args.clips}\n"
-                "Omit --clips to let the tool extract the required clips from the depot."
+                "Omit --clips to let the tool extract the required clips from the game."
             )
         events = parse_soundevents(args.events)
         vdata = parse_vdata(args.vdata)
@@ -1572,9 +1318,7 @@ def main() -> int:
         })
         total_clips = sum(len(clips) for slot in plan for clips in slot["actions"].values())
         print(f"Plan: {len(plan)} slots, {total_clips} clips from {len(vsnd_paths)} unique vsnd source(s)", flush=True)
-        raw_summary = extract_raw_wavs(out, args, shared_depot, dir_vpk, index, vsnd_paths)
-        # The VPK stage is only hardlinks; remove it so no multi-GB apparent folder is left behind.
-        shutil.rmtree(out / "work" / "vpk-stage", ignore_errors=True)
+        raw_summary = extract_raw_wavs(out, args, dir_vpk, index, vsnd_paths)
         ffmpeg_path = resolve_ffmpeg(args)
         if ffmpeg_path:
             try:
@@ -1597,12 +1341,7 @@ def main() -> int:
             raise ToolError("Validation failed:\n" + "\n".join(validation["errors"][:30]))
         (out / "manifest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         (out / "armoryAudio.json").write_text(json.dumps(armory, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        chunk_files = []
-        depot_dir = out / "depot" / "game" / "csgo"
-        if depot_dir.is_dir():
-            for path in sorted(depot_dir.glob("pak01_*.vpk")):
-                chunk_files.append({"file": rel(path), "bytes": path.stat().st_size})
-        report = render_report(out, manifest, validation, chunk_files)
+        report = render_report(manifest, validation)
         (out / "report.md").write_text(report, encoding="utf-8")
         # Re-read the written manifest through the same verifier used by --verify-only.
         written = json.loads((out / "manifest.json").read_text(encoding="utf-8"))

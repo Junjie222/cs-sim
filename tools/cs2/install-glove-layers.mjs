@@ -1,8 +1,8 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { mapsFolder } from '../library-path.mjs';
 
 // Package the real CS2 glove exports and install them into every installed
 // de_* pack as optional source-teams/glove-<layer>.glb layers with a pinned
@@ -17,7 +17,7 @@ const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '.
 const args = process.argv.slice(2);
 const force = args.includes('--force');
 const mapsArg = args.find(arg => !arg.startsWith('--'));
-const maps = path.resolve(mapsArg ?? path.join(os.homedir(), 'Documents', 'cs-sim', 'maps'));
+const maps = path.resolve(mapsArg ?? mapsFolder());
 
 const LAYERS = [
   { layer: 'slick', glove: 'glove_slick', source: 'build/glove-export-extra/glove_slick/agents/models/shared/arms/glove_slick/glove_slick.glb' },

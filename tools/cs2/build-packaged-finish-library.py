@@ -44,11 +44,14 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from library_path import game_files  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_KITS = ROOT / "build" / "finishes" / "kits.json"
 DEFAULT_REPORT = ROOT / "build" / "finishes" / "swatches-report.json"
 DEFAULT_TEXTURES = ROOT / "build" / "finishes" / "textures"
-DEFAULT_OUT = ROOT / "assets" / "finishes"
+DEFAULT_OUT = game_files("assets/finishes")
 DEFAULT_NAME_MAP = ROOT / "build" / "finish-name-map.json"
 
 # Stable app slots. Keep in step with WEAPON_SLOTS in src/finish-library.mjs

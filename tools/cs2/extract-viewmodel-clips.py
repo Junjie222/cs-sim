@@ -3,20 +3,19 @@
 Slots 46-73 are the extra pistols plus the `cs2Roster` guns installed by
 `tools/cs2/prepare-weapon-armory.py`; the slot/stem table below mirrors the gun table in
 `tools/cs2/extract-weapon-audio.py`. Each weapon has its own folder of raw `.vnmclip_c`
-resources under `animation/anims/viewmodel/` in the CS2 depot. Slot 52 (M4A1-S) shares the
+resources under `animation/anims/viewmodel/` in the game files. Slot 52 (M4A1-S) shares the
 `rifle/rifle_m4a4` clip folder with slot 51 (M4A4), so the 28 slots cover 27 unique folders.
 
 The tool reads the authoritative clip list from `Source2Viewer-CLI.exe --vpk_dir` on the
-depot's `pak01_dir.vpk`, including each clip's CRC32, size and archive chunk. For each
+game's `pak01_dir.vpk`, including each clip's CRC32, size and archive chunk. For each
 weapon folder it extracts every clip into a temporary staging folder and copies only clips
 that are not already valid in the output folder (`missing`, wrong size/CRC, or `--force`).
 Existing valid files are skipped untouched, so previously extracted clips (for example the
 M4A4 set and the knife sets) are preserved byte-for-byte.
 
-If Source 2 Viewer reports a missing `pak01_###.vpk` archive, the tool retries through
-`tools/cs2/resolve-export-chunks.mjs` using a private copy of the chunk file list and a
-private `exceptions.txt`, mirroring `tools/cs2/extract-finish-textures.py`. It never runs
-concurrent DepotDownloader jobs; pass `--no-download` to fail instead of downloading.
+The game folder comes from --cs2 or CS2_DIR and is only read. When a `pak01_###.vpk`
+archive is missing the tool stops and names it: verify the game files in Steam and run
+it again.
 
 Default output is `build/counter-strike-export/viewmodel-raw`:
 
@@ -46,18 +45,15 @@ import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cs2_game import HELP as CS2_HELP, archives_named, game_folder, missing_archives, missing_message, need_archives  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_OUT = ROOT / "build" / "counter-strike-export" / "viewmodel-raw"
 DEFAULT_S2V = ROOT / "build" / "counter-strike-export" / "source2viewer-cli" / "Source2Viewer-CLI.exe"
-DEFAULT_DEPOT = ROOT / "build" / "counter-strike-export" / "weapon-depot2"
-DEFAULT_FILELIST = ROOT / "build" / "counter-strike-export" / "weapon-base-chunks-padded.txt"
-DEFAULT_DOWNLOADER = ROOT / "build" / "counter-strike-export" / "depot-downloader" / "DepotDownloader.exe"
-DEFAULT_RESOLVER = ROOT / "tools" / "cs2" / "resolve-export-chunks.mjs"
 DEFAULT_REPORT = ROOT / "build" / "counter-strike-export" / "viewmodel-clip-extraction-report.json"
-DEFAULT_DEPOT_ID = "2347770"
 
 CLIP_ROOT = "animation/anims/viewmodel"
-ARCHIVE_RE = re.compile(r"pak01_(\d+)\.vpk")
 VPK_DIR_RE = re.compile(
     r"^(?P<path>.+?) crc=0x(?P<crc>[0-9a-fA-F]+) metadatasz=(?P<meta>\d+) "
     r"fnumber=(?P<fnumber>\d+) ofs=0x(?P<offset>[0-9a-fA-F]+) sz=(?P<size>\d+)$"
@@ -107,18 +103,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help="raw clip output root (default viewmodel-raw)")
     parser.add_argument("--s2v", type=Path, default=DEFAULT_S2V, help="Source2Viewer-CLI.exe")
-    parser.add_argument("--depot", type=Path, default=DEFAULT_DEPOT, help="DepotDownloader folder (contains game/csgo)")
-    parser.add_argument("--filelist", type=Path, default=DEFAULT_FILELIST, help="VPK chunk file list used by the resolver")
-    parser.add_argument("--downloader", type=Path, default=DEFAULT_DOWNLOADER, help="DepotDownloader.exe")
-    parser.add_argument("--resolve-script", type=Path, default=DEFAULT_RESOLVER, help="resolve-export-chunks.mjs")
-    parser.add_argument("--depot-id", default=DEFAULT_DEPOT_ID, help="Steam depot id passed to DepotDownloader")
-    parser.add_argument("--max-rounds", type=int, default=6, help="download/retry rounds for one weapon folder")
+    parser.add_argument("--cs2", type=Path, default=None, help=CS2_HELP)
     parser.add_argument("--report", type=Path, default=DEFAULT_REPORT, help="JSON report path")
     parser.add_argument("--only", default="", help="comma-separated slot numbers to process (default: all 46-73)")
     parser.add_argument("--force", action="store_true", help="re-extract clips that already exist and are valid")
-    parser.add_argument("--no-download", action="store_true", help="never run DepotDownloader; fail if archives are missing")
     parser.add_argument("--dry-run", action="store_true", help="report present/missing clips without extracting")
-    parser.add_argument("--verbose", action="store_true", help="print Source2Viewer and resolver output")
+    parser.add_argument("--verbose", action="store_true", help="print Source2Viewer output")
     return parser.parse_args(argv)
 
 
@@ -148,22 +138,14 @@ class Extractor:
         self.out = args.out.resolve()
         self.report_path = args.report.resolve()
         self.s2v = args.s2v.resolve()
-        self.depot = args.depot.resolve()
-        self.game_dir = self.depot / "game" / "csgo"
+        self.game_dir = game_folder(args.cs2)
         self.vpk_dir = self.game_dir / "pak01_dir.vpk"
-        self.downloader = args.downloader.resolve()
-        self.resolver = args.resolve_script.resolve()
-        self.depot_id = str(args.depot_id)
 
         self._tmp = tempfile.TemporaryDirectory(prefix="viewmodel-clip-extract-")
         self.work = Path(self._tmp.name)
         self.exceptions = self.work / "exceptions.txt"
-        self.chunks = self.work / "chunks.txt"
-        self._prepare_filelist(args.filelist.resolve())
 
         self.errors: list[str] = []
-        self.downloads: list[dict] = []
-        self.downloaded_archives: list[str] = []
         self.selected_slots = self._select_slots(args.only)
 
     def close(self) -> None:
@@ -184,24 +166,9 @@ class Extractor:
             raise ExtractionError("--only selected no slots")
         return rows
 
-    def _prepare_filelist(self, source: Path) -> None:
-        """Work on a private copy so a run cannot race another export over the shared list."""
-        if source.is_file():
-            shutil.copyfile(source, self.chunks)
-            return
-        names = sorted(path.name for path in self.game_dir.glob("pak01_*.vpk")
-                       if path.name != "pak01_dir.vpk")
-        self.chunks.write_text("".join(f"game/csgo/{name}\n" for name in names), encoding="utf-8")
-
     def check_inputs(self) -> None:
         if not self.s2v.is_file():
             raise ExtractionError(f"Source2Viewer-CLI not found: {self.s2v}")
-        if not self.vpk_dir.is_file():
-            raise ExtractionError(f"VPK directory not found: {self.vpk_dir}")
-        if not self.downloader.is_file():
-            raise ExtractionError(f"DepotDownloader not found: {self.downloader}")
-        if not self.resolver.is_file():
-            raise ExtractionError(f"resolver not found: {self.resolver}")
 
     def run(self, command: list[object], cwd: Path | None = None) -> subprocess.CompletedProcess:
         return subprocess.run(
@@ -211,25 +178,6 @@ class Extractor:
             text=True,
             errors="replace",
         )
-
-    def archive_ready(self, name: str) -> bool:
-        """An archive is usable only when present and not an all-zero placeholder."""
-        path = self.game_dir / name
-        if not path.is_file():
-            return False
-        try:
-            size = path.stat().st_size
-            if size <= 0:
-                return False
-            with path.open("rb") as handle:
-                head = handle.read(65536)
-                if not any(head):
-                    return False
-                handle.seek(max(0, size - 65536))
-                tail = handle.read(65536)
-                return any(tail)
-        except OSError:
-            return False
 
     def list_clips(self) -> dict[str, dict]:
         """Read the VPK directory clip inventory (path -> crc, size, archive)."""
@@ -278,102 +226,38 @@ class Extractor:
         ok, detail = verify_clip(self.out / relpath, meta)
         return ("valid" if ok else ("missing" if detail == "missing" else "invalid")), detail
 
-    def missing_archives_from_exceptions(self) -> list[str]:
-        if not self.exceptions.is_file():
-            return []
-        text = self.exceptions.read_text(encoding="utf-8", errors="replace")
-        names = {f"pak01_{int(match):03d}.vpk" for match in ARCHIVE_RE.findall(text)}
-        return sorted(names)
-
-    def resolve_missing(self, missing: list[str]) -> bool:
-        if not missing:
-            return False
-        if self.args.no_download:
-            self.errors.append(f"missing archives (downloads disabled): {', '.join(missing)}")
-            return False
-        # Drop zero-filled placeholders so the resolver sees these archives as missing.
-        for name in missing:
-            path = self.game_dir / name
-            if path.is_file() and not self.archive_ready(name):
-                try:
-                    path.unlink()
-                except OSError as error:
-                    self.errors.append(f"cannot remove placeholder {name}: {error}")
-                    return False
-        self.exceptions.write_text(
-            "".join(f"missing archive: {name}\n" for name in missing), encoding="utf-8"
-        )
-        print(f"    fetching missing archive(s) via resolver: {', '.join(missing)}")
-        result = self.run(
-            [
-                "node",
-                self.resolver,
-                "--depot", self.depot,
-                "--filelist", self.chunks,
-                "--exceptions", self.exceptions,
-                "--downloader", self.downloader,
-                "--depot-id", self.depot_id,
-                "--rounds", "1",
-            ],
-            cwd=ROOT,
-        )
-        if self.args.verbose:
-            sys.stderr.write((result.stdout or "") + (result.stderr or ""))
-        still = [name for name in missing if not self.archive_ready(name)]
-        self.downloads.append(
-            {"archives": missing, "resolverExit": result.returncode, "stillMissing": still}
-        )
-        for name in missing:
-            if name not in still and name not in self.downloaded_archives:
-                self.downloaded_archives.append(name)
-        return not still
-
     def extract_folder(self, folder: str, expected: list[tuple[str, dict]],
                        needed: list[tuple[str, dict]]) -> tuple[bool, Path | None, list[str]]:
-        """Extract one weapon folder into staging, resolving missing archives if needed."""
-        label = folder
-        needed_rels = [rel for rel, _ in needed]
-        folder_archives = sorted({meta["archive"] for _, meta in expected if meta["archive"]})
-        last_output = ""
-        for attempt in range(1, self.args.max_rounds + 1):
-            attempt_dir = self.work / "stage" / f"attempt-{attempt}"
-            if attempt_dir.exists():
-                shutil.rmtree(attempt_dir)
-            attempt_dir.mkdir(parents=True, exist_ok=True)
-            self.exceptions.write_text("", encoding="utf-8")
-            result = self.run(
-                [self.s2v, "-i", self.vpk_dir, "-f", f"{CLIP_ROOT}/{folder}/", "-o", attempt_dir]
-            )
-            last_output = ((result.stderr or "") + (result.stdout or "")).strip()
-            if self.args.verbose and last_output:
-                sys.stderr.write(last_output + "\n")
+        """Extract one weapon folder into staging; a missing archive stops the tool."""
+        folder_archives = [meta["fnumber"] for _, meta in expected if meta["archive"]]
+        need_archives(self.game_dir, folder_archives)
+        stage_dir = self.work / "stage" / folder.replace("/", "-")
+        stage_dir.mkdir(parents=True, exist_ok=True)
+        self.exceptions.write_text("", encoding="utf-8")
+        result = self.run(
+            [self.s2v, "-i", self.vpk_dir, "-f", f"{CLIP_ROOT}/{folder}/", "-o", stage_dir]
+        )
+        output = ((result.stderr or "") + (result.stdout or "")).strip()
+        if self.args.verbose and output:
+            sys.stderr.write(output + "\n")
 
-            # Success means every clip that still needs extracting is present and valid in staging.
-            failed = []
-            for rel, meta in needed:
-                ok, detail = verify_clip(attempt_dir / rel, meta)
-                if not ok:
-                    failed.append(f"{Path(rel).name} ({detail})")
-            if not failed:
-                return True, attempt_dir, []
-
-            missing = set(self.missing_archives_from_exceptions())
-            missing.update(name for name in folder_archives if not self.archive_ready(name))
-            if not missing:
-                lines = last_output.splitlines()
-                detail = lines[-1] if lines else "no output"
-                self.errors.append(
-                    f"{label}: Source2Viewer exit {result.returncode}, missing in staging: "
-                    f"{', '.join(failed[:4])}{'...' if len(failed) > 4 else ''} ({detail})"
-                )
-                return False, None, failed
-            if not self.resolve_missing(sorted(missing)):
-                self.errors.append(f"{label}: could not fetch {', '.join(sorted(missing))}")
-                return False, None, failed
-            if self.args.verbose:
-                sys.stderr.write(f"retry {label} after fetching {', '.join(sorted(missing))}\n")
-        self.errors.append(f"{label}: gave up after {self.args.max_rounds} download rounds")
-        return False, None, ["attempt limit reached"]
+        # Success means every clip that still needs extracting is present and valid in staging.
+        failed = []
+        for rel, meta in needed:
+            ok, detail = verify_clip(stage_dir / rel, meta)
+            if not ok:
+                failed.append(f"{Path(rel).name} ({detail})")
+        if not failed:
+            return True, stage_dir, []
+        missing = archives_named(self.game_dir, self.exceptions.read_text(encoding="utf-8", errors="replace") + output)
+        if missing:
+            raise SystemExit(missing_message(missing))
+        lines = output.splitlines()
+        self.errors.append(
+            f"{folder}: Source2Viewer exit {result.returncode}, missing in staging: "
+            f"{', '.join(failed[:4])}{'...' if len(failed) > 4 else ''} ({lines[-1] if lines else 'no output'})"
+        )
+        return False, None, failed
 
     def install_clip(self, staged: Path, target: Path, meta: dict, was_existing: bool) -> tuple[bool, str]:
         """Atomically copy one verified staged clip into the output tree."""
@@ -427,7 +311,8 @@ class Extractor:
                 unique_expected[rel] = meta
                 if meta["archive"]:
                     archives_needed.add(meta["archive"])
-        archives_missing_before = sorted(name for name in archives_needed if not self.archive_ready(name))
+        archives_missing_before = missing_archives(
+            self.game_dir, [meta["fnumber"] for meta in unique_expected.values() if meta["archive"]])
         archives_needed_sorted = sorted(archives_needed)
 
         # Snapshot of what exists before any extraction.
@@ -545,11 +430,7 @@ class Extractor:
             "inputs": {
                 "output": str(self.out),
                 "s2v": str(self.s2v),
-                "depot": str(self.depot),
                 "vpkDirectory": str(self.vpk_dir),
-                "filelist": str(self.args.filelist.resolve()),
-                "resolver": str(self.resolver),
-                "downloader": str(self.downloader),
             },
             "staging": "per-run temporary directory, cleaned on exit; files are copied atomically into output",
             "expected": {
@@ -558,10 +439,6 @@ class Extractor:
                 "uniqueClips": len(unique_expected),
                 "archivesNeeded": archives_needed_sorted,
                 "archivesMissingBefore": archives_missing_before,
-            },
-            "archives": {
-                "downloaded": list(self.downloaded_archives),
-                "resolverRuns": self.downloads,
             },
             "slots": slots_report,
             "totals": {
@@ -628,8 +505,6 @@ class Extractor:
             f"replaced={totals['replaced']}, missing={totals['missingAfter']}, "
             f"invalid={totals['invalidAfter']}"
         )
-        if self.downloaded_archives:
-            print(f"archives downloaded: {', '.join(self.downloaded_archives)}")
         if self.errors:
             print("errors:")
             for error in self.errors:

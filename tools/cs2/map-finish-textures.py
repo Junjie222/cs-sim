@@ -22,9 +22,9 @@ It then writes the compact picker map `build/finishes/kits.json`:
 
     {"<kitId>": {"name": ..., "weapon": ..., "files": {color, normal, rough, mask}}}
 
-and can print or write a per-weapon complete/partial report.  Read-only against
-the depot.  Nothing is extracted into or installed into a game pack.  To produce
-the RERL evidence without touching the depot, run Source 2 Viewer with `-b RERL`
+and can print or write a per-weapon complete/partial report.  The game is only
+read, and nothing is installed into a map pack.  To produce the RERL evidence
+separately, run Source 2 Viewer with `-b RERL`
 (which only prints resource references), or point this tool at a folder of
 decompiled `.vmat` / `.vcompmat` files.
 
@@ -40,7 +40,7 @@ usage:
 
   # or let it call Source 2 Viewer itself (still read-only):
   python.exe tools/cs2/map-finish-textures.py --items ... --index ... \
-      --depot build/counter-strike-export/weapon-depot2/game/csgo \
+      --cs2 <folder of the installed Counter-Strike 2> \
       --s2v build/counter-strike-export/source2viewer-cli/Source2Viewer-CLI.exe
 """
 
@@ -55,6 +55,9 @@ import sys
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cs2_game import HELP as CS2_HELP, game_folder  # noqa: E402
 
 PAINT_ROOT = "materials/models/weapons/customization/paints/"
 LEGACY_MATERIAL_ROOT = PAINT_ROOT + "vmats/"
@@ -264,12 +267,12 @@ def load_refs(paths: list[Path], directories: list[Path]) -> dict[str, list[str]
     return materials
 
 
-def collect_refs_with_s2v(depots: list[Path], s2v: Path, cache: Path | None,
+def collect_refs_with_s2v(folders: list[Path], s2v: Path, cache: Path | None,
                           filters: list[str]) -> dict[str, list[str]]:
-    """Run Source 2 Viewer in RERL-print mode.  The depot is only read."""
+    """Run Source 2 Viewer in RERL-print mode.  The game is only read."""
     if not s2v.is_file():
         raise SystemExit(f"Source 2 Viewer CLI not found: {s2v}")
-    inputs = ",".join(str(path) for path in depots)
+    inputs = ",".join(str(path) for path in folders)
     command = [
         str(s2v), "-i", inputs, "--recursive_vpk",
         "-e", "vmat_c,vcompmat_c",
@@ -519,7 +522,7 @@ def build_map(items: Path, index_paths: list[Path], refs: dict[str, list[str]],
         if not materials:
             material_stats["no-material"] += 1
             unresolved.append({"name": entries[0][1]["name"], "reasonKey": "no-material",
-                               "reason": "no material RERL record (absent or outside downloaded chunks)"})
+                               "reason": "no material RERL record (absent or not readable)"})
             continue
         paint_refs = paint_textures(found_refs, roots)
         if not paint_refs:
@@ -764,7 +767,7 @@ def render_markdown(result: dict) -> str:
         "- Only texture references listed by that material's RERL block are kept; name-only guesses are not written.",
         "- The slot is the token next to the image format, walking back over `texture`/`map` bridge words.",
         "- `materials/default`, `/shared/` and workshop templates are skipped; they are not kit art.",
-        "- The depot is only read; this report does not fetch or install anything.",
+        "- The game is only read; this report does not install anything.",
         "",
     ]
     return "\n".join(lines)
@@ -779,8 +782,8 @@ def main() -> int:
                         help="Source 2 Viewer -b RERL dump (repeatable)")
     parser.add_argument("--refs-dir", type=Path, action="append", default=[],
                         help="directory of decompiled .vmat/.vcompmat files (repeatable)")
-    parser.add_argument("--depot", type=Path, action="append", default=[],
-                        help="depot folder of pak01 VPKs, read via Source 2 Viewer (repeatable)")
+    parser.add_argument("--cs2", type=Path, action="append", default=[],
+                        help=CS2_HELP + "; read with Source 2 Viewer when there are no refs (repeatable)")
     parser.add_argument("--s2v", type=Path)
     parser.add_argument("--cache-refs", type=Path)
     parser.add_argument("--out", type=Path, default=Path("build/finishes/kits.json"))
@@ -801,8 +804,8 @@ def main() -> int:
 
     refs_paths = list(args.refs)
     refs_dirs = list(args.refs_dir)
-    depots = list(args.depot)
-    if not refs_paths and not refs_dirs and not depots:
+    folders = [game_folder(folder) for folder in args.cs2]
+    if not refs_paths and not refs_dirs and not folders:
         # Local evidence produced by the finish survey, if present.
         for candidate in (
             Path("build/finishes-evidence/paint-vmats-refs.txt"),
@@ -815,23 +818,18 @@ def main() -> int:
         if decompiled.is_dir():
             refs_dirs.append(decompiled)
         if not refs_paths and not refs_dirs:
-            for candidate in (
-                Path("build/counter-strike-export/weapon-depot2/game/csgo"),
-                Path("build/finish-schema-evidence/depot/game/csgo"),
-            ):
-                if candidate.is_dir():
-                    depots.append(candidate)
+            folders.append(game_folder())
 
     refs = load_refs(refs_paths, refs_dirs)
-    if not refs and depots:
+    if not refs and folders:
         refs = collect_refs_with_s2v(
-            depots,
+            folders,
             args.s2v or Path("build/counter-strike-export/source2viewer-cli/Source2Viewer-CLI.exe"),
             args.cache_refs,
             [LEGACY_MATERIAL_ROOT, "weapons/paints/"],
         )
     if not refs:
-        raise SystemExit("no material refs: pass --refs/--refs-dir or --depot with --s2v")
+        raise SystemExit("no material refs: pass --refs/--refs-dir or --cs2 with --s2v")
 
     mapped, result = build_map(args.items, index_paths, refs, include_modern=not args.legacy_only)
     mapped = order_map(mapped)

@@ -20,7 +20,7 @@ first match, which is the hidden copy. This assembler renames the legacy held-mo
 
 Usage:
   py -3 tools/cs2/assemble-knife-pov.py --slot 74 --held build/knife-stage/slot-74.glb
-      --template "<Documents>/cs-sim/maps/de_mirage/source-armory/slot-12-pov.glb"
+      --template "<maps folder>/de_mirage/source-armory/slot-12-pov.glb"
       --out build/knife-stage/slot-74-pov.glb
 """
 
