@@ -6,7 +6,7 @@ __pycache__/
 /src-tauri/target/
 /src-tauri/gen/
 # Pictures, sounds and finishes from Counter-Strike are never part of this repository. Everyone's own copies live in the
-# library in Documents (README, "Game files"); these are the places a checkout may hold some of its own.
+# library in Documents (tools/README.md); these are the places a checkout may hold some of its own.
 /assets/audio/
 /assets/blood-decals/
 /assets/finishes/

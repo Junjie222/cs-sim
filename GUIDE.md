@@ -1,4 +1,4 @@
-# Making a clip in the director
+# Making a clip
 
 From an open take to a finished video: every part of the editor and every key. Keys are the defaults; **Settings > Keys** changes most of them.
 
@@ -22,9 +22,9 @@ If you only remember three keys: **Ctrl+K** searches every action by name, **F1*
 - **Record one.** **F9** starts a recording in the game. **End game** in the pause menu finishes it and opens the editor. **F10** saves the last 15 seconds as a take without having started a recording.
 - After a recording that waits for you, **Tab** opens it and **Backspace** throws it away.
 - **Load take** (lobby, pause menu, or **File > Open a take file**) opens a saved `.json` take. A recording and an opened take go straight into the editor.
-- **Takes** (at the foot of the left side, in the lobby, or **File > Open a take**) shows all of them with a picture, newest first: click one to open it. The … on a card, or a right click, has rename, save a copy, show in folder and delete. The newest 12 are kept with their edits.
+- **Takes** (at the foot of the left side, in the lobby, or **File > Open a take**) shows all of them with a picture, newest first: click one to open it. The … on a card, or a right click, has rename, save a copy, show in folder and delete. Takes you did not save are kept with their edits too, but only the newest 12. **Ctrl+S**, or **Save a copy** on the card, keeps one for good.
 
-Everything you do in the editor is saved inside the take. **Ctrl+S** saves the take with its edit. A take also keeps its edit under **Recent** when you leave without saving.
+Everything you do in the editor is saved inside the take. **Ctrl+S** saves the take with its edit. When you leave without saving, the take and its edit stay under **Recent**.
 
 **File > Discard take** throws a new recording away. It asks for a second press, and the copy that was kept goes to the Recycle Bin.
 
@@ -205,7 +205,7 @@ While you fly, Shift and Alt only change the speed, so Shift+K still keys the ca
 | Out of the eyes | Sees what they see |
 | Fixed to the body | Sits on the head, chest, a hand or the hips |
 
-**What it follows** picks who and which body part. It can also be a grenade the player threw, which the camera follows until it goes off, or a place in the map that you click. Changing it keeps the picture of every key.
+**What it follows** picks who and which body part. It can also be a grenade the player threw, which the camera follows until it goes off, or a place in the map that you click. Choosing another person or body part keeps the picture of every key. A grenade or a place turns every key to it.
 
 ### The path
 
@@ -215,7 +215,7 @@ While you fly, Shift and Alt only change the speed, so Shift+K still keys the ca
 - **Ease the ends** starts and stops softly. **Ease every key** does so at each key.
 - **Timing to the next key** has curves for one stretch, with handles to drag.
 - **Focal length and roll** has buttons from 14 to 135 mm, and takes `35mm` or degrees. Its diamonds put the lens and the roll on tracks of their own.
-- **Lens** has the field of view and **Handheld**: Off, Subtle, Floaty, Action or Bodycam, with the amount and pace under it.
+- **Lens** has the field of view. **Handheld and feel** has **Handheld**: Off, Subtle, Floaty, Action or Bodycam, with the amount and pace under it.
 - Takes filmed before the new camera motion keep their old motion. **Use the new motion** switches one over.
 
 ### Feel
@@ -259,6 +259,7 @@ Not the right one? Press another move straight away and it takes the place of th
 
 ### Cuts
 
+- A film can have several cameras. **More > Cameras** in the Camera tab has **New**, **Duplicate** and **Remove**. **K** keys the camera you have chosen.
 - **Cut here** shows the chosen camera from the playhead on. Cuts sit on the **Shots** track, where you can drag, copy and delete them.
 - **Glide in** flies over from the shot before instead of cutting.
 - **Split screen** shows two to four cameras at once for the length of a shot, side by side, stacked or in a grid.
@@ -281,7 +282,7 @@ These sections decide who is in the scene and what they do. The recording itself
 | Shift+L | Play along as an actor |
 | Shift+X | Place the last cue again |
 
-- **People** lists everybody. Pick a person to move, turn, hide or rename them, or to change their team, agent, weapon, finish and who they look at. Drag the handles in the picture. **Reset** makes a recorded person as recorded again.
+- **People** lists everybody. Pick a person to move, turn, hide or rename them, or to change their team, weapon, finish and who they look at. Drag the handles in the picture. **Reset** makes a recorded person as recorded again.
 - **Duplicate** makes somebody who does the same.
 - **Play along** puts you in the scene at the playhead, with three seconds to get ready. **F9** ends it and **Enter** starts again. What you did becomes an actor. The others are pictures of the recording: they do not react, and bullets go through them.
 - **Import a take** adds the player, or everybody, from another take on the same map.
@@ -292,6 +293,8 @@ These sections decide who is in the scene and what they do. The recording itself
 Limits: 16 actors besides the recorded people, 200 cues, and 3 minutes for one clip. The kill list and the kill feed show only the recorded player's kills. A flashbang cue lights the scene but does not blind the first-person picture.
 
 ## The Look tab
+
+The look shows in the editor, in still frames and in the video. The game itself keeps the map's normal light.
 
 - **Presets** start a look: Night, Dusk, Overcast, Rainstorm, Snowfall, Heavy fog, Cinematic, Vivid, CS:GO classic, Noir, Golden hour, Aurora night, Toxic, Neon dusk, Noir with one colour, Dream, VHS tape, Cel shade, White world and Grey world. **Map default** goes back.
 - **Save and share** keeps your own presets and moves them between takes and computers as files.
@@ -330,8 +333,9 @@ Limits: 16 actors besides the recorded people, 200 cues, and 3 minutes for one c
 ## Light and weather (Scene tab)
 
 - **Sky** and the light colours: sun, ambient and fog.
-- **Sun**: drag it on the pad, or use Left, Front, Right, Behind and Aim. **Morning**, **Daylight** and **Sunset** also warm the light.
-- **Atmosphere**: height fog, light shafts and ambient occlusion. **Reflections**: glossy floors, wet ground and puddles.
+- **Sun**: drag it on the pad, or use Left, Front, Right, Behind and Aim. **Morning** and **Sunset** also warm the light, and **Daylight** makes it white. **Direction** and **Height** place the sun with sliders and can be keyed. **Reset sun** goes back to the map's own sun.
+- **Atmosphere**: height fog, light shafts and ambient occlusion. **Reflections**: glossy floors, wet ground and puddles. They only show what is in the picture.
+- **Weather**: rain, snow, dust and lightning. Rain, snow and lightning run on the take's time, so slow motion slows them and the lightning strikes at the same moments in every render.
 - **Film lights**: up to four. Click where one goes, or put it at the camera. Set brightness, colour, reach and cone, let it move with the camera or the player, and key it. They light the map and the players, not the gun in your hand, and something outside the picture casts no shadow.
 - **Sun over time**: set the hour, or sweep the sun over the marked part.
 - **How bodies fall** in this take (Stock, Heavy, Launch, Moon, Slow-mo, or your own numbers).
@@ -378,7 +382,7 @@ Its **Camera** tab shows where the camera is, how it turns, its lens and how fas
 **Export** at the top right (**Ctrl+E**) opens the page in place of the tabs; the arrow beside its title goes back.
 
 1. **What to film**: In to out, Whole film, Camera path, or Loop, each with its length. The timeline shows the choice as a coloured band and darkens the rest. **Camera path** is filmed through its camera, also while you fly yourself. Moving the marks makes them the range again.
-2. **Preset** sets everything at once: YouTube 1080p60, Shorts / TikTok 9:16, Frag movie, Cinematic 24 fps, Discord under 10 MB, 4K60, or one of three bhop and movement presets. **Size** goes from 720p to 4K and **Frame rate** from 24 to 480; **Custom** takes a typed size or rate. **Quality** can aim for a file under 10 or 50 MB.
+2. **Preset** sets everything at once: YouTube 1080p60, Shorts / TikTok 9:16, Frag movie, Cinematic 24 fps, Discord under 10 MB, 4K60, or one of three bhop and movement presets. **Size** goes from 720p to 4K and **Frame rate** from 24 to 480; **Custom** takes a typed size or rate. **Shape** is 16:9, 21:9, 4:3, 1:1, 4:5 or 9:16. When the video is narrower than the picture, a frame in the picture shows what stays in. **Quality** can aim for a file under 10 or 50 MB.
 3. Press **Render video**. The line above it says what comes out, or why it cannot. When memory is low it offers one lower setting. The taskbar shows how far it is, and a silent notification says when it is done if another window is in front.
 
 The rest is folded away under it.
@@ -393,11 +397,12 @@ The rest is folded away under it.
 
 **Blur and fades**
 
-- **Frame blending** averages 4 to 32 moments into each frame for smooth motion blur. **Shutter** sets how much of the frame it covers: 360° is the smoothest, 180° is crisper. A blended frame never reaches over a cut.
+- **Frame blending** averages 4 to 32 moments into each frame for smooth motion blur. It replaces the **Motion blur** of the Look tab in that video, and more moments take longer to render. **Shutter** sets how much of the frame it covers: 360° is the smoothest, 180° is crisper. A blended frame never reaches over a cut.
 - **Supersampling** draws larger and scales down for cleaner edges. It takes longer.
 - **Fade in** and **Fade out** fade picture and sound from and to black.
+- **More > Whole video speed** plays the whole video slower or faster, from 0.1x to 2x. The film's own slow motion is in the Time tab.
 
-**Sound and overlays**: game sound, speed counter, key overlay, take-off speed and distance of a jump, crosshair, kill feed. **Overlay place** (under the middle, bottom, or lower left corner), **Overlay size** and **Colour the speed** are for the first three. You can also hide the weapon or show players through walls.
+**Sound and overlays**: game sound, speed counter, key overlay, take-off speed and distance of a jump, crosshair, kill feed. **Overlay place** (under the middle, bottom, or lower left corner) and **Overlay size** are for the speed counter, the keys and the jump, and **Colour the speed** is for the speed counter. The crosshair is your own and shows only in first person, not while scoped. You can also hide the weapon in first person, or show the players through walls with **Bot ESP in replay**.
 
 **Extra layers** (under **More**) save a clean map without players, a player matte, depth or normals beside the video. Each one renders the clip once more.
 
@@ -405,7 +410,7 @@ The rest is folded away under it.
 
 **Render list.** **Add this film** puts the film on the list as it is now, with its settings. Add films from other takes and maps too. **Render each** makes a file for each; **Render as one** joins them in one video, with a cut, through black or with a white flash. The list is still there the next time you start, and **Open** puts a film back on to work on.
 
-**Where files go.** `Videos\cs-sim` (or `Videos\cs-sim`, when an earlier version made that folder), unless you choose another folder under **Name and folder**. **Save without asking** in the editor's settings skips the save dialog. **File name** sets the name; left empty, it says the map, the kills or the movement, and the day. A number is added when the name is taken. **Make a folder for each video**, there too, puts every video in a new folder with its name, together with its look file and layers. After a render, the buttons beside **Frame** play the video or open its folder. Before a render the page checks that there is room on the disk.
+**Where files go.** `Videos\cs-sim`, unless you choose another folder under **Name and folder**. **Save without asking** in the editor's settings skips the save dialog. **File name** sets the name; left empty, it says the map, the kills or the movement, and the day. A number is added when the name is taken. **Make a folder for each video**, there too, puts every video in a new folder with its name, together with its look file and layers. After a render, the buttons beside **Frame** play the video or open its folder. Before a render the page checks that there is room on the disk.
 
 ## Settings
 

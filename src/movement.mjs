@@ -10,7 +10,7 @@ export const TICK_RATE = 128;
 export const SOURCE_UNITS_PER_METER = 1 / 0.0254;
 const U = SOURCE_UNITS_PER_METER;
 export const TICK = 1 / TICK_RATE;
-export const PLAYER_RADIUS = 0.32; // CS:GO is 32 units wide (0.41 m); see README
+export const PLAYER_RADIUS = 0.32; // CS:GO is 32 units wide (0.41 m); see PLAYING.md
 // CS:GO hull: 72 units standing, 54 crouched (VDC CS:GO Mapper's Reference). Ducking in the air
 // raises the feet 9 units: 128-tick blocks of 55 (standing) and 64 (jump, then crouch) are reachable.
 export const STAND_HEIGHT = 72 / U;
