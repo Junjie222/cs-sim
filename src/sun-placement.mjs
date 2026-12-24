@@ -1,5 +1,4 @@
-// Sun placement for the World page: a camera-relative sky pad
-// (SunPlacementMap, PlaceSun, SunPreset).
+// Sun placement for the World page, with a camera-relative sky pad.
 //
 // Angles are degrees. Azimuth turns around the world's vertical axis with the custom skies' convention
 // (custom-sky.mjs: a direction (x, y, z) has azimuth atan2(x, z)); elevation is the height above the horizon.

@@ -74,7 +74,7 @@ export function mapProblem(error, row) {
   }
   if (/weapon pack| model$/.test(message)) {
     return { title: `The weapons for ${row.name} are missing`,
-      text: 'Valorant maps need the prepared weapon pack of the Director project.', actions: ['retry'] };
+      text: 'Valorant maps need a prepared Valorant weapon pack.', actions: ['retry'] };
   }
   return { title: `${row.name} did not load`, text: message || 'No reason was given.', actions: ['retry'] };
 }

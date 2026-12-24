@@ -8,12 +8,14 @@ import { readDirectorMap } from '../src/located-pack.cjs';
 
 import prepared from '../src/prepared-catalog.cjs';
 
-const parts = ['Director', '.local', 'preview', 'app'];
+const project = ['projects', 'weapon-pack'];
+const parts = [...project, '.local', 'preview', 'app'];
 
 async function fixture(t) {
   const documents = await mkdtemp(path.join(os.tmpdir(), 'vsource-armory-slots-'));
   t.after(() => rm(documents, { recursive: true, force: true }));
   const root = path.join(documents, ...parts);
+  await put(path.join(documents, 'Valorant-Source'), 'weapon-project.json', JSON.stringify({ project: project.join('/') }));
   return { documents, root };
 }
 

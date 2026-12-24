@@ -1,12 +1,13 @@
 const { constants, readFileSync } = require('node:fs');
-const { open, readdir, realpath, rename, stat, unlink, writeFile } = require('node:fs/promises');
+const { open, readdir, readFile, realpath, rename, stat, unlink, writeFile } = require('node:fs/promises');
 const { createHash } = require('node:crypto');
 const path = require('node:path');
 const { maps, addedFirearms, weaponCodeToSlot, agentCatalog, skinDisplayNames, meleeDisplayNames, butterflyCombVariant, p250Slot, awpSlot, deagleSlot, uspSlot, extraPistols, mirageEquipment, cs2Roster } = require('./prepared-catalog.cjs');
 const { selectClipRanges } = require('./director-clip-data.cjs');
 const { libraryFolder } = require('./app-folders.cjs');
 
-const directorProject = ['Director'];
+// A project folder with prepared Valorant weapons and maps, named in the player's library: {"project": "<folder, from Documents>"}.
+const weaponProjectFile = 'weapon-project.json';
 const directorPreview = ['preview', 'app'];
 const megabyte = 1024 ** 2;
 const weaponFiles = [
@@ -234,7 +235,10 @@ async function inspectMapLocation(root, directory, map) {
 }
 
 async function directorCheckoutRoot(documents) {
-  return exactPath(path.join(await realpath(documents), ...directorProject));
+  const base = await realpath(documents);
+  const { project } = JSON.parse(await readFile(path.join(await libraryFolder(base), weaponProjectFile), 'utf8'));
+  if (typeof project !== 'string' || !project) throw new Error(`${weaponProjectFile} names no project folder.`);
+  return exactPath(path.resolve(base, project));
 }
 
 async function directorDataRoot(documents) {

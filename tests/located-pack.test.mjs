@@ -8,7 +8,8 @@ import { fileStillMatches, findDirectorPack, flushHashCache, locateDirectorMapAr
 
 import prepared from '../src/prepared-catalog.cjs';
 
-const parts = ['Director', '.local', 'preview', 'app'];
+const project = ['projects', 'weapon-pack'];
+const parts = [...project, '.local', 'preview', 'app'];
 const weaponPaths = [
   'source-pov/pov-manifest.json',
   'source-pov/weapons/AK.glb',
@@ -23,6 +24,7 @@ async function fixture(t) {
   const documents = await mkdtemp(path.join(os.tmpdir(), 'vsource-locator-'));
   t.after(() => rm(documents, { recursive: true, force: true }));
   const root = path.join(documents, ...parts);
+  await put(path.join(documents, 'Valorant-Source'), 'weapon-project.json', JSON.stringify({ project: project.join('/') }));
   return { documents, root };
 }
 
@@ -716,8 +718,8 @@ test('lists and pins checkout-level Lotus and Summit map packs while retaining t
 
 test('a moved Director data root can be a junction while links inside it remain invalid', async t => {
   const { documents } = await fixture(t);
-  const checkout = path.join(documents, ...parts.slice(0, 4));
-  const data = path.join(documents, 'external-storage', 'Director', '.local');
+  const checkout = path.join(documents, ...project);
+  const data = path.join(documents, 'external-storage', 'weapon-pack', '.local');
   const root = path.join(data, 'preview', 'app');
   for (const relativePath of ['packs/haven-20261023/maps/Triad/scene.glb', ...weaponPaths]) await put(root, relativePath);
   await mkdir(checkout, { recursive: true });
@@ -727,6 +729,22 @@ test('a moved Director data root can be a junction while links inside it remain 
   await put(outside, 'scene.glb');
   await symlink(outside, path.join(root, 'packs', 'haven-20261023', 'maps', 'Ascent'), process.platform === 'win32' ? 'junction' : 'dir');
   assert.deepEqual(await listDirectorMaps(documents), ['local-haven']);
+});
+
+test('a weapon project is only looked for where the library says, inside or outside Documents', async t => {
+  const { documents, root } = await fixture(t);
+  for (const relativePath of ['packs/haven-20261023/maps/Triad/scene.glb', ...weaponPaths]) await put(root, relativePath);
+  const library = path.join(documents, 'Valorant-Source');
+  assert.equal(await findDirectorPack(documents), root);
+  await put(library, 'weapon-project.json', JSON.stringify({ project: path.join(documents, ...project) }));
+  assert.equal(await findDirectorPack(documents), root);
+  for (const text of ['{}', '{"project": ""}', '{"project": 4}', '{"project": "elsewhere"}', 'not json']) {
+    await put(library, 'weapon-project.json', text);
+    assert.equal(await findDirectorPack(documents), null, text);
+  }
+  await rm(path.join(library, 'weapon-project.json'));
+  assert.equal(await findDirectorPack(documents), null);
+  assert.deepEqual(await listDirectorMaps(documents), []);
 });
 
 test('does not discover an incomplete pack or an outside directory link', async t => {
