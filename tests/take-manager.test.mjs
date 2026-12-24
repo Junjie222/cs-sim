@@ -3,7 +3,7 @@ import test from 'node:test';
 import { filterTakes, formatTakeLength, formatTakeSize, formatTakeWhen, nextCard, readOnlyTakes, sortTakes, takeLine, takeTitle } from '../src/take-manager.mjs';
 
 const rows = [
-  { id: 'a', name: 'Sample take', mapId: 'local-mirage', size: 6e6, modified: 3, seconds: 118 },
+  { id: 'a', name: 'Demo take', mapId: 'local-mirage', size: 6e6, modified: 3, seconds: 118 },
   { id: 'b', name: 'local-nuke-274s-aeb8f2b9', label: 'Nuke take · 4:34', recent: true, mapId: 'local-nuke', size: 14e6, modified: 5, seconds: 274 },
   { id: 'c', name: 'clip 10', mapId: 'local-mirage', size: 2e6, modified: 1, seconds: null },
   { id: 'd', name: 'clip 9', mapId: 'haven', size: 3e6, modified: 2, seconds: 61 },

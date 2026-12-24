@@ -14,7 +14,7 @@ test('a take is described by its map, tick rate and length without a full parse'
 });
 
 test('take names must be ones Windows can keep', () => {
-  for (const name of ['Sample take', 'Mirage Movement 2026-12-01 06-18-23', 'clip (2)', '  padded  ']) assert.equal(validTakeName(name), true, name);
+  for (const name of ['Demo take', 'Mirage Movement 2026-12-01 06-18-23', 'clip (2)', '  padded  ']) assert.equal(validTakeName(name), true, name);
   for (const name of ['', '   ', 'a/b', 'a\\b', 'what?', 'x:y', 'trailing.', 'CON', 'nul.txt', '..', 'x'.repeat(101), 3]) {
     assert.equal(validTakeName(name), false, String(name));
   }

@@ -1,6 +1,5 @@
 // The action search's matching: letters in order, not only whole words, so "spk" finds "Speed key" and "frz" finds "Freeze here".
-// The scoring: the start of the title counts most, then the starts of words, then
-// letters in a row; gaps cost a little.
+// The start of the title counts most, then the starts of words, then letters in a row; gaps cost a little.
 
 const isLetter = char => /[\p{L}\p{N}]/u.test(char);
 
