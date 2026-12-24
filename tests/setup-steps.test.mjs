@@ -9,10 +9,18 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { python, pythonMissing } from './python.mjs'
 
-const { NODE_SCRIPTS, SETUP_MAPS, madeBySetup, mapInTheWay, mapInstalled, setupFreeBytes, setupKeptBytes, setupSteps, steamBytes } = createRequire(import.meta.url)('../src/setup-steps.cjs')
+const { LATER_WEAPONS, NODE_SCRIPTS, OFFERED_MAPS, OFFERED_WEAPONS, SETUP_MAPS, laterInstalled, madeBySetup, mapInTheWay, mapInstalled, setupFreeBytes, setupKeptBytes, setupSteps, steamBytes, takesWeapons } = createRequire(import.meta.url)('../src/setup-steps.cjs')
+const { standardMaps } = createRequire(import.meta.url)('../src/prepared-catalog.cjs')
 const scripts = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'tools')
 const NEEDS_PYTHON = { skip: pythonMissing() }
 const codes = SETUP_MAPS.map(map => map.code)
+
+test('the app offers only maps and weapons that were made for real', () => {
+  assert.deepEqual(OFFERED_MAPS.map(map => map.code), ['de_mirage', 'de_dust2'])
+  assert.deepEqual(new Set(OFFERED_WEAPONS.map(row => row.kind)), new Set(['knife', 'grenade']))
+  assert.ok(OFFERED_MAPS.every(map => SETUP_MAPS.includes(map)) && OFFERED_WEAPONS.every(row => LATER_WEAPONS.includes(row)))
+})
+
 
 function scratch(t) {
   const folder = mkdtempSync(path.join(os.tmpdir(), 'setup-steps-'))
@@ -22,11 +30,28 @@ function scratch(t) {
 const put = (file, content = 'x') => { mkdirSync(path.dirname(file), { recursive: true }); writeFileSync(file, typeof content === 'string' ? content : JSON.stringify(content)); return file }
 const read = file => JSON.parse(readFileSync(file, 'utf8'))
 const inside = (folder, file) => { const way = path.relative(folder, file); return way !== '' && !way.startsWith('..') && !path.isAbsolute(way) }
-const list = (library, maps = codes) => setupSteps({ game: path.join(library, 'game'), library, work: path.join(library, 'setup', 'work'), scripts, maps,
+const list = (library, maps = codes, weapons = undefined) => setupSteps({ game: path.join(library, 'game'), library, work: path.join(library, 'setup', 'work'), scripts, maps, weapons,
   tools: { python: 'C:/t/python.exe', s2v: 'C:/t/s2v.exe', addon: 'C:/t/addon', ffmpeg: 'C:/t/ffmpeg.exe' } })
 const py = (script, args, env = {}) => spawnSync(python, [path.join(scripts, script), ...args], { encoding: 'utf8', env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1', ...env } })
 
-test('Mirage comes first, on weapons and players both maps share', t => {
+test('every map of the game in the list can be made, but for the three the game has only half of', () => {
+  assert.deepEqual(codes.slice(0, 2), ['de_mirage', 'de_dust2'])
+  const listed = standardMaps.filter(map => map.external && /^(de|cs|ar)_/.test(map.code))
+  assert.deepEqual(listed.map(map => map.code).filter(code => !codes.includes(code)).sort(), ['de_debris', 'de_eldorado', 'de_poseidon'])
+  for (const map of SETUP_MAPS) assert.deepEqual(map, { code: map.code, id: standardMaps.find(row => row.code === map.code).id, name: standardMaps.find(row => row.code === map.code).name })
+})
+
+test('each map says what it takes itself, and a large one more than Mirage', () => {
+  const alone = { shared: false }, sizes = codes.map(code => [steamBytes([code], alone), setupFreeBytes([code], alone), setupKeptBytes([code], alone)])
+  for (const [index, [steam, free, kept]] of sizes.entries()) {
+    assert.ok([steam.download, steam.pieces, steam.folder, free, kept].every(bytes => Number.isFinite(bytes) && bytes > 0), codes[index])
+    assert.ok(steam.pieces > steam.download && free > kept && setupFreeBytes([codes[index]], { ...alone, steam: true }) > free, codes[index])
+  }
+  assert.equal(new Set(sizes.map(([steam]) => steam.download)).size, codes.length, 'none has the size of another')
+  assert.ok(setupFreeBytes(['de_cache'], alone) > setupFreeBytes(['de_mirage'], alone))
+})
+
+test('Mirage comes first, on weapons and players all maps share', t => {
   const steps = list(path.join(scratch(t), 'Müller & Söhne'))
   const ids = steps.map(step => step.id)
   assert.equal(new Set(ids).size, ids.length)
@@ -41,7 +66,7 @@ test('every step says what it is, what it leaves and where, and works only in it
   const library = scratch(t), work = path.join(library, 'setup', 'work')
   for (const step of list(library)) {
     assert.match(step.label, /^[A-Z][\w :,-]+$/, step.id)
-    assert.ok(step.weight > 0 && step.weight <= 600 && Number.isFinite(step.freeBytes) && typeof step.heavy === 'boolean', step.id)
+    assert.ok(step.weight > 0 && step.weight <= 700 && Number.isFinite(step.freeBytes) && typeof step.heavy === 'boolean', step.id)
     assert.ok(step.map === null || codes.includes(step.map), step.id)
     assert.ok(step.outputs.length && step.outputs.every(file => path.isAbsolute(file) && inside(library, file)), step.id)
     for (const folder of step.cleanup ?? []) assert.ok(inside(work, folder), step.id)
@@ -90,13 +115,16 @@ test('what all maps share is marked, and stays as it is when a map is added', t 
   put(path.join(library, 'shared', 'shared.json'), {})
   for (const [name, content] of [['scene.glb', 'x'], ['made-by-setup.json', {}], ['map-manifest.json', { scene: { file: 'scene.glb' }, armory: [{ slot: 0 }], teamModels: {} }]]) put(path.join(mirage, name), content)
   const later = list(library, ['de_dust2'])
-  for (const step of both.filter(step => step.once)) assert.deepEqual(later.find(other => other.id === step.id), step, step.id)
+  // The pictures of the weapons are taken from any map: that one is named, so the job can leave it out when it looks whether they were made.
+  const same = step => step.any ? { ...step, any: '', commands: JSON.stringify(step.commands).replaceAll(JSON.stringify(step.any), '') } : step
+  for (const step of both.filter(step => step.once)) assert.deepEqual(same(later.find(other => other.id === step.id)), same(step), step.id)
+  assert.deepEqual(both.filter(step => step.any).map(step => [step.id, step.any]), [['extras-hud', 'de_mirage']])
 })
 
 test('the files from Steam count for the space, until they are there', () => {
   const one = ['de_mirage'], next = { shared: false }
   assert.ok(steamBytes(one).download > steamBytes(one, next).download)
-  assert.ok(steamBytes(codes).download < 2 * steamBytes(one).download, 'the weapons come once')
+  assert.equal(steamBytes(['de_mirage', 'de_dust2']).download, steamBytes(one).download + steamBytes(['de_dust2'], next).download, 'the weapons come once')
   assert.ok(setupFreeBytes(one, { steam: true }) >= steamBytes(one).pieces + steamBytes(one).folder)
   assert.equal(setupFreeBytes(one, { steam: true, kept: true }), setupFreeBytes(one))
   assert.ok(setupFreeBytes(['de_dust2'], next) < setupFreeBytes(['de_dust2']))
@@ -228,4 +256,51 @@ test('the shared folder gets no sounds of a weapon that could not be made', NEED
   assert.deepEqual(armoryAudio.map(row => row.slot), [0, 52])
   assert.ok(!existsSync(path.join(shared, 'source-audio', '51-fire.wav')))
   assert.ok(existsSync(path.join(shared, teamModels.ct.file)))
+})
+
+test('a weapon that is added is one step, without those of a map, and the same after them', t => {
+  const library = scratch(t), work = path.join(library, 'setup', 'work')
+  const [gun, knife, ...rest] = list(library, [], [53, 75])
+  assert.deepEqual([rest.length, gun.id, gun.label, gun.weapon, gun.map, gun.heavy, knife.id, knife.heavy], [0, 'weapon-53', 'Making the Galil AR', 53, null, true, 'weapon-75', false])
+  assert.ok(gun.freeBytes > knife.freeBytes && gun.weight > knife.weight)
+  assert.deepEqual(gun.outputs, ['slot-53.glb', 'slot-53-pov.glb'].map(name => path.join(library, 'shared', 'source-armory', name)))
+  assert.deepEqual(gun.cleanup, [path.join(work, 'weapon-53')], 'its scratch files go')
+  for (const command of gun.commands) assert.ok(command.program === 'python' || command.program === 'node')
+  const used = gun.commands.map(command => path.relative(scripts, command.args[0]).replaceAll('\\', '/'))
+  assert.deepEqual(used, ['setup/work.py', 'setup/build-weapon.py', 'cs2/base/build-sounds.py', 'setup/add-weapon.py', 'cs2/render-weapon-icons.mjs'])
+  for (const name of used) assert.ok(existsSync(path.join(scripts, name)), name)
+  assert.deepEqual(gun.commands.map(command => Boolean(command.allowFail)), [false, false, false, false, true], 'only its picture may be missing')
+  assert.ok(gun.commands.slice(1).every(command => command.args[command.args.indexOf('--slots') + 1] === '53'))
+  assert.deepEqual(list(library, ['de_mirage'], [53]), [...list(library, ['de_mirage']), gun])
+  assert.deepEqual(list(library, ['de_mirage'], []), list(library, ['de_mirage']))
+})
+
+test('every weapon the scripts can add can be picked, and says what it takes', { skip: pythonMissing('numpy', 'PIL') }, () => {
+  const table = spawnSync(python, ['-c', 'import sys, json; sys.path.insert(0, sys.argv[1]); from weapon_table import weapons; print(json.dumps([[row["slot"], row["name"], row["kind"]] for row in weapons().values()]))', path.join(scripts, 'setup')],
+    { encoding: 'utf8', env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1', PYTHONUTF8: '1' } })
+  assert.equal(table.status, 0, table.stderr)
+  const first = new Set([34, 35, 37, 38, 39, 40, 41, 43, 44, 45]), later = JSON.parse(table.stdout).filter(([slot]) => !first.has(slot)).sort((a, b) => a[0] - b[0])
+  assert.deepEqual(LATER_WEAPONS.map(({ slot, name, kind }) => [slot, name, kind]).sort((a, b) => a[0] - b[0]), later)
+  for (const { slot, download, size } of LATER_WEAPONS) assert.ok(download > 2 << 20 && size > 10 << 20 && size < 100 << 20, slot)
+})
+
+test('weapons count for the download and the room, with what all of them need only once', () => {
+  const alone = { shared: false }, sum = (...slots) => steamBytes([], { ...alone, weapons: slots }).download, MB = 1024 ** 2
+  assert.deepEqual([sum(), sum(53), sum(53, 60)], [0, (12 + 55) * MB, (12 + 55 + 47) * MB])
+  assert.deepEqual([setupKeptBytes([], { ...alone, weapons: [53, 60] }), setupKeptBytes(['de_mirage'], { ...alone, weapons: [60] })], [(78 + 66) * MB, (220 + 66) * MB])
+  assert.ok(setupFreeBytes([], { ...alone, weapons: [53] }) < 1024 ** 3, 'one gun does not need the room of a map')
+  assert.ok(setupFreeBytes([], { ...alone, weapons: [53, 60] }) > setupFreeBytes([], { ...alone, weapons: [53] }))
+  assert.ok(setupFreeBytes([], { ...alone, weapons: [53], steam: true }) > setupFreeBytes([], { ...alone, weapons: [53] }))
+})
+
+test('a weapon is there when every map of the set-up has it, and an older library takes none', t => {
+  const library = scratch(t), rows = (...slots) => ({ armory: slots.map(slot => ({ slot })) })
+  const map = (code, slots, own = true) => { put(path.join(library, 'maps', code, 'map-manifest.json'), rows(...slots)); if (own) put(path.join(library, 'maps', code, 'made-by-setup.json'), '{}') }
+  map('de_other', [0], false)
+  assert.deepEqual([takesWeapons(library), laterInstalled(library)], [false, []], 'made without the set-up')
+  put(path.join(library, 'shared', 'shared.json'), rows(0, 53, 60))
+  map('de_mirage', [0, 53, 60])
+  map('de_dust2', [0, 53])
+  assert.deepEqual([takesWeapons(library), laterInstalled(library)], [true, [0, 53]], 'one that did not reach all maps can be picked again')
+  assert.deepEqual(laterInstalled(path.join(library, 'nothing')), [])
 })

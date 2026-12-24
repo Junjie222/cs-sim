@@ -2,8 +2,9 @@
 // starts each step as a child process, tells how far it is, and remembers what is finished so that a later start goes on from there.
 // Everything it keeps is in <library>/setup:
 //   tools/         the prepared tools          work/       scratch files of the steps        steam/      the fetched files of the game
-//   setup.log      all output                  done.json   the finished steps and maps       lock.json   the running job
-// steam/ goes when no map needs it any more. Finished steps still count then, and also when it is made again from the same version of the game.
+//   setup.log      all output                  done.json   the finished steps and maps,      lock.json   the running job
+//                                                          and the weapons that are begun
+// steam/ goes when no map and no weapon needs it any more. Finished steps still count then, and also when it is made again from the same version of the game.
 const child_process = require('node:child_process');
 const { createHash } = require('node:crypto');
 const { closeSync, createWriteStream, existsSync, openSync, rmSync, statSync } = require('node:fs');
@@ -21,6 +22,10 @@ const BEAT = 10000;
 const TAIL = 65536;
 const gigabytes = bytes => (bytes / GB).toFixed(bytes < 9.95 * GB ? 1 : 0).replace(/\.0$/, '');
 const inside = (folder, file) => { const way = path.relative(folder, file); return way !== '' && !way.startsWith('..') && !path.isAbsolute(way); };
+/** What a map is called in the lobby. */
+const nameOf = code => require('./setup-steps.cjs').SETUP_MAPS.find(map => map.code === code)?.name ?? code;
+const gunName = slot => require('./setup-steps.cjs').LATER_WEAPONS.find(row => row.slot === slot)?.name ?? `Weapon ${slot}`;
+const listed = names => names.length < 2 ? names[0] ?? '' : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
 const filled = file => stat(file).then(info => info.isFile() && info.size > 0, () => false);
 
 /** One hash over the names and contents of the scripts, so a new version of the app does not go on with files an old one made. */
@@ -97,7 +102,7 @@ const LINE_SPEED = 8e6, WRITE_SPEED = 20e6;
 
 /**
  * `steps` is setupSteps of setup-steps.cjs, `freeBytes` its setupFreeBytes, `steamBytes` too, `installed` its mapInstalled, `ours` its madeBySetup,
- * `blocking` its mapInTheWay, `node` the program that runs Node scripts. `source` is createSteamSource() of steam-source.cjs and `needs` the
+ * `blocking` its mapInTheWay, `weaponsIn` its laterInstalled, `takes` its takesWeapons, `node` the program that runs Node scripts. `source` is createSteamSource() of steam-source.cjs and `needs` the
  * setupNeeds of setup-needs.cjs; without them only an installed game can be used.
  * onState gets the state() whenever it changes, about once a second while something runs:
  *   phase        'idle', 'tools', 'fetching' (from Steam), 'building', 'done', 'cancelled' or 'failed'
@@ -105,36 +110,52 @@ const LINE_SPEED = 8e6, WRITE_SPEED = 20e6;
  *   steam        whether the files of the game come from Steam
  *   bytes        while they come: { done, total }, the total null as long as it still grows
  *   raw          whether fetched files of the game are kept for the next start
+ *   maps         { code: 'waiting', 'building' or 'done' }
+ *   weapons      { slot: 'waiting', 'building', 'done' or 'failed' }. One that fails is left out, the others are made
+ *   held         a weapon waits until the player is back in the lobby
  */
 function createSetupJob({ library, scripts, node = process.execPath, steps, prepareTools, source = null, needs = null, freeBytes = () => 0, steamBytes = () => ({ download: 0, folder: 0 }), spawn = child_process.spawn, onState = () => {},
   installed = (...args) => require('./setup-steps.cjs').mapInstalled(...args), ours = (...args) => require('./setup-steps.cjs').madeBySetup(...args),
-  blocking = (...args) => require('./setup-steps.cjs').mapInTheWay(...args), toolsBytes = toolsSize, diskFree = freeOn, tick = 1000 }) {
+  blocking = (...args) => require('./setup-steps.cjs').mapInTheWay(...args), weaponsIn = (...args) => require('./setup-steps.cjs').laterInstalled(...args), takes = (...args) => require('./setup-steps.cjs').takesWeapons(...args), toolsBytes = toolsSize, diskFree = freeOn, tick = 1000 }) {
   const home = path.join(library, 'setup');
   const work = path.join(home, 'work'), toolsFolder = path.join(home, 'tools'), logFile = path.join(home, 'setup.log');
   const doneFile = path.join(home, 'done.json'), lockFile = path.join(home, 'lock.json'), fetched = path.join(home, 'steam');
-  let now = { phase: 'idle', map: null, label: '', progress: 0, secondsLeft: null, message: '', reason: '', log: existsSync(logFile) ? logFile : '', steam: false, bytes: null, raw: false, maps: {} };
+  let now = { phase: 'idle', map: null, label: '', progress: 0, secondsLeft: null, message: '', reason: '', log: existsSync(logFile) ? logFile : '', steam: false, bytes: null, raw: false, held: false, maps: {}, weapons: {} };
   let run = null, tidying = null;
+  // Whether a round is played, or a take is open: anything but the lobby.
+  let playing = false, wake = () => {};
 
-  const state = () => ({ ...now, maps: { ...now.maps } });
+  const state = () => ({ ...now, maps: { ...now.maps }, weapons: { ...now.weapons } });
   function change(next) {
     now = { ...now, ...next };
     onState(state());
   }
 
-  /** Makes the maps from the game in the folder `game`, or without one from files it fetches from Steam. */
-  async function start({ game = null, buildId, maps }) {
+  const setWeapon = (slot, step) => change({ weapons: { ...now.weapons, [slot]: step } });
+
+  /** Makes the maps, then the weapons, from the game in the folder `game`, or without one from files it fetches from Steam. */
+  async function start({ game = null, buildId, maps = [], weapons = [] }) {
     if (run) throw new Error('The maps are being made already.');
     if (!game && !(source && needs)) throw new Error('Fetching from Steam is not available.');
-    const mine = run = { control: new AbortController(), child: null, log: null };
+    const mine = run = { control: new AbortController(), child: null, log: null, more: [], done: null, step: null, note: '' };
     process.once('exit', stopSync);
     // Set at once, so that nothing can start a second time while the disk is looked at.
-    change({ phase: 'tools', map: null, label: 'Getting ready', progress: 0, secondsLeft: null, message: '', reason: '', log: logFile, steam: !game, bytes: null, raw: false, maps: Object.fromEntries(maps.map(code => [code, 'waiting'])) });
+    change({ phase: 'tools', map: null, label: 'Getting ready', progress: 0, secondsLeft: null, message: '', reason: '', log: logFile, steam: !game, bytes: null, raw: false, held: false, maps: Object.fromEntries(maps.map(code => [code, 'waiting'])),
+      weapons: Object.fromEntries(weapons.map(slot => [slot, 'waiting'])) });
     let end;
     mine.over = new Promise(resolve => { end = resolve; });
     let last;
     try {
-      await build(mine, { game, buildId: String(buildId ?? ''), maps });
-      last = { phase: 'done', map: null, label: '', progress: 1, secondsLeft: 0, message: maps.length > 1 ? 'The maps are ready.' : 'The map is ready.' };
+      for (let next = { maps, weapons }; next;) {
+        await build(mine, { game, buildId: String(buildId ?? ''), ...next });
+        next = mine.more.length ? { maps: [], weapons: mine.more.splice(0) } : null;
+        if (next) change({ phase: 'tools', map: null, label: 'Getting ready', progress: 0, secondsLeft: null });
+      }
+      mine.closed = true;
+      const of = state => Object.keys(now.weapons).filter(slot => now.weapons[slot] === state).map(slot => gunName(Number(slot))), lost = of('failed');
+      const text = lost.length ? `${listed(lost)} could not be made. ${mine.note || 'The log says why.'}` : '';
+      if (lost.length && !of('done').length && !Object.values(now.maps).includes('done')) last = { phase: 'failed', secondsLeft: null, bytes: null, reason: '', message: text };
+      else last = { phase: 'done', map: null, label: '', progress: 1, secondsLeft: 0, message: text || (maps.length > 1 ? 'The maps are ready.' : maps.length ? 'The map is ready.' : 'The weapons are ready.') };
     } catch (error) {
       if (mine.control.signal.aborted) last = { phase: 'cancelled', secondsLeft: null, bytes: null, message: 'Stopped. The next start goes on from here.' };
       else {
@@ -146,11 +167,14 @@ function createSetupJob({ library, scripts, node = process.execPath, steps, prep
         if (!error.forPlayer) console.error('Setting up maps:', error);
       }
     } finally {
+      mine.closed = true;
       clearInterval(mine.beat);
       clearInterval(mine.clock);
       process.removeListener('exit', stopSync);
+      // Those that were added on the way are remembered too.
+      if (mine.locked && mine.done && mine.more.length) await saveDone(mine.done).catch(() => {});
       if (mine.locked) await dropFetched(text => mine.log?.write(`${text}\n`));
-      last.raw = existsSync(fetched);
+      Object.assign(last, { raw: existsSync(fetched), held: false });
       if (mine.log) await new Promise(resolve => { mine.log.end(`\n[${new Date().toISOString()}] ${last?.phase}\n`, resolve); mine.log.once('error', resolve); });
       if (mine.locked) await rm(lockFile, { force: true }).catch(() => {});
       run = null;
@@ -160,8 +184,40 @@ function createSetupJob({ library, scripts, node = process.execPath, steps, prep
     return state();
   }
 
+  /** More weapons for the running job: they come after what it is making. False when none runs, then start() is right. */
+  async function add(slots) {
+    if (run?.closed) await run.over;
+    if (!run || run.control.signal.aborted) return false;
+    const fresh = slots.filter(slot => !['waiting', 'building', 'done'].includes(now.weapons[slot]));
+    run.more.push(...fresh);
+    // Written down with the next step that ends, or when the job does.
+    if (run.done) run.done.weapons = [...new Set([...run.done.weapons, ...fresh])];
+    change({ weapons: { ...now.weapons, ...Object.fromEntries(fresh.map(slot => [slot, 'waiting'])) } });
+    return true;
+  }
+
+  /**
+   * Told when the player leaves the lobby and when they are back. Weapons are made in the lobby only: reading one from the game takes all cores and
+   * up to a gigabyte for a while, and a map that is open does not see it anyway. What is being made is stopped and begun again later. A download goes
+   * on, and so does a map, as the panel says before it starts.
+   */
+  function hold(on) {
+    playing = on;
+    if (!on) wake();
+    // Kept with the run: they may be back in the lobby before the program is gone, and it did not fail.
+    else if (run?.step?.weapon && run.child) { run.broken = true; end(run.child); }
+  }
+  async function lobby(mine, step) {
+    if (!playing) return;
+    const back = new Promise(resolve => { wake = resolve; mine.control.signal.addEventListener('abort', resolve, { once: true }); });
+    change({ phase: 'building', map: null, label: step.label, secondsLeft: null, message: '', held: true, weapons: { ...now.weapons, [step.weapon]: 'waiting' } });
+    await back;
+    change({ held: false });
+  }
+
   /** Holds the setup folder for this run. A lock whose program is gone, or that was not renewed for a minute, is from a crash. */
   async function lock(mine) {
+    if (mine.locked) return;
     for (let turn = 0; ; turn++) {
       try {
         const handle = await open(lockFile, 'wx');
@@ -195,24 +251,40 @@ function createSetupJob({ library, scripts, node = process.execPath, steps, prep
     }
   }
 
-  const readDone = async () => { const saved = await readFile(doneFile, 'utf8').then(JSON.parse).catch(() => null); return { ...saved, steps: { ...saved?.steps }, maps: { ...saved?.maps } }; };
+  const readDone = async () => { const saved = await readFile(doneFile, 'utf8').then(JSON.parse).catch(() => null); return { ...saved, steps: { ...saved?.steps }, maps: { ...saved?.maps }, weapons: [...saved?.weapons ?? []] }; };
 
-  /** Deletes what was fetched from Steam when no map it was fetched for is unfinished. What cannot be deleted now is tried again at the next start. */
+  /** Whether something was fetched for just these maps and weapons. */
+  const isFor = (kept, maps, weapons) => kept?.maps.join() === maps.join() && (kept.weapons ?? []).join() === weapons.join();
+  /** Deletes what was fetched from Steam when nothing it was fetched for is unfinished. What cannot be deleted now is tried again at the next start. */
   async function dropFetched(say = () => {}, always = false) {
     const done = await readDone();
-    if (!always && [done.steam, done.fetch].some(kept => kept?.maps.some(code => UNFINISHED.includes(done.maps[code])))) return;
+    if (!always && [done.steam, done.fetch].some(kept => kept?.maps.some(code => UNFINISHED.includes(done.maps[code])) || kept?.weapons?.some(slot => done.weapons.includes(slot)))) return;
     if (source && existsSync(fetched)) try { await source.remove(fetched); } catch (error) { say(`could not remove ${fetched}: ${error.message}`); return; }
     if (!done.steam && !done.fetch) return;
     delete done.steam;
     delete done.fetch;
     await saveDone(done).catch(() => {});
   }
-  /** The same when the app starts, for a run that was cut off just before its end. */
-  const tidy = () => tidying ??= run || !existsSync(fetched) ? Promise.resolve() : dropFetched();
+  const tidyUp = async (step, say = () => {}) => {
+    for (const folder of step.cleanup ?? []) {
+      if (inside(work, folder)) await rm(folder, { recursive: true, force: true, maxRetries: 5 }).catch(error => say(`could not remove ${folder}: ${error.message}`));
+    }
+  };
+  /** The same when the app starts, for a run that was cut off just before its end: a weapon that is in the library by then is not begun any more. */
+  const tidy = () => tidying ??= run ? Promise.resolve() : (async () => {
+    const done = await readDone(), there = done.weapons.length ? await weaponsIn(library) : [], made = done.weapons.filter(slot => there.includes(slot));
+    // Unless another window is at it.
+    if (made.length && Date.now() - (statSync(lockFile, { throwIfNoEntry: false })?.mtimeMs ?? 0) > BEAT * 6) {
+      for (const step of await steps({ game: fetched, library, work, scripts, tools: NO_TOOLS, maps: [], weapons: made })) await tidyUp(step);
+      done.weapons = done.weapons.filter(slot => !made.includes(slot));
+      await saveDone(done);
+    }
+    if (existsSync(fetched)) await dropFetched();
+  })();
 
-  /** Gives up unfinished maps: what was fetched and half made for them goes. What is in the library stays. */
+  /** Gives up unfinished maps and weapons: what was fetched and half made for them goes. What is in the library stays. */
   async function discard() {
-    if (run) throw new Error('The maps are being made.');
+    if (run) throw new Error('Something is being made.');
     const mine = {};
     await (tidying = (async () => {
       try {
@@ -223,15 +295,17 @@ function createSetupJob({ library, scripts, node = process.execPath, steps, prep
           if (state === EXTRAS) done.maps[code] = 'done';
           else if (state === 'building' && !await ours(library, code)) delete done.maps[code];
         }
+        done.weapons = [];
         await saveDone(done);
         await dropFetched(undefined, true);
-        await rm(work, { recursive: true, force: true, maxRetries: 5 }).catch(() => {});
+        // The notes of finished pictures and sounds lie beside the scratch folders. Without them the next map would make those again.
+        for (const entry of await readdir(work, { withFileTypes: true }).catch(() => [])) if (entry.isDirectory()) await rm(path.join(work, entry.name), { recursive: true, force: true, maxRetries: 5 }).catch(() => {});
       } finally {
         clearInterval(mine.beat);
         if (mine.locked) await rm(lockFile, { force: true }).catch(() => {});
       }
     })()).finally(() => { tidying = null; });
-    change({ phase: 'idle', map: null, label: '', progress: 0, message: '', reason: '', raw: existsSync(fetched), maps: {} });
+    change({ phase: 'idle', map: null, label: '', progress: 0, message: '', reason: '', raw: existsSync(fetched), maps: {}, weapons: {} });
   }
 
   /** The steps that still have to run: those without a valid mark, and those whose files are gone although something still needs them. */
@@ -251,9 +325,9 @@ function createSetupJob({ library, scripts, node = process.execPath, steps, prep
     }
   }
 
-  /** The steps for these maps, which of them are open, and the key each gets when it is finished. */
-  async function survey(done, { game, buildId, maps, tools = NO_TOOLS }) {
-    const list = await steps({ game, library, work, scripts, tools, maps });
+  /** The steps for these maps and weapons, which of them are open, and the key each gets when it is finished. */
+  async function survey(done, { game, buildId, maps, weapons = [], tools = NO_TOOLS }) {
+    const list = await steps({ game, library, work, scripts, tools, maps, weapons });
     // What the steps are and which tools they use is part of the app, not of the scripts.
     const hash = createHash('sha256').update(await scriptsHash(scripts));
     for (const name of ['setup-steps.cjs', 'setup-tools.json']) hash.update(await readFile(path.join(__dirname, name)).catch(() => ''));
@@ -262,7 +336,9 @@ function createSetupJob({ library, scripts, node = process.execPath, steps, prep
     // the installed one or come from Steam.
     const places = [...Object.entries(tools).map(([name, file]) => [file, `<${name}>`]), [scripts, '<scripts>'], [path.resolve(scripts), '<scripts>'], [game, '<game>']].map(([file, name]) => [JSON.stringify(file).slice(1, -1), name]);
     const plain = value => places.reduce((text, [file, name]) => text.replaceAll(file, name), JSON.stringify(value));
-    const keysFor = shared => new Map(list.map(step => [step.id, createHash('sha256').update(JSON.stringify([step.id, step.once ? shared : buildId, made, plain(step.commands), step.outputs])).digest('hex')]));
+    // Which map lends its weapons to a shared step does not count either, or every new map would have it made again.
+    const words = step => step.any ? plain(step.commands).replaceAll(JSON.stringify(step.any), '"<map>"') : plain(step.commands);
+    const keysFor = shared => new Map(list.map(step => [step.id, createHash('sha256').update(JSON.stringify([step.id, step.once ? shared : buildId, made, words(step), step.outputs])).digest('hex')]));
     // The weapons and sounds of the maps that are finished do for a new map too, although the game has been updated since.
     const settled = done.shared?.hash === made ? done.shared.build : buildId;
     let shared = settled, keys = keysFor(shared), left = await openSteps(list, done, keys);
@@ -273,17 +349,18 @@ function createSetupJob({ library, scripts, node = process.execPath, steps, prep
   const covers = (kept, left, maps) => kept?.app === version && maps.every(code => kept.maps.includes(code)) && [...left].every(step => kept.steps.includes(step.id)) && existsSync(path.join(fetched, 'game', 'csgo', 'pak01_dir.vpk'));
 
   /**
-   * What is still to do for these maps, without doing any of it: { shared, kept, seconds, fetched }. `shared`: the weapons, players and sounds have to
-   * be made too; `kept`: the files of the game were fetched already; `fetched`: { done, total } of a fetch that was stopped, or null.
+   * What is still to do for these maps and weapons, without doing any of it: { shared, kept, seconds, fetched, own }. `shared`: the weapons, players and sounds have
+   * to be made too; `kept`: the files of the game were fetched already; `fetched`: { done, total } of a fetch that was stopped, or null; `own`: what
+   * lies in steam/ is for these maps. What was fetched for others makes no room and is no start for them.
    */
-  async function outlook(maps) {
+  async function outlook(maps, weapons = []) {
     const done = await readDone(), kept = done.steam;
-    const { left } = await survey(done, { game: fetched, buildId: kept?.buildId ?? done.build ?? '', maps });
+    const { left } = await survey(done, { game: fetched, buildId: kept?.buildId ?? done.build ?? '', maps, weapons }), own = isFor(done.fetch, maps, weapons);
     return { shared: [...left].some(step => step.once), kept: covers(kept, left, maps), seconds: [...left].reduce((sum, step) => sum + step.weight, 0),
-      fetched: existsSync(fetched) && done.fetch?.total && done.fetch.maps.join() === maps.join() ? { done: done.fetch.done, total: done.fetch.total } : null };
+      fetched: existsSync(fetched) && own && done.fetch.total ? { done: done.fetch.done, total: done.fetch.total } : null, own: own || Boolean(kept) && maps.every(code => kept.maps.includes(code)) && weapons.every(slot => kept.weapons?.includes(slot)) };
   }
 
-  async function build(mine, { game: chosen, buildId, maps }) {
+  async function build(mine, { game: chosen, buildId, maps, weapons }) {
     const { signal } = mine.control, steam = !chosen, game = chosen ?? fetched;
     if (inside(game, home)) throw new SetupError(`The maps cannot be saved inside the game folder: ${library}`);
     try { await mkdir(work, { recursive: true }); } catch (error) {
@@ -292,14 +369,16 @@ function createSetupJob({ library, scripts, node = process.execPath, steps, prep
     }
     await tidying?.catch(() => {});
     await lock(mine);
-    if (statSync(logFile, { throwIfNoEntry: false })?.size > 20 << 20) await rename(logFile, path.join(home, 'setup-before.log')).catch(() => {});
-    mine.log = createWriteStream(logFile, { flags: 'a' });
-    // A full disk must end the step, not the app.
-    mine.log.on('error', () => {});
+    if (!mine.log && statSync(logFile, { throwIfNoEntry: false })?.size > 20 << 20) await rename(logFile, path.join(home, 'setup-before.log')).catch(() => {});
+    if (!mine.log) {
+      mine.log = createWriteStream(logFile, { flags: 'a' });
+      // A full disk must end the step, not the app.
+      mine.log.on('error', () => {});
+    }
     const say = text => mine.log.write(`[${new Date().toISOString()}] ${text}\n`);
-    say(`start: ${maps.join(', ')}, ${steam ? 'files from Steam' : `game build ${buildId}`}, Windows ${os.release()}, ${gigabytes(os.totalmem())} GB of memory, ${gigabytes(os.freemem())} GB free`);
+    say(`start: ${[...maps, ...weapons.map(gunName)].join(', ')}, ${steam ? 'files from Steam' : `game build ${buildId}`}, Windows ${os.release()}, ${gigabytes(os.totalmem())} GB of memory, ${gigabytes(os.freemem())} GB free`);
 
-    const done = await readDone(), wanted = [];
+    const done = mine.done = await readDone(), wanted = [];
     for (const code of maps) {
       // An installed map is left alone unless this set-up put it there and did not finish.
       const whole = await installed(library, code), half = UNFINISHED.includes(done.maps[code]) && await ours(library, code);
@@ -311,7 +390,16 @@ function createSetupJob({ library, scripts, node = process.execPath, steps, prep
       if (whole && done.maps[code] !== 'building') change({ maps: { ...now.maps, [code]: 'done' } });
       else if (!whole && done.maps[code] === EXTRAS) done.maps[code] = 'building';
     }
-    if (!wanted.length) return;
+    const there = weapons.length ? await weaponsIn(library) : [], guns = weapons.filter(slot => !there.includes(slot));
+    // A gun that is made, or that failed, is not begun any more.
+    const ended = (slot, state) => { done.weapons = done.weapons.filter(other => other !== slot); setWeapon(slot, state); };
+    if (guns.length < weapons.length) {
+      // A run that was cut off just before its end may have left its scratch files.
+      for (const step of await steps({ game, library, work, scripts, tools: NO_TOOLS, maps: [], weapons: weapons.filter(slot => there.includes(slot)) })) { ended(step.weapon, 'done'); await tidyUp(step, say); }
+      await saveDone(done);
+    }
+    if (!wanted.length && !guns.length) return;
+    if (!wanted.length && !await takes(library)) throw new SetupError('Weapons can be added when cs-sim has made a map. Set up a map first.');
     // Said now, not after the map is made.
     for (const code of wanted) {
       const folder = await blocking(library, code);
@@ -319,9 +407,9 @@ function createSetupJob({ library, scripts, node = process.execPath, steps, prep
     }
 
     const missingTools = toolsBytes(toolsFolder);
-    const ahead = await outlook(wanted), fromSteam = steam && !ahead.kept;
-    const need = await freeBytes(wanted, { ...ahead, steam }) + missingTools * 4;
-    const [free, used] = [await diskFree(library), await folderSize(work) + (fromSteam ? await folderSize(fetched) : 0)];
+    const ahead = await outlook(wanted, guns), fromSteam = steam && !ahead.kept;
+    const need = await freeBytes(wanted, { ...ahead, steam, weapons: guns }) + missingTools * 4;
+    const [free, used] = [await diskFree(library), await folderSize(work) + (fromSteam && ahead.own ? await folderSize(fetched) : 0)];
     signal.throwIfAborted();
     if (free + used < need) {
       throw new SetupError(`This needs ${gigabytes(need - used)} GB of free space on drive ${path.parse(path.resolve(library)).root.replace(/\\$/, '')}, but only ${gigabytes(free)} GB are free. Make some room, then try again.`);
@@ -329,9 +417,9 @@ function createSetupJob({ library, scripts, node = process.execPath, steps, prep
 
     // The weights are seconds on the computer they were measured on. The first steps show how this one compares.
     const speed = { spent: 0, weight: 0, get factor() { return (this.spent + 60) / (this.weight + 60); } };
-    const all = (await steps({ game, library, work, scripts, maps: wanted, tools: NO_TOOLS })).reduce((sum, step) => sum + step.weight, 0);
+    const all = (await steps({ game, library, work, scripts, maps: wanted, weapons: guns, tools: NO_TOOLS })).reduce((sum, step) => sum + step.weight, 0);
     const toolsWeight = missingTools ? missingTools / 4e6 + 20 : 3;
-    const expected = fromSteam ? steamBytes(wanted, ahead) : null;
+    const expected = fromSteam ? steamBytes(wanted, { ...ahead, weapons: guns }) : null;
     const fetchWeight = expected ? expected.download / LINE_SPEED + expected.folder / WRITE_SPEED + 5 : 0;
     const total = toolsWeight + fetchWeight + all;
     let passed = 0;
@@ -362,23 +450,24 @@ function createSetupJob({ library, scripts, node = process.execPath, steps, prep
     say(`the tools are ready after ${Math.round((Date.now() - began) / 1000)} s: ${JSON.stringify(tools)}`);
     passed = toolsWeight;
 
-    let found = await survey(done, { game, buildId, maps: wanted, tools });
+    let found = await survey(done, { game, buildId, maps: wanted, weapons: guns, tools });
     // Steam may update the game while its files come. Then they are those of the new version, and other steps may be open.
     for (let turn = 1; steam && found.left.size; turn++) {
-      const want = covers(done.steam, found.left, wanted) ? done.steam : { maps: wanted, steps: [...found.left].map(step => step.id) };
-      const got = await fetchGame(mine, want, { done, say, move, expected, weight: fetchWeight, after: ahead.seconds });
-      if (got) { done.steam = { app: version, buildId: got, maps: want.maps, steps: want.steps }; delete done.fetch; await saveDone(done); }
+      const want = covers(done.steam, found.left, wanted) ? done.steam : { maps: wanted, weapons: guns, steps: [...found.left].map(step => step.id) };
+      const got = await fetchGame(mine, want, { done, say, move, expected, weight: fetchWeight, after: ahead.seconds, open: [...wanted, ...guns] });
+      if (got) { done.steam = { app: version, buildId: got, maps: want.maps, weapons: want.weapons, steps: want.steps }; delete done.fetch; await saveDone(done); }
       if (got === buildId) break;
       if (turn === 3) throw new SetupError('Counter-Strike 2 is being updated right now. Try again later. What did not change is kept.');
       buildId = got ?? String((await source.version({ signal })).buildId);
       say(`the game was updated to build ${buildId}`);
-      found = await survey(done, { game, buildId, maps: wanted, tools });
+      found = await survey(done, { game, buildId, maps: wanted, weapons: guns, tools });
     }
     passed += fetchWeight;
     const { list, keys, left, shared } = found;
     const stamp = await gameStamp(game, wanted);
     for (const step of left) delete done.steps[step.id];
     done.build = buildId;
+    done.weapons = [...new Set([...done.weapons, ...guns])];
     await saveDone(done);
 
     const temp = path.join(work, 'temp');
@@ -395,31 +484,35 @@ function createSetupJob({ library, scripts, node = process.execPath, steps, prep
         if (done.maps[code] !== state) { done.maps[code] = state; await saveDone(done); }
         if (now.maps[code] !== 'done') change({ maps: { ...now.maps, [code]: 'done' } });
       }
+      // The shared pictures and sounds an earlier map was left without are there now too.
+      const waiting = Object.keys(done.maps).filter(code => done.maps[code] === EXTRAS && !wanted.includes(code));
+      if (!waiting.length || !list.some(step => step.once) || [...left].some(step => step.once)) return;
+      for (const code of waiting) done.maps[code] = 'done';
+      await saveDone(done);
     };
     const checkGame = async () => {
       const seen = await gameStamp(game, wanted);
       if (seen === stamp) return;
-      if (steam) throw new SetupError('The files from Steam were changed or removed while the maps were being made. Try again. What is missing is fetched again.');
+      if (steam) throw new SetupError('The files from Steam were changed or removed in the meantime. Try again. What is missing is fetched again.');
       throw new SetupError(seen === null ? 'The Counter-Strike 2 folder cannot be reached any more. Look whether its drive is connected, then try again.'
-        : 'Counter-Strike 2 was updated in the meantime. Try again to make the maps from the new version.');
+        : 'Counter-Strike 2 was updated in the meantime. Try again to go on with the new version.');
     };
 
-    for (const step of list) {
-      // A step that ran again may have cleared away what this one had made.
-      if (!left.has(step) && (await openSteps(list, done, keys)).has(step)) { left.add(step); delete done.steps[step.id]; }
-      if (!left.has(step)) { say(`${step.id}: done earlier`); passed += step.weight; continue; }
-      signal.throwIfAborted();
+    /** Runs the commands of a step: { seconds }, { again } when the player began to play, or { lost, why } for a weapon that does not work out. */
+    const attempt = async step => {
       await checkGame();
       // What the steps before it left in the work folder is part of what a step counts on.
       const [room, there] = step.freeBytes ? [await diskFree(library), await folderSize(work)] : [0, 0];
       if (room + there < (step.freeBytes ?? 0)) throw new SetupError(`"${step.label}" needs ${gigabytes(step.freeBytes - there)} GB of free space, but only ${gigabytes(room)} GB are free. Make some room, then try again.`);
       const low = step.heavy && os.freemem() < 2.5 * GB;
-      change({ phase: 'building', map: step.map ?? null, label: step.label, message: low ? 'Little memory is free. Closing other programs makes this faster.' : '',
+      change({ phase: 'building', map: step.map ?? null, label: step.label, ...(step.weapon && { weapons: { ...now.weapons, [step.weapon]: 'building' } }), message: low ? 'Little memory is free. Closing other programs makes this faster.' : '',
         maps: step.map && now.maps[step.map] === 'waiting' ? { ...now.maps, [step.map]: 'building' } : now.maps });
       say(`${step.id}: ${step.label}`);
       // From here on the map in the library is ours, whole or not.
       if (step.map && done.maps[step.map] !== 'building') { done.maps[step.map] = 'building'; await saveDone(done); }
       const at = Date.now();
+      mine.step = step;
+      mine.broken = false;
       const show = () => {
         const spent = (Date.now() - at) / 1000, expected = step.weight * speed.factor;
         const after = [...left].reduce((sum, other) => other === step ? sum : sum + other.weight, 0) * speed.factor;
@@ -435,8 +528,10 @@ function createSetupJob({ library, scripts, node = process.execPath, steps, prep
         for (const file of step.outputs) if (inside(work, file)) await rm(file, { force: true });
         let output = '', code = 0, command;
         for (command of step.commands) {
+          if (step.weapon && playing) return { again: true };
           ({ code, output } = await runCommand(mine, command, { env, tools, say }));
           signal.throwIfAborted();
+          if (mine.broken && code !== 0) return { again: true };
           // A part that may be left out is left out for good, so a full disk or too little memory is no reason for that.
           if (code !== 0 && (!command.allowFail || FULL.test(output) || outOfMemory(output, code))) break;
           code = 0;
@@ -447,20 +542,48 @@ function createSetupJob({ library, scripts, node = process.execPath, steps, prep
           if (lost.length) say(`${step.id}: not there: ${lost.join(', ')}`);
           await checkGame();
           if (FULL.test(output) || await diskFree(library) < 200 << 20) throw diskFull(library);
-          throw new SetupError(knownFailure(output, code, command, steam) ?? `"${step.label}" did not work. Try again. If it fails again, the log says why.`);
+          const known = knownFailure(output, code, command, steam);
+          // Too little memory or a map that is open would stop the next one too. Anything else is the trouble of this one weapon.
+          if (step.weapon && !outOfMemory(output, code) && !/ is in use\./.test(known ?? '')) return { lost: true, why: known ?? '' };
+          throw new SetupError(known ?? `"${step.label}" did not work. Try again. If it fails again, the log says why.`);
         }
-      } finally { clearInterval(mine.clock); }
-      const seconds = (Date.now() - at) / 1000;
+      } finally { clearInterval(mine.clock); mine.step = null; }
+      return { seconds: (Date.now() - at) / 1000 };
+    };
+
+    for (const step of list) {
+      // A step that ran again may have cleared away what this one had made.
+      if (!left.has(step) && (await openSteps(list, done, keys)).has(step)) { left.add(step); delete done.steps[step.id]; }
+      if (!left.has(step)) { say(`${step.id}: done earlier`); passed += step.weight; continue; }
+      let went;
+      do {
+        signal.throwIfAborted();
+        if (step.weapon) await lobby(mine, step);
+        signal.throwIfAborted();
+        went = await attempt(step);
+        if (went.again) say(`${step.id}: stopped, the player left the lobby`);
+      } while (went.again);
+      if (went.lost) {
+        say(`${step.id}: left out`);
+        mine.note = went.why;
+        passed += step.weight;
+        left.delete(step);
+        ended(step.weapon, 'failed');
+        await saveDone(done);
+        await tidyUp(step, say);
+        continue;
+      }
+      const { seconds } = went;
       say(`${step.id}: finished in ${seconds.toFixed(1)} s, expected ${step.weight}`);
       speed.spent += seconds;
       speed.weight += step.weight;
       passed += step.weight;
       left.delete(step);
-      done.steps[step.id] = { key: keys.get(step.id), seconds: Math.round(seconds) };
+      // Whether a weapon is there the library says itself.
+      if (step.weapon) ended(step.weapon, 'done');
+      else done.steps[step.id] = { key: keys.get(step.id), seconds: Math.round(seconds) };
       await saveDone(done);
-      for (const folder of step.cleanup ?? []) {
-        if (inside(work, folder)) await rm(folder, { recursive: true, force: true, maxRetries: 5 }).catch(error => say(`could not remove ${folder}: ${error.message}`));
-      }
+      await tidyUp(step, say);
       await finishMaps();
     }
     await finishMaps();
@@ -470,13 +593,15 @@ function createSetupJob({ library, scripts, node = process.execPath, steps, prep
   }
 
   /** Fetches the files these steps read into <library>/setup/steam. Answers the build they are of, or null when the game was updated on the way. */
-  async function fetchGame(mine, { maps, steps: wanted }, { done, say, move, expected, weight, after }) {
-    const { signal } = mine.control, groups = needs({ maps, library, steps: wanted });
-    // Known as begun before the first byte, so that a later start of the app goes on with it and does not take the files for left behind.
-    const before = { maps: { ...done.maps }, steam: done.steam, fetch: done.fetch };
-    for (const code of maps) if (!UNFINISHED.includes(done.maps[code])) done.maps[code] = 'building';
-    // The folder is made for these maps now, so what it held for others does not count any more.
-    if (done.fetch?.maps.join() !== maps.join()) done.fetch = { maps, done: 0, total: 0 };
+  async function fetchGame(mine, { maps, weapons = [], steps: wanted }, { done, say, move, expected, weight, after, open }) {
+    const { signal } = mine.control, groups = needs({ maps, weapons, library, steps: wanted });
+    // Known as begun before the first byte, so that a later start of the app goes on with it and does not take the files for left behind. What they were
+    // fetched for may be finished in part: that is not begun again.
+    const before = { maps: { ...done.maps }, weapons: done.weapons, steam: done.steam, fetch: done.fetch };
+    for (const code of maps) if (open.includes(code) && !UNFINISHED.includes(done.maps[code])) done.maps[code] = 'building';
+    done.weapons = [...new Set([...done.weapons, ...weapons.filter(slot => open.includes(slot))])];
+    // The folder is made for these now, so what it held for others does not count any more.
+    if (!isFor(done.fetch, maps, weapons)) done.fetch = { maps, weapons, done: 0, total: 0 };
     delete done.steam;
     await saveDone(done);
     let from = null, phase = '', last = { done: 0, total: 0 };
@@ -501,6 +626,8 @@ function createSetupJob({ library, scripts, node = process.execPath, steps, prep
       const free = await diskFree(library);
       say(`from Steam: ${plan.files} files, ${plan.downloadBytes} bytes, ${plan.haveBytes} of them are here already`);
       if (plan.missing.length) say(`not in this version of the game: ${plan.missing.join(', ')}`);
+      const without = maps.find(code => plan.missing.includes(`maps/${code}.vpk`));
+      if (without) throw Object.assign(new SetupError(`This version of Counter-Strike 2 does not have ${nameOf(without)}. Choose another map.`), { reason: 'no-map' });
       if (free < plan.diskBytes) throw Object.assign(new SetupError(`The files from Steam need ${gigabytes(plan.diskBytes)} GB of free space, but only ${gigabytes(free)} GB are free. Make some room, then try again.`), { reason: 'disk-full' });
     };
     try {
@@ -509,8 +636,8 @@ function createSetupJob({ library, scripts, node = process.execPath, steps, prep
       change({ bytes: null });
       return String(buildId);
     } catch (error) {
-      if (last.done) done.fetch = { maps, ...last };
-      // Nothing came, so all is as it was before.
+      if (last.done && error.reason !== 'no-map') done.fetch = { maps, weapons, ...last };
+      // Nothing came that is of any use, so all is as it was before.
       else Object.assign(done, before);
       await saveDone(done).catch(() => {});
       if (error.reason !== 'game-changed' || signal.aborted) throw error;
@@ -560,14 +687,18 @@ function createSetupJob({ library, scripts, node = process.execPath, steps, prep
     } finally { if (file !== null) closeSync(file); }
   }
 
+  /** Ends a program with all it started. If it outlives that, its own handle still can end it. */
+  async function end(child) {
+    if (child.pid) await new Promise(resolve => child_process.execFile(...treeKill(child.pid), () => resolve()));
+    child.kill?.();
+  }
+
   /** Stops the job. Resolves when nothing of it runs any more. */
   async function cancel() {
     const mine = run;
     if (!mine) return;
     mine.control.abort();
-    if (mine.child?.pid) await new Promise(resolve => child_process.execFile(...treeKill(mine.child.pid), () => resolve()));
-    // If the program outlived that, its own handle still can end it.
-    mine.child?.kill?.();
+    if (mine.child) await end(mine.child);
     await mine.over;
   }
 
@@ -579,7 +710,7 @@ function createSetupJob({ library, scripts, node = process.execPath, steps, prep
     if (run.locked) try { rmSync(lockFile, { force: true }); } catch { /* the next start sees that it is old */ }
   }
 
-  return { start, cancel, discard, outlook, state, stopSync, tidy };
+  return { add, start, cancel, discard, hold, outlook, state, stopSync, tidy };
 }
 
 /** Changes when Steam changes the game. null when the folder is gone. */

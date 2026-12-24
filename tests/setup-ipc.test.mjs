@@ -26,7 +26,8 @@ async function setup(t, { load, quiet = false, picked = null, packaged = false, 
     createSetupJob(options) {
       made.push(options);
       job.tell = next => { job.state = { ...job.state, ...next }; options.onState(job.state); };
-      return { state: () => job.state, tidy: async () => { job.tidied = true; }, discard: async () => { calls.push(['discard']); }, outlook: async maps => ({ shared: true, kept: false, seconds: maps.length * 42, fetched: null, ...job.ahead }), cancel: async () => { calls.push(['cancel']); job.tell({ phase: 'cancelled' }); job.end?.(); },
+      return { state: () => job.state, tidy: async () => { job.tidied = true; }, discard: async () => { calls.push(['discard']); }, hold: on => { calls.push(['hold', on]); }, add: async slots => { calls.push(['add', slots]); return !job.late; },
+        outlook: async (maps, guns = []) => ({ shared: guns.length === 0, kept: false, seconds: maps.length * 42 + guns.length * 25, fetched: null, ...job.ahead }), cancel: async () => { calls.push(['cancel']); job.tell({ phase: 'cancelled' }); job.end?.(); },
         start: details => { calls.push(['start', details]); if (job.fails) return Promise.reject(new Error(job.fails)); job.tell({ phase: 'tools', log: 'C:\\x.log' }); return new Promise(resolve => { job.end = resolve; }); } };
     }, ...parts };
   const page = { isDestroyed: () => false, send: (channel, state) => sent.push([channel, state]) };
@@ -40,13 +41,13 @@ const onWindows = { skip: process.platform !== 'win32' && 'the set-up is for Win
 
 test('every request of another page is refused', async t => {
   const { handlers } = await setup(t);
-  assert.deepEqual([...handlers.keys()].sort(), ['setup-cancel', 'setup-choose-folder', 'setup-discard', 'setup-find', 'setup-info', 'setup-open-log', 'setup-start', 'setup-state']);
+  assert.deepEqual([...handlers.keys()].sort(), ['setup-cancel', 'setup-choose-folder', 'setup-discard', 'setup-find', 'setup-info', 'setup-open-log', 'setup-playing', 'setup-start', 'setup-state']);
   for (const run of handlers.values()) await assert.rejects(run({ ok: false, sender: {} }), /not available/);
 });
 
 test('an app without the set-up parts starts and offers nothing', async t => {
   const { ask, controls } = await setup(t, { load: () => { throw new Error('missing'); } });
-  assert.deepEqual(await ask('setup-info'), { available: false, bytes: 0, freeBytes: 0, maps: [] });
+  assert.deepEqual(await ask('setup-info'), { available: false, bytes: 0, freeBytes: 0, maps: [], weapons: [] });
   assert.equal((await ask('setup-state')).phase, 'idle');
   await assert.rejects(ask('setup-find'), /not available in this version/);
   await controls.stop();
@@ -58,11 +59,13 @@ test('the costs are those of the maps that are asked for', onWindows, async t =>
   assert.ok(job.tidied);
   assert.deepEqual(info.maps.map(row => row.installed), [true, false]);
   assert.deepEqual([info.wanted, info.bytes, info.freeBytes, info.seconds], [['de_dust2'], 100, 406, 42], 'the installed map costs nothing');
-  assert.deepEqual(info.steam, { bytes: 1000, have: 0, raw: true, shared: true, freeBytes: 402, keptBytes: 337 });
+  assert.deepEqual(info.steam, { bytes: 1000, have: 0, raw: true, other: false, shared: true, freeBytes: 402, keptBytes: 337 });
   job.ahead = { fetched: { done: 300, total: 900 } };
   assert.deepEqual([(await ask('setup-info')).steam.bytes, (await ask('setup-info')).steam.have], [1000, 300]);
   job.ahead = { kept: true, fetched: null };
   assert.equal((await ask('setup-info')).steam.bytes, 0, 'fetched already');
+  job.ahead = { own: false };
+  assert.deepEqual([(await ask('setup-info')).steam.other, (await ask('setup-info')).steam.freeBytes], [true, 406], 'what was fetched for another map saves no room');
   job.ahead = {};
   calls.splice(1);
   assert.ok(info.diskFree > 0);
@@ -79,6 +82,20 @@ test('the costs are those of the maps that are asked for', onWindows, async t =>
   const both = await ask('setup-info', ['de_mirage', 'de_dust2', 'de_other']);
   assert.deepEqual([both.freeBytes, both.seconds, both.steam.bytes], [416, 84, 2000]);
   assert.equal((await ask('setup-info', [])).freeBytes, 0);
+});
+
+test('without a choice only the first missing map is counted, and maps the game does not have are named', onWindows, async t => {
+  const more = [...MAPS, { code: 'de_nuke', id: 'local-nuke', name: 'Nuke' }, { code: 'de_train', id: 'local-train', name: 'Train' }];
+  const { ask, game } = await setup(t, { parts: { SETUP_MAPS: more } });
+  assert.deepEqual((await ask('setup-info')).wanted, ['de_dust2']);
+  const begun = await setup(t, { parts: { SETUP_MAPS: more, madeBySetup: () => true } });
+  await mkdir(path.join(begun.documents, 'cs-sim', 'setup'), { recursive: true });
+  await writeFile(path.join(begun.documents, 'cs-sim', 'setup', 'done.json'), JSON.stringify({ maps: { de_nuke: 'building' } }));
+  assert.deepEqual((await begun.ask('setup-info')).wanted, ['de_nuke'], 'one that was begun comes first');
+  await mkdir(path.join(game, 'game', 'csgo', 'maps'), { recursive: true });
+  for (const code of ['de_mirage', 'de_dust2', 'de_nuke']) await writeFile(path.join(game, 'game', 'csgo', 'maps', `${code}.vpk`), 'x');
+  assert.deepEqual((await ask('setup-find')).absent, ['de_train']);
+  assert.equal((await (await setup(t, { parts: { findCs2: async () => ({ ok: false, reason: 'no-cs2', message: 'x' }) } })).ask('setup-find')).absent, undefined);
 });
 
 test('only a folder found here, and known maps, can be started', onWindows, async t => {
@@ -184,4 +201,60 @@ test('quitting stops the job', onWindows, async t => {
 
 test('free space is known for a folder that is not there yet', async t => {
   assert.ok(await freeDisk(path.join(tmpdir(), 'no', 'such', 'folder')) > 0);
+});
+
+const GUNS = [{ slot: 53, name: 'Galil AR', kind: 'gun', download: 55, size: 78 }, { slot: 75, name: 'Flip Knife', kind: 'knife', download: 7, size: 14 }, { slot: 46, name: 'Five-SeveN', kind: 'gun', download: 52, size: 75 }];
+const withGuns = (more = {}) => ({ LATER_WEAPONS: GUNS, takesWeapons: () => true, laterInstalled: () => [46], madeBySetup: () => true, setupFreeBytes: (maps, { weapons = [] }) => maps.length * 10 + weapons.length * 3,
+  steamBytes: (maps, { weapons = [] }) => ({ download: maps.length * 1000 + weapons.length * 50 }), setupKeptBytes: (maps, { weapons = [] }) => maps.length * 7 + weapons.length * 2, ...more });
+
+test('the weapons that can be added are listed, with what the ticked ones take', onWindows, async t => {
+  const { ask, documents } = await setup(t, { parts: withGuns() });
+  await mkdir(path.join(documents, 'cs-sim', 'setup'), { recursive: true });
+  await writeFile(path.join(documents, 'cs-sim', 'setup', 'done.json'), JSON.stringify({ weapons: [75, 46] }));
+  const info = await ask('setup-info', [], [53, 75, 46, 999]);
+  assert.deepEqual(info.weapons.map(row => [row.slot, row.installed, row.unfinished]), [[53, false, false], [75, false, true], [46, true, false]], 'begun and not made is unfinished');
+  assert.deepEqual([info.wanted, info.guns, info.seconds, info.steam.bytes, info.freeBytes], [[], [53, 75], 50, 100, 402], 'the one that is there costs nothing');
+  assert.deepEqual(info.maps.map(row => row.takes), [true, false], 'only into maps that are there');
+  assert.equal((await ask('setup-info', [])).steam, null);
+});
+
+test('a library without the weapons of the set-up is offered none, and gets none', onWindows, async t => {
+  const { ask, calls } = await setup(t, { parts: withGuns({ takesWeapons: () => false, laterInstalled: () => assert.fail('nothing to look at'), madeBySetup: () => false }) });
+  const info = await ask('setup-info', [], [53]);
+  assert.deepEqual([info.weapons, info.steam, info.maps.map(row => row.takes)], [[], null, [false, false]]);
+  await assert.rejects(ask('setup-start', { steam: true, weapons: [53] }), /Set up a map first/);
+  assert.equal(calls.some(([name]) => name === 'start'), false);
+});
+
+test('weapons are started like maps, and join a job that runs', onWindows, async t => {
+  const { ask, calls, job, awake } = await setup(t, { parts: withGuns() });
+  await assert.rejects(ask('setup-start', { steam: true, weapons: ['53', 999] }), /at least one map or weapon/);
+  await ask('setup-playing', true);
+  assert.equal(calls.some(([name]) => name === 'hold'), false, 'there is no job to tell yet');
+  assert.deepEqual(await ask('setup-start', { steam: true, weapons: [75, 53] }), { ok: true });
+  assert.deepEqual(calls.filter(([name]) => name !== 'tools'), [['hold', true], ['start', { maps: [], weapons: [53, 75] }]], 'a job that is made later knows that a map is open');
+  await ask('setup-playing', 'yes');
+  assert.deepEqual(calls.at(-1), ['hold', false]);
+  await ask('setup-start', { weapons: [46] });
+  assert.deepEqual(calls.at(-1), ['add', [46]]);
+  job.tell({ held: true });
+  assert.equal(awake.at(-1), false, 'nothing is done while it waits, so the computer may sleep');
+  job.tell({ held: false });
+  assert.equal(awake.at(-1), true);
+  // The job ended in the moment the player pressed.
+  job.late = true;
+  await ask('setup-start', { weapons: [46] });
+  assert.deepEqual(calls.at(-1), ['start', { maps: [], weapons: [46] }]);
+});
+
+test('what was not tried from start to finish is neither listed nor started, except while developing', onWindows, async t => {
+  const parts = { ...withGuns(), OFFERED_MAPS: MAPS.slice(0, 1), OFFERED_WEAPONS: GUNS.slice(1, 2) };
+  const seen = async ({ ask }) => { const { maps, weapons } = await ask('setup-info', [], []); return [maps.length, weapons.length]; };
+  const user = await setup(t, { parts });
+  assert.deepEqual(await seen(user), [1, 1]);
+  await assert.rejects(user.ask('setup-start', { steam: true, maps: ['de_dust2'], weapons: [53] }), /at least one map or weapon/);
+  process.env.CSSIM_SETUP_ALL = '1';
+  t.after(() => { delete process.env.CSSIM_SETUP_ALL; });
+  assert.deepEqual(await seen(await setup(t, { parts })), [2, 3]);
+  assert.deepEqual(await seen(await setup(t, { parts, packaged: true })), [1, 1], 'not in the packaged app');
 });

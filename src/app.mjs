@@ -2048,6 +2048,7 @@ function ensureArmoryMenu() {
     onFinish: finish => { void pickArmorySkin(armoryFocusedSlot, finish); },
   });
   $('buy-menu')?.replaceChildren(armoryMenu.element);
+  setupPanel.attachBuy(armoryMenu.more);
   return armoryMenu;
 }
 
@@ -2956,6 +2957,7 @@ function armoryCategoryCounts(loadout, slots) {
 
 function selectArmoryCategory(category) {
   const id = String(category ?? '').trim();
+  setupPanel.closeBuy();
   if (!ARMORY_CATEGORY_IDS.has(id) || id === armoryCategory) return;
   armoryCategory = id;
   const loadout = match ?? practiceLoadout;
@@ -3155,6 +3157,7 @@ function renderArmory() {
     entries: filtered.map(index => armoryWeaponEntry(loadout, index, exclusive)),
     skins,
   });
+  setupPanel.updateBuy(map.id);
   if (hadFocus && (!document.activeElement || document.activeElement === document.body)) focusBuyOverlay();
 }
 
@@ -5783,7 +5786,7 @@ document.addEventListener('keydown', event => {
   }
   if (event.code === 'Escape' && !event.repeat && !document.querySelector('dialog[open]')) {
     if (active()) { event.preventDefault(); overlay = 'settings'; unlock(); refresh(); return; }
-    if (overlay === 'buy') { event.preventDefault(); overlay = 'settings'; refresh(); return; }
+    if (overlay === 'buy') { event.preventDefault(); if (setupPanel.escapeBuy()) return; overlay = 'settings'; refresh(); return; }
     if (canResumeFromEscape()) {
       event.preventDefault();
       if (event.isTrusted && window.studio?.resumeFromEscape) {
@@ -6978,7 +6981,7 @@ async function refreshMenuMapChoices(asked = false) {
 
 window.addEventListener('focus', () => void refreshMenuMapChoices());
 
-// A map was made while the page was open. Its pictures, sounds and tables were asked for when they were not there yet, so the page starts
+// A map or a weapon was made while the page was open. Its pictures, sounds and tables were asked for when they were not there yet, so the page starts
 // again: in the lobby, and only while nothing else is going on.
 let reloadDue = false;
 function reloadForNewMap() {
@@ -7017,8 +7020,9 @@ const mapBrowser = createMapBrowser({
 });
 const setupPanel = createSetupPanel({
   api: window.studio?.setup, root: $('lobby-setup'), line: $('lobby-setup-line'), live: $('lobby-setup-live'),
-  onChange: refresh, onLeave: () => mapBrowser.focus(), onReady: () => void refreshMenuMapChoices(),
-  onFiles: () => { reloadDue = true; reloadForNewMap(); },
+  onChange: refresh, onLeave: () => mapBrowser.focus(), onBegin: () => mapBrowser.hideMissing(), onReady: () => void refreshMenuMapChoices(),
+  onFiles: () => { reloadDue = true; reloadForNewMap(); }, onList: () => mapBrowser.showMissing(),
+  kinds: ARMORY_CATEGORIES.map(({ label, weaponCategories }) => ({ label, has: slot => weaponCategories.includes(WEAPONS[slot]?.category) })),
 });
 const showMapHero = createMapHero({ hero: $('lobby-hero'), title: $('lobby-map-title'), about: $('lobby-map-about'), record: $('lobby-map-pb') });
 const loadingScreen = createLoadingScreen($('loading-screen'));
@@ -7051,9 +7055,10 @@ function refreshLobby(row) {
   $('haven-status').hidden = !restoringLibrary;
   const text = settingsError || startupError;
   showLobbyProblem(busy || restoringLibrary ? null : lobbyIssue ?? (text ? { text } : null));
-  setupPanel.update({ visible: atMenu && !restoringLibrary, hasMaps: availableMapIds.size > 0 });
+  if (elements.buy.hidden) setupPanel.closeBuy();
+  setupPanel.update({ visible: atMenu && !restoringLibrary, hasMaps: availableMapIds.size > 0, playing: !atMenu });
   $('lobby-browser').classList.toggle('is-setting-up', setupPanel.open);
-  mapBrowser.update({ visible: atMenu && !setupPanel.open, installed: availableMapIds, selectedId: row.id, disabled: busy || restoringLibrary, setup: setupPanel.offered, unknown: otherMapFolders });
+  mapBrowser.update({ visible: atMenu && !setupPanel.open, installed: availableMapIds, selectedId: row.id, disabled: busy || restoringLibrary, setup: setupPanel.offered, makes: setupPanel.available ? setupPanel.makes : null, unknown: otherMapFolders });
   reloadForNewMap();
   if (atMenu) showMapHero(row, jumpRecord(jumpPbs, row.id));
 }

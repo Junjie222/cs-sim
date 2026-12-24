@@ -22,7 +22,7 @@ import { gameFiles, mapsFolder } from '../library-path.mjs';
 const USAGE = `Usage: node tools/cs2/render-weapon-icons.mjs [options]
 
   --map <name>       Installed pack to read (default de_mirage)
-  --maps-dir <dir>   Directory holding the installed packs
+  --maps-dir <dir>   Directory holding the installed packs, or a library with --map shared
                      (default: the app's maps folder, tools/library-path.mjs)
   --out <dir>        Output directory (default assets/weapon-icons in the app's game-files folder)
   --slots <list>     Only render these comma-separated slots, e.g. 0,1,12,74
@@ -57,7 +57,8 @@ const slotFilter = args.has('--slots')
   : null;
 
 const packRoot = path.join(mapsDir, mapName);
-const manifestFile = path.join(packRoot, 'map-manifest.json');
+// The shared/ folder of a library has the same armory list as a map: --maps-dir <library> --map shared
+const manifestFile = ['map-manifest.json', 'shared.json'].map(name => path.join(packRoot, name)).find((file, index) => index || fs.existsSync(file));
 if (!fs.existsSync(manifestFile)) throw new Error(`No installed pack manifest: ${manifestFile}`);
 const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
 if (!Array.isArray(manifest.armory)) throw new Error(`Manifest has no armory list: ${manifestFile}`);
@@ -76,7 +77,8 @@ function main() {
   fs.mkdirSync(outDir, { recursive: true });
 
   const written = [];
-  const failures = [];
+  const failures = [...slotFilter ?? []].filter(slot => !manifest.armory.some(entry => entry.slot === slot && entry.file)).map(slot => ({ slot, message: 'not in this pack' }));
+  for (const { slot, message } of failures) console.error(`FAILED slot ${slot}: ${message}`);
   for (const entry of manifest.armory) {
     if (!Number.isInteger(entry.slot) || !entry.file) continue;
     if (slotFilter && !slotFilter.has(entry.slot)) continue;
@@ -96,7 +98,8 @@ function main() {
       }
       const svg = svgFor(outline);
       const target = path.join(outDir, `${entry.slot}.svg`);
-      fs.writeFileSync(target, svg);
+      fs.writeFileSync(`${target}.staging`, svg);
+      fs.renameSync(`${target}.staging`, target);
       const bytes = Buffer.byteLength(svg);
       written.push({ slot: entry.slot, name, kind, bytes, triangles: outline.triangles, points: outline.points.length, loops: outline.rings.length, drawn: outline.drawn ?? null });
       const shape = outline.drawn

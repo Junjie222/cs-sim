@@ -113,17 +113,27 @@ const byName = (a, b) => a.name.localeCompare(b.name, 'en', { numeric: true, sen
 // Active duty keeps the order of the catalogue, as the game lists it; the long groups are easier to scan by name.
 const sortGroup = (id, rows) => id === 'active' ? rows : [...rows].sort(byName);
 
+const kindOf = row => isValorant(row) ? 'valorant' : isCsgo(row) ? 'csgo' : mapGroup(row) === 'kz' ? 'kz' : 'cs2';
+/** The maps the lobby may name at all: with the set-up those a player has or can get in the app, and what belongs to a pack of theirs. */
+function listedMaps(catalogue, installed, makes) {
+  const maps = offeredMaps(catalogue, installed);
+  if (!makes) return maps;
+  const kinds = new Set(maps.filter(row => installed.has(row.id)).map(kindOf));
+  return maps.filter(row => installed.has(row.id) || makes(row.id) || (kindOf(row) !== 'cs2' && kinds.has(kindOf(row))));
+}
+
 /**
  * What the picker lists.
  *   maps         the catalogue rows; those of a game without an installed map are left out (offeredMaps)
  *   installed    Set of the ids whose packs are on this PC
  *   showMissing  also list the maps that are not installed
+ *   makes(id)    whether the set-up of the app can make a map. Then a missing map it cannot make is only listed beside installed ones of its kind
  * Returns { group, chips: [{ id, name, count }], sections: [{ id, name, maps }], first, total, empty }. A map is listed
  * once: a favourite or recent one leaves its group's section for the top. `empty` says why nothing is listed:
- * 'nothing-installed', 'other-group', 'not-installed' or 'no-match'.
+ * 'nothing-installed', 'other-group', 'not-installed' (`absent` are the maps that match) or 'no-match'.
  */
-export function mapBrowserView({ maps: catalogue, installed, query = '', group = 'all', favourites = [], recents = [], showMissing = false }) {
-  const maps = offeredMaps(catalogue, installed);
+export function mapBrowserView({ maps: catalogue, installed, query = '', group = 'all', favourites = [], recents = [], showMissing = false, makes = null }) {
+  const maps = listedMaps(catalogue, installed, makes);
   const shown = maps.filter(row => showMissing || installed.has(row.id));
   const chips = MAP_GROUPS.map(({ id, name }) => ({ id, name, count: shown.filter(row => mapGroup(row) === id).length }))
     .filter(chip => chip.count);
@@ -150,16 +160,16 @@ export function mapBrowserView({ maps: catalogue, installed, query = '', group =
     }
   }
   const total = sections.reduce((sum, section) => sum + section.maps.length, 0);
-  let empty = '';
+  let empty = '', absent = [];
   if (!total) {
-    const matches = rows => rows.some(row => mapSearchRank(row, query) !== null);
+    const found = rows => rows.filter(row => mapSearchRank(row, query) !== null), matches = rows => found(rows).length > 0;
     if (!installed.size && !searching) empty = 'nothing-installed';
     else if (active !== 'all' && matches(shown)) empty = 'other-group';
-    else if (!showMissing && matches(maps)) empty = 'not-installed';
+    else if (!showMissing && matches(maps)) { empty = 'not-installed'; absent = found(maps); }
     else empty = 'no-match';
   }
   return { group: active, chips: [{ id: 'all', name: 'All', count: shown.length }, ...chips], sections,
-    first: sections[0]?.maps[0]?.id ?? null, total, empty };
+    first: sections[0]?.maps[0]?.id ?? null, total, empty, absent };
 }
 
 /**
@@ -287,6 +297,7 @@ const EMPTY_TEXT = {
   'can-set-up': 'No maps yet. cs-sim makes them from Counter-Strike 2. Without the game it can download the files it needs from Steam.',
   'other-group': 'No map in this group matches.',
   'not-installed': 'That map is not installed.',
+  'several-not-installed': 'These maps are not installed.',
   'no-match': 'No map matches this search.',
 };
 
@@ -297,7 +308,8 @@ const EMPTY_TEXT = {
  *   onChoose(row)     an installed map was picked        onPlay(row)      Enter or a double click on the picked map
  *   onMissing(row)    a map without a pack was picked    onChange()       favourites or filters changed: save them
  *   onOpenFolder()    show the map folder                onCheck()        look for new map packs
- *   onSetup()         make maps from the game or its files from Steam (setup-panel.mjs), offered while update() says `setup`
+ *   onSetup()         make maps from the game or its files from Steam (setup-panel.mjs), offered while update() says `setup`. Which maps that can
+ *                     make is update()'s `makes`, null where there is no set-up
  */
 /** What the list says about folders of maps the app has no entry for. Empty without any. */
 export function unknownMapsText(names) {
@@ -316,6 +328,9 @@ export function createMapBrowser({ search, chips, missingToggle, grid, maps, sta
   let disabled = false;
   let visible = false;
   let setup = false;
+  let makes = null;
+  // The first look at a library without maps is over.
+  let begun = false;
   let unknown = '';
   let query = '';
   let focusId = null;
@@ -344,17 +359,18 @@ export function createMapBrowser({ search, chips, missingToggle, grid, maps, sta
       return chip;
     });
     if (nodes.length !== chips.children.length || nodes.some((node, index) => node !== chips.children[index])) chips.replaceChildren(...nodes);
-    const missing = offeredMaps(maps, installed).filter(row => !installed.has(row.id)).length;
-    missingToggle.hidden = !missing;
+    const missing = listedMaps(maps, installed, makes).filter(row => !installed.has(row.id)), canAdd = Boolean(makes) && missing.some(row => makes(row.id));
+    // Without any map there is the button that makes the first one, and that lets others be picked too.
+    missingToggle.hidden = !missing.length || (canAdd && !installed.size && !state.showMissing);
     setAttr(missingToggle, 'aria-pressed', String(state.showMissing));
-    setText(missingToggle, `${missing} not installed`);
-    missingToggle.title = state.showMissing ? 'Hide the maps that are not installed' : 'Also list the maps that are not installed';
+    setText(missingToggle, canAdd ? 'Add maps' : `${missing.length} not installed`);
+    missingToggle.title = state.showMissing ? 'Hide the maps that are not installed' : canAdd ? 'Also list the maps that are not installed, to add them' : 'Also list the maps that are not installed';
   }
 
   function emptyState() {
     const box = el('div', 'lobby-empty');
     const offer = view.empty === 'nothing-installed' && setup;
-    box.append(el('p', '', EMPTY_TEXT[offer ? 'can-set-up' : view.empty]));
+    box.append(el('p', '', EMPTY_TEXT[offer ? 'can-set-up' : view.absent.length > 1 ? 'several-not-installed' : view.empty]));
     const actions = el('div', 'lobby-empty-actions');
     const button = (text, run, className = offer ? 'quiet' : '', row = actions) => {
       const node = el('button', className, text);
@@ -372,7 +388,11 @@ export function createMapBrowser({ search, chips, missingToggle, grid, maps, sta
       if (onCheck) button('Check again', onCheck);
     }
     if (view.empty === 'other-group') button('Search all maps', () => { state.group = 'all'; onChange?.(); draw(); });
-    if (view.empty === 'not-installed') button('Show it', () => { state.showMissing = true; onChange?.(); draw(); });
+    if (view.empty === 'not-installed') {
+      const [row] = view.absent, one = view.absent.length === 1;
+      if (one && makes?.(row.id)) button(`Add ${row.name}`, () => onMissing?.(row));
+      button(one ? 'Show it' : 'Show them', () => { state.showMissing = true; onChange?.(); draw(); });
+    }
     if (query) button('Clear search', () => { setQuery(''); search.focus(); });
     box.append(actions);
     return box;
@@ -386,7 +406,7 @@ export function createMapBrowser({ search, chips, missingToggle, grid, maps, sta
     setAttr(card, 'aria-pressed', String(chosen));
     card.classList.toggle('is-missing', absent);
     // Under its own heading a CS:GO map needs no mark.
-    setText(note, absent ? 'Not installed' : section === 'csgo' ? '' : mapTag(row));
+    setText(note, absent ? makes?.(row.id) ? 'Add' : 'Not installed' : section === 'csgo' ? '' : mapTag(row));
     if (card.disabled !== disabled) card.disabled = star.disabled = disabled;
     setAttr(star, 'aria-pressed', String(starred));
     const hint = starred ? `Remove ${entry.label} from favourites` : `Add ${entry.label} to favourites`;
@@ -398,7 +418,7 @@ export function createMapBrowser({ search, chips, missingToggle, grid, maps, sta
 
   function draw() {
     view = mapBrowserView({ maps, installed, query, group: state.group, favourites: state.favourites, recents: state.recents,
-      showMissing: state.showMissing });
+      showMissing: state.showMissing, makes });
     drawChips();
     const listed = view.sections.flatMap(section => section.maps);
     if (!listed.some(row => row.id === focusId)) focusId = listed.some(row => row.id === selectedId) ? selectedId : view.first;
@@ -521,10 +541,29 @@ export function createMapBrowser({ search, chips, missingToggle, grid, maps, sta
       const picked = next.selectedId !== selectedId;
       ({ selectedId, installed, disabled } = next);
       setup = Boolean(next.setup && onSetup);
+      makes = next.makes ?? null;
       unknown = unknownMapsText(next.unknown);
+      // A player without maps finds the button that makes the first one, not the list they opened the last time.
+      if (makes && !disabled && !begun) { begun = true; if (!installed.size) state.showMissing = false; }
       if (picked && !grid.contains(document.activeElement)) focusId = selectedId;
       draw();
       if (opened || picked) tiles.get(selectedId)?.card.scrollIntoView({ block: 'nearest' });
+    },
+    /** Lists the maps that are not installed too, and puts the keyboard on the first of them. */
+    showMissing() {
+      state.showMissing = true;
+      state.group = 'all';
+      onChange?.();
+      setQuery('');
+      const row = view?.sections.flatMap(section => section.maps).find(row => !installed.has(row.id));
+      if (visible && row) focusTile(row.id);
+    },
+    /** Folds them away again: one was picked. */
+    hideMissing() {
+      if (!state.showMissing) return;
+      state.showMissing = false;
+      onChange?.();
+      if (visible) draw();
     },
     /** Puts the keyboard on the maps, or on the button an empty list has. */
     focus() {

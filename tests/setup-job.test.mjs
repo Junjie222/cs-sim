@@ -68,7 +68,7 @@ const ALL = ['weapons', ...BOTH.flatMap(code => ['export', 'light', 'install'].m
 
 test('the steps run in order, and the state tells how far it is', async t => {
   const pc = await computer(t), tools = programs(), setup = job(pc, tools);
-  assert.deepEqual(setup.state(), { phase: 'idle', map: null, label: '', progress: 0, secondsLeft: null, message: '', reason: '', log: '', steam: false, bytes: null, raw: false, maps: {} });
+  assert.deepEqual(setup.state(), { phase: 'idle', map: null, label: '', progress: 0, secondsLeft: null, message: '', reason: '', log: '', steam: false, bytes: null, raw: false, held: false, maps: {}, weapons: {} });
   const last = await setup.start({ game: pc.game, buildId: '1', maps: BOTH });
   assert.equal(last.phase, 'done');
   assert.equal(last.progress, 1);
@@ -394,7 +394,7 @@ test('a real program: its output goes to a file or the log, and it runs with a l
 function steam(more = {}) {
   const at = { build: '1', fetches: [], asked: 0, removed: 0, ...more };
   const file = folder => path.join(folder, 'game', 'csgo', 'pak01_dir.vpk');
-  at.needs = ({ maps, steps }) => [{ id: maps.join(), files: steps, maps }];
+  at.needs = ({ maps, weapons = [], steps }) => [{ id: [...maps, ...weapons].join(), files: steps, maps }];
   at.source = {
     version: async () => { at.asked++; if (at.no) throw at.no; return { buildId: at.build, manifestId: '7', bytes: 1 }; },
     async fetch({ folder, groups, signal, onProgress, onPlan }) {
@@ -406,7 +406,7 @@ function steam(more = {}) {
       onProgress({ phase: 'connecting', done: 0, total: 0 });
       if (at.act) await at.act({ onProgress, signal, folder });
       onProgress({ phase: 'looking', done: 10, total: 40 });
-      await onPlan({ files: 2, downloadBytes: 100, haveBytes: 10, diskBytes: 5 * GB, missing: [] });
+      await onPlan({ files: 2, downloadBytes: 100, haveBytes: 10, diskBytes: 5 * GB, missing: at.missing ?? [] });
       onProgress({ phase: 'downloading', done: 50, total: 100 });
       onProgress({ phase: 'writing', done: 20, total: 20 });
       await mkdir(path.dirname(file(folder)), { recursive: true });
@@ -446,7 +446,7 @@ test('without an installed game its files come from Steam, and go when the map i
 
   // The next map, after an update of the game: what all maps share stays, and only the files of that map come.
   from.build = '2';
-  assert.deepEqual(await setup.outlook(['de_dust2']), { shared: false, kept: false, seconds: 30, fetched: null });
+  assert.deepEqual(await setup.outlook(['de_dust2']), { shared: false, kept: false, seconds: 30, fetched: null, own: false });
   const more = programs(), second = steamJob(pc, more, from);
   assert.equal((await second.start({ maps: ['de_dust2'] })).phase, 'done');
   assert.deepEqual(from.fetches.at(-1), { id: 'de_dust2', files: SECOND, maps: ['de_dust2'] });
@@ -502,6 +502,11 @@ test('the fetched files stay until the map is made, whatever Steam has by then',
   const last = await steamJob(pc, programs({ 'de_mirage-light': ({ child }) => { child.stderr.write('pak01_123.vpk is missing'); return 1; } }), from).start({ maps: ONE });
   assert.deepEqual([last.phase, last.raw], ['failed', true]);
   assert.match(last.message, /^"Mirage: lighting" did not work\./, "Steam's own check of the files would not help");
+  // Before weapons could be added nothing was written about them.
+  const file = path.join(pc.library, 'setup', 'done.json'), saved = JSON.parse(await readFile(file, 'utf8'));
+  delete saved.weapons;
+  delete saved.steam.weapons;
+  await writeFile(file, JSON.stringify(saved));
   // An update of the game, and Steam is not even asked.
   const tools = programs(), asked = from.asked, later = steamJob(pc, tools, Object.assign(from, { build: '2', no: new Error('offline') }));
   assert.deepEqual((await later.outlook(ONE)).kept, true);
@@ -614,7 +619,205 @@ test('what was fetched goes when nothing needs it: at a new start, or when the p
   const other = await computer(t), setup = steamJob(other, broken, from, { ours: () => false });
   await setup.start({ maps: BOTH });
   await setup.discard();
-  assert.deepEqual([existsSync(raw(other)), existsSync(path.join(other.library, 'setup', 'work')), setup.state().phase, setup.state().raw], [false, false, 'idle', false]);
+  assert.deepEqual([existsSync(raw(other)), existsSync(path.join(other.library, 'setup', 'work', 'de_dust2-export')), setup.state().phase, setup.state().raw], [false, false, 'idle', false]);
   assert.deepEqual((await notes(other)).maps, { de_mirage: 'done' });
   assert.ok(existsSync(path.join(other.library, 'maps', 'de_mirage', 'scene.glb')));
+  // What all maps share was finished before that, so it is neither made nor fetched again.
+  const after = programs();
+  assert.equal((await steamJob(other, after, from).start({ maps: ['de_dust2'] })).phase, 'done');
+  assert.deepEqual(after.ids(), SECOND.filter(id => after.ids().includes(id)));
+});
+
+/** As in setup-steps.cjs: one shared step takes the weapons from the first map that is made. */
+const lending = pc => folders => sharing(pc)(folders).map(step => step.id === 'icons' ? { ...step, any: folders.maps[0], commands: [{ program: 'python', args: [...step.commands[0].args, '--map', folders.maps[0]] }] } : step);
+
+test('a shared step is not made again because another map would lend the weapons now', async t => {
+  const pc = await computer(t), tools = programs();
+  await job(pc, programs(), { steps: lending(pc) }).start({ game: pc.game, buildId: '1', maps: ONE });
+  const later = job(pc, tools, { steps: lending(pc) });
+  assert.equal((await later.outlook(['de_dust2'])).shared, false);
+  assert.equal((await later.start({ game: pc.game, buildId: '1', maps: ['de_dust2'] })).phase, 'done');
+  assert.deepEqual(tools.ids(), SECOND);
+});
+
+test('the pictures and sounds the first map was left without come with the next one, and the first is finished then', async t => {
+  const pc = await computer(t), tools = programs();
+  await job(pc, programs({ icons: () => 1 }), { steps: lending(pc) }).start({ game: pc.game, buildId: '1', maps: ONE });
+  assert.deepEqual((await notes(pc)).maps, { de_mirage: 'extras' });
+  assert.equal((await job(pc, tools, { steps: lending(pc) }).start({ game: pc.game, buildId: '1', maps: ['de_dust2'] })).phase, 'done');
+  assert.deepEqual([(await notes(pc)).maps, tools.ids().filter(id => id === 'icons')], [{ de_mirage: 'done', de_dust2: 'done' }, ['icons']]);
+});
+
+test('what was fetched for another map is no room and no start for this one', async t => {
+  const pc = await computer(t), from = steam();
+  await steamJob(pc, programs({ 'de_mirage-light': () => 1 }), from).start({ maps: ONE });
+  await writeFile(path.join(raw(pc), 'large'), Buffer.alloc(4000));
+  const other = steamJob(pc, programs(), from, { freeBytes: () => 5000, diskFree: async () => 4000 });
+  assert.deepEqual([(await other.outlook(ONE)).own, (await other.outlook(['de_dust2'])).own], [true, false]);
+  assert.match((await other.start({ maps: ['de_dust2'] })).message, /of free space on drive/);
+  assert.equal((await steamJob(pc, programs(), from, { freeBytes: () => 5000, diskFree: async () => 6 * GB }).start({ maps: ['de_dust2'] })).phase, 'done');
+});
+
+test('a map Steam does not have any more is said by name, and nothing is kept of the try', async t => {
+  const pc = await computer(t), tools = programs(), from = steam({ missing: ['maps/de_dust2.vpk'] });
+  const last = await steamJob(pc, tools, from).start({ maps: ['de_dust2'] });
+  assert.deepEqual([last.phase, last.reason, last.raw], ['failed', 'no-map', false]);
+  assert.match(last.message, /does not have Dust II\./);
+  assert.deepEqual([tools.ids(), (await notes(pc)).maps], [[], {}]);
+});
+
+/** The same with weapons that are added one by one, after the maps. */
+const GUNS = { 53: 'Galil AR', 60: 'MP9', 75: 'Flip Knife' };
+const arming = pc => folders => [...folders.maps.length ? sharing(pc)(folders) : [], ...(folders.weapons ?? []).map(slot => { const file = path.join(folders.library, 'shared', `slot-${slot}.glb`), scratch = path.join(folders.work, `weapon-${slot}`);
+  return { id: `weapon-${slot}`, label: `Making the ${GUNS[slot]}`, map: null, weapon: slot, weight: 10, freeBytes: 0, heavy: false, outputs: [file], cleanup: [scratch],
+    commands: [{ program: 'python', args: [`export-${slot}`, path.join(scratch, 'raw')] }, { program: 'python', args: [`weapon-${slot}`, file] }] }; })];
+const gunJob = (pc, tools, more = {}) => job(pc, tools, { steps: arming(pc), takes: () => true, weaponsIn: library => Object.keys(GUNS).map(Number).filter(slot => existsSync(path.join(library, 'shared', `slot-${slot}.glb`))), ...more });
+const both = slot => [`export-${slot}`, `weapon-${slot}`];
+
+test('weapons are made without a map, or after it, and are not made twice', async t => {
+  const pc = await computer(t), tools = programs(), setup = gunJob(pc, tools);
+  const last = await setup.start({ game: pc.game, buildId: '1', weapons: [53, 75] });
+  assert.deepEqual([last.phase, last.message, last.weapons, last.maps], ['done', 'The weapons are ready.', { 53: 'done', 75: 'done' }, {}]);
+  assert.deepEqual(tools.ids(), [...both(53), ...both(75)], 'nothing of a map runs');
+  const middle = setup.states.find(state => state.label === 'Making the Flip Knife');
+  assert.deepEqual([middle.phase, middle.map, middle.weapons], ['building', null, { 53: 'done', 75: 'building' }]);
+  assert.ok(!existsSync(path.join(pc.library, 'setup', 'work', 'weapon-53')), 'nothing raw stays');
+  assert.deepEqual((await notes(pc)).weapons, []);
+  assert.deepEqual((await setup.outlook([], [53])).seconds, 10);
+  const more = programs();
+  const next = await gunJob(pc, more).start({ game: pc.game, buildId: '1', maps: ONE, weapons: [53, 60] });
+  assert.deepEqual([next.phase, next.message, next.weapons, next.maps], ['done', 'The map is ready.', { 53: 'done', 60: 'done' }, { de_mirage: 'done' }]);
+  assert.deepEqual(more.ids(), [...FIRST, ...both(60)]);
+  const none = programs();
+  assert.equal((await gunJob(pc, none, { prepareTools: () => assert.fail('no tools are needed') }).start({ game: pc.game, buildId: '2', weapons: [53] })).phase, 'done');
+  assert.deepEqual(none.ids(), []);
+});
+
+test('a weapon that does not work out is left out and told, the others are made', async t => {
+  const pc = await computer(t), tools = programs({ 'export-53': () => 1 });
+  const last = await gunJob(pc, tools).start({ game: pc.game, buildId: '1', weapons: [53, 60] });
+  assert.deepEqual([last.phase, last.weapons, last.message], ['done', { 53: 'failed', 60: 'done' }, 'Galil AR could not be made. The log says why.']);
+  assert.deepEqual([(await notes(pc)).weapons, existsSync(path.join(pc.library, 'setup', 'work', 'weapon-53'))], [[], false], 'it is not begun any more');
+  // When none of them works out, that is no success.
+  const none = await gunJob(pc, programs({ 'export-53': () => 1, 'weapon-75': ({ child }) => { child.stderr.write('pak01_044.vpk is missing\n'); return 1; } })).start({ game: pc.game, buildId: '1', weapons: [53, 75] });
+  assert.deepEqual([none.phase, none.weapons], ['failed', { 53: 'failed', 75: 'failed' }]);
+  assert.match(none.message, /^Galil AR and Flip Knife could not be made\. pak01_044\.vpk is missing\./);
+  // It can be tried again.
+  assert.equal((await gunJob(pc, programs()).start({ game: pc.game, buildId: '1', weapons: [53] })).weapons[53], 'done');
+});
+
+test('too little memory, or a map that is open, stops all of it, and the weapons stay begun', async t => {
+  for (const [said, told] of [['MemoryError', /ran out of memory/], ['Mirage is in use. Leave the map in cs-sim, then try again.', /^Mirage is in use/]]) {
+    const pc = await computer(t), tools = programs({ 'weapon-53': ({ child }) => { child.stderr.write(`${said}\n`); return 1; } });
+    const last = await gunJob(pc, tools).start({ game: pc.game, buildId: '1', weapons: [53, 60] });
+    assert.deepEqual([last.phase, tools.ids()], ['failed', both(53)]);
+    assert.match(last.message, told);
+    assert.deepEqual((await notes(pc)).weapons, [53, 60]);
+  }
+});
+
+test('while a map is open no weapon is made: one that was begun is stopped and made again in the lobby', async t => {
+  const pc = await computer(t);
+  let setup, held = 0, stopped = 0;
+  const tools = programs({ 'export-53': async ({ child }) => {
+    if (stopped) return;
+    const killed = new Promise(resolve => { child.kill = () => resolve(1); });
+    setup.hold(true);
+    stopped += 1;
+    return killed;
+  } });
+  setup = gunJob(pc, tools, { onState: state => { if (state.held) { held += 1; assert.deepEqual([state.phase, state.label, state.weapons[53]], ['building', 'Making the Galil AR', 'waiting']); setTimeout(() => setup.hold(false), 20); } } });
+  const last = await setup.start({ game: pc.game, buildId: '1', weapons: [53] });
+  assert.deepEqual([last.phase, last.held, last.weapons, held, stopped], ['done', false, { 53: 'done' }, 1, 1]);
+  assert.deepEqual(tools.ids(), ['export-53', ...both(53)]);
+});
+
+test('a weapon stopped by a short look at a map did not fail', async t => {
+  const pc = await computer(t);
+  let setup, stopped = 0;
+  const tools = programs({ 'export-53': async ({ child }) => {
+    if (stopped) return;
+    stopped += 1;
+    // Back in the lobby before Windows has ended the program.
+    const killed = new Promise(resolve => { child.kill = () => { setup.hold(false); resolve(1); }; });
+    setup.hold(true);
+    return killed;
+  } });
+  setup = gunJob(pc, tools);
+  const last = await setup.start({ game: pc.game, buildId: '1', weapons: [53] });
+  assert.deepEqual([last.phase, last.weapons, tools.ids()], ['done', { 53: 'done' }, ['export-53', ...both(53)]]);
+});
+
+test('a map is made while one is played, only the weapons wait, and waiting can be stopped', async t => {
+  const pc = await computer(t), tools = programs(), setup = gunJob(pc, tools, { onState: state => { if (state.held) void setup.cancel(); } });
+  setup.hold(true);
+  const last = await setup.start({ game: pc.game, buildId: '1', maps: ONE, weapons: [53] });
+  assert.deepEqual([last.phase, last.held, last.maps, last.weapons, tools.ids()], ['cancelled', false, { de_mirage: 'done' }, { 53: 'waiting' }, FIRST]);
+  // After a new start of the app it is still known, until the player gives it up.
+  assert.deepEqual((await notes(pc)).weapons, [53]);
+  const later = gunJob(pc, programs());
+  await later.discard();
+  assert.deepEqual([(await notes(pc)).weapons, (await notes(pc)).maps], [[], { de_mirage: 'done' }]);
+});
+
+test('weapons picked while something is made come after it', async t => {
+  const pc = await computer(t);
+  let setup, added = null;
+  const tools = programs({ 'export-53': () => { added ??= setup.add([60, 53, 75]); } });
+  setup = gunJob(pc, tools);
+  assert.equal(await setup.add([60]), false, 'nothing runs that could take them');
+  const last = await setup.start({ game: pc.game, buildId: '1', weapons: [53] });
+  assert.equal(await added, true);
+  assert.deepEqual([last.phase, last.weapons, tools.ids()], ['done', { 53: 'done', 60: 'done', 75: 'done' }, [...both(53), ...both(60), ...both(75)]]);
+  // Stopped before their turn, they are remembered like the others.
+  const other = await computer(t), broken = programs({ 'export-53': async () => { await setup.add([60]); void setup.cancel(); return 1; } });
+  setup = gunJob(other, broken);
+  assert.equal((await setup.start({ game: other.game, buildId: '1', weapons: [53] })).phase, 'cancelled');
+  assert.deepEqual((await notes(other)).weapons, [53, 60]);
+});
+
+test('files from Steam for weapons are only theirs, and go when the weapons are made', async t => {
+  const pc = await computer(t), from = steam();
+  const gunSteam = (tools, more) => gunJob(pc, tools, { source: from.source, needs: from.needs, steamBytes: () => ({ download: 100, folder: 20 }), ...more });
+  await gunSteam(programs({ 'weapon-60': ({ child }) => { child.stderr.write('MemoryError\n'); return 1; } })).start({ weapons: [53, 60] });
+  assert.deepEqual([from.fetches, existsSync(raw(pc)), (await notes(pc)).weapons], [[{ id: '53,60', files: ['weapon-53', 'weapon-60'], maps: [] }], true, [60]]);
+  // The next start of the app keeps them for what is left, and fetches nothing.
+  const next = gunSteam(programs());
+  await next.tidy();
+  assert.deepEqual([(await next.outlook([], [60])).kept, (await next.outlook([], [60])).own], [true, true]);
+  assert.equal((await next.outlook([], [75])).own, false, 'they were not fetched for this one');
+  const last = await next.start({ weapons: [60] });
+  assert.deepEqual([last.phase, last.raw, from.fetches.length, existsSync(raw(pc))], ['done', false, 1, false]);
+  // A failed one does not keep them either.
+  await gunSteam(programs({ 'weapon-75': () => 1 })).start({ weapons: [75] });
+  assert.deepEqual([from.fetches.length, existsSync(raw(pc))], [2, false]);
+});
+
+test('weapons need a library the set-up has made, and their room on the drive', async t => {
+  const pc = await computer(t), tools = programs();
+  const older = await gunJob(pc, tools, { takes: () => false }).start({ game: pc.game, buildId: '1', weapons: [53] });
+  assert.match(older.message, /when cs-sim has made a map/);
+  const asked = [], full = await gunJob(pc, tools, { diskFree: async () => GB, freeBytes: (maps, more) => { asked.push([maps, more.weapons]); return 2 * GB; } }).start({ game: pc.game, buildId: '1', weapons: [53] });
+  assert.match(full.message, /^This needs 2 GB of free space/);
+  assert.deepEqual([asked, tools.ids()], [[[[], [53]]], []]);
+});
+
+test('a run that was cut off when a weapon was in the library already leaves nothing behind', async t => {
+  const cut = async () => {
+    const pc = await computer(t), from = steam(), left = path.join(pc.library, 'setup', 'work', 'weapon-53', 'raw');
+    for (const file of [path.join(pc.library, 'shared', 'slot-53.glb'), left, path.join(raw(pc), 'steam-game.json')]) { await mkdir(path.dirname(file), { recursive: true }); await writeFile(file, '{}'); }
+    await writeFile(path.join(pc.library, 'setup', 'done.json'), JSON.stringify({ steps: {}, maps: {}, weapons: [53], steam: { maps: [], weapons: [53], steps: ['weapon-53'] } }));
+    return { pc, left, setup: gunJob(pc, programs(), { source: from.source, needs: from.needs }) };
+  };
+  const start = await cut();
+  await start.setup.tidy();
+  assert.deepEqual([existsSync(start.left), existsSync(raw(start.pc)), (await notes(start.pc)).weapons], [false, false, []], 'when the app starts');
+  const again = await cut();
+  assert.equal((await again.setup.start({ weapons: [53] })).weapons[53], 'done');
+  assert.deepEqual([existsSync(again.left), existsSync(raw(again.pc)), (await notes(again.pc)).weapons], [false, false, []], 'when it is asked for again');
+  // Another window that is just making it is left alone.
+  const other = await cut();
+  await writeFile(path.join(other.pc.library, 'setup', 'lock.json'), '{}');
+  await other.setup.tidy();
+  assert.deepEqual([existsSync(other.left), (await notes(other.pc)).weapons], [true, [53]]);
 });

@@ -37,15 +37,18 @@ contextBridge.exposeInMainWorld('studio', {
   listDirectorMaps: () => ipcRenderer.invoke('list-director-maps'),
   listOtherMaps: () => ipcRenderer.invoke('list-other-maps'),
   openMapsFolder: () => ipcRenderer.invoke('open-maps-folder'),
-  // Making maps from Counter-Strike 2, the installed one or its files from Steam (setup-ipc.cjs). `maps` are codes such as de_mirage; onState returns a way to stop listening.
+  // Making maps and weapons from Counter-Strike 2, the installed one or its files from Steam (setup-ipc.cjs). `maps` are codes such as de_mirage, `weapons`
+  // slots; onState returns a way to stop listening.
   setup: {
-    info: maps => ipcRenderer.invoke('setup-info', maps),
+    info: (maps, weapons) => ipcRenderer.invoke('setup-info', maps, weapons),
     find: maps => ipcRenderer.invoke('setup-find', maps),
     chooseFolder: maps => ipcRenderer.invoke('setup-choose-folder', maps),
     start: details => ipcRenderer.invoke('setup-start', details),
     cancel: () => ipcRenderer.invoke('setup-cancel'),
     discard: () => ipcRenderer.invoke('setup-discard'),
     state: () => ipcRenderer.invoke('setup-state'),
+    // Whether the player is out of the lobby. Weapons are made in the lobby only.
+    playing: on => ipcRenderer.invoke('setup-playing', on),
     openLog: () => ipcRenderer.invoke('setup-open-log'),
     onState: callback => {
       const told = (_event, state) => callback(state);

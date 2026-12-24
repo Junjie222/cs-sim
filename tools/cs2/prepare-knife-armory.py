@@ -76,7 +76,7 @@ def main():
         if not target.exists() or target.stat().st_mtime < models[0].stat().st_mtime:
             result = subprocess.run([sys.executable, str(packer), str(models[0]), str(target),
                                      "--no-muzzle", "--max-texture", str(args.max_texture)],
-                                    capture_output=True, text=True)
+                                    capture_output=True, text=True, errors='replace')
             if result.returncode != 0:
                 failed.append((slot, name, (result.stderr or result.stdout).strip().splitlines()[-1:]))
                 continue
@@ -90,7 +90,7 @@ def main():
             out = args.stage / f"slot-{slot}-pov.glb"
             result = subprocess.run([sys.executable, str(assembler), "--slot", str(slot),
                                      "--held", str(target), "--template", str(template),
-                                     "--out", str(out)], capture_output=True, text=True)
+                                     "--out", str(out)], capture_output=True, text=True, errors='replace')
             if result.returncode != 0:
                 failed.append((slot, name, (result.stderr or result.stdout).strip().splitlines()[-1:]))
                 continue
@@ -106,7 +106,7 @@ def main():
             pov = args.stage / f"slot-{slot}-pov.glb"
             if args.pov and pov.is_file():
                 arguments += ["--pov", str(pov)]
-            result = subprocess.run(arguments, capture_output=True, text=True)
+            result = subprocess.run(arguments, capture_output=True, text=True, errors='replace')
             print("  " + (result.stdout.strip().splitlines()[-1] if result.returncode == 0 else result.stderr.strip()))
 
     return 1 if failed else 0

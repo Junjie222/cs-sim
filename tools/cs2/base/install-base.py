@@ -96,7 +96,24 @@ def write_json(path, document):
     os.replace(staged, path)
 
 
+def added(folder, files, new):
+    """The weapons tools/setup/add-weapon.py put into the folder later. They stay when the others are made anew."""
+    try:
+        old = json.loads((folder / 'shared.json').read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return new
+    slots = {row['slot'] for row in new['armory']}
+    armory = [row for row in old['armory'] if row['slot'] not in slots and (folder / row['file']).is_file()]
+    kept = {row['slot'] for row in armory}
+    audio = [row for row in old['armoryAudio'] if row['slot'] in kept]
+    # The knives share their stab and hit sounds, and those may have been written anew.
+    for clip in (clip for row in audio for action, clips in row.items() if action != 'slot' for clip in clips if clip['file'] in files):
+        clip['sha256'] = digest(files[clip['file']])
+    return {**new, 'armory': merged(armory, new['armory']), 'armoryAudio': merged(audio, new['armoryAudio'])}
+
+
 def write_shared(folder, files, new):
+    new = added(folder, files, new)
     for relative, source in files.items():
         place(source, folder / relative, link=True)
     write_json(folder / 'shared.json', {'schema': 'cs-sim-shared-1', **new})

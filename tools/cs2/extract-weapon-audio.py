@@ -30,6 +30,7 @@ pack or ``src``. Outputs:
 Usage:
   python.exe tools/cs2/extract-weapon-audio.py
   python.exe tools/cs2/extract-weapon-audio.py --cs2 <Counter-Strike 2> --refresh-index
+  python.exe tools/cs2/extract-weapon-audio.py --slots 53,80 --out <folder>      only these weapons, the same files
   python.exe tools/cs2/extract-weapon-audio.py --verify-only
 
 tools/cs2/base/install-base.py --sounds <out> puts the result into the map packs.
@@ -323,9 +324,9 @@ def load_or_refresh_index(out: Path, dir_vpk: Path, s2v: Path, refresh: bool) ->
             capture_output=True, text=True, errors='replace', cwd=str(work), timeout=240,
         )
         lines = [line for line in (run.stdout or "").splitlines() if re.match(r"^sounds/weapons/\S+ crc=", line.strip())]
-        if len(lines) < 100:
+        if not lines:
             raise ToolError(
-                f"Could not list sounds/weapons/ from {dir_vpk} (got {len(lines)} lines).\n"
+                f"Could not list sounds/weapons/ from {dir_vpk} (it has none).\n"
                 f"{(run.stderr or run.stdout or '')[-1500:]}"
             )
         index_file.parent.mkdir(parents=True, exist_ok=True)
@@ -335,8 +336,8 @@ def load_or_refresh_index(out: Path, dir_vpk: Path, s2v: Path, refresh: bool) ->
         match = re.match(r"(\S+) crc=\S+ metadatasz=\d+ fnumber=(\d+) (ofs|offset)=\S+ sz=(\d+)", line.strip())
         if match:
             index[match.group(1)] = {"archive": int(match.group(2)), "size": int(match.group(4))}
-    if len(index) < 100:
-        raise ToolError(f"Parsed only {len(index)} entries from {index_file}")
+    if not index:
+        raise ToolError(f"No entries in {index_file}")
     return index
 
 
@@ -344,10 +345,21 @@ def clips_root(out: Path) -> Path:
     return out / "raw" / "clips" / "animation" / "anims" / "viewmodel"
 
 
-def required_clips() -> list:
-    """Every viewmodel clip the slot table reads, relative to animation/anims/viewmodel."""
+def chosen_slots(text: str | None) -> list:
+    """The rows of "53,80", or all of them."""
+    if not text:
+        return SLOTS
+    wanted = {int(slot) for slot in text.split(",")}
+    unknown = wanted - {row["slot"] for row in SLOTS}
+    if unknown:
+        raise SystemExit(f"This tool has no weapon with the slot {', '.join(map(str, sorted(unknown)))}.")
+    return [row for row in SLOTS if row["slot"] in wanted]
+
+
+def required_clips(slots: list = SLOTS) -> list:
+    """Every viewmodel clip these weapons read, relative to animation/anims/viewmodel."""
     rels = set()
-    for slot in SLOTS:
+    for slot in slots:
         rels.add(f"{slot['clip_dir']}/{slot['draw_clip']}")
         if slot["kind"] == "gun":
             rels.add(f"{slot['clip_dir']}/{slot['reload_clip']}")
@@ -370,9 +382,9 @@ def load_or_refresh_clip_index(out: Path, dir_vpk: Path, s2v: Path, refresh: boo
         )
         lines = [line for line in (run.stdout or "").splitlines()
                  if re.match(r"^animation/anims/viewmodel/\S+\.vnmclip_c crc=", line.strip())]
-        if len(lines) < 100:
+        if not lines:
             raise ToolError(
-                f"Could not list animation/anims/viewmodel/ from {dir_vpk} (got {len(lines)} lines).\n"
+                f"Could not list animation/anims/viewmodel/ from {dir_vpk} (it has none).\n"
                 f"{(run.stderr or run.stdout or '')[-1500:]}"
             )
         index_file.parent.mkdir(parents=True, exist_ok=True)
@@ -384,8 +396,8 @@ def load_or_refresh_clip_index(out: Path, dir_vpk: Path, s2v: Path, refresh: boo
         if match:
             index[match.group(1)] = {"archive": int(match.group(3)), "size": int(match.group(4)),
                                      "crc": int(match.group(2), 16)}
-    if len(index) < 100:
-        raise ToolError(f"Parsed only {len(index)} clip entries from {index_file}")
+    if not index:
+        raise ToolError(f"No clip entries in {index_file}")
     return index
 
 
@@ -522,7 +534,7 @@ def clip_mix(events: dict, output: str, clip_rel: str, clip: dict) -> dict:
     }
 
 
-def build_plan(events: dict, vdata: dict, clips_dir: Path) -> list:
+def build_plan(events: dict, vdata: dict, clips_dir: Path, slots: list = SLOTS) -> list:
     def lookup(name: str) -> dict:
         return find_event(events, name)
 
@@ -544,7 +556,7 @@ def build_plan(events: dict, vdata: dict, clips_dir: Path) -> list:
 
     plan = []
     seen_slugs = set()
-    for slot in SLOTS:
+    for slot in slots:
         slug = slot["slug"]
         if slug in seen_slugs:
             raise ToolError(f"Duplicate slug {slug}")
@@ -937,7 +949,7 @@ def validate_outputs(out: Path, manifest: dict) -> dict:
     slots = manifest.get("slots") or []
     armory = manifest.get("armoryAudio") or []
     present = [entry["slot"] for entry in slots]
-    expected = list(range(46, 91))
+    expected = manifest.get("asked") or list(range(46, 91))
     if present != expected:
         errors.append(f"slot coverage mismatch: missing {sorted(set(expected) - set(present))}, "
                       f"extra {sorted(set(present) - set(expected))}")
@@ -1144,7 +1156,8 @@ def render_report(manifest: dict, validation: dict) -> str:
     push("")
     push("## Summary")
     push("")
-    push(f"- **Slots covered:** {totals['slots']} / 45 (28 guns: 46-73, 17 knives: 74-90)")
+    push(f"- **Slots covered:** {totals['slots']} / {len(manifest['asked'])} asked for" if manifest.get("asked")
+         else f"- **Slots covered:** {totals['slots']} / 45 (28 guns: 46-73, 17 knives: 74-90)")
     push(f"- **Final WAV files:** {totals['wavFiles']} ({format_bytes(totals['totalBytes'])}, {totals['totalBytes']:,} bytes)")
     push(f"- **Unique .vsnd sources:** {totals['uniqueVsndSources']}")
     push(f"- **VPK archives holding those vsnd files:** {len(totals['archivesUsed'])}")
@@ -1268,6 +1281,7 @@ def main() -> int:
     parser.add_argument("--force", action="store_true", help="re-decode raw WAVs even if cached copies exist")
     parser.add_argument("--ffmpeg", default="ffmpeg", help="ffmpeg executable used to decode MP3-compressed sounds to PCM16 WAV")
     parser.add_argument("--threads", type=int, default=8, help="Source 2 Viewer thread count (default 8)")
+    parser.add_argument("--slots", default=None, help="only these weapons, for example 53,80")
     parser.add_argument("--verify-only", action="store_true", help="validate an existing manifest/ wav/ output tree and exit")
     args = parser.parse_args()
 
@@ -1288,6 +1302,9 @@ def main() -> int:
     if args.verify_only:
         return verify_only(out)
 
+    slots = chosen_slots(args.slots)
+    # A small game folder lists the files of its own weapons only, so a list of an earlier run may not have these.
+    args.refresh_index = args.refresh_index or slots is not SLOTS
     started = time.time()
     dir_vpk = game_folder(args.cs2) / "pak01_dir.vpk"
     for directory in ("evidence", "work", "raw/wav", "wav"):
@@ -1299,7 +1316,7 @@ def main() -> int:
         ensure_metadata(out, args, dir_vpk)
         clip_summary = {"extracted": 0, "cached": 0, "missing": []}
         if not clips_explicit:
-            clip_summary = ensure_clips(out, args, dir_vpk)
+            clip_summary = ensure_clips(out, args, dir_vpk, required_clips(slots))
             if clip_summary["extracted"]:
                 print(f"Viewmodel clips: extracted {clip_summary['extracted']} missing clip(s)", flush=True)
         if not args.clips.is_dir():
@@ -1310,7 +1327,7 @@ def main() -> int:
         events = parse_soundevents(args.events)
         vdata = parse_vdata(args.vdata)
         print(f"Metadata: {len(events)} sound events, {len(vdata)} weapon scripts, clips at {rel(args.clips)}", flush=True)
-        plan = build_plan(events, vdata, args.clips)
+        plan = build_plan(events, vdata, args.clips, slots)
         vsnd_paths = sorted({
             (clip["vsnd"] if clip["kind"] == "sample" else layer["vsnd"])
             for _, _, clip in iter_slots_actions(plan)
@@ -1331,6 +1348,8 @@ def main() -> int:
               f"transports={raw_summary['transports']}", flush=True)
         records = build_outputs(out, plan, index, args)
         manifest = build_manifest(out, plan, records, index, raw_summary, clip_summary, args, time.time() - started)
+        if slots is not SLOTS:
+            manifest["asked"] = [row["slot"] for row in slots]
         armory = manifest["armoryAudio"]
         validation = validate_outputs(out, manifest)
         manifest["validation"] = {

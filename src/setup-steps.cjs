@@ -1,19 +1,55 @@
-// What it takes to make the first maps from Counter-Strike 2, as plain data: setup-job.cjs runs the steps, and
+// What it takes to make the maps of Counter-Strike 2, as plain data: setup-job.cjs runs the steps, and
 // tools/setup/run-steps.mjs does the same from the command line. Every step reads the game and writes to the work folder; only its last
 // command puts something into the library. `scripts` is the tools/ folder of the repository, or resources/tools in the packaged app.
 // `game` is the installed game or the small folder with the same names that steam-source.cjs makes. The steps cannot tell which.
 //
 // Weapons, hands, players and sounds are the same on every map. They are made once, into <library>/shared, and each map gets them as hard
 // links (tools/cs2/install-cs-map.py --shared). A library whose maps were made without this set-up has no such folder: its de_mirage has
-// them, and stays as it is.
+// them, and stays as it is. A weapon that is not among the first ones is a step of its own: it goes into shared/ and into the maps with the mark of
+// the set-up (tools/setup/add-weapon.py), and every later map gets it from shared/.
 const { existsSync, readFileSync, readdirSync } = require('node:fs');
 const path = require('node:path');
+const { standardMaps } = require('./prepared-catalog.cjs');
+const { weapons: KNOWN } = require('./setup-needs.json');
 
-const SETUP_MAPS = [{ code: 'de_mirage', id: 'local-mirage', name: 'Mirage' }, { code: 'de_dust2', id: 'local-dust2', name: 'Dust II' }];
+// The maps of the game that can be made, with what each takes in MB:
+//   download, pieces, folder   what Steam sends for it, unpacked, and the small game folder made of that. Measured with build 27459479 of the game.
+//   installed                  what it adds to the library: the scene, its light and its sky. Measured on packs these scripts made of the same maps;
+//                              an estimate only for the three marked with one, from the map they look like or from their download
+// Not here: de_debris, de_eldorado and de_poseidon. The game has their archives, but they name materials and models that no archive of it holds.
+const SIZES = {
+  de_mirage: [489, 621, 406, 220], de_dust2: [825, 976, 767, 450],
+  de_nuke: [688, 842, 790, 370], de_vertigo: [504, 625, 632, 245], de_inferno: [1707, 1940, 1750, 480], de_ancient: [1178, 1304, 1396, 405], de_anubis: [705, 845, 655, 430],
+  de_overpass: [1816, 2069, 1785, 500], de_train: [2207, 2468, 2367, 450], de_cache: [2491, 2666, 2647, 435], de_cbble: [2106, 2267, 2223, 300],
+  cs_office: [427, 546, 373, 170], cs_italy: [1485, 1718, 1540, 475], de_ancient_night: [1173, 1300, 1392, 405 /* estimate */],
+  ar_shoots: [997, 1108, 1175, 400 /* estimate */], ar_baggage: [1128, 1309, 1252, 415], ar_pool_day: [652, 899, 903, 375], ar_shoots_night: [1003, 1115, 1179, 400 /* estimate */],
+};
+// Mirage and Dust II first, the others in the order of the map list.
+const SETUP_MAPS = Object.keys(SIZES).map(code => standardMaps.find(map => map.code === code)).map(({ code, id, name }) => ({ code, id, name }));
 
 // The weapons of tools/cs2/base/slots.json a player starts with, buys first or meets on a bot: AK-47, Glock-18, P250, both knives, the
 // grenades, AWP, Desert Eagle and USP-S. The M4s come on top (tools/setup/build-m4.py).
 const SLOTS = [0, 1, 32, 34, 35, 37, 38, 39, 40, 41, 43, 44, 45];
+// The weapons a player can add one by one, with what each takes in MB: what Steam sends for it beside the files all of them need (measured with build
+// 27459479), the same as a small game folder, and what it adds to the library (measured, once for all maps). Slots 76 to 79 and 81 to 89 were measured
+// on the same knives made with the older scripts.
+const LATER = {
+  46: [52, 55, 75], 47: [48, 50, 61], 48: [44, 48, 59], 49: [44, 49, 61], 50: [31, 31, 47], 51: [54, 54, 78], 52: [43, 45, 64], 53: [55, 57, 78], 54: [52, 53, 71], 55: [57, 60, 89],
+  56: [53, 54, 77], 57: [50, 54, 76], 58: [49, 53, 73], 59: [46, 52, 72], 60: [47, 50, 66], 61: [45, 47, 63], 62: [49, 51, 69], 63: [48, 50, 67], 64: [51, 53, 68], 65: [54, 57, 79],
+  66: [48, 51, 62], 67: [41, 43, 59], 68: [45, 50, 65], 69: [32, 32, 46], 70: [48, 50, 63], 71: [44, 49, 70], 72: [48, 48, 72], 73: [52, 57, 83],
+  12: [8, 8, 15], 33: [7, 4, 15], 36: [15, 10, 16], 42: [12, 13, 22], 74: [4, 5, 15], 75: [7, 5, 14], 76: [9, 11, 21], 77: [10, 11, 17], 78: [9, 10, 18], 79: [10, 11, 22], 80: [8, 8, 20], 81: [9, 9, 14],
+  82: [10, 12, 22], 83: [11, 12, 22], 84: [12, 11, 19], 85: [6, 6, 15], 86: [15, 14, 28], 87: [11, 9, 15], 88: [13, 12, 23], 89: [9, 9, 18], 90: [9, 10, 22],
+};
+const LATER_WEAPONS = Object.keys(LATER).map(slot => KNOWN.find(row => row.slot === Number(slot))).map(({ slot, name, kind }) => ({ slot, name, kind, download: LATER[slot][0] * 1024 ** 2, size: LATER[slot][2] * 1024 ** 2 }));
+// What all of them need of the game: the tables of the weapons and of their sounds, and the shaders.
+const LATER_STEAM = [12, 12];
+// How long one takes, and the most its scratch files take. The knives and the grenade are measured, the guns an estimate: the time of the first weapons
+// and the largest model as the game's files give it. Reading a gun from the game takes more than 600 MB of memory.
+const LATER_SECONDS = { gun: 45, knife: 25, grenade: 25 }, laterWork = kind => (kind === 'gun' ? 350 : 120) * 1024 ** 2;
+// What the app offers: only what has been made for real from start to finish and looked at in the game. The tools on the command line make all of them.
+// A map or a gun is added here once it has passed.
+const OFFERED_MAPS = SETUP_MAPS.filter(map => ['de_mirage', 'de_dust2'].includes(map.code));
+const OFFERED_WEAPONS = LATER_WEAPONS.filter(row => row.kind !== 'gun');
 const GLOVES = 'agents/models/shared/arms/glove_hardknuckle/glove_hardknuckle';
 const M4 = { 51: 'M4A4', 52: 'M4A1-S' };
 
@@ -25,24 +61,33 @@ const NODE_SCRIPTS = ['cs2/base/pack-held-models.mjs', 'cs2/write-environment.mj
 const MARK = 'made-by-setup.json';
 
 const MB = 1024 ** 2, GB = 1024 ** 3;
-// Measured: what a map takes in the library, and the most its scratch files take on top while it is made.
+// Measured: what the weapons, players and sounds take in the library, and the most their scratch files take while they are made.
 const SHARED_BYTES = 0.7 * GB, SHARED_WORK = 1.6 * GB;
-const MAP_BYTES = { de_mirage: { installed: 220 * MB, work: 1.5 * GB }, de_dust2: { installed: 450 * MB, work: 2.6 * GB } };
-// Measured with build 27459479 of the game: what Steam sends for a map, what those pieces take unpacked, and the small game folder made of them.
-// `shared` is what the weapons, players and sounds add to a map.
-const STEAM_BYTES = { shared: { download: 853 * MB, pieces: 1050 * MB, folder: 1103 * MB }, de_mirage: { download: 489 * MB, pieces: 621 * MB, folder: 406 * MB },
-  de_dust2: { download: 825 * MB, pieces: 976 * MB, folder: 767 * MB } };
+// What they add to the download of a map, measured as in SIZES.
+const SHARED_STEAM = { download: 853 * MB, pieces: 1050 * MB, folder: 1103 * MB };
+// The most the scratch files of a map take while it is made. Measured for these two. For the others an estimate that is rather too high: what Source 2
+// Viewer writes out was at most 1.3 times the download on five of them, and the pictures, the light and the new pack lie beside that.
+const MEASURED_WORK = { de_mirage: 1.5 * GB, de_dust2: 2.6 * GB };
+const mapBytes = code => ({ installed: SIZES[code][3] * MB, work: MEASURED_WORK[code] ?? 1.6 * GB + SIZES[code][0] * 1.6 * MB });
 
-// The seconds each step took on a six-core PC with a solid-state drive. They only divide the progress bar.
+// The seconds each step took on a six-core PC with a solid-state drive. They only divide the progress bar and say about how long it takes.
 const SECONDS = {
-  check: 15, 'shared-export': 47, 'shared-weapons': 62, 'shared-players': 49, 'shared-sounds': 8, 'shared-install': 6,
+  check: 8, 'shared-export': 47, 'shared-weapons': 62, 'shared-players': 49, 'shared-sounds': 8, 'shared-install': 6,
   'extras-hud': 40, 'extras-effects': 120, 'extras-sounds': 40,
   de_mirage: { read: 10, world: 23, light: 71, sky: 4, pack: 27, install: 42, pictures: 8 },
   de_dust2: { read: 26, world: 74, light: 72, sky: 4, pack: 191, install: 133, pictures: 4 },
 };
-// The steps that take more than 600 MB of memory: most takes the world of Dust II, 3 GB.
-const HEAVY = ['shared-export', 'shared-weapons', 'de_mirage-world', 'de_mirage-light', 'de_mirage-install',
-  'de_dust2-read', 'de_dust2-world', 'de_dust2-light', 'de_dust2-pack', 'de_dust2-install'];
+/**
+ * The steps of the other maps, estimated from these two and from earlier runs of the same scripts. Packing takes much longer as soon as the pictures of
+ * a map do not fit into a pack at their full size, because then they are made smaller again and again.
+ */
+function mapSeconds(code) {
+  const [download, , , installed] = SIZES[code], pack = download * (download < 750 ? 0.1 : 0.25);
+  return SECONDS[code] ?? Object.fromEntries(Object.entries({ read: 25, world: download * 0.1, light: 72, sky: 5, pack, install: installed * 0.35, pictures: 6 }).map(([part, seconds]) => [part, Math.ceil(seconds)]));
+}
+// The steps that take more than 600 MB of memory: of the measured ones most takes the world of Dust II, 3 GB. `pack` and `read` of Mirage stay below.
+const HEAVY = ['shared-export', 'shared-weapons'], HEAVY_PARTS = ['read', 'world', 'light', 'pack', 'install'];
+const isHeavy = (code, part) => HEAVY_PARTS.includes(part) && !(code === 'de_mirage' && ['read', 'pack'].includes(part));
 
 const readJson = file => { try { return JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')); } catch { return null; } };
 
@@ -70,51 +115,85 @@ function olderWeapons(library) {
   return armory?.length && teamModels ? pack : null;
 }
 
-/** What Steam sends for these maps, unpacked and as a small game folder too. `shared`: the weapons, players and sounds have to be made as well. */
-const steamBytes = (maps, { shared = true } = {}) => [...(shared ? ['shared'] : []), ...maps].map(name => STEAM_BYTES[name])
+/** The slots of the weapons of the set-up that every map with its mark has. One that was put into shared/ and not into all maps is not among them. */
+function laterInstalled(library) {
+  const slots = file => (readJson(file)?.armory ?? []).map(row => row.slot);
+  const marked = names(path.join(library, 'maps')).filter(code => madeBySetup(library, code)).map(code => slots(path.join(library, 'maps', code, 'map-manifest.json')));
+  return slots(path.join(library, 'shared', 'shared.json')).filter(slot => marked.every(list => list.includes(slot)));
+}
+const names = folder => { try { return readdirSync(folder); } catch { return []; } };
+/** Whether weapons can be added at all: only where the set-up keeps its own. The maps of an older library stay as they are. */
+const takesWeapons = library => existsSync(path.join(library, 'shared', 'shared.json'));
+
+const steamSize = code => { const [download, pieces, folder] = SIZES[code]; return { download: download * MB, pieces: pieces * MB, folder: folder * MB }; };
+// The pieces hold more than the wanted files, as with the maps.
+const weaponSize = ([download, folder]) => ({ download: download * MB, pieces: download * 1.3 * MB, folder: folder * MB });
+/** What Steam sends for these maps and weapons, unpacked and as a small game folder too. `shared`: the weapons, players and sounds have to be made as well. */
+const steamBytes = (maps, { shared = true, weapons = [] } = {}) => [...(shared ? [SHARED_STEAM] : []), ...maps.map(steamSize), ...weapons.length ? [LATER_STEAM, ...weapons.map(slot => LATER[slot])].map(weaponSize) : []]
   .reduce((sum, row) => ({ download: sum.download + row.download, pieces: sum.pieces + row.pieces, folder: sum.folder + row.folder }), { download: 0, pieces: 0, folder: 0 });
 
-/** What the maps take in the library when they are ready. */
-const setupKeptBytes = (maps, { shared = true } = {}) => maps.reduce((sum, code) => sum + MAP_BYTES[code].installed, shared ? SHARED_BYTES : 0);
+/** What the maps and weapons take in the library when they are ready. */
+const setupKeptBytes = (maps, { shared = true, weapons = [] } = {}) => maps.reduce((sum, code) => sum + mapBytes(code).installed, shared ? SHARED_BYTES : 0) + weapons.reduce((sum, slot) => sum + LATER[slot][2] * MB, 0);
 
 /**
- * The most disk space the maps need while they are made, over what the tools take. With `steam` the files of the game are fetched first and stay
+ * The most disk space the maps and weapons need while they are made, over what the tools take. With `steam` the files of the game are fetched first and stay
  * until the end, with `kept` they are there already.
  */
-function setupFreeBytes(maps, { shared = true, steam = false, kept = false } = {}) {
+function setupFreeBytes(maps, { shared = true, steam = false, kept = false, weapons = [] } = {}) {
   let installed = shared ? SHARED_BYTES : 0, most = shared ? SHARED_WORK : 0;
   for (const code of maps) {
-    const { installed: size, work } = MAP_BYTES[code];
+    const { installed: size, work } = mapBytes(code);
     most = Math.max(most, installed + work);
+    installed += size;
+  }
+  for (const slot of weapons) {
+    const size = LATER[slot][2] * MB;
+    most = Math.max(most, installed + size + laterWork(LATER_WEAPONS.find(row => row.slot === slot).kind));
     installed += size;
   }
   const making = Math.max(most, installed) + 500 * MB;
   if (!steam || kept) return making;
-  const { pieces, folder } = steamBytes(maps, { shared });
+  const { pieces, folder } = steamBytes(maps, { shared, weapons });
   return Math.max(pieces + folder + 64 * MB, folder + making);
 }
 
 /**
  * The steps in their order: { id, label, map, once, weight, freeBytes, heavy, commands, outputs, cleanup }. `once` is on those whose files all maps
- * share: a later map does not need them made again.
+ * share: a later map does not need them made again. `any` is the map such a step takes the weapons from. Every map has the same ones, so it makes no
+ * difference which it is. `weapon` is the slot a step adds: such a step may fail without the others, and it can be stopped at any point and run again.
  */
-function setupSteps({ game, library, work, scripts, tools, maps }) {
+function setupSteps({ game, library, work, scripts, tools, maps, weapons = [] }) {
   const script = name => path.join(scripts, ...name.split('/'));
   const python = (name, args, more) => ({ program: 'python', args: [script(name), ...args.map(String)], ...more });
   const node = (name, args, more) => ({ program: 'node', args: [script(name), ...args.map(String)], ...more });
   const clear = (...folders) => python('setup/work.py', ['clear', work, ...folders]);
   const csgo = path.join(game, 'game', 'csgo'), pak = path.join(csgo, 'pak01_dir.vpk');
   const s2v = ['--s2v', tools.s2v], cs2 = ['--cs2', game], addon = ['--addon', tools.addon];
+  const later = weapons.map(slot => weaponStep(LATER_WEAPONS.find(row => row.slot === slot)));
+  if (!maps.length) return later;
   const { files: shared, from } = sharedSteps();
-  // The weapon pictures are drawn from a map's weapons. They stay those of the first map, or a later one would have them made again.
-  const first = SETUP_MAPS.find(({ code }) => madeBySetup(library, code) && mapInstalled(library, code))?.code;
-  const steps = [{ id: 'check', label: 'Looking through the game files', map: null, weight: SECONDS.check, freeBytes: 0, heavy: false,
+  const steps = [{ id: 'check', label: 'Looking through the game files', map: null, weight: SECONDS.check * maps.length, freeBytes: 0, heavy: false,
     commands: [python('setup/export-map.py', ['check', game, ...maps], { stdout: path.join(work, 'check.txt') })], outputs: [path.join(work, 'check.txt')] }, ...shared];
   maps.forEach((code, index) => {
     steps.push(...mapSteps(SETUP_MAPS.find(map => map.code === code)));
-    if (!index && !olderWeapons(library)) steps.push(...extraSteps(first ?? code));
+    if (!index && !olderWeapons(library)) steps.push(...extraSteps(code));
   });
-  return steps;
+  return [...steps, ...later];
+
+  /** One more weapon. The hands come from the first ones in shared/, so those must be there. */
+  function weaponStep({ slot, name, kind }) {
+    const id = `weapon-${slot}`, base = path.join(work, id), at = part => path.join(base, part), shared = path.join(library, 'shared'), one = ['--slots', slot];
+    // Nothing here gains from more threads, and numpy sets aside some 30 MB for each.
+    const env = { OPENBLAS_NUM_THREADS: '1' };
+    return { id, label: `Making the ${name}`, map: null, weapon: slot, weight: LATER_SECONDS[kind], freeBytes: laterWork(kind), heavy: kind === 'gun', commands: [
+      clear(base),
+      python('setup/build-weapon.py', [...one, ...cs2, ...s2v, ...addon, '--hands', shared, '--stage', at('stage'), '--work', at('work')], { env }),
+      python('cs2/base/build-sounds.py', [...one, ...cs2, ...s2v, '--ffmpeg', tools.ffmpeg, '--out', at('sounds')], { env }),
+      python('setup/add-weapon.py', ['--library', library, ...one, '--stage', at('stage'), '--sounds', at('sounds')]),
+      // Its picture in the buy menu. Without it the menu shows the name alone.
+      node('cs2/render-weapon-icons.mjs', ['--maps-dir', library, '--map', 'shared', '--out', path.join(library, 'game-files/assets/weapon-icons'), ...one], { allowFail: true }),
+    ], outputs: ['', '-pov'].map(part => path.join(shared, 'source-armory', `slot-${slot}${part}.glb`)), cleanup: [base] };
+  }
 
   function sharedSteps() {
     const older = olderWeapons(library);
@@ -161,7 +240,7 @@ function setupSteps({ game, library, work, scripts, tools, maps }) {
     const vpk = path.join(csgo, 'maps', `${code}.vpk`), entities = at('entities.vents'), physics = at('physics.txt'), prepared = at('prepared');
     // The map is put together in a library of its own and moved over when it is whole, so a half one is never offered.
     const staged = at('library'), pack = path.join(staged, 'maps', code), inStaged = { CSSIM_LIBRARY: staged };
-    const step = (part, label, commands, outputs, more) => ({ id: `${code}-${part}`, label: `${name}: ${label}`, map: code, weight: SECONDS[code][part], freeBytes: MAP_BYTES[code].work, heavy: HEAVY.includes(`${code}-${part}`),
+    const step = (part, label, commands, outputs, more) => ({ id: `${code}-${part}`, label: `${name}: ${label}`, map: code, weight: mapSeconds(code)[part], freeBytes: mapBytes(code).work, heavy: isHeavy(code, part),
       commands, outputs, ...more });
     const install = python('cs2/install-cs-map.py', [prepared, entities, path.join(staged, 'maps'), code, name, vpk, '--shared', from]);
     return [
@@ -208,7 +287,7 @@ function setupSteps({ game, library, work, scripts, tools, maps }) {
   function hudStep(id, label, map, commands, tables = []) {
     const base = path.join(work, id), made = path.join(base, 'library'), receipt = path.join(work, `${id}.txt`);
     const own = { CSSIM_LIBRARY: made };
-    return { id, label, map, ...(!map && { once: true }), weight: map ? SECONDS[map].pictures : SECONDS[id], freeBytes: 400 * MB, heavy: false,
+    return { id, label, map, ...(!map && { once: true }), weight: map ? mapSeconds(map).pictures : SECONDS[id], freeBytes: 400 * MB, heavy: false,
       commands: [clear(base), ...commands(base).map(command => ({ ...command, env: { ...command.env, ...own }, cwd: base, allowFail: true })),
         node('setup/place-files.mjs', [path.join(made, 'game-files'), path.join(library, 'game-files'), ...tables.flatMap(name => ['--table', `${name}=${path.join(base, `${name}.mjs`)}`])], { stdout: receipt })],
       outputs: [receipt], cleanup: [base] };
@@ -224,11 +303,11 @@ function setupSteps({ game, library, work, scripts, tools, maps }) {
   function extraSteps(code) {
     const at = (base, name) => path.join(base, name);
     return [
-      hudStep('extras-hud', 'Weapon pictures and footsteps', null, base => [
+      { any: code, ...hudStep('extras-hud', 'Weapon pictures and footsteps', null, base => [
         node('cs2/export-kill-feed-icons.mjs', [...cs2, ...s2v]),
         node('cs2/render-weapon-icons.mjs', ['--maps-dir', path.join(library, 'maps'), '--map', code]),
         python('cs2/export-step-sounds.py', [...cs2, ...s2v, '--work', at(base, 'steps'), '--ffmpeg', tools.ffmpeg]),
-      ]),
+      ]) },
       hudStep('extras-effects', 'Smoke, fire and bullet marks', null, base => [
         python('cs2/export-blood-decals.py', [...cs2, ...s2v, '--work', at(base, 'blood'), '--table', at(base, 'blood-decals.mjs')]),
         python('cs2/export-utility-assets.py', [...cs2, ...s2v, '--work', at(base, 'grenades'), '--table', at(base, 'utility.mjs')]),
@@ -241,4 +320,4 @@ function setupSteps({ game, library, work, scripts, tools, maps }) {
   }
 }
 
-module.exports = { NODE_SCRIPTS, SETUP_MAPS, madeBySetup, mapInTheWay, mapInstalled, setupFreeBytes, setupKeptBytes, setupSteps, steamBytes };
+module.exports = { LATER_WEAPONS, NODE_SCRIPTS, OFFERED_MAPS, OFFERED_WEAPONS, SETUP_MAPS, laterInstalled, madeBySetup, mapInTheWay, mapInstalled, setupFreeBytes, setupKeptBytes, setupSteps, steamBytes, takesWeapons };

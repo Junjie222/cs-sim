@@ -2,7 +2,8 @@
 
 Rig reads a GLB as Source 2 Viewer or pack-held-models.mjs wrote it. Its pictures are made smaller (1024 pixels at most) and
 packed into the file. merge() adds another rig, insert_clips() turns decompiled viewmodel or world clips (DMX) into glTF
-animations and finish() writes the file. The same inputs, with the same Pillow, give the same bytes.
+animations and finish() writes the file. The same inputs, with the same Pillow, give the same bytes. take_arms() is the way back:
+it gets the bare arms out of a finished first-person model.
 
 The DMX files are read with the SourceIO addon for Blender, used as a plain Python package: use_addon() takes the folder that
 holds SourceIO/.
@@ -156,15 +157,62 @@ class Rig:
         return shifts['nodes']
 
     def finish(self, path):
-        self.doc['buffers'][0]['byteLength'] = len(self.data)
-        metadata = json.dumps(self.doc, separators=(',', ':')).encode()
-        metadata += b' ' * (-len(metadata) % 4)
-        assert len(metadata) + len(self.data) < MAX_BYTES
-        with Path(path).open('wb') as f:
-            f.write(struct.pack('<4sIII4s', b'glTF', 2, 28+len(metadata)+len(self.data), len(metadata), b'JSON'))
-            f.write(metadata)
-            f.write(struct.pack('<I4s', len(self.data), b'BIN\0'))
-            f.write(self.data)
+        write_glb(path, self.doc, self.data)
+
+
+def write_glb(path, doc, data):
+    doc['buffers'][0]['byteLength'] = len(data)
+    metadata = json.dumps(doc, separators=(',', ':')).encode()
+    metadata += b' ' * (-len(metadata) % 4)
+    assert len(metadata) + len(data) < MAX_BYTES
+    with Path(path).open('wb') as f:
+        f.write(struct.pack('<4sIII4s', b'glTF', 2, 28+len(metadata)+len(data), len(metadata), b'JSON'))
+        f.write(metadata)
+        f.write(struct.pack('<I4s', len(data), b'BIN\0'))
+        f.write(data)
+
+
+def take_arms(pov, path):
+    """Writes the arms of a first-person model, without its weapon and clips, as Source 2 Viewer exported them.
+
+    The arms were there first, and merge() and the clips only added to the ends of the lists. So everything from the first node
+    of the weapon on is cut off, and of the other lists what the arms do not reach.
+    """
+    raw = Path(pov).read_bytes()
+    size = struct.unpack_from('<I', raw, 12)[0]
+    doc = json.loads(raw[20:20+size])
+    end = next((i for i, row in enumerate(doc['nodes']) if row.get('name', '').startswith(('Weapon_', 'Template_')) or row.get('name') == 'Muzzle'), 0)
+    top = next((row for row in doc['nodes'][end:] if row.get('name') == 'CS2_FirstPerson'), None)
+    if not end or not top or not any('mesh' in row for row in doc['nodes'][:end]):
+        raise ValueError(f'{pov} is not a first-person model of these tools')
+    kept = {'nodes': doc['nodes'][:end]}
+    for row in kept['nodes']:
+        if 'children' in row:
+            row['children'] = [child for child in row['children'] if child < end]
+            if not row['children']:
+                del row['children']
+
+    def cut(name, numbers):
+        kept[name] = doc.get(name, [])[:max(numbers, default=-1)+1]
+        return kept[name]
+
+    def textures(row):
+        return [number for key, value in row.items() if isinstance(value, dict)
+                for number in ([value['index']] if key.endswith('Texture') and 'index' in value else textures(value))]
+
+    nodes = kept['nodes']
+    parts = [part for mesh in cut('meshes', [row['mesh'] for row in nodes if 'mesh' in row]) for part in mesh['primitives']]
+    skins = cut('skins', [row['skin'] for row in nodes if 'skin' in row])
+    pictures = cut('textures', [number for row in cut('materials', [part['material'] for part in parts if 'material' in part]) for number in textures(row)])
+    images = cut('images', [row['source'] for row in pictures])
+    cut('samplers', [row['sampler'] for row in pictures if 'sampler' in row])
+    accessors = cut('accessors', [number for part in parts for number in (*part['attributes'].values(), *([part['indices']] if 'indices' in part else []),
+                                                                           *(number for target in part.get('targets', []) for number in target.values()))]
+                    + [row['inverseBindMatrices'] for row in skins if 'inverseBindMatrices' in row])
+    views = cut('bufferViews', [row['bufferView'] for row in (*accessors, *images) if 'bufferView' in row])
+    length = max(view.get('byteOffset', 0) + view['byteLength'] for view in views)
+    doc.update(kept, animations=[], scene=0, scenes=[{'nodes': [child for child in top['children'] if child < end]}])
+    write_glb(path, doc, raw[28+size:28+size+length+(-length % 4)])
 
 
 def slot_rows(wanted=None):

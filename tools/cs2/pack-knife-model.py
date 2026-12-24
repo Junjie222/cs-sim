@@ -149,7 +149,7 @@ def main():
                    "--no-muzzle", "--keep-legacy",
                    "--grip", ",".join(f"{value:.9f}" for value in grip),
                    "--max-texture", str(args.max_texture)]
-        result = subprocess.run(command, capture_output=True, text=True)
+        result = subprocess.run(command, capture_output=True, text=True, errors='replace')
         if result.returncode != 0:
             detail = (result.stderr or result.stdout).strip().splitlines()
             failed.append((slot, name, detail[-1] if detail else "packer failed"))

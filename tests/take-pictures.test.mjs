@@ -13,7 +13,7 @@ import { createTakePicture, pictureCrop } from '../src/take-picture.mjs';
 const jpeg = (size = 400, fill = 7) => { const bytes = new Uint8Array(size).fill(fill); bytes.set([0xff, 0xd8, 0xff]); bytes.set([0xff, 0xd9], size - 2); return bytes; };
 async function inFolder(run) {
   const folder = await mkdtemp(path.join(tmpdir(), 'strafe-take-pictures-'));
-  try { await run(folder); } finally { await rm(folder, { recursive: true, force: true }); }
+  try { await run(folder); } finally { await rm(folder, { recursive: true, force: true, maxRetries: 5 }); }
 }
 
 test('only whole JPEG files of a small size are pictures', () => {

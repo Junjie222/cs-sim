@@ -10,25 +10,35 @@ $library = Join-Path ([Environment]::GetFolderPath("MyDocuments")) "cs-sim"
 
 Map packs are in `$library\maps`. Pictures, sounds and finishes are in `$library\game-files`; a path below that starts with `assets/` is inside that folder. Nothing taken from a game belongs in the repository.
 
-## Mirage and Dust II in one go
+## The maps of the game in one go
 
-The app does this itself: **Set up maps** in an empty lobby. The same steps run from the command line, without Git Bash and without an installed Python:
+The app does this itself: **Set up maps** in an empty lobby makes Mirage, **Add maps** Dust II. It offers only what has been made and played from start to finish (`OFFERED_MAPS` and `OFFERED_WEAPONS` in `src/setup-steps.cjs`); start it from the source with `CSSIM_SETUP_ALL=1` to see everything. The same steps run from the command line, for all maps, without Git Bash and without an installed Python:
 
 ```powershell
 node tools/setup/run-steps.mjs --cs2 "<Counter-Strike 2>" --library "$library" --tools "$library\setup\tools"
 ```
 
-`<Counter-Strike 2>` is the folder that holds `game\csgo`. The free tools are downloaded into `--tools` the first time (`src/setup-tools.json` lists them with their hashes). `--dry-run` prints every command, `--maps de_mirage` makes one map, `--only <step>` and `--from <step>` run a part. The steps are in `src/setup-steps.cjs`.
+`<Counter-Strike 2>` is the folder that holds `game\csgo`. The free tools are downloaded into `--tools` the first time (`src/setup-tools.json` lists them with their hashes). `--dry-run` prints every command, `--maps de_nuke` makes one map (Mirage and Dust II without it), `--only <step>` and `--from <step>` run a part. The steps are in `src/setup-steps.cjs`.
 
-Without an installed game, use `--steam <folder>` in place of `--cs2`. It fetches only the files the steps read from Steam, in an anonymous session: about 1.3 GB for Mirage with the weapons, players and sounds, and about 825 MB for Dust II after it. The folder then holds a small `game\csgo` with ordinary VPK archives. The app does the same in `$library\setup\steam` and deletes the folder when the maps are made. `src/setup-needs.cjs` lists the files, `src/steam-fetch.cjs` fetches them, and `node tools/setup/small-game.mjs --cs2 "<Counter-Strike 2>" --out <folder>` makes the same small folder from an installed game, to check that list. After a change of the scripts, `python -X utf8 tools/setup/needs-tables.py --check` tells whether the list still fits. `node tools/bundle-steam.cjs` puts the fetcher and its packages into one file for the packaged app; packaging runs it.
+Without an installed game, use `--steam <folder>` in place of `--cs2`. It fetches only the files the steps read from Steam, in an anonymous session: about 1.3 GB for Mirage with the weapons, players and sounds, and from 430 MB (Office) to 2.5 GB (Cache) for each map after it. The folder then holds a small `game\csgo` with ordinary VPK archives. The app does the same in `$library\setup\steam` and deletes the folder when the maps are made. `src/setup-needs.cjs` lists the files, `src/steam-fetch.cjs` fetches them, and `node tools/setup/small-game.mjs --cs2 "<Counter-Strike 2>" --out <folder>` makes the same small folder from an installed game, to check that list. After a change of the scripts, `python -X utf8 tools/setup/needs-tables.py --check` tells whether the list still fits. `node tools/bundle-steam.cjs` puts the fetcher and its packages into one file for the packaged app; packaging runs it.
 
 Started from this repository, the app overlooks an installed game when `CSSIM_NO_CS2=1` is set. The packaged app ignores that.
 
 Weapons, hands, players and sounds are made once, into `$library\shared`, and every map gets hard links to them. A map in the library is only replaced when the set-up made it. A library from before keeps its Mirage as the source of the weapons.
 
+The other guns, knives and grenades of CS2 are added one by one: **More weapons** in the buy menu, or in the panel that adds a map. The app offers the knives and grenades so far, the command line all of them. The app fetches or reads only what the picked ones need, and makes them while you are in the lobby; during a round only a download goes on. A weapon goes into `$library\shared` and from there into every map the set-up made, and a map made later gets it too. Maps from before the set-up stay as they are, and a library whose Mirage is one of them is offered no weapons. No finishes come with them. From the command line, with the slot numbers of the app:
+
+```powershell
+node tools/setup/run-steps.mjs --cs2 "<Counter-Strike 2>" --library "$library" --tools "$library\setup\tools" --weapons 53,80
+```
+
+The two tables at the top of `src/setup-steps.cjs` say what each map and weapon takes. How a weapon is made is in [tools/cs2/base](cs2/base/README.md#one-more-weapon).
+
+The first table has the maps that can be made, 18 of the 21 CS2 maps the app knows, with what each takes. Of `de_debris`, `de_eldorado` and `de_poseidon` the game has only a part: they name materials and models no archive holds. A map the game gets later needs a row there and one in `src/prepared-catalog.cjs`.
+
 ## CS2 maps
 
-The set-up in the app is the normal way, see above. The scripts below are for the other maps, or for changing how a map is made. They need Git Bash, Python, Node.js and Source 2 Viewer.
+The set-up in the app is the normal way, see above. The scripts below are for working on how a map is made. They need Git Bash, Python, Node.js and Source 2 Viewer.
 
 1. Make the first weapons, the players and their sounds with [tools/cs2/base](cs2/base/README.md). Every map takes them from Mirage. A computer that already has Mirage can skip this.
 2. Build the maps with `tools/cs2/build-cs-maps.sh`, Mirage first:
@@ -121,7 +131,7 @@ After a CS2 update, regenerate the weapon numbers with `node tools/cs2/export-we
 
 ## Prepared CS2 weapons
 
-The five weapon helpers fill armory slots 46-73 (the five extra pistols, Dual Berettas and every remaining rifle, sniper, SMG, shotgun and heavy) from the game's own viewmodels. Source 2 Viewer's CLI exports each `weapons/models/<weapon>/*.vmdl_c` with `--gltf_export_format glb --gltf_export_materials` into the export directory. The helpers take these locations separately:
+To add one weapon to a library the app's set-up made, see "One more weapon" in [tools/cs2/base/README.md](cs2/base/README.md). The five weapon helpers fill armory slots 46-73 (the five extra pistols, Dual Berettas and every remaining rifle, sniper, SMG, shotgun and heavy) from the game's own viewmodels. Source 2 Viewer's CLI exports each `weapons/models/<weapon>/*.vmdl_c` with `--gltf_export_format glb --gltf_export_materials` into the export directory. The helpers take these locations separately:
 
 - Game: the installed Counter-Strike 2, passed with `--cs2` or `CS2_DIR`.
 - CLI: `build/counter-strike-export/source2viewer-cli/Source2Viewer-CLI.exe`. Run it from that folder, because it writes `exceptions.txt` into its working directory.

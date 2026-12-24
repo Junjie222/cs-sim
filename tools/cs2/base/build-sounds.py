@@ -5,7 +5,8 @@
 Everything comes from the installed game, which is only read. A single sound is the game's file decoded to WAV. Draw sounds are
 mixed from the events the game's own draw clip fires, as tools/cs2/extract-weapon-audio.py does for the other weapons. The
 reloads of slots 32, 43, 44 and 45 are put together from the samples and times below. The M4s (51 and 52) are not in slots.json:
-name them with --slots, or let extract-weapon-audio.py make them with the other weapons. Source 2 Viewer decodes the files, and
+name them with --slots, or let extract-weapon-audio.py make them with the other weapons. --slots also takes the weapons of that
+tool, 46 to 90: their files are put together by its rules and are the same as the ones it writes. Source 2 Viewer decodes the files, and
 ffmpeg those the game keeps as MP3. install-base.py --sounds <out> puts the result into the map packs.
 """
 import argparse
@@ -131,7 +132,8 @@ def main():
     parser.add_argument('--slots', help='only these slots, for example 0,1,43')
     args = parser.parse_args()
     # Names the shared code looks for.
-    args.refresh_index = args.force = False
+    # A small game folder lists the files of its own weapons only, so a list of an earlier run may not have these.
+    args.refresh_index, args.force = bool(args.slots), False
     args.out, args.s2v = args.out.resolve(), args.s2v.resolve()
     args.events = args.out / 'evidence/game_sounds_weapons.vsndevts'
     args.vdata = args.out / 'evidence/weapons.vdata'
@@ -140,13 +142,16 @@ def main():
     vpk, out = game_vpk(args.cs2), args.out
     for folder in ('evidence', 'work', 'raw/wav', 'wav'):
         (out / folder).mkdir(parents=True, exist_ok=True)
+    (out / 'armoryAudio.json').unlink(missing_ok=True)  # so that a run that stops leaves no table of an earlier one
     rows = [int(slot) for slot in args.slots.split(',')] if args.slots else [row['slot'] for row in slot_rows()]
-    recipes = {slot: SOUNDS[slot] for slot in rows}
+    recipes = {slot: SOUNDS[slot] for slot in rows if slot in SOUNDS}
+    others = [slot for slot in dict.fromkeys(rows) if slot not in SOUNDS]
+    later = audio.chosen_slots(','.join(map(str, others))) if others else []
     try:
         clips = {part[2] if part[0] == 'timed' else part[1] for _, actions in recipes.values() for part in actions.values()
                  if part[0] in ('clip', 'swing', 'timed')}
         audio.ensure_metadata(out, args, vpk)
-        audio.ensure_clips(out, args, vpk, sorted(clips))
+        audio.ensure_clips(out, args, vpk, sorted(clips.union(audio.required_clips(later))))
         events = audio.parse_soundevents(args.events)
         read_clip = lambda name: audio.parse_clip(audio.clips_root(out) / f'{name}.vnmclip')
 
@@ -173,6 +178,8 @@ def main():
                 stem = {'secondary': 'knife-stab', 'hit': 'knife-hit'}.get(action) or f'{slug}-{"throw" if slug.startswith("grenade") else NAMES.get(action, action)}'
                 numbered = len(files) > 1 or action == 'fire' and not slug.startswith('grenade')
                 plan += [(slot, action, f'{stem}-{i}.wav' if numbered else f'{stem}.wav', ('copy', file)) for i, file in enumerate(files)]
+        for entry, action, clip in audio.iter_slots_actions(audio.build_plan(events, audio.parse_vdata(args.vdata), audio.clips_root(out), later) if later else []):
+            plan.append((entry['slot'], action, clip['output'], ('copy', clip['vsnd']) if clip['kind'] == 'sample' else ('mix', clip)))
 
         needed = set()
         for *_, part in plan:

@@ -8,7 +8,6 @@ of the scripts below. Only the folders of the weapons' clips come from the game:
 Needs numpy and Pillow, because the scripts do. The game is only read.
 """
 import argparse
-import importlib.util
 import json
 import re
 import sys
@@ -21,26 +20,18 @@ TABLE = TOOLS.parent / 'src/setup-needs.json'
 sys.path[:0] = [str(CS2 / 'base'), str(CS2), str(TOOLS)]
 from cs2_game import HELP as CS2_HELP, game_vpk  # noqa: E402
 from source2 import Vpk  # noqa: E402
+from weapon_table import later_weapons, load  # noqa: E402
 
 VIEWMODEL = 'animation/anims/viewmodel/'
-MODELS = 'weapons/models/'
 
 
-def load(name):
-    spec = importlib.util.spec_from_file_location(re.sub(r'\W', '_', name), CS2 / name)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def base_weapons(sounds, m4):
-    """The weapons of slots.json and the two M4s: model, clips and sounds, as export-base.py, build-m4.py and build-sounds.py ask for them."""
+def base_weapons(sounds, later):
+    """The weapons of slots.json and the two M4s: model, clips and sounds, as export-base.py, build-weapon.py and build-sounds.py ask for them."""
     rows = json.loads((CS2 / 'base/slots.json').read_text(encoding='utf-8'))['slots']
     found = [dict(slot=row['slot'], name=row['name'], kind=row['kind'], model=row['model'].removesuffix('.glb'), stems=sorted(set(row['clips'].values())),
                   **({'olderBody': True} if row.get('handBody') == 'legacy' else {})) for row in rows]
-    names = {51: 'M4A4', 52: 'M4A1-S'}
-    for slot, (model, _) in m4.WEAPONS.items():
-        found.append(dict(slot=slot, name=names[slot], kind='gun', model=MODELS + model, stems=['idle_m4a4']))
+    for slot in (51, 52):
+        found.append(dict(slot=slot, name=later[slot]['name'], kind='gun', model=later[slot]['model'], stems=['idle_m4a4']))
     for row in found:
         files, events, clips = set(), set(), set()
         for part in sounds.SOUNDS[row['slot']][1].values():
@@ -59,18 +50,16 @@ def base_weapons(sounds, m4):
     return found
 
 
-def other_weapons(audio, impacts, knives, known):
-    """The other guns and knives of the app, which the set-up does not make yet. Their shots are named in the game's weapon table."""
-    models, folders = {name: model for name, (_, model) in impacts.WEAPONS.items()}, {slot: folder for slot, _, folder in knives.KNIVES}
+def other_weapons(audio, later, known):
+    """The other guns and knives of the app, which are made one by one (build-weapon.py). Their shots are named in the game's weapon table."""
     # What a knife hits sounds the same for all of them.
     hits = sorted(set(re.findall(r'lookup\("(Weapon_Knife\.\w+)"\)', (CS2 / 'extract-weapon-audio.py').read_text(encoding='utf-8'))))
     found = []
     for row in audio.SLOTS:
         if row['slot'] in known:
             continue
-        model = f'knife/{folders[row["slot"]]}/weapon_{folders[row["slot"]]}' if row['kind'] == 'knife' else models[row['name']]
         clips = [f'{row["clip_dir"]}/{row[key]}' for key in ('draw_clip', 'reload_clip', 'light_clip') if key in row]
-        found.append(dict(slot=row['slot'], name=row['name'], kind=row['kind'], model=MODELS + model, stems=[], sounds=[], events=hits if row['kind'] == 'knife' else [], clips=clips, table=row['vdata']))
+        found.append(dict(slot=row['slot'], name=row['name'], kind=row['kind'], model=later[row['slot']]['model'], stems=[], sounds=[], events=hits if row['kind'] == 'knife' else [], clips=clips, table=row['vdata']))
     return found
 
 
@@ -91,11 +80,11 @@ def clip_folders(rows, clips):
 
 
 def tables(clips=None, before=None):
-    export, team, sounds, m4 = load('base/export-base.py'), load('base/export-team-clips.py'), load('base/build-sounds.py'), load('../setup/build-m4.py')
+    export, team, sounds, later = load('base/export-base.py'), load('base/export-team-clips.py'), load('base/build-sounds.py'), later_weapons()
     blood, utility, impacts, steps = (load(f'export-{name}.py') for name in ('blood-decals', 'utility-assets', 'impact-fx', 'step-sounds'))
-    world, audio, hud, knives = load('extract-world-audio.py'), load('extract-weapon-audio.py'), load('export-hud-pictures.py'), load('prepare-knife-armory.py')
-    rows = base_weapons(sounds, m4)
-    rows += other_weapons(audio, impacts, knives, {row['slot'] for row in rows})
+    world, audio, hud = load('extract-world-audio.py'), load('extract-weapon-audio.py'), load('export-hud-pictures.py')
+    rows = base_weapons(sounds, later)
+    rows += other_weapons(audio, later, {row['slot'] for row in rows})
     if clips is None:
         folders = {row['slot']: row['folders'] for row in before['weapons']}
         for row in rows:

@@ -10,6 +10,9 @@
 //   categories  [{ id, label, key, count }]
 //   entries     [{ slot, name, icon, equipped, selected, loading, tag }]
 //   skins       { key, title, finishes: [{ id, name, swatchUrl, kind }], selectedId, token, busy }
+//
+// `more` are the places for the weapons the library does not have: a line below the cards and a list that takes their place.
+// setup-panel.mjs fills them. The line stays hidden where nothing can be added.
 
 const SKIN_SEARCH_FROM = 14;
 const FINISH_PREFIX = /^(?:aq|am|an|aa|cu|gs|hy|so|sp|gv|ar|ae|aw|ak)(?=_)/;
@@ -167,7 +170,17 @@ export function createBuyMenu({ onCategory, onEquip, onFinish } = {}) {
   skins.append(skinHead, search, skinList, skinNote);
   const columns = el('div', 'buy-menu__columns');
   columns.append(weapons, skins);
-  root.append(tabs, columns);
+  const moreRow = el('div', 'buy-menu__more');
+  const moreButton = el('button', 'setup-link', 'More weapons');
+  moreButton.type = 'button';
+  const moreNote = el('span');
+  moreRow.append(moreButton, moreNote);
+  moreRow.hidden = true;
+  const moreList = el('div', 'buy-menu__add');
+  moreList.setAttribute('role', 'group');
+  moreList.setAttribute('aria-label', 'More weapons');
+  moreList.hidden = true;
+  root.append(tabs, columns, moreList, moreRow);
 
   const tabNodes = new Map();
   const weaponRows = new Map();
@@ -325,7 +338,8 @@ export function createBuyMenu({ onCategory, onEquip, onFinish } = {}) {
   return {
     element: root,
     update,
+    more: { row: moreRow, button: moreButton, note: moreNote, host: moreList, open(on) { tabs.hidden = columns.hidden = on; moreList.hidden = !on; } },
     /** The control focus should land on when the menu opens. */
-    focusTarget: () => weapons.querySelector('.is-focused') ?? weapons.querySelector('button:not(:disabled)') ?? tabs.querySelector('button'),
+    focusTarget: () => (moreList.hidden ? null : moreList.querySelector('h2')) ?? weapons.querySelector('.is-focused') ?? weapons.querySelector('button:not(:disabled)') ?? tabs.querySelector('button'),
   };
 }

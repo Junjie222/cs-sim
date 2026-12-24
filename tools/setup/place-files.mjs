@@ -16,8 +16,8 @@ const TABLES = {
     Object.entries(table.BULLET_MARKS ?? {}).map(([surface, row]) => [surface, row.marks.map(mark => mark.tile)])],
 };
 const OURS = { 'blood-decals': blood, utility, 'impact-fx': impact };
-// Tables with a row per map: the rows that are missing are added.
-const MERGED = 'assets/scaleform/overviews/overviews.json';
+// Tables with a row per map or weapon: the rows that are missing are added.
+const MERGED = ['assets/scaleform/overviews/overviews.json', 'assets/kill-feed/icons.json'];
 
 const [from, to, ...rest] = process.argv.slice(2);
 if (!from || !to) throw new Error('usage: node tools/setup/place-files.mjs <made game-files> <library game-files> [--table <folder>=<table.mjs> ...]');
@@ -44,7 +44,7 @@ for (const entry of existsSync(from) ? readdirSync(from, { recursive: true, with
   if ([...left].some(folder => name.startsWith(folder + path.sep))) continue;
   if (!existsSync(target)) { write(target, staged => copyFileSync(source, staged)); placed++; continue; }
   kept++;
-  if (name.replaceAll('\\', '/') !== MERGED) continue;
+  if (!MERGED.includes(name.replaceAll('\\', '/'))) continue;
   const [old, fresh] = [target, source].map(file => JSON.parse(readFileSync(file, 'utf8')));
   if (Object.keys(fresh).some(key => !(key in old))) write(target, staged => writeFileSync(staged, JSON.stringify({ ...fresh, ...old }, null, 2)));
 }

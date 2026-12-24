@@ -10,6 +10,9 @@ const tools = __dirname;
 const out = path.resolve(tools, '..', 'build', 'setup-tools', 'tools');
 const slash = file => file.replaceAll('\\', '/');
 
+// What adds single weapons to a finished library. No step of a map names them.
+const WEAPON_SCRIPTS = ['setup/build-weapon.py', 'setup/add-weapon.py', 'cs2/base/build-sounds.py', 'cs2/render-weapon-icons.mjs', 'setup/place-files.mjs'];
+
 /** The scripts the steps name, as paths under tools/. */
 function stepScripts(steps) {
   const at = name => path.resolve(tools, '..', 'not-a-folder', name);
@@ -17,7 +20,7 @@ function stepScripts(steps) {
     tools: { python: at('python.exe'), s2v: at('s2v.exe'), addon: at('addon'), ffmpeg: at('ffmpeg.exe') } }).flatMap(step => step.commands);
   const inside = commands.flatMap(command => command.args).filter(arg => typeof arg === 'string' && path.isAbsolute(arg)).map(arg => path.relative(tools, arg))
     .filter(file => file && !file.startsWith('..') && !path.isAbsolute(file));
-  return [...new Set([...inside, ...(steps.NODE_SCRIPTS ?? [])].map(slash))];
+  return [...new Set([...inside, ...(steps.NODE_SCRIPTS ?? []), ...WEAPON_SCRIPTS].map(slash))];
 }
 
 /**

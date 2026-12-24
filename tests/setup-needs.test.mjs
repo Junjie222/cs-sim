@@ -231,3 +231,11 @@ test('the table of names is the one the scripts of the steps give', { skip: pyth
   const result = spawnSync(python, ['-X', 'utf8', path.join(root, 'tools/setup/needs-tables.py'), '--check'], { encoding: 'utf8', env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' } })
   assert.equal(result.status, 0, result.stderr)
 })
+
+test('for weapons that are added only their own files are wanted, and nothing of the first ones', () => {
+  assert.deepEqual(setupNeeds({ maps: [], weapons: [53, 75], library }), [setupNeeds({ maps: all, library }).find(group => group.id === 'game'), weaponNeeds(53, ['weapon-53']), weaponNeeds(75, ['weapon-75'])])
+  assert.deepEqual(setupNeeds({ maps: [], weapons: [53, 75], library, steps: ['weapon-75'] }).map(group => group.id), ['game', 'weapon-75'])
+  const more = setupNeeds({ maps: ['de_mirage'], weapons: [53], library }), without = setupNeeds({ maps: ['de_mirage'], library })
+  assert.deepEqual(more.filter(group => group.id !== 'weapon-53'), without)
+  assert.equal(more.length, without.length + 1)
+})

@@ -5,7 +5,7 @@
 //
 // --cs2     the installed game, the folder that holds game/csgo. It is only read.
 // --out     gets game/csgo/pak01_dir.vpk, pak01_000.vpk ..., maps/<code>.vpk and game/core. Without it nothing is written.
-// --maps    any map of the game (default: those of the set-up); an empty text for none
+// --maps    any map of the game (default: Mirage and Dust II); an empty text for none
 // --weapon  only these weapons, by their slots, and no maps
 // --sizes   Steam's list of the game's pieces, as { files: [{ n: name, c: [[sha1, offset, size, packed size], ...] }] }: says what each group is to download
 // --list    writes the names of each group
@@ -25,7 +25,7 @@ const { values } = parseArgs({ options: { cs2: { type: 'string' }, out: { type: 
 const stop = text => { console.error(text); process.exit(1); };
 if (!values.cs2 || !existsSync(path.join(values.cs2, 'game/csgo/pak01_dir.vpk'))) stop('usage: node tools/setup/small-game.mjs --cs2 <Counter-Strike 2> --out <folder> [--maps de_mirage] [--weapon 53] [--sizes <manifest.json>] [--list <file.json>]');
 const game = path.resolve(values.cs2);
-const codes = (values.maps ?? (values.weapon ? '' : SETUP_MAPS.map(map => map.code).join())).split(',').filter(Boolean);
+const codes = (values.maps ?? (values.weapon ? '' : 'de_mirage,de_dust2')).split(',').filter(Boolean);
 const known = codes.filter(code => SETUP_MAPS.some(map => map.code === code));
 if (values.out) {
   const way = path.relative(game, path.resolve(values.out));

@@ -58,19 +58,19 @@ function asked(list) {
 }
 
 /**
- * The files the steps for these maps read, as groups { id, label, steps, files, prefixes, maps, follow, ... }:
+ * The files the steps for these maps and for the weapons that are added one by one read, as groups { id, label, steps, files, prefixes, maps, follow, ... }:
  *   files     names in the game's archives (pak01 of csgo or core, or the shaders)
  *   prefixes  beginnings of names; a * stands for the name of one folder
  *   maps      maps/<code>.vpk, wanted whole
  *   follow    what the files name is wanted too. needsReader() does that, by these and the other fields of a group:
  *             textures (which of a material's textures are left out, see UNSEEN), bare (materials without any), kinds, sounds, decals
- * `steps` leaves out what only other steps read, for example when the shared weapons are made already. Without it all steps of these maps count.
+ * `steps` leaves out what only other steps read, for example when the shared weapons are made already. Without it all of them count.
  */
-function setupNeeds({ maps, library, steps }) {
+function setupNeeds({ maps, weapons = [], library, steps }) {
   const at = name => path.join(library, 'setup', name);
-  const list = setupSteps({ game: at('game'), library, work: at('work'), scripts: at('scripts'), maps, tools: { python: 'python', s2v: 's2v', addon: 'addon', ffmpeg: 'ffmpeg' } })
+  const list = setupSteps({ game: at('game'), library, work: at('work'), scripts: at('scripts'), maps, weapons, tools: { python: 'python', s2v: 's2v', addon: 'addon', ffmpeg: 'ffmpeg' } })
     .filter(step => !steps || steps.includes(step.id));
-  const ids = new Set(list.map(step => step.id)), { slots, gloves } = asked(list);
+  const ids = new Set(list.map(step => step.id)), { slots, gloves } = asked(list.filter(step => !step.weapon));
   const all = { textures: 'model', prefixes: [], maps: [], follow: true };
   const plain = { files: [], prefixes: [], maps: [], follow: false };
   const models = SHELL_GUNS.map(name => TABLES.weapons.find(weapon => weapon.name === name).model);
@@ -79,6 +79,7 @@ function setupNeeds({ maps, library, steps }) {
     // Source 2 Viewer looks up what a model is made of here.
     { ...plain, id: 'game', label: 'The game itself', steps: null, files: ['surfaceproperties/surfaceproperties.vsurf_c'] },
     ...slots.map(slot => weaponNeeds(slot)),
+    ...weapons.map(slot => weaponNeeds(slot, [`weapon-${slot}`])),
     { ...all, id: 'hands', label: 'Hands and gloves', steps: ['shared-export'], files: [`${TABLES.arms}.vmdl_c`, ...gloves] },
     { ...all, id: 'players', label: 'Players', steps: ['shared-export'], files: TABLES.players.map(model => `${model}.vmdl_c`) },
     { ...plain, id: 'moves', label: 'How players move', steps: ['shared-export'], prefixes: [...TABLES.stances, ...TABLES.holds] },

@@ -75,6 +75,8 @@ Long recordings are split, after about 25 minutes with nine bots and after an ho
 
 Press **B** to open the buy menu. It docks to the side so the weapon in your hands stays visible while you choose. Six category tabs run across the top, each with its number: **Pistols** (**1**), **Heavy** (**2**, shotguns and machine guns), **SMGs** (**3**), **Rifles** (**4**, including snipers), **Knives** (**5**) and **Grenades** (**6**). Click a tab or press its number while the menu is open; a category with nothing to pick hides its tab. The left column lists that category's installed weapons with their silhouettes, and clicking a row equips it. The equipped weapon is marked, and a model still loading shows **Loading…** on its row and equips once its map pack has read it.
 
+On a map cs-sim has made, **More weapons** below the list shows the CS2 knives and grenades that are not there yet. Tick the ones you want, and it says what they take before anything starts. They are made when you are back in the lobby, and then stand in the buy menu like the others.
+
 Equipping a weapon fills the right column with its finishes: the stock entry first, then its CS2 finishes (376 across the 34 guns, named as in CS2). Knives have no finishes yet, and a weapon with none hides the finishes column. Click a finish to wear it on the weapon in hand; the stock row returns it to its authored paint. When the column has 14 or more entries a **Search** field filters it by name. Your pick is saved with your settings and restored the next time that weapon is drawn. The arrow keys move from card to card; Right at the edge of the weapons goes to the finishes, and Left at the edge of the finishes goes back, Enter chooses, and **Esc** backs out to the pause menu.
 
 ## Guns
