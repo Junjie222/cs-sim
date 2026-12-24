@@ -29,6 +29,7 @@ function armoryLoader(assets) {
     CS_HELD_MODEL_TEXTURES: {},
     loadLocalWeapon: async () => queue.shift(),
     disposeLocalWeapon: () => {},
+    pairGunBodies: () => {},
   });
   vm.runInContext(`${reloadHelper}\n${mapWeaponLoader}`, context);
   return vm.runInContext('loadMapWeapon', context);

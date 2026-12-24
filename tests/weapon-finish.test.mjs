@@ -180,12 +180,12 @@ test('applying a second finish replaces the first instead of accumulating it', (
   assert.equal(secondMesh.material.roughness, 0.5);
   assert.equal(secondMesh.material.metalness, 0.25);
 
-  // A finish with no normal map clears the authored normal instead of inheriting the previous finish.
+  // A finish with no normal map is paint on the gun's own surface, and never on the previous finish's.
   const colorC = makeTexture();
   const thirdApply = applyWeaponFinish(root, { colorTexture: colorC });
   assert.equal(thirdApply.materialCount, 1);
   assert.equal(secondMesh.material.map, colorC);
-  assert.equal(secondMesh.material.normalMap, null);
+  assert.equal(secondMesh.material.normalMap, authoredNormal);
 
   assert.equal(thirdApply.restore(), 2);
   assert.equal(firstMesh.material, authored);

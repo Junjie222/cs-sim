@@ -706,6 +706,8 @@ export async function loadFinishLibrary({
         previewUrl,
         colorUrl,
         normalUrl: normalUrl ?? null,
+        // Drawn for the gun CS:GO had, so it only fits that body (legacy-pov.mjs).
+        ...((entry.oldModel ?? row?.oldModel) === true && { oldModel: true }),
       });
     }
   }
@@ -853,7 +855,7 @@ export function releaseFinishTextures(inUse = [], spareBytes = SPARE_FINISH_BYTE
  * Decodes a finish's colour/normal PNGs into three textures.
  *
  * `normalTexture` is null when the kit has no decoded normal map;
- * `applyWeaponFinish` treats null as "remove the authored normal map".
+ * the gun then keeps its own. `oldModel` is true for a kit drawn for the old body.
  *
  * @param {number | string} slot App armory slot.
  * @param {string} id Finish id from the list returned by `loadFinishLibrary`.
@@ -874,7 +876,7 @@ export async function decodeFinish(slot, id) {
       ? loadTexture(finish.normalUrl, 'normal', `${finish.name} normal`)
       : Promise.resolve(null),
   ]);
-  return { colorTexture, normalTexture };
+  return { colorTexture, normalTexture, ...(finish.oldModel && { oldModel: true }) };
 }
 
 /** Disposes every texture decoded by `decodeFinish` and empties the cache. */

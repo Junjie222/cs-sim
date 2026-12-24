@@ -57,6 +57,7 @@ import { createKillFeedView } from './kill-feed-view.mjs';
 import { createBuyMenu } from './buy-menu.mjs';
 import { decodeFinish, loadFinishLibrary, releaseFinishTextures } from './finish-library.mjs';
 import { applyWeaponFinish } from './weapon-finish.mjs';
+import { pairGunBodies } from './legacy-pov.mjs';
 import { loadNoticeIcons, standInForMissingIcons } from './notice-icons.mjs';
 import { createNameBook, noticeIconUrl, takeNameBook, weaponIconId } from './kill-notice.mjs';
 import { scaleformEquipmentIconId, weaponBuyPrice, weaponKillReward } from './scaleform-hud.mjs';
@@ -1819,6 +1820,12 @@ function refreshWeaponFinishView(asset) {
   if (asset && map) viewFor(map)?.releaseWeaponAsset?.(asset);
 }
 
+// A finish only fits the body it was drawn for: the gun CS:GO had, or the one CS2 made.
+function showFinishBody(asset, finish) {
+  asset.firstPerson?.setPainted?.(!finish.oldModel);
+  asset.setPainted?.(!finish.oldModel);
+}
+
 function restoreWeaponFinish(slot) {
   const entry = weaponFinishHandles.get(slot);
   if (!entry) return 0;
@@ -1827,6 +1834,7 @@ function restoreWeaponFinish(slot) {
     const restored = entry.handle.restore();
     const keepPainted = slot === AWP_SLOT && !customAwpAsset && awpModelMode() === 'hd';
     entry.asset.firstPerson?.setPainted?.(keepPainted);
+    entry.asset.setPainted?.(true);
     refreshWeaponFinishView(entry.asset);
     return restored;
   } catch { return 0; }
@@ -1941,7 +1949,7 @@ function syncWeaponFinish(slot) {
     const handle = applyWeaponFinish(asset, finish);
     weaponFinishHandles.set(slot, { asset, finish, handle });
     if (handle.applied) {
-      asset.firstPerson?.setPainted?.(true);
+      showFinishBody(asset, finish);
       refreshWeaponFinishView(asset);
     }
     return handle.applied;
@@ -5296,8 +5304,9 @@ function applyAwpModel(course = map) {
     if (!next && course.nativeArmory) void ensureNativeMapWeapon(course, AWP_SLOT);
   }
   if (!customAwpAsset && stock?.firstPerson?.setPainted) {
-    const hasSkin = Boolean(weaponFinishHandles.has(AWP_SLOT) || desiredWeaponFinish(AWP_SLOT));
-    stock.firstPerson.setPainted(hasSkin || awpModelMode() === 'hd');
+    const finish = weaponFinishHandles.get(AWP_SLOT)?.finish ?? desiredWeaponFinish(AWP_SLOT);
+    if (finish) showFinishBody(stock, finish);
+    else stock.firstPerson.setPainted(awpModelMode() === 'hd');
     if (course.weapons === map?.weapons) refreshWeaponFinishView(stock);
   }
   $('awp-clear-glb').disabled = !customAwpAsset;
@@ -7298,7 +7307,7 @@ async function loadMapWeapon(definition, file, pov, weaponAudio, lightWeapon, te
   if (nativeExtra && !definition.external) return null;
   if (isP250 && (!pov || !['fire', 'equip', 'reload'].every(action =>
     weaponAudio.some(clip => clip.slot === P250_SLOT && clip.action === action)))) return null;
-  const asset = await loadLocalWeapon(file.rawBytes, { textureBudget: definition.external ? CS_WORLD_MODEL_TEXTURES : undefined, lightWeapon, textures });
+  const asset = await loadLocalWeapon(file.rawBytes, { textureBudget: definition.external ? CS_WORLD_MODEL_TEXTURES : undefined, legacyPov: definition.external, lightWeapon, textures });
   if (definition.external) file.rawBytes = undefined;
   const firstPerson = pov && await loadLocalWeapon(pov.rawBytes, {
     legacyPov: definition.external,
@@ -7311,6 +7320,7 @@ async function loadMapWeapon(definition, file, pov, weaponAudio, lightWeapon, te
     disposeLocalWeapon(firstPerson);
     return null;
   }
+  pairGunBodies(asset, firstPerson);
   asset.displayName = file.weaponName;
   if (firstPerson) {
     asset.firstPerson = firstPerson;

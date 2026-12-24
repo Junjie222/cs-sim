@@ -15,21 +15,30 @@ async function readSheet(file) {
   return createImageBitmap(blob, { premultiplyAlpha: 'none' })
 }
 
-// The packer leaves the older geometry in the file with an empty sibling
-// node. Reactivate it only for an exact pair with every color sheet available.
+// The parts of an old body a finish covers. The rest are the glass, the shells, the sticker gaps and the pieces it borrows
+// from the new body.
+const UNPAINTED_OLD_PART = /^weapon_|scope|sticker|bullet/i
+
+// A CS2 gun has two bodies, CS:GO's and a new one, and a finish is drawn for one of them. The packer keeps one and leaves
+// the other's geometry in the file beside an empty node. Which one a gun shows is `setPainted(true)` for the new body.
 export function prepareLegacyPov(json, read = readSheet) {
   const nodes = json.nodes ?? []
-  const hd = nodes.find(n => /^Weapon_weapon_.*\.body_hd$/.test(n.name) && n.mesh != null && n.skin != null)
-  if (!hd || !nodes.some(n => n.name === 'CS2_FirstPerson')) return
-  const name = hd.name.slice(7).replace(/body_hd$/, 'body_legacy')
-  const paths = maps[name]
-  const legacy = nodes.find(n => n.name === 'Weapon_' + name)
-  const mesh = json.meshes?.findIndex(m => m.name === name) ?? -1
-  if (!paths || !legacy || legacy.mesh != null || mesh < 0 ||
-      json.meshes[mesh].primitives.length !== paths.length ||
-      !nodes.some(n => n.children?.includes(nodes.indexOf(hd)) && n.children.includes(nodes.indexOf(legacy)))) return
-  legacy.mesh = mesh
-  legacy.skin = hd.skin
+  const held = nodes.some(n => n.name === 'CS2_FirstPerson')
+  const prefix = held ? 'Weapon_' : ''
+  const hd = nodes.find(n => n.name?.startsWith(prefix + 'weapon_') && n.name.endsWith('.body_hd'))
+  if (!hd) return
+  const name = hd.name.slice(prefix.length).replace(/body_hd$/, 'body_legacy')
+  const legacy = nodes.find(n => n.name === prefix + name)
+  if (!legacy || !nodes.some(n => n.children?.includes(nodes.indexOf(hd)) && n.children.includes(nodes.indexOf(legacy)))) return
+  const [present, missing] = legacy.mesh == null ? [hd, legacy] : [legacy, hd]
+  const mesh = json.meshes?.findIndex(m => m.name === missing.name.slice(prefix.length)) ?? -1
+  if (present.mesh == null || present.skin == null || missing.mesh != null || mesh < 0) return
+  const count = json.meshes[mesh].primitives?.length
+  const paths = held && missing === legacy ? maps[name] : undefined
+  if (paths && count !== paths.length) return
+  missing.mesh = mesh
+  missing.skin = present.skin
+  if (!paths) return parser => bareBody(parser, nodes, { legacy, hd, missing, count })
   return async parser => {
     const stock = await parser.getDependency('node', nodes.indexOf(legacy))
     const painted = await parser.getDependency('node', nodes.indexOf(hd))
@@ -42,8 +51,8 @@ export function prepareLegacyPov(json, read = readSheet) {
     // Read only stripped materials, keeping the HD variant if a color is missing.
     const pending = []
     parts.forEach((part, i) => {
-      if (part.material.map) return
       part.material = part.material.clone()
+      if (part.material.map) return
       for (const [key, file] of Object.entries(paths[i])) {
         pending.push({ part, key, file })
       }
@@ -77,12 +86,51 @@ export function prepareLegacyPov(json, read = readSheet) {
       if (!material.metalnessMap) material.metalness = 0
       if (!material.roughnessMap) material.roughness = 0.6
     })
-    // Paint kits use HD UV coordinates. Both bodies follow the same animated skeleton.
-    const setPainted = enabled => {
-      stock.visible = !enabled
-      painted.visible = enabled
+    return bodySwitch(stock, painted, false)
+  }
+}
+
+const meshesOf = root => { const list = []; root.traverse(node => { if (node.isMesh) list.push(node) }); return list }
+
+// Both bodies follow the same animated skeleton.
+function bodySwitch(old, current, showNew) {
+  old.userData.gunBody = 'old'
+  current.userData.gunBody = 'new'
+  for (const part of meshesOf(old)) part.material.userData.painted = !UNPAINTED_OLD_PART.test(part.material.name)
+  const setPainted = enabled => {
+    old.visible = !enabled
+    current.visible = enabled
+  }
+  setPainted(showNew)
+  return Object.assign(setPainted, { old, current })
+}
+
+// The file has this body's geometry and no pictures for it. It stays out of sight until pairGunBodies lends it the
+// materials of the same body in the gun's other file.
+async function bareBody(parser, nodes, { legacy, hd, missing, count }) {
+  const old = await parser.getDependency('node', nodes.indexOf(legacy))
+  const current = await parser.getDependency('node', nodes.indexOf(hd))
+  const bare = missing === legacy ? old : current
+  bare.visible = false
+  if (meshesOf(bare).length !== count) return
+  return Object.assign(() => {}, { old, current, bare })
+}
+
+/** Gives a gun in the world and the same gun in the hands both bodies, each dressing the one the other has no pictures for. */
+export function pairGunBodies(world, held) {
+  const files = [[world, held], [held, world]].filter(([file]) => file?.setPainted?.bare)
+  for (const [file, other] of files) {
+    const { bare, old, current } = file.setPainted
+    const side = bare === old ? 'old' : 'current'
+    const lender = other?.setPainted && other.setPainted.bare !== other.setPainted[side] ? meshesOf(other.setPainted[side]) : []
+    const parts = meshesOf(bare)
+    if (parts.length !== lender.length) {
+      bare.removeFromParent()
+      for (const part of parts) part.geometry.dispose()
+      delete file.setPainted
+      continue
     }
-    setPainted(false)
-    return setPainted
+    parts.forEach((part, i) => { part.material = lender[i].material.clone() })
+    file.setPainted = Object.assign(bodySwitch(old, current, bare === old), { dressed: true })
   }
 }

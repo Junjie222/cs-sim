@@ -31,6 +31,8 @@ function entryFor(material) {
 
 function paintedMaterial(material, namedOnly) {
   if (!material?.isMeshStandardMaterial) return false;
+  // The old body of a CS2 gun says itself which of its parts a finish covers (legacy-pov.mjs).
+  if (typeof material.userData.painted === 'boolean') return material.userData.painted;
   const name = material.name ?? '';
   if (NON_PAINTED.test(name)) return false;
   // Installed CS2 assets always name their paint surface `weapon_*`. Only fall back to any
@@ -84,7 +86,7 @@ function rootsFor(asset) {
  *   The object returned by `loadLocalWeapon()`, `loadMapWeapon()` or `loadDirectorWeapon()`, or a bare root.
  *   Both `asset.scene` and `asset.firstPerson.scene` are patched; pass a single root to limit the scope.
  * @param {{ colorTexture: import('three').Texture, normalTexture?: import('three').Texture | null }} finish
- *   A normalTexture of null/undefined clears the authored normal map instead of keeping the vanilla finish.
+ *   Without a normalTexture the gun keeps its own.
  * @param {{
  *   include?: (material: import('three').Material, mesh: import('three').Mesh) => boolean,
  * }} [options]
@@ -128,7 +130,8 @@ export function applyWeaponFinish(asset, finish, options = {}) {
     // Start from the authored material every time; a finish only changes the two maps.
     next.copy(entry.original);
     next.map = map;
-    next.normalMap = normalMap;
+    // A kit without a surface of its own is paint on the gun's.
+    next.normalMap = normalMap ?? entry.original.normalMap;
     next.needsUpdate = true;
     materials.add(next);
     return next;
@@ -200,6 +203,10 @@ const rigPaints = new WeakMap();
 export function paintRig(root, finish) {
   const namedOnly = hasNamedPaintSurface(root);
   root.traverse(mesh => {
+    if (mesh.userData.gunBody) {
+      const shown = mesh.userData.sharedVisible ??= mesh.visible;
+      mesh.visible = finish === undefined ? shown : (mesh.userData.gunBody === 'old') === Boolean(finish?.oldModel);
+    }
     if (!mesh.isMesh) return;
     const shared = mesh.userData.sharedMaterial ??= mesh.material;
     const paint = given => {
@@ -211,7 +218,7 @@ export function paintRig(root, finish) {
       if (!paints.has(finish.colorTexture)) {
         const next = original.clone();
         next.map = asColorTexture(finish.colorTexture);
-        next.normalMap = asNormalTexture(finish.normalTexture);
+        next.normalMap = asNormalTexture(finish.normalTexture) ?? original.normalMap;
         paints.set(finish.colorTexture, next);
       }
       return paints.get(finish.colorTexture);

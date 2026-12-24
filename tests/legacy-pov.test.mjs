@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { Group, MeshStandardMaterial, SkinnedMesh } from 'three'
-import { prepareLegacyPov } from '../src/legacy-pov.mjs'
+import { Group, MeshStandardMaterial, SkinnedMesh, Texture } from 'three'
+import { pairGunBodies, prepareLegacyPov } from '../src/legacy-pov.mjs'
 
 function fixture() {
   const name = 'weapon_pist_glock18.body_legacy'
@@ -84,4 +84,61 @@ test('legacy AWP pairs body and reflective lens primitives and switches cleanly 
   assert.deepEqual([stock.visible, painted.visible], [false, true])
   setPainted(false)
   assert.deepEqual([stock.visible, painted.visible], [true, false])
+})
+
+// The same gun as a file of the world's and one of the hands', each with one body to show and the other's bare geometry.
+function gunFile(held, present) {
+  const prefix = held ? 'Weapon_' : '', gun = 'weapon_pist_glock18'
+  const bodies = { old: { name: `${prefix}${gun}.body_legacy` }, new: { name: `${prefix}${gun}.body_hd` } }
+  Object.assign(bodies[present], { mesh: present === 'old' ? 0 : 1, skin: 3 })
+  const json = {
+    nodes: [{ name: held ? 'CS2_FirstPerson' : 'gun', children: [1, 2] }, bodies.old, bodies.new],
+    meshes: [{ name: `${gun}.body_legacy`, primitives: [{}] }, { name: `${gun}.body_hd`, primitives: [{}] }],
+  }
+  const scene = new Group()
+  const old = new SkinnedMesh(undefined, new MeshStandardMaterial({ name: 'pist_glock18' }))
+  const current = new SkinnedMesh(undefined, new MeshStandardMaterial({ name: 'weapon_pist_glock' }))
+  scene.add(old, current)
+  const parser = { getDependency: (_, index) => [null, old, current][index] }
+  const bind = prepareLegacyPov(json, async file => ({ file, close() {} }))
+  return { scene, old, current, async load() { this.setPainted = await bind(parser); return this } }
+}
+
+test('a gun in the world and in the hands lend each other the body one of them has no pictures for', async () => {
+  const world = await gunFile(false, 'new').load(), held = await gunFile(true, 'new').load()
+  assert.equal(world.old.visible, false, 'a bare body stays out of sight')
+  pairGunBodies(world, held)
+  assert.deepEqual([world.old.visible, world.current.visible], [false, true], 'the world keeps the body it had')
+  assert.equal(world.old.material.map, held.old.material.map)
+  assert.notEqual(world.old.material, held.old.material)
+  world.setPainted(false)
+  assert.deepEqual([world.old.visible, world.current.visible], [true, false])
+  assert.equal(world.old.material.userData.painted, true)
+})
+
+test('a gun held with its old body borrows the new one, and one nobody can dress goes', async () => {
+  const world = await gunFile(false, 'new').load(), held = await gunFile(true, 'old').load()
+  world.current.material.map = 'the new sheet'
+  pairGunBodies(world, held)
+  assert.equal(held.current.material.map, 'the new sheet')
+  assert.deepEqual([held.old.visible, held.current.visible], [true, false])
+  const alone = await gunFile(false, 'new').load()
+  pairGunBodies(alone, undefined)
+  assert.equal(alone.setPainted, undefined)
+  assert.deepEqual(alone.scene.children, [alone.current])
+})
+
+test('somebody in a film holds the body his finish is drawn for', async () => {
+  const { paintRig } = await import('../src/weapon-finish.mjs')
+  const world = await gunFile(false, 'new').load()
+  pairGunBodies(world, await gunFile(true, 'new').load())
+  const colorTexture = new Texture()
+  const shown = () => [world.old.visible, world.current.visible]
+  paintRig(world.scene, { colorTexture, normalTexture: null, oldModel: true })
+  assert.deepEqual(shown(), [true, false])
+  assert.equal(world.old.material.map, colorTexture)
+  paintRig(world.scene, { colorTexture, normalTexture: null })
+  assert.deepEqual(shown(), [false, true])
+  paintRig(world.scene, undefined)
+  assert.deepEqual(shown(), [false, true])
 })
