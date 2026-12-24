@@ -35,7 +35,7 @@ The camera and timeline parts (`src/camera-rig.mjs`, `src/editor-camera.mjs`, `s
 
 ## Published methods
 
-These effects follow published descriptions: bloom and motion blur after Jorge Jimenez, "Next Generation Post Processing in Call of Duty: Advanced Warfare" (SIGGRAPH 2014); motion blur after McGuire and others, "A Reconstruction Filter for Plausible Motion Blur" (2012); ambient occlusion after Jimenez and others, "Practical Real-Time Strategies for Accurate Indirect Occlusion" (2016); the lens flare after John Chapman's pseudo lens flare; the light streaks after Masaki Kawase.
+These effects follow published descriptions: bloom and motion blur after Jorge Jimenez, "Next Generation Post Processing in Call of Duty: Advanced Warfare" (SIGGRAPH 2014); motion blur after McGuire and others, "A Reconstruction Filter for Plausible Motion Blur" (2012); ambient occlusion after Jimenez and others, "Practical Real-Time Strategies for Accurate Indirect Occlusion" (2016); the lens flare after John Chapman's pseudo lens flare; the light streaks after Masaki Kawase; lamps (`src/light-shapes.mjs`) after Brian Karis, "Real Shading in Unreal Engine 4" (2013), Lagarde and de Rousiers, "Moving Frostbite to PBR" (2014), Larry Gritz's "uberlight" (1999) and Pellacini and Vidimce, "Cinematic Lighting" (GPU Gems, 2004).
 
 ## References, no code
 
@@ -283,7 +283,6 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
-
 
 ## mediabunny
 

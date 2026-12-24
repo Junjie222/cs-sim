@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { CS_EFFECT_TIME } from './cs-effects.mjs';
 import { CS_FOG, worldFogValues } from './map-fog.mjs';
 import { fogCurve } from './fog-curve.mjs';
+import { FOAM } from './light-shapes.mjs';
 
 // _BAKEDLIGHT: rgb = sqrt(light without the sun / VERTEX_LIGHT_RANGE), a = how much of the sun reaches the vertex. The range
 // is (2 * 255 / 255) ^ 2.2, the brightest colour a CS:GO vertex lighting file holds (tools/csgo/props.py LIGHT_RANGE).
@@ -73,41 +74,9 @@ export function addGlow(material) {
   return true;
 }
 
-const FOAM = /* glsl */`
-// One wash. phase 0..1 is its whole life, stir -1..1.
-float lmWash( sampler2D picture, vec2 at, float phase, float stir ) {
-  // The water's edge is thrown up the beach and falls back like a ball on a slope: a parabola,
-  // steep on the way up and wide on the way back. It is 0 at both ends, so the loop has no jump.
-  const float turn = 0.22;
-  float since = phase - turn;
-  float age = since / ( since < 0.0 ? turn : 1.0 - turn );
-  float run = 1.0 - age * age;
-
-  // The picture stretches with the run, so the foam travels with the water and never leaves the picture.
-  vec3 masks = texture( picture, vec2( at.x * ( 1.0 - 0.25 * run ), at.y ) ).rgb;
-  float front = run * ( 0.6 + 0.33 * masks.b + 0.04 * stir );
-  float covered = smoothstep( 0.0, 0.05, front - at.x );
-
-  // On the way back the foam breaks up: only the thicker parts of the picture stay.
-  float worn = 0.7 * max( age, 0.0 );
-  float foam = smoothstep( worn, worn + 0.5, masks.r );
-  float strength = min( run, 1.0 - age );
-  return foam * covered * strength * ( 1.0 - 0.6 * clamp( at.x, 0.0, 1.0 ) );
-}
-
-float foamWash( sampler2D picture, vec2 at, float seconds ) {
-  float phase = fract( seconds / 16.0 );
-  // The stirring drifts one picture along the beach per wash, so it closes the loop too.
-  float stir = 2.0 * texture( picture, vec2( at.x, at.y + phase ) ).g - 1.0;
-  float first = lmWash( picture, at, phase, stir );
-  float second = lmWash( picture, at + vec2( 0.0, 0.5 ), fract( phase + 0.5 ), stir );
-  return first + second - first * second;
-}
-`;
-
 /**
  * The foam CS:GO's beaches wash with (Boyard, Anubis). Its picture holds three masks, not colours: red the foam,
- * green a slow stirring, blue where the front runs ahead. Returns true when the
+ * green a slow stirring, blue where the front runs ahead (light-shapes.mjs). Returns true when the
  * material is such foam. The foam moves well, but its sheet still shows as a pale patch on the water (Anubis), so it stays
  * hidden unless the page sets globalThis.strafeBeachFoam = 'on' before the map loads.
  */

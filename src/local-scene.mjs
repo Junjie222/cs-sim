@@ -20,6 +20,7 @@ import { patchCsSurface } from './cs-surface.mjs'
 import { panoramaHarmonics, worldFogValues } from './map-fog.mjs'
 import { EYE_RATIO } from './eye-exposure.mjs'
 import { ambientProbeSource } from './map-ambient.mjs'
+import { LAMP, MASK } from './light-shapes.mjs'
 
 export const MAX_LOCAL_SCENE_TEXT_BYTES = 1024 ** 2
 export const MAX_LOCAL_SCENE_GLB_BYTES = 448 * 1024 ** 2
@@ -547,71 +548,8 @@ const COLLAPSED_SUN_SHADOW = `
   #endif
 `
 
-// Inverse-square light with a clamped near distance: Karis, "Real Shading in Unreal Engine 4" (2013);
-// Lagarde and de Rousiers, "Moving Frostbite to PBR" (2014).
-const LAMP = /* glsl */`
-// Unit vector along v. Where v has no length there is no direction, so the caller says what to use.
-vec3 lmDirection( vec3 v, float squared, vec3 otherwise ) {
-  return squared > 1e-12 ? v * inversesqrt( squared ) : otherwise;
-}
-
-float lampReach( vec4 place, vec4 fades, vec4 axis, vec4 tube, vec3 point, float depth, out vec3 toLamp ) {
-  float reach = 1.0;
-  if ( fades.x > 0.0 ) reach = clamp( depth * fades.x, 0.0, 1.0 );
-  if ( fades.y > 0.0 ) reach *= clamp( ( 1.0 - depth ) * fades.y, 0.0, 1.0 );
-
-  toLamp = place.xyz;
-  if ( place.w == 0.0 ) return reach;
-
-  vec3 offset = place.xyz - point;
-  float squared = dot( offset, offset );
-  // A point inside the lamp counts as straight in front of it.
-  toLamp = lmDirection( offset, squared, - axis.xyz );
-
-  // Same as min( 1, place.w / squared ), but the divisor is never 0.
-  reach *= place.w / max( squared, place.w );
-  reach *= clamp( fades.z + fades.w * sqrt( squared ), 0.0, 1.0 );
-
-  // The nearest point of the tube is place + along * tube, with along in -1..1. A tube without length gives 0.
-  float along = clamp( - dot( offset, tube.xyz ) / max( dot( tube.xyz, tube.xyz ), 1e-12 ), - 1.0, 1.0 );
-  vec3 nearest = offset + along * tube.xyz;
-  float c = dot( axis.xyz, lmDirection( nearest, dot( nearest, nearest ), - axis.xyz ) );
-  return reach * clamp( axis.w + tube.w * c, 0.0, 1.0 );
-}
-`;
-
-// Superellipse barn doors: Gritz, "uberlight", in Apodaca and Gritz, "Advanced RenderMan" (1999);
-// Pellacini and Vidimce, "Cinematic Lighting", GPU Gems (2004).
-const MASK = /* glsl */`
-// How many times the superellipse with half axes 1 has to grow to pass through p: ( x^n + y^n )^( 1/n ), p >= 0.
-// The larger side is taken out first, so a high power of a small number cannot vanish.
-float lmGrowth( vec2 p, float n ) {
-  float large = max( max( p.x, p.y ), 1e-6 );
-  return large * pow( 1.0 + pow( min( p.x, p.y ) / large, n ), 1.0 / n );
-}
-
-float lampMask( vec4 shape, vec2 at ) {
-  vec2 p = abs( at );
-
-  if ( shape.z <= 0.0 ) {
-    vec2 lit = clamp( ( 1.0 - p ) / max( 1.0 - shape.xy, 1e-6 ), 0.0, 1.0 );
-    lit *= lit * ( 3.0 - 2.0 * lit );
-    return lit.x * lit.y;
-  }
-
-  float n = 2.0 / max( shape.z, 0.01 );
-  float outer = lmGrowth( p, n );
-  float inner = max( lmGrowth( p / max( shape.xy, 1e-4 ), n ), 1e-3 );
-  // With the point at distance 1 along its ray, the edges are crossed at 1 / inner and 1 / outer.
-  // This is ( 1 / outer - 1 ) / ( 1 / outer - 1 / inner ) without the divisions: 1 at the inner edge, 0 at the outer.
-  // The lower limits light the centre and make a hard end where the edges coincide.
-  float lit = clamp( inner * ( 1.0 - outer ) / max( inner - outer, 1e-6 ), 0.0, 1.0 );
-  return lit * lit * ( 3.0 - 2.0 * lit );
-}
-`;
-
 // CS2's stationary lights (light_barn and light_omni2 with directlight 3): lit live, their shadows baked into the
-// G/B/A channels of direct_light_shadows. What a lamp gives a point is its colour * its reach (distance,
+// G/B/A channels of direct_light_shadows. What a lamp gives a point is its colour * its reach (light-shapes.mjs: distance,
 // angle and depth) * its mask or cookie * (1 - baked shadow) * N.L, added to the baked irradiance; nothing outside its beam
 // or its box. tools/cs2/install-stationary-lights.py writes the 15 numbers rows of each lamp. Positions are in Source
 // units; the scene frame is Source (y, z, x) in metres. Diffuse only.
