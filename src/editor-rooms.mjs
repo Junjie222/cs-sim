@@ -31,15 +31,16 @@ export const ROOMS = Object.freeze([
   ] },
   { id: 'look', label: 'Look', folds: [
     { id: 'preset', title: 'Preset', open: true, parts: ['preset', 'takeShading'] },
+    { id: 'blur', title: 'Motion blur', open: true, parts: ['motionBlur'] },
     { id: 'colour', title: 'Colour', open: true, parts: ['look-colour'] },
     { id: 'styles', title: 'Style', parts: ['styles'] },
     { id: 'focus', title: 'Focus', parts: ['look-focus', 'focus'] },
     { id: 'glow', title: 'Glow', parts: ['look-glow'] },
-    { id: 'glass', title: 'Lens, grain and blur', parts: ['motionBlur', 'look-lens', 'look-grain', 'lensFx'] },
+    { id: 'glass', title: 'Lens and grain', parts: ['look-lens', 'look-grain', 'lensFx'] },
     { id: 'frame', title: 'Frame and fades', parts: ['letterbox', 'fades'] },
     { id: 'cast', title: 'Players and world', parts: ['cast'] },
     { id: 'kills', title: 'On kills', parts: ['kills'] },
-    { id: 'lookMore', title: 'More', mixed: true, parts: ['look-more', 'lookKeys', 'shader'] },
+    { id: 'lookMore', title: 'More', mixed: true, parts: ['look-more', 'lookKeys', 'specialEffect'] },
   ] },
   { id: 'time', label: 'Time', folds: [
     { id: 'speed', title: 'Speed', open: true, parts: ['speed'] },
@@ -115,7 +116,7 @@ export function foldValue(id, film) {
     case 'focus': return look.dof > 0 || lookTracks.dof?.length ? look.fstop > 0 ? `f/${Math.round(look.fstop * 10) / 10}` : 'On' : '';
     case 'frame': if (look.letterbox) changed.unshift(`${look.letterbox}:1`); break;
     case 'cast': if (look.xray !== 'off') changed.push('Through walls'); break;
-    case 'lookMore': if (look.shader) changed.push('Shader'); break;
+    case 'lookMore': if (look.shader) changed.push('Special effect'); break;
     case 'speed': return plural(film.time?.speed?.length ?? 0, 'key');
     case 'holds': return plural(film.time?.holds?.length ?? 0, 'stop');
     case 'length': return film.loop ? 'Loops' : '';

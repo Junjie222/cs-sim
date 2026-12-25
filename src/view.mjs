@@ -14,7 +14,7 @@ import { createMotionBlurPass } from './motion-blur.mjs';
 import { createBotEsp } from './bot-esp.mjs';
 import { stanceHitboxes } from './cs2-hitboxes.mjs';
 import { scopeError } from './cs2-accuracy.mjs';
-import { createRigHitboxes, findSilencer, poseSilencer } from './weapon-rig-extras.mjs';
+import { createRigHitboxes, findSilencer, poseSilencer, showSpeedloader, speedloaderOf } from './weapon-rig-extras.mjs';
 import { createCustomSky } from './custom-sky.mjs';
 import { CS_EFFECT_TIME } from './cs-effects.mjs';
 import { createCameraPathPreview } from './camera-path-preview.mjs';
@@ -372,7 +372,7 @@ function useLocalWeapon(weapon, source, firstPerson = false, gloveStyle = 'defau
   const muzzle = model.getObjectByName('Muzzle') ?? model.getObjectByName('MuzzlePoint') ?? model.getObjectByName('MuzzlePoint_Silencer');
   const muzzleFlash = muzzle && muzzleFlare();
   if (muzzleFlash) muzzle.add(muzzleFlash);
-  state.local = { source, model, clips, eye, mixer, reloadMagazine, muzzleFlash, silencer: findSilencer(model, muzzle, muzzleFlash),
+  state.local = { source, model, clips, eye, mixer, reloadMagazine, speedloader: speedloaderOf(model), muzzleFlash, silencer: findSilencer(model, muzzle, muzzleFlash),
     gloveStyle, gloveRig, sleeveSource, action: null };
   weapon.add(singlePassTransparent(model));
 }
@@ -450,6 +450,7 @@ function poseWeapon(weapon, { cooking, cookAge, shot, fireAge, reloadAge, equipA
     mixer.update(0);
   }
   if (local.reloadMagazine) local.reloadMagazine.visible = Boolean(clip && clip === clips.reload);
+  showSpeedloader(local.speedloader, Boolean(clip && clip === clips.reload));
   poseSilencer(local.silencer, Boolean(unsilenced));
   if (local.eye) {
     local.eye.updateWorldMatrix(true, false);

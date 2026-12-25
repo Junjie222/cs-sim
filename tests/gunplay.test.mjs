@@ -3,7 +3,7 @@ import test from 'node:test';
 import * as THREE from 'three';
 import { AWP_SLOT, createPracticeRange, equipWeapon, OPERATOR_SLOT, setInfiniteAmmo, shotAim, stepPracticeRange, USP_SLOT, WEAPONS, weaponReadySeconds } from '../src/match.mjs';
 import { altFireText, createGunplayOptions, createScopeResume, crosshairBloom, scopeFov, scopeMagnification, scopeOnlyAim, scopeSensitivity } from '../src/gunplay.mjs';
-import { createRigHitboxes, findSilencer, poseSilencer } from '../src/weapon-rig-extras.mjs';
+import { createRigHitboxes, findSilencer, fitSpeedloader, poseSilencer, showSpeedloader, speedloaderOf } from '../src/weapon-rig-extras.mjs';
 import { CS2_HITBOXES } from '../src/cs2-hitbox-data.mjs';
 import { HITBOX_FLOATS, stanceHitboxes } from '../src/cs2-hitboxes.mjs';
 import { createBotEsp } from '../src/bot-esp.mjs';
@@ -256,4 +256,36 @@ test('exact shots go through the crosshair with every gun: first, spraying, runn
   // Aim assist's magnetism changes nothing while there is nobody to pull to.
   const magnet = { enabled: true, magnet: true, fov: 3, strength: 0.05, target: 'auto' };
   assert.ok(Math.max(...misses(0, 'exact', { aimAssist: magnet })) < 1e-6);
+});
+
+test("the R8's speedloader only shows while it reloads, and its flash is at the barrel", () => {
+  for (const prefix of ['', 'Weapon_']) {
+    // The bones as a pack has them: the loader ahead of and under the barrel, with the measured muzzle on it.
+    const gun = new THREE.Group(), weapon = new THREE.Bone(), loader = new THREE.Bone(), muzzle = new THREE.Object3D();
+    weapon.name = `${prefix}weapon`; loader.name = `${prefix}loader_handle`; muzzle.name = 'Muzzle';
+    gun.rotation.y = Math.PI;
+    weapon.position.set(0, 0.067, 0.076);
+    weapon.rotation.y = -Math.PI / 2;
+    loader.position.set(0.273, 0, -0.094);
+    gun.add(weapon); weapon.add(loader);
+    if (prefix) { weapon.add(muzzle); muzzle.position.set(0.297, 0, -0.094); } else { gun.add(muzzle); muzzle.position.set(0, -0.027, 0.373); }
+    assert.equal(fitSpeedloader(gun), true);
+    gun.updateMatrixWorld(true);
+    const tip = weapon.worldToLocal(muzzle.getWorldPosition(new THREE.Vector3()));
+    assert.ok(tip.distanceTo(new THREE.Vector3(0.1866, 0, 0.0405)) < 1e-6, tip.toArray().join());
+    assert.equal(speedloaderOf(gun), loader);
+    assert.ok(loader.scale.x < 0.001);
+    showSpeedloader(loader, true);
+    assert.equal(loader.scale.x, 1);
+    showSpeedloader(loader, false);
+    assert.ok(loader.scale.x < 0.001);
+  }
+  // A shotgun's `loader` is something else, and a gun without either keeps its muzzle.
+  const nova = new THREE.Group(), pump = new THREE.Bone(), muzzle = new THREE.Object3D();
+  pump.name = 'Weapon_loader'; muzzle.name = 'Muzzle'; muzzle.position.set(0, 0, -0.5);
+  nova.add(pump, muzzle);
+  assert.equal(fitSpeedloader(nova), false);
+  assert.equal(speedloaderOf(nova), null);
+  assert.deepEqual([pump.scale.x, muzzle.position.z], [1, -0.5]);
+  showSpeedloader(null, true);
 });

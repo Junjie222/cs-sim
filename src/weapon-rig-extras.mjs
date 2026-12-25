@@ -1,4 +1,6 @@
-// What a drawn CS2 rig tells the game or takes from it beyond its animation: the capsules on a bot's bones, and a gun's silencer.
+// What a drawn CS2 rig tells the game or takes from it beyond its animation: the capsules on a bot's bones, a gun's silencer,
+// and the revolver's speedloader.
+import { Vector3 } from 'three';
 import { CS2_HITBOXES } from './cs2-hitbox-data.mjs';
 import { HITBOX_FLOATS, readHitboxPose } from './cs2-hitboxes.mjs';
 
@@ -51,4 +53,31 @@ export function poseSilencer(silencer, off) {
   silencer.off = off;
   if (!flash) return;
   if (off) { bone.parent.add(flash); flash.position.copy(bone.position); } else { muzzle.add(flash); flash.position.set(0, 0, 0); }
+}
+
+// The tip of the R8's barrel in the frame of its `weapon` bone, in metres.
+const R8_MUZZLE = Object.freeze([0.1866, 0, 0.0405]);
+const findSpeedloader = model => model.getObjectByName('Weapon_loader_handle') ?? model.getObjectByName('loader_handle');
+
+/**
+ * The R8's model carries its speedloader, resting in the air in front of the barrel. Only the reload uses it, so it shrinks away
+ * on a loaded model, and the muzzle, which packs measured at the loader, goes to the tip of the barrel. Other guns stay as they are.
+ */
+export function fitSpeedloader(model) {
+  const loader = findSpeedloader(model);
+  if (!loader) return false;
+  const muzzle = model.getObjectByName('Muzzle');
+  const weapon = model.getObjectByName('Weapon_weapon') ?? model.getObjectByName('weapon');
+  if (muzzle?.parent && weapon) {
+    model.updateMatrixWorld(true);
+    muzzle.position.copy(muzzle.parent.worldToLocal(weapon.localToWorld(new Vector3(...R8_MUZZLE))));
+  }
+  showSpeedloader(loader, false);
+  return true;
+}
+/** The speedloader's bone of a model, or null. */
+export const speedloaderOf = model => findSpeedloader(model) ?? null;
+/** Shows the speedloader while the gun reloads. Call it after the rig's animation. */
+export function showSpeedloader(loader, shown) {
+  if (loader) loader.scale.setScalar(shown ? 1 : 1e-4);
 }

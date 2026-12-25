@@ -3697,12 +3697,8 @@ body.screen-review[data-ed-clean] .stage { box-shadow: none; cursor: none; }
 body.screen-review[data-ed-clean] :is(.ed-guides, .ed-guides-label, .ed-gizmo, .ed-gizmo-tags, .ed-monitor, .ed-cam-label, .fps-readout, .frame-guide, .toast-msg, .ed-seam) { display: none !important; }
 /* The text of a dropdown sits in its middle: a base-select button lays its text out from the top. */
 body.screen-review :is(.topbar, .ed-outliner, .inspector, .take) select { line-height: var(--ed-control); }
-/* Look tools: who is shown, the lights of the film and the shader's code. */
+/* Look tools: who is shown and the lights of the film. */
 body.screen-review .look-hide { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 16px; }
 body.screen-review .look-lights:empty { display: none; }
 body.screen-review .look-lights { margin-bottom: var(--ed-gap); }
 body.screen-review .ed-panel-body > div[hidden] { display: none; }
-body.screen-review .look-shader-code { display: block; width: 100%; min-height: 150px; margin: 0 0 var(--ed-gap); padding: 8px 9px; resize: vertical; border: 0; border-radius: 4px; background: rgb(0 0 0 / .34); box-shadow: inset 0 1px 3px rgb(0 0 0 / .5); color: var(--ed-text); font: 400 11.5px / 1.5 Consolas, monospace; white-space: pre; tab-size: 2; }
-body.screen-review .look-shader-errors { display: grid; gap: 2px; margin: 0 0 var(--ed-gap); }
-body.screen-review .look-shader-errors:empty { display: none; }
-body.screen-review .look-shader-error { height: auto; min-height: 24px; padding: 4px 8px; background: rgb(255 80 60 / .1); box-shadow: none; color: #ff9c8c; font-size: var(--ed-fs-cap); line-height: 1.35; text-align: left; white-space: normal; }

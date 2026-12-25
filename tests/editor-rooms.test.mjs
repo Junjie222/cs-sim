@@ -53,3 +53,9 @@ test('an untouched film has nothing to say on its headers, a changed one says wh
   assert.equal(foldValue('people', { ...film, actors: [{ id: 1, of: 2, hidden: true }, { id: 2 }] }), '1 actor, 1 hidden', 'somebody of the take who is hidden is no added actor');
   assert.deepEqual(said, { colour: 'Contrast, tint', weather: 'Rain', lights: '1 on', hide: '2 hidden', frame: '2.39:1', focus: 'f/2.8', sky: 'Exposure', keys: '2 keys', path: '1.5 s', hand: 'Handheld 30%' });
 });
+test('motion blur has a section of its own that is open near the top of the Look tab, and nothing asks for code', () => {
+  const look = ROOMS.find(room => room.id === 'look').folds;
+  assert.deepEqual(look.slice(0, 2).map(({ title, open }) => [title, open]), [['Preset', true], ['Motion blur', true]]);
+  assert.deepEqual(placeOf('motionBlur'), { room: 'look', fold: 'blur', part: 'motionBlur' });
+  assert.ok(!/Your own code|look-shader-code|\.glsl/.test(code + page));
+});

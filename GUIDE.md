@@ -46,7 +46,7 @@ Everything you do in the editor is saved inside the take. **Ctrl+S** saves the t
 | --- | --- |
 | Camera | View, Lens, Keys, Whole path, Ready-made moves, Cuts and split screen, Handheld and feel, Flying and recording, More (the film's cameras, saved views, framing guides, camera for other programs) |
 | Scene | People, Things that go off, Sky and light, Weather, Film lights, Show and hide, Weapon in hand, How bodies fall |
-| Look | Preset, Colour, Style, Focus, Glow, Lens, grain and blur, Frame and fades, Players and world, On kills, More (copy and even out, shader) |
+| Look | Preset, Motion blur, Colour, Style, Focus, Glow, Lens and grain, Frame and fades, Players and world, On kills, More (copy and even out, special effect) |
 | Time | Speed, Freeze and rewind, Length and loop, Markers and highlights, Sound, Versions |
 
 - **Ctrl+K** also finds every setting by its name: it opens the section and points at it.
@@ -299,7 +299,7 @@ The look shows in the editor, in still frames and in the video. The game itself 
 - **Presets** start a look: Night, Dusk, Overcast, Rainstorm, Snowfall, Heavy fog, Cinematic, Vivid, CS:GO classic, Noir, Golden hour, Aurora night, Toxic, Neon dusk, Noir, one colour, Dream, VHS tape, Cel shade, White world and Grey world. **Map default** goes back.
 - **Save and share** keeps your own presets and moves them between takes and computers as files.
 - The sliders cover colour, glow (halation, flare, streak) and the lens (fringe, distortion, vignette, sharpness, grain). Light and weather are in the Scene tab.
-- **Letterbox** adds black bars at 1.85:1, 2:1 or 2.39:1. **Motion blur** blurs with the camera.
+- **Letterbox** adds black bars at 1.85:1, 2:1 or 2.39:1. **Motion blur** has its own section near the top and blurs with the camera.
 
 **Focus**
 
@@ -323,12 +323,10 @@ The look shows in the editor, in still frames and in the video. The game itself 
 | Fade and brightness | **Fade in here**, **Fade out here** |
 | Players and world | Highlight players, grey or dark world, paint the map or the sky, players through walls, **Green screen** |
 | On kills | A flash, a wave over the map, a zoom, a shake, or lightning with each kill, only headshots, or only the last one |
-| Lens, grain and blur | Rain on the lens, and flares, grain and dust in one press |
-| Shader | Your own look, written in GLSL |
+| Lens and grain | Rain on the lens, and flares, grain and dust in one press |
+| Special effect | Heat view, halftone print, or a ripple on kills |
 
 **World as it is** turns the changes to players and world off again. **Show and hide**, in the Scene tab, hides any player, the gun in hand, or shots and blood; **Show only** keeps one player.
-
-**Shaders.** Pick an example under **Start from**, or write `vec3 final(vec2 uv)` for the finished picture, `vec3 world(vec2 uv)` for the map and players, or both. You can use `scene(uv)`, `depth(uv)`, `worldPos(uv)`, `normal(uv)`, `noise(p)`, `uTime` (film), `uTake` (take) and `uKill` (seconds since the last kill). A line `// @param size "Size" 4 1 9` makes a slider with its start, lowest and highest value, up to eight of them. `// @color ink "Ink" #101018` names a colour. Mistakes are listed with their line, and the last version that worked stays on the picture.
 
 ## Light and weather (Scene tab)
 

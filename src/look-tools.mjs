@@ -1,5 +1,5 @@
 // The editor's panels for what a look can do beyond colours and weather: focus that follows somebody, exposure and look copying (Look page),
-// styles, highlighted and hidden players, effects on kills, the lens and look shaders (Effects page), film lights and the sun over time
+// styles, highlighted and hidden players, effects on kills, the lens and special effects (Effects page), film lights and the sun over time
 // (World page) and the feel of the camera (Camera page). Every setting is one of the look's (look-extra.mjs), so it has a key diamond, a
 // graph and a place in presets; the ready-made movements are in look-moves.mjs.
 import { buttons, check, note, select, slider } from './editor-ui.mjs';
@@ -235,97 +235,46 @@ export function createLookTools({ editor, shell, actors, subjectAt, camera, sun,
         note('Flare is under Glow, dust under Scene, Weather.'));
     } });
 
-  // ── Shader (Effects page) ──
-  let codeBox, codeNote, valueHost, applyTimer = 0, session = 0, typing = false;
-  const shaderControls = [];
-  const say = errors => {
-    codeNote.replaceChildren(...errors.slice(0, 5).map(({ line, text }) => {
-      const row = el('button', 'look-shader-error', { type: 'button', textContent: `Line ${line}: ${text}`, title: 'Go to that line' });
-      row.addEventListener('click', () => {
-        const lines = codeBox.value.split('\n'), start = lines.slice(0, line - 1).join('\n').length + (line > 1 ? 1 : 0);
-        codeBox.focus();
-        codeBox.setSelectionRange(start, start + (lines[line - 1]?.length ?? 0));
-      });
-      return row;
-    }));
-  };
-  /** Puts the typed code on the picture once it compiles. Until then the last version that worked stays, with what is wrong under the code. */
-  function applyShader(label = 'Edit look shader') {
-    clearTimeout(applyTimer);
-    applyTimer = 0;
-    const code = codeBox.value;
-    if (code.trim() === '') {
-      say([]);
-      if (look().shader) change('Remove look shader', { shader: '' }, `shader-${session}`);
-      return true;
-    }
-    const errors = testShader(code);
-    say(errors);
-    if (errors.length) return false;
-    if (code === look().shader) return true;
-    // Settings that are still there keep their value; new ones start at their own.
-    const before = parseLookShader(look().shader).params, start = shaderDefaults(code), values = {};
-    parseLookShader(code).params.forEach(({ id }, index) => { const was = before.findIndex(param => param.id === id); values[`shader${index + 1}`] = was < 0 ? start[`shader${index + 1}`] : look()[`shader${was + 1}`]; });
-    change(label, { shader: code, ...values }, `shader-${session}`);
-    return true;
+  // ── Special effect (Look page) ──
+  // A film keeps the effect's own text, so one from an older film that is not in the list still plays and can be taken off.
+  const effects = Object.entries(SHADER_EXAMPLES);
+  const effectOf = code => (code ? effects.find(([, effect]) => effect.code === code)?.[0] ?? 'film' : '');
+  const effectControls = [];
+  let effectPick, shownParams = '';
+  function pickEffect(id) {
+    if (!on() || id === 'film' || id === effectOf(look().shader)) return refreshEffect();
+    const code = SHADER_EXAMPLES[id]?.code ?? '';
+    if (code && testShader(code).length) { notify('This effect does not run on your graphics card.'); return refreshEffect(); }
+    change(code ? `${SHADER_EXAMPLES[id].name} effect` : 'Remove effect', { shader: code, ...(code && shaderDefaults(code)) });
   }
-  let shownParams = '';
-  function refreshShader(value = look()) {
-    if (!codeBox) return;
-    codeBox.disabled = !on();
-    if (!typing && codeBox.value !== value.shader) { codeBox.value = value.shader; say([]); }
+  function refreshEffect(value = look()) {
+    if (!effectPick) return;
+    const id = effectOf(value.shader);
+    fillOptions(effectPick.input, [['', 'None'], ...effects.map(([key, { name }]) => [key, name]), ...(id === 'film' ? [['film', "This film's own"]] : [])]);
+    effectPick.set(id, { disabled: !on() });
     const { params } = parseLookShader(value.shader);
     const signature = JSON.stringify(params);
     if (signature !== shownParams) {
       shownParams = signature;
-      shaderControls.forEach((row, index) => {
+      effectControls.forEach((row, index) => {
         row.querySelector('span').textContent = params[index]?.label ?? '';
         row.dataset.used = params[index] ? '1' : '';
       });
     }
-    shaderControls.forEach((row, index) => {
+    effectControls.forEach((row, index) => {
       const param = params[index];
       row.hidden = !param;
       if (param) row.querySelector('output').textContent = String(Math.round(shaderValue(param, value[`shader${index + 1}`]) * 100) / 100);
     });
   }
-  function loadShader(code, label) {
-    session += 1;
-    typing = false;
-    codeBox.value = code;
-    return applyShader(label);
-  }
-  registry.panels.add({ id: 'shader', page: 'effects', title: 'Shader', order: 70,
+  registry.panels.add({ id: 'specialEffect', page: 'effects', title: 'Special effect', order: 70,
     build(host) {
-      const start = select({ label: 'Start from', options: [['', 'Your own code'], ...Object.entries(SHADER_EXAMPLES).map(([id, { name }]) => [id, name])], change(id) { if (id && on()) loadShader(SHADER_EXAMPLES[id].code, `${SHADER_EXAMPLES[id].name} shader`); start.set(''); } });
-      codeBox = el('textarea', 'look-shader-code', { rows: 9, spellcheck: false, placeholder: 'vec3 final(vec2 uv) {\n  return scene(uv);\n}' });
-      codeBox.setAttribute('aria-label', 'Shader code');
-      codeBox.addEventListener('focus', () => { session += 1; typing = true; });
-      codeBox.addEventListener('blur', () => { if (applyTimer) applyShader(); typing = false; });
-      codeBox.addEventListener('input', () => { clearTimeout(applyTimer); applyTimer = setTimeout(applyShader, 350); });
-      codeBox.addEventListener('keydown', event => {
-        event.stopPropagation();
-        if (event.key === 'Escape') { event.preventDefault(); codeBox.blur(); }
-        if (event.key === 'Tab' && !event.shiftKey) { event.preventDefault(); codeBox.setRangeText('  ', codeBox.selectionStart, codeBox.selectionEnd, 'end'); codeBox.dispatchEvent(new Event('input')); }
-      });
-      codeNote = el('div', 'look-shader-errors');
-      valueHost = el('div');
-      for (let index = 1; index <= SHADER_VALUES; index++) { const row = control(`shader${index}`); shaderControls.push(row); valueHost.append(row); }
-      const file = el('input', '', { type: 'file', accept: '.glsl,.frag,.txt', hidden: true });
-      file.addEventListener('change', async () => {
-        const picked = file.files?.[0];
-        file.value = '';
-        if (!picked) return;
-        if (picked.size > 64 * 1024) return notify('That file is too long to be a look shader.');
-        if (loadShader(await picked.text(), 'Open look shader')) notify(`Opened ${picked.name}.`);
-        else notify(`${picked.name} has a mistake in it. It is shown under the code.`);
-      });
-      host.append(start.el, codeBox, codeNote, control('shaderMix', { text: 'Amount', when: value => Boolean(value.shader) }), valueHost,
-        buttons([{ text: 'Open file', title: 'A .glsl file', run: () => { if (on()) file.click(); } }, { text: 'Remove', run: () => { if (on()) { loadShader(''); } } }]), file,
-        note('The picture follows as you type. final(uv) changes the finished picture, world(uv) the map and players. scene, depth, worldPos, normal, noise, uTime, uTake and uKill are there to use. A line like // @param size "Size" 4 1 9 makes a slider.'));
-      refreshShader();
-    }, refresh: () => refreshShader() });
-  editor.onLook(refreshShader);
+      effectPick = select({ label: 'Effect', options: [], change: pickEffect });
+      for (let index = 1; index <= SHADER_VALUES; index++) effectControls.push(control(`shader${index}`));
+      host.append(effectPick.el, control('shaderMix', { text: 'Amount', when: value => Boolean(value.shader) }), ...effectControls);
+      refreshEffect();
+    }, refresh: () => refreshEffect() });
+  editor.onLook(refreshEffect);
 
   // ── Film lights (World page) ──
   let pickedLight = 1, lightList, lightRows;

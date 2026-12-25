@@ -75,8 +75,8 @@ export const EXTRA_FIELDS = Object.freeze({
   ...lightFields,
   lightBeams: { ...percent, stays: true, label: 'Light beams' },
   // The film's own shader: how much of it shows, and its own settings.
-  shaderMix: { ...percent, value: 1, label: 'Shader amount' },
-  ...Object.fromEntries(Array.from({ length: SHADER_VALUES }, (_, index) => [`shader${index + 1}`, { ...percent, label: `Shader setting ${index + 1}` }])),
+  shaderMix: { ...percent, value: 1, label: 'Special effect amount' },
+  ...Object.fromEntries(Array.from({ length: SHADER_VALUES }, (_, index) => [`shader${index + 1}`, { ...percent, label: `Special effect setting ${index + 1}` }])),
 });
 
 const LIGHT_COLORS = ['#ffd9a8', '#7fb4ff', '#ff5a4a', '#ffffff'];
@@ -115,7 +115,7 @@ export const LOOK_CHOICES = Object.freeze({
   lightningCue: choice('Lightning', [['free', 'At random'], ['kills', 'On kills']]),
   ...Object.fromEntries(lightNumbers.map(n => [`light${n}On`, choice(`Light ${n} moves with`, [['world', 'Nothing'], ['camera', 'The camera'], ['player', 'The player']], { stays: true })])),
   hide: { label: 'Hidden', value: '', stays: true, clean: cleanHide },
-  shader: { label: 'Look shader', value: '', clean: value => typeof value === 'string' && value.length <= SHADER_LIMIT ? value.replace(/\r\n?/g, '\n') : undefined },
+  shader: { label: 'Special effect', value: '', clean: value => typeof value === 'string' && value.length <= SHADER_LIMIT ? value.replace(/\r\n?/g, '\n') : undefined },
 });
 
 /** The settings of a look that belong to the film's scene, to put back over a preset. */
