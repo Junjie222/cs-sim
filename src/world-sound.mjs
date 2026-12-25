@@ -157,6 +157,21 @@ export function bulletPass(from, to, listener) {
   return distance < MISS_RADIUS ? { pos, distance } : null;
 }
 
+/** How much of a sound at `metres` is not panned. A `placed` one always comes from its spot, also right in front of you. */
+const unpanned = (plan, metres) => (plan.pos && !plan.placed ? nearShare(plan.group, metres) : 0);
+
+/**
+ * The falloff of a headshot for who fired it: as close by as for anybody else, but where the game's own curve dies out at 27 m it
+ * goes on getting quieter with the distance, so that a long shot is still heard, faint and from where it landed.
+ */
+export function headshotCurve(curve) {
+  const last = curve?.findLastIndex(([metres, level]) => metres > 0 && level > 0) ?? -1;
+  if (last < 0) return curve;
+  const [from, level, slope] = curve[last];
+  const at = metres => [metres, level * from / metres, -level * from / metres ** 2, -level * from / metres ** 2];
+  return [...curve.slice(0, last), [from, level, slope, at(from)[3]], ...[2, 4, 8, 16].map(times => at(from * times))];
+}
+
 const HIT_NAMES = new Map();
 /** The game's sound event for a bullet in somebody, as the shooter, the one hit or anybody else hears it. */
 export function hitSoundEvent({ zone, armored, killed }, who) {
@@ -168,14 +183,14 @@ export function hitSoundEvent({ zone, armored, killed }, who) {
 
 /**
  * What a cue plays for this listener: a list of single sounds, each { file | clip, pos (null for no place), gain, rate,
- * delay, curve, occlusion, group, weight, key, limit, loop }. `clip` stands for a sample another engine owns: { step } or
+ * delay, curve, occlusion, group, weight, key, limit, loop, placed }. `clip` stands for a sample another engine owns: { step } or
  * { weapon } cues for step-sounds.mjs and sfx.mjs. Pure, so a test and an export get exactly what live play gets.
  * `isGrenade(slot)` says whether a slot throws, and `ownThrow(slot)` whether sfx.mjs has the sound of that throw.
  */
 export function planCue(table, cue, listener, { cs2Name = () => null, stepsOn = true, isGrenade = () => false, ownThrow = () => false } = {}) {
   const plans = [];
   const events = table?.events ?? {};
-  function add(name, pos, { index = 0, weight = WEIGHT.utility, key = null, gain = 1, delay = 0, level = LEVEL, loop, depth = 0 } = {}) {
+  function add(name, pos, { index = 0, weight = WEIGHT.utility, key = null, gain = 1, delay = 0, level = LEVEL, loop, depth = 0, placed = false, falloff = curve => curve } = {}) {
     const row = events[name];
     if (!row) return;
     const roll = frac((index + 1) * 0.618034), other = frac((index + 1) * 0.754878);
@@ -184,11 +199,11 @@ export function planCue(table, cue, listener, { cs2Name = () => null, stepsOn = 
       const [low, high] = row.pitchRandom ?? [0, 0], [quiet, loud] = row.volumeRandom ?? [0, 0];
       plans.push({ file: row.files[variantAt(index, row.files.length)], pos: row.flat ? null : pos,
         gain: gain * level * Math.max(0, row.volume + quiet + (loud - quiet) * other), rate: Math.max(0.1, (row.pitch ?? 1) + low + (high - low) * roll),
-        delay: later, curve: row.curve ?? null, occlusion: row.occlusion ?? 0, group: row.group, weight, limit: row.limit ?? 0,
+        delay: later, curve: falloff(row.curve ?? null), placed, occlusion: row.occlusion ?? 0, group: row.group, weight, limit: row.limit ?? 0,
         key: row.limit && key !== null ? `${key}|${name}` : null, loop: loop ?? Boolean(row.loop) });
     }
     if (row.children && depth < 3) {
-      for (const child of row.children) add(child, pos, { index, weight: /Distant$/.test(child) ? weight * WEIGHT.far : weight, key, gain, delay: later, level, depth: depth + 1 });
+      for (const child of row.children) add(child, pos, { index, weight: /Distant$/.test(child) ? weight * WEIGHT.far : weight, key, gain, delay: later, level, depth: depth + 1, placed, falloff });
     }
   }
   // A shot: the gun's own event, or a sample from the weapon engine with a rifle's falloff.
@@ -227,8 +242,12 @@ export function planCue(table, cue, listener, { cs2Name = () => null, stepsOn = 
     }
   } else if (cue.what === 'step') step(cue, cue.pos);
   else if (cue.what === 'hit') {
-    const who = listener.firstPerson && own ? 'Victim' : listener.firstPerson && cue.by === -1 ? 'AttackerFeedback' : 'Onlooker';
-    add(hitSoundEvent(cue, who), who === 'Victim' ? null : cue.pos, { index: cue.index, weight: WEIGHT.hit, key: `hit${cue.actor}` });
+    const mine = listener.firstPerson && cue.by === -1, head = cue.zone === 'head';
+    // The game gives the shooter a headshot sound that hardly fades with distance or behind walls, as if it were at his own
+    // ear. Here a headshot is heard at the head it hit, by everybody but the one who took it.
+    const who = listener.firstPerson && own ? 'Victim' : mine && !head ? 'AttackerFeedback' : 'Onlooker';
+    add(hitSoundEvent(cue, who), who === 'Victim' ? null : cue.pos, { index: cue.index, weight: WEIGHT.hit, key: `hit${cue.actor}`,
+      placed: head, ...(mine && head && { falloff: headshotCurve }) });
   } else if (cue.what === 'loop') add(cue.name, cue.pos, { index: cue.index, key: `loop${cue.id}` });
   else if (cue.inHead) { if (listener.firstPerson) add(cue.name, null, { index: cue.index, weight: WEIGHT.ui }); }
   else if (cue.thrown === undefined || !listener.firstPerson || !ownThrow(cue.thrown)) {
@@ -450,7 +469,7 @@ export function createWorldSound({ base = 'assets/audio/world', steps = null, sf
     if (at < 0) return null;
     if (at < voices.length) { release(voices[at], 0.02); voices.splice(at, 1); }
     const nodes = buildVoice(context, buses[plan.group], turned ? reversedBuffer(clip.buffer) : clip.buffer, plan, { gain, rate: rate * plan.rate * (clip.rate ?? 1), cutoff: wall.cutoff,
-      near: plan.pos ? nearShare(plan.group, distance) : 0, model });
+      near: unpanned(plan, distance), model });
     const voice = { ...nodes, plan, key: plan.key, score, gain, clipGain: clip.gain ?? 1, wall: wall.gain, checked: blocked === null ? -Infinity : now, rate, pitch: plan.rate * (clip.rate ?? 1), back: Boolean(back) };
     voices.push(voice);
     nodes.source.onended = () => {
@@ -718,7 +737,7 @@ export function createWorldSound({ base = 'assets/audio/world', steps = null, sf
           function place({ plan, clip, cut, wall, distance, begin, skip, stop, speed }) {
             const base = plan.gain * (clip.gain ?? 1) * wall.gain;
             const nodes = buildVoice(offline, mix[plan.group], clip.buffer, plan, { gain: base * attenuationAt(plan.curve, distance), rate: speed,
-              cutoff: wall.cutoff, near: plan.pos ? nearShare(plan.group, distance) : 0, model });
+              cutoff: wall.cutoff, near: unpanned(plan, distance), model });
             if (plan.pos && plan.curve) {
               // The level follows the camera while the sound lasts.
               for (let i = Math.floor(begin / LISTENER_STEP); i < count && i * LISTENER_STEP <= stop + LISTENER_STEP; i += 3) {

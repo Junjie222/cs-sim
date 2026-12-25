@@ -754,7 +754,7 @@ const worldSound = createWorldSound({ steps: stepSoundPlayer, sfx, weapon: slot 
 const soundListener = {};
 // Decoded when a map opens: what the first firefight needs. Everything else loads the first time it is heard.
 const LIKELY_SOUNDS = ['Weapon_AK47.Single', 'Concrete.BulletImpact', 'SolidMetal.BulletImpact', 'Wood_Plank.BulletImpact', 'BulletBy.Supersonic.Crack',
-  'Player.DamageBodyArmor.AttackerFeedback', 'Player.DamageHeadShotArmor.AttackerFeedback', 'Player.DeathHeadShotArmor.AttackerFeedback',
+  'Player.DamageBodyArmor.AttackerFeedback', 'Player.DamageHeadShotArmor.Onlooker', 'Player.DeathHeadShotArmor.Onlooker', 'Player.DeathHeadShot.Onlooker',
   'Player.DeathBodyArmor.AttackerFeedback', 'Player.Death'];
 const cueSounds = createCueSounds({ sfx, steps: stepSoundPlayer, weapon: slot => weaponFor(map, slot), world: worldSound,
   stepsOn: () => prefs.stepSounds, stepVolume: () => prefs.sfxEnabled ? prefs.sfxVolume * prefs.soundSteps : 0 });

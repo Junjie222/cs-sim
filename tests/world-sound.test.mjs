@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
-import { attenuationAt, bulletPass, createClipStore, createWorldSound, gunSoundEvent, hitSoundEvent, listenerAxes, listenerFor, muffle, nearShare,
+import { attenuationAt, bulletPass, createClipStore, createWorldSound, gunSoundEvent, headshotCurve, hitSoundEvent, listenerAxes, listenerFor, muffle, nearShare,
   pickVoice, planCue, slowSoundRate, variantAt, wallBetween } from '../src/world-sound.mjs';
 import { BOMB_ACTIONS, createWorldCueReader, grenadeSound, GRENADE_SOUNDS, ricochets, worldTakeCues } from '../src/world-sound-cues.mjs';
 import { IMPACT_SURFACES, impactSurface, nameImpactSurfaces, surfaceOfImpact } from '../src/impact-surfaces.mjs';
@@ -29,7 +29,8 @@ const TABLE = {
     'Concrete.BulletImpact': { files: [4, 5], group: 'impacts', volume: 1, pitch: 1.1, curve: [[1, 1, 0, -0.1], [15.2, 0, 0, 0]], occlusion: 0.8 },
     'FX_RicochetSound.Ricochet_Legacy': { files: [10], group: 'impacts', volume: 0.3, curve: [[3, 1, 0, 0], [15.2, 0, 0, 0]] },
     'Player.DamageHeadShotArmor.AttackerFeedback': { files: [6], group: 'impacts', volume: 0.5, curve: [[2.6, 1, 0, 0], [28, 0.77, 0, 0]] },
-    'Player.DamageHeadShotArmor.Onlooker': { files: [6], group: 'impacts', volume: 0.5, curve: [[0.5, 1, 0, 0], [27, 0, 0, 0]], occlusion: 0.5 },
+    'Player.DamageHeadShotArmor.Onlooker': { files: [6], group: 'impacts', volume: 0.5, occlusion: 0.5,
+      curve: [[0.559, 1, -0.08134, -0.08134], [7.576, 0.4292, -0.03717, -0.03717], [27.178, 0, -0.02157, -0.02157]] },
     'Player.DamageHeadShotArmor.Victim': { files: [6], group: 'impacts', volume: 0.75 },
     'BulletBy.Supersonic.Crack': { files: [7], group: 'impacts', volume: 1, pitch: 1.5 },
     'Inferno.Loop': { files: [8], group: 'utility', volume: 0.3, curve: [[0, 1, 0, 0], [30.5, 0, 0, 0]], loop: true },
@@ -146,12 +147,18 @@ test('every Counter-Strike gun has a sound event', () => {
   assert.equal(gunSoundEvent('USP-S', true), 'Weapon_USP.Single');
 });
 
-test('a helmet dinks: the shooter, the victim and a spectator each hear the game\'s own version', () => {
+test('a headshot is heard where it landed: by the shooter, a spectator and an export; only a hit on the listener is in the head', () => {
   const hit = { t: 0, world: true, what: 'hit', zone: 'head', armored: true, killed: false, by: -1, actor: 3, pos: [0, 1.6, -30], index: 0 };
   assert.equal(hitSoundEvent(hit, 'Onlooker'), 'Player.DamageHeadShotArmor.Onlooker');
   assert.equal(hitSoundEvent({ zone: 'body', armored: false, killed: true }, 'Victim'), 'Player.DeathBody.Victim');
   const [own] = planCue(TABLE, hit, ears);
-  assert.ok(attenuationAt(own.curve, 30) > 0.7, 'heard at any range by who fired it');
+  assert.deepEqual(own.pos, hit.pos);
+  assert.ok(own.placed && own.occlusion > 0, 'never spread over both ears, and a wall muffles it');
+  const [near, middle, far, farther] = [5, 15, 30, 60].map(metres => attenuationAt(own.curve, metres));
+  assert.ok(near > middle && middle > far && far > farther && farther > 0, `${near} ${middle} ${far} ${farther}`);
+  assert.ok(far < 0.25, 'a long shot is faint');
+  const [body] = planCue({ ...TABLE, events: { 'Player.DamageBodyArmor.AttackerFeedback': { files: [6], group: 'impacts', volume: 1 } } }, { ...hit, zone: 'body' }, ears);
+  assert.deepEqual([body.pos, body.placed], [hit.pos, false], 'a hit in the body is as it was');
   const [spectator] = planCue(TABLE, hit, { ...ears, firstPerson: false });
   assert.equal(attenuationAt(spectator.curve, 30), 0);
   const [victim] = planCue(TABLE, { ...hit, actor: -1, by: 2 }, ears);
@@ -394,6 +401,77 @@ test('the engine loads a sample once, plays it from its place, follows the camer
   sound.setConfig({ enabled: false });
   sound.play(shot);
   assert.equal(made.sources.length, before);
+});
+
+test('headshots sound from each head they hit, live, in review and in an export, with nothing in both ears at once', async t => {
+  const { AudioContext, made } = fakeAudio();
+  globalThis.AudioContext = AudioContext;
+  t.after(() => { delete globalThis.AudioContext; });
+  // Every way from a source to the output: without a panner on it a sound is flat.
+  let flat = 0;
+  const output = { value: null };
+  const watch = context => {
+    const make = context.createGain.bind(context);
+    context.createGain = () => { const node = make(), connect = node.connect; node.connect = next => { if (next === output.value) flat += 1; return connect(next); }; return node; };
+  };
+  const armour = EXTRACTED ? JSON.parse(readFileSync(EXTRACTED, 'utf8')) : null;
+  const heads = [[1, 1.65, -0.4], [-6, 1.7, -8], [20, 5.2, -35]];
+  const rows = (killed, armored) => heads.map((pos, actor) => ({ type: 'hit', tick: 10, pos, data: { actor, by: 'player', weapon: 0, zone: 'head',
+    ...(armored && { armored }), ...(killed && { killed }) } }));
+  const cases = armour ? [[false, false], [false, true], [true, false], [true, true]] : [[false, true]];
+  for (const [killed, armored] of cases) {
+    const sound = createWorldSound({ table: armour ?? TABLE, weapon: () => ({ cs2: 'AK-47' }), loadClip: async () => ({ duration: 1, length: 48000, numberOfChannels: 1 }) });
+    sound.setConfig({ enabled: true, volume: 1 });
+    const name = `Player.${killed ? 'Death' : 'Damage'}HeadShot${armored ? 'Armor' : ''}`;
+    sound.warm([`${name}.Onlooker`]);
+    await settle();
+    const places = from => [...new Set(made.panners.slice(from).map(({ positionX, positionY, positionZ }) => [positionX.value, positionY.value, positionZ.value].join()))].sort();
+    const wanted = heads.map(String).sort();
+    sound.listen(ears);
+    // Live, and a review from the player's eyes.
+    for (const cues of [createWorldCueReader({ weapon, live: true }).read(rows(killed, armored), 0), worldTakeCues({ tickRate: 64, frames: Array.from({ length: 20 }, () => ({})) }, rows(killed, armored), { weapon })]) {
+      const [panners, sources] = [made.panners.length, made.sources.length];
+      for (const cue of cues) sound.play(cue);
+      assert.deepEqual(places(panners), wanted, name);
+      assert.equal(made.panners.length - panners, made.sources.length - sources, 'every sample has its own place');
+      assert.ok(made.sources.length > sources);
+    }
+    // An export.
+    const cues = worldTakeCues({ tickRate: 64, frames: Array.from({ length: 20 }, () => ({})) }, rows(killed, armored), { weapon });
+    const timeMap = clipTimeMap(0, 2), offline = new AudioContext();
+    const mix = await sound.prepareMix(exportCueTimes(cues, 0, 2, timeMap), { timeMap, listenerAt: () => ears });
+    output.value = offline.destination;
+    const panners = made.panners.length, sources = made.sources.length;
+    offline.suspend = () => Promise.resolve();
+    offline.resume = () => {};
+    const bus = [];
+    watch(offline);
+    const make = offline.createGain;
+    offline.createGain = () => { const node = make(); bus.push(node); return node; };
+    mix.schedule(offline, offline.destination, 2);
+    await settle();
+    assert.deepEqual(places(panners), wanted, `${name} in an export`);
+    assert.equal(made.panners.length - panners, made.sources.length - sources);
+    // The groups' own levels, and one level for each sample: a second gain beside the panner would be an unpanned share.
+    assert.equal(bus.length, 5 + made.sources.length - sources);
+    assert.equal(flat, 5, 'only the groups go straight to the output');
+    flat = 0;
+  }
+  // Shot in the head himself, the player hears it in his own.
+  const [mine] = planCue(TABLE, { t: 0, world: true, what: 'hit', zone: 'head', armored: true, killed: false, by: 2, actor: -1, pos: [0, 1.6, 0], index: 0 }, ears);
+  assert.equal(mine.pos, null);
+});
+
+test('the falloff of a headshot goes on past the end of the game\'s curve', () => {
+  const curve = headshotCurve([[0.559, 1, -0.08134, -0.08134], [7.576, 0.4292, -0.03756, -0.03756], [27.178, 0, -0.02189, -0.02189]]);
+  let before = Infinity;
+  for (let metres = 0.5; metres < 120; metres += 0.5) {
+    const level = attenuationAt(curve, metres);
+    assert.ok(level > 0 && level <= before + 1e-9, `${metres} m: ${level}`);
+    before = level;
+  }
+  assert.ok(Math.abs(attenuationAt(curve, 7.576) - 0.4292) < 1e-9);
+  assert.equal(headshotCurve(null), null);
 });
 
 test('a sound that has to wait for its wall check starts half muffled and is put right', async t => {

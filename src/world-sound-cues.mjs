@@ -186,7 +186,7 @@ export function createWorldCueReader({ weapon = () => null, walls = () => null, 
         } else if (type === 'death') {
           // A bullet in the head ends the scream, as in CS.
           const known = !derive || rows.some(row => row.type === 'hit' && row.data?.killed && (row.data.actor ?? -1) === actor);
-          if (!known && data.zone) hitRow(t, pos && [pos[0], pos[1] + 1.4, pos[2]], { ...data, killed: true, armored: false, ...(data.weapon === undefined && { weapon: null }) });
+          if (!known && data.zone) hitRow(t, pos && [pos[0], pos[1] + (data.zone === 'head' ? 1.65 : 1.4), pos[2]], { ...data, killed: true, armored: false, ...(data.weapon === undefined && { weapon: null }) });
           if (data.zone !== 'head') event(t, 'Player.Death', pos && [pos[0], pos[1] + 1.4, pos[2]], actor);
         } else if (type === 'melee') {
           event(t, 'Weapon_Knife.HitWall', pos, actor);
