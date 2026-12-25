@@ -1,7 +1,7 @@
 import { Box3, DataTexture, EquirectangularReflectionMapping, Group } from 'three'
 import { loadEmbeddedGlb } from './local-scene.mjs'
 import { prepareLegacyPov } from './legacy-pov.mjs'
-import { fitSpeedloader } from './weapon-rig-extras.mjs'
+import { fitPairMuzzle, fitSpeedloader } from './weapon-rig-extras.mjs'
 import { isPooledTexture } from './asset-textures.mjs'
 import { disposeMapTextureSources, takeTextureSources } from './map-textures.mjs'
 
@@ -231,6 +231,7 @@ export async function loadLocalWeapon(bytes, { maxTextureSize, textureBudget, li
     validateMeshBounds(scene)
     nameAnimationTargets(scene, animations)
     fitSpeedloader(scene)
+    fitPairMuzzle(scene)
     if (maxTextureSize) await limitTextureSize(scene, maxTextureSize)
     await normalizeCs2Materials(scene)
     if (extras) await normalizeCs2Materials(extras)

@@ -148,13 +148,35 @@ def drop_holster_attachments(doc):
         doc["materials"] = kept_materials
 
 
+def skinned_to(doc, bin_data, attributes, joints):
+    """Which vertices of a primitive hang mainly on one of the given joints."""
+    accessors = [doc["accessors"][attributes[name]] for name in ("JOINTS_0", "WEIGHTS_0")]
+    rows = []
+    for accessor in accessors:
+        dtype = np.dtype({5121: "u1", 5123: "<u2", 5126: "<f4"}[accessor["componentType"]])
+        view = doc["bufferViews"][accessor["bufferView"]]
+        stride = view.get("byteStride") or dtype.itemsize * 4
+        rows.append(np.ndarray((accessor["count"], 4), dtype, bin_data,
+                               view.get("byteOffset", 0) + accessor.get("byteOffset", 0), (stride, dtype.itemsize)))
+    main = np.take_along_axis(rows[0], rows[1].argmax(axis=1)[:, None], axis=1)[:, 0]
+    return np.isin(main, joints)
+
+
 def measure_muzzle(doc, bin_data, mesh_indices):
+    """The front of the barrel. A revolver's speedloader waits ahead of the barrel, so whatever hangs on it does not count."""
     front = -np.inf
     clouds = []
+    skins = {node["mesh"]: doc["skins"][node["skin"]]["joints"] for node in doc["nodes"] if "mesh" in node and "skin" in node}
     for index in mesh_indices:
+        loader = [slot for slot, joint in enumerate(skins.get(index, []))
+                  if "loader" in (doc["nodes"][joint].get("name") or "").lower()]
         for primitive in doc["meshes"][index]["primitives"]:
             cloud = positions(doc, bin_data, primitive["attributes"]["POSITION"])
             if cloud is None:
+                continue
+            if loader:
+                cloud = cloud[~skinned_to(doc, bin_data, primitive["attributes"], loader)]
+            if not len(cloud):
                 continue
             clouds.append(cloud)
             front = max(front, float(cloud[:, 2].max()))

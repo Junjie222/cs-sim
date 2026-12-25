@@ -75,6 +75,18 @@ export function fitSpeedloader(model) {
   showSpeedloader(loader, false);
   return true;
 }
+
+// The tip of a Dual Berettas barrel in the frame of that pistol's own bone, in metres.
+const PAIR_MUZZLE = Object.freeze([0.169, 0, 0.0247]);
+/** The hands hold the Dual Berettas far from the bone other guns hang on, so in first person the muzzle rides on the right pistol. */
+export function fitPairMuzzle(model) {
+  const muzzle = model.getObjectByName('Muzzle'), right = model.getObjectByName('Weapon_weapon_r');
+  if (!muzzle || !right || !model.getObjectByName('Weapon_weapon_l')) return false;
+  right.add(muzzle);
+  muzzle.position.set(...PAIR_MUZZLE);
+  muzzle.quaternion.identity();
+  return true;
+}
 /** The speedloader's bone of a model, or null. */
 export const speedloaderOf = model => findSpeedloader(model) ?? null;
 /** Shows the speedloader while the gun reloads. Call it after the rig's animation. */

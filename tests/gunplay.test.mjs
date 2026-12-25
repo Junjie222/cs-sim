@@ -3,7 +3,7 @@ import test from 'node:test';
 import * as THREE from 'three';
 import { AWP_SLOT, createPracticeRange, equipWeapon, OPERATOR_SLOT, setInfiniteAmmo, shotAim, stepPracticeRange, USP_SLOT, WEAPONS, weaponReadySeconds } from '../src/match.mjs';
 import { altFireText, createGunplayOptions, createScopeResume, crosshairBloom, scopeFov, scopeMagnification, scopeOnlyAim, scopeSensitivity } from '../src/gunplay.mjs';
-import { createRigHitboxes, findSilencer, fitSpeedloader, poseSilencer, showSpeedloader, speedloaderOf } from '../src/weapon-rig-extras.mjs';
+import { createRigHitboxes, findSilencer, fitPairMuzzle, fitSpeedloader, poseSilencer, showSpeedloader, speedloaderOf } from '../src/weapon-rig-extras.mjs';
 import { CS2_HITBOXES } from '../src/cs2-hitbox-data.mjs';
 import { HITBOX_FLOATS, stanceHitboxes } from '../src/cs2-hitboxes.mjs';
 import { createBotEsp } from '../src/bot-esp.mjs';
@@ -288,4 +288,28 @@ test("the R8's speedloader only shows while it reloads, and its flash is at the 
   assert.equal(speedloaderOf(nova), null);
   assert.deepEqual([pump.scale.x, muzzle.position.z], [1, -0.5]);
   showSpeedloader(null, true);
+});
+
+test('in first person the Dual Berettas flash at the tip of the right pistol, wherever the hands take it', () => {
+  const pose = () => {
+    const gun = new THREE.Group(), weapon = new THREE.Bone(), right = new THREE.Bone(), left = new THREE.Bone(), muzzle = new THREE.Object3D();
+    weapon.name = 'Weapon_weapon'; right.name = 'Weapon_weapon_r'; left.name = 'Weapon_weapon_l'; muzzle.name = 'Muzzle';
+    muzzle.position.set(0.2187, 0.0092, 0.0968);
+    gun.add(weapon, right, left); weapon.add(muzzle);
+    return { gun, right, left, muzzle };
+  };
+  const { gun, right, muzzle } = pose();
+  assert.equal(fitPairMuzzle(gun), true);
+  right.position.set(0.08, -0.15, -0.52);
+  right.rotation.y = Math.PI / 2;
+  gun.updateMatrixWorld(true);
+  assert.ok(muzzle.getWorldPosition(new THREE.Vector3()).distanceTo(new THREE.Vector3(0.1047, -0.15, -0.689)) < 1e-6);
+  // Every other gun has one weapon bone, and the Shadow Daggers have no muzzle.
+  const single = pose();
+  single.left.removeFromParent();
+  assert.equal(fitPairMuzzle(single.gun), false);
+  assert.equal(single.muzzle.parent.name, 'Weapon_weapon');
+  const daggers = pose();
+  daggers.muzzle.removeFromParent();
+  assert.equal(fitPairMuzzle(daggers.gun), false);
 });
