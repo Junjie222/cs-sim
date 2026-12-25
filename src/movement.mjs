@@ -1,8 +1,8 @@
 import { prestrafe } from './prestrafe.mjs';
 import prepared from './prepared-catalog.cjs';
+import { CS2_WEAPON_DATA } from './cs2-weapon-data.mjs';
 import { flyGrenade, launchGrenade, traceThroughPanes } from './grenade-flight.mjs';
 import { runningPush, slowOnGround } from './ground-push.mjs';
-import { CS2_WEAPON_DATA } from './cs2-weapon-data.mjs';
 
 export const TICK_RATE = 128;
 // One Source unit is one inch (2.54 cm). CS map packs are exported at this scale, so the
@@ -14,7 +14,6 @@ export const PLAYER_RADIUS = 0.32; // CS:GO is 32 units wide (0.41 m); see PLAYI
 // CS:GO hull: 72 units standing, 54 crouched (VDC CS:GO Mapper's Reference). Ducking in the air
 // raises the feet 9 units: 128-tick blocks of 55 (standing) and 64 (jump, then crouch) are reachable.
 export const STAND_HEIGHT = 72 / U;
-export const SURF_SNAP_RISE = 72 / U;
 export const CROUCH_HEIGHT = 54 / U;
 export const AIR_DUCK_LIFT = 9 / U;
 
@@ -177,7 +176,6 @@ export function createPlayer({ x, y, z, yaw = 0, pitch = 0 }) {
     edgebugSkid: false,
     pixelSurfing: false,
     surfBoost: false,
-    surfSnapHeld: false,
     stepOffset: 0,
     airTicks: 0,
     noclipOrigin: null,
@@ -234,7 +232,6 @@ export function toggleNoclip(player, solids) {
   player.edgebugSkid = false;
   player.pixelSurfing = false;
   player.surfBoost = false;
-  player.surfSnapHeld = false;
   player.edgejumpCrouching = false;
   player.stepOffset = 0;
 }
@@ -624,11 +621,11 @@ function airPush(input, along, reach, physics, seconds) {
   return { missing: Math.min(physics.airSpeedCap, goal) - along, gain: physics.airAcceleration * goal * seconds };
 }
 
-function accelerate(player, input, onGround, crouched, physics, velocityModifier, step, speedScale, cs2GroundMovement, excessFriction) {
+function accelerate(player, input, onGround, crouched, physics, velocityModifier, step, cs2GroundMovement, excessFriction) {
   const wish = wishDirection(player, input);
   if (!wish) return;
   const along = player.vx * wish.x + player.vz * wish.z;
-  const reach = speedScale * Math.min(1, wish.magnitude);
+  const reach = Math.min(1, wish.magnitude);
   const { missing, gain } = onGround
     ? groundPush(input, along, reach, crouched, physics, velocityModifier, step, cs2GroundMovement, excessFriction)
     : airPush(input, along, reach, physics, step);
@@ -732,10 +729,7 @@ export function stepPlayer(player, input, solids, { autoHop = false, physics: cu
   if (onGround) player.y = support;
 
   if (onGround || !input.edgejump) player.edgejumpCrouching = false;
-  const snapKeys = Boolean(input.pixelSurf && input.jumpbugAssist && jumpDown);
-  if (!snapKeys) player.surfSnapHeld = false;
-  const jumpbugAssist = !noStand && input.jumpbugAssist && !onGround && player.vy < 0 &&
-    !(snapKeys && player.pixelSurfing);
+  const jumpbugAssist = !noStand && input.jumpbugAssist && !onGround && player.vy < 0;
   const assistRange = player.crouched ? AIR_DUCK_LIFT : Math.max(0.06, (-player.vy + physics.gravity * TICK) * TICK * 2);
   const timedAssist = jumpbugAssist
     && floorBetween(player, player.y - assistRange, solids) !== null;
@@ -758,16 +752,7 @@ export function stepPlayer(player, input, solids, { autoHop = false, physics: cu
   const pixelSurf = Boolean(input.pixelSurf);
   const previousSurfWall = player.pixelSurfing ? player.surfWall : null;
   const wantsHeadTap = input.surfHeadTap && input.crouch && player.crouched && !onGround;
-  // A held combo fires once when a real surf catches. Sweep the full hull
-  // before changing height, then let normal movement recheck the wall above.
-  if (snapKeys && !player.surfSnapHeld && !onGround && previousSurfWall &&
-      touchingSurfWall(player, { x: player.vx, z: player.vz }, height, solids, previousSurfWall)) {
-    player.surfSnapHeld = true;
-    const hit = sweep(player, { x: 0, y: SURF_SNAP_RISE, z: 0 }, height, solids);
-    player.y += SURF_SNAP_RISE * (hit?.time ?? 1);
-    player.vy = 0;
-  }
-  const surfJump = !snapKeys && (input.allowSurfJump || wantsHeadTap) && pixelSurf && player.pixelSurfing && freshJump &&
+  const surfJump = (input.allowSurfJump || wantsHeadTap) && pixelSurf && player.pixelSurfing && freshJump &&
     touchingSurfWall(player, { x: player.vx, z: player.vz }, height, solids, previousSurfWall);
   const surfHeadTap = Boolean(surfJump && wantsHeadTap);
   const headTapRecovering = player.surfHeadTapTicks > 0;
@@ -804,8 +789,7 @@ export function stepPlayer(player, input, solids, { autoHop = false, physics: cu
   const airStrafeAt64 = competitive && !onGround;
   if (!airStrafeAt64 || player.airTicks % 2 === 1) {
     accelerate(player, input, onGround, player.crouched && (input.crouch || !jumpbugAssist), physics,
-      velocityModifier, airStrafeAt64 ? 2 * TICK : TICK, 1,
-      cs2GroundMovement, excessFriction);
+      velocityModifier, airStrafeAt64 ? 2 * TICK : TICK, cs2GroundMovement, excessFriction);
   }
   if (lockedWall) player[`v${lockedWall.axis}`] = 0;
   // The assist skips ground friction, so cap the assisted slide independently

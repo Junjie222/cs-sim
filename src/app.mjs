@@ -2714,7 +2714,6 @@ function applyTeleportPose(pose) {
   player.edgebugSkid = false;
   player.pixelSurfing = false;
   player.surfBoost = false;
-  player.surfSnapHeld = false;
   crouchView = createCrouchView(player);
   resetViewmodelState(viewmodelState, player.grounded);
   previousPose = null;

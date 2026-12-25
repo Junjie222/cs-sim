@@ -123,29 +123,47 @@ test('jumping against a low riser follows the same vertical arc as open ground',
   assert.ok(blocked.z < -1 && speed(blocked) >= 5.9);
 });
 
-test('JB + pixel surf + jump snaps once per hold, preserves speed and respects overhead collision', () => {
-  const wall = { x: 1 + PLAYER_RADIUS, y: 5, z: 0, w: 2, h: 10, d: 30 };
+test('jumpbug, crouch, slide and jump on a pixel surf never lift the player suddenly', () => {
+  const wall = { x: 1 + PLAYER_RADIUS, y: 20, z: 0, w: 2, h: 40, d: 400 };
+  const bits = ['jumpbugAssist', 'crouch', 'jump', 'edgebugAssist'];
+  for (const pixelSurfMode of ['creative', 'realistic']) {
+    for (let mask = 0; mask < 16; mask++) for (const pulse of [0, 1, 7]) {
+      const surf = { pixelSurf: true, pixelSurfMode, allowSurfJump: true, surfHeadTap: true };
+      const player = createPlayer({ x: 0, y: 20, z: 0 });
+      Object.assign(player, { vz: -4, vy: -1 });
+      tick(player, surf, [wall]);
+      assert.ok(player.pixelSurfing);
+      for (let i = 0; i < 2 * TICK_RATE; i++) {
+        const down = !pulse || i % (2 * pulse) < pulse;
+        const before = player.y;
+        tick(player, { ...surf, ...Object.fromEntries(bits.map((key, bit) => [key, down && Boolean(mask & 1 << bit)])) }, [wall]);
+        // A jump's first tick is 2.4 units; ducking in the air lifts the feet 9.
+        const rise = (player.y - before) * SOURCE_UNITS_PER_METER;
+        assert.ok(rise < 12, `${pixelSurfMode} ${mask} pulse ${pulse} tick ${i}: ${rise}`);
+      }
+      assert.ok(Math.abs(player.vz) < 4.01);
+    }
+  }
+});
+
+test('Jumpbug held on a pixel surf leaves its normal jump alone', () => {
+  const wall = { x: 1 + PLAYER_RADIUS, y: 20, z: 0, w: 2, h: 40, d: 400 };
   const surf = { pixelSurf: true, pixelSurfMode: 'creative', allowSurfJump: true };
-  const combo = { ...surf, jumpbugAssist: true, jump: true };
-  const p = createPlayer({ x: 0, y: 2, z: 0 });
-  Object.assign(p, { vz: -4, vy: -1 });
-  tick(p, surf, [wall]);
-  assert.ok(p.pixelSurfing);
-  const low = { ...p }, away = { ...p, x: -1 };
-  const start = p.y;
-  for (let i = 0; i < 40; i++) assert.deepEqual(tick(p, combo, [wall]), []);
-  assert.ok(Math.abs(p.y - start - 72 / SOURCE_UNITS_PER_METER) < 1e-6);
-  assert.equal(p.vz, -4);
-  assert.equal(p.vy, 0);
-  tick(p, surf, [wall]);
-  tick(p, combo, [wall]);
-  assert.ok(Math.abs(p.y - start - 144 / SOURCE_UNITS_PER_METER) < 1e-6);
-  const ceiling = { x: 0, y: 2 + STAND_HEIGHT + 1.55, z: 0, w: 6, h: 0.1, d: 6 };
-  const nearby = (x,z,r,min,max) => [wall, ceiling].filter(s => s.y - s.h / 2 <= max);
-  tick(low, combo, routeSolids(low, nearby));
-  assert.ok(Math.abs(low.y - 3.5) < 1e-6);
-  tick(away, combo, [wall]);
-  assert.ok(away.y < 2);
+  const peak = extra => {
+    const player = createPlayer({ x: 0, y: 20, z: 0 });
+    Object.assign(player, { vz: -4, vy: -1 });
+    tick(player, surf, [wall]);
+    const start = player.y;
+    let top = start;
+    assert.deepEqual(tick(player, { ...surf, ...extra, jump: true }, [wall]), ['jump']);
+    for (let i = 0; i < 60; i++) {
+      tick(player, { ...surf, ...extra, jump: true }, [wall]);
+      top = Math.max(top, player.y);
+    }
+    return top - start;
+  };
+  assert.ok(Math.abs(peak({}) * SOURCE_UNITS_PER_METER - 57) < 0.5);
+  assert.equal(peak({ jumpbugAssist: true }), peak({}));
 });
 
 test('creative pixel surf keeps the extra riser lift on a Space jump', () => {
