@@ -1,0 +1,83 @@
+name: Bug report
+description: Something does not work as it should
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        One bug per issue, please.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What did you expect, and what happened instead? If cs-sim showed a message, copy its text.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to make it happen again
+      placeholder: |
+        1. Play Mirage in Practice
+        2. Press F9, run to A and end the game
+        3. ...
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where does it happen
+      options:
+        - Setting up maps or weapons
+        - Lobby or loading a map
+        - Playing
+        - Editor
+        - Making the video
+        - Somewhere else
+    validations:
+      required: true
+  - type: dropdown
+    id: often
+    attributes:
+      label: How often does it happen
+      options:
+        - Every time
+        - Sometimes
+        - Once so far
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: cs-sim version
+      description: The title of the window shows it. If you run it from source, add the commit from `git log -1 --format=%h`.
+      placeholder: 0.29.43, or 1a2b3c4
+    validations:
+      required: true
+  - type: textarea
+    id: pc
+    attributes:
+      label: Your PC
+      description: Windows version, graphics card, memory and screen size. Say if CS2 is installed.
+      placeholder: Windows 11, RTX 4070, 32 GB, 2560x1440, CS2 installed
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: End of the log
+      description: |
+        For the set-up it is `Documents\cs-sim\setup\setup.log`, for a crash `%APPDATA%\cs-sim\crash.log`. It can have your Windows user name in it. [These lines](https://github.com/Junjie222/cs-sim/blob/master/CONTRIBUTING.md#report-a-bug) take the name out and keep the last 300 lines.
+      render: text
+  - type: textarea
+    id: more
+    attributes:
+      label: Picture, video or take
+      description: Drag files in here. To add a take (`.json`), put it in a zip first if it is large. Please no game files.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you send it
+      options:
+        - label: I read through the log and the files I added, and took out what I don't want public.
+          required: true

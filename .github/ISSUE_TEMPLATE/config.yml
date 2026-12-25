@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Known limits
+    url: https://github.com/Junjie222/cs-sim#known-limits
+    about: Have a look here first. It may be listed already.
+  - name: Report a security problem in private
+    url: https://github.com/Junjie222/cs-sim/security/advisories/new
+    about: For something that should not be public before it is fixed.
