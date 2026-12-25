@@ -1,10 +1,10 @@
 # Developing
 
-[README.md](README.md) says how to build and test. These are the longer checks, for a computer with the maps installed. All of them run off screen.
+[README.md](README.md) says how to build and test. These are the longer checks, for a computer where **Set up maps** has made Mirage and Dust II. All of them run off screen.
 
-After `npm run build`, run `node tools/smoke/benchmark.mjs Mirage practice`, `node tools/smoke/benchmark.mjs Nuke match` or `node tools/smoke/benchmark.mjs Vertigo practice` to test warmup cancellation, completion and return to the original mode with installed maps. The hidden GPU window uses an isolated profile. It writes the summary and per-segment timings to `build/benchmark-<map>-<mode>/result.json`.
+After `npm run build`, run `node tools/smoke/benchmark.mjs Mirage practice` or `node tools/smoke/benchmark.mjs Mirage match` to test warmup cancellation, completion and return to the original mode. The hidden GPU window uses an isolated profile. It writes the summary and per-segment timings to `build/benchmark-<map>-<mode>/result.json`.
 
-Run `node tools/smoke/vertigo-play.mjs` to check both spawn decks, the ladder landing, site clearance and five moving bots against the installed Vertigo collision mesh. Run `node tools/smoke/map-smoke.mjs build/vertigo-review local-vertigo` for Director frame captures.
+Run `node tools/smoke/dust2-bots.mjs` to check that the bots reach both sites of the installed Dust II, without a window. Run `node tools/smoke/map-smoke.mjs build/dust2-review local-dust2` for pictures of the map from a take in the editor.
 
 More checks, all off screen. Run `npm run build` first; all but `map-bots` open the built app:
 
@@ -19,3 +19,5 @@ More checks, all off screen. Run `npm run build` first; all but `map-bots` open 
 | `node tools/smoke/director-layout.mjs <take> <dir> <w>x<h>` | Editor text that does not fit |
 
 The editor's features register their commands, tracks and panels through `src/editor-registry.mjs` (`src/editor-rooms.mjs` says in which section of which tab a panel goes); the menu item, key, settings row, help line and search entry follow from that one description. `src/asset-folders.json` lists every folder of game files the page may ask for; they are served from the library and never packaged, and `tests/packaged-assets.test.mjs` fails when one is. Tests that need game files skip when there are none.
+
+There is also a Tauri version of the app in `src-tauri`, with the same page. `npm run tauri:dev` starts it and `npm run package:tauri` builds it into `release/tauri`; both need Rust. It has no **Set up maps**, so it plays the maps the Electron version has made.

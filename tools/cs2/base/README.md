@@ -48,10 +48,10 @@ The app's own set-up runs these scripts too, see "The maps of the game in one go
 For a library the set-up made, any of the other weapons (12, 33, 36, 42 and 46-90) can be added alone. `<library>` is the cs-sim folder, and the hands come from the weapons in its `shared` folder.
 
 ```sh
-python tools/setup/build-weapon.py --slots 53,80 --cs2 "<CS2>" --s2v "<Source2Viewer-CLI.exe>" --addon "<addon>" --hands "<library>/shared" --stage build/more/stage --work build/more/work
-python $B/build-sounds.py --slots 53,80 --cs2 "<CS2>" --s2v "<Source2Viewer-CLI.exe>" --out build/more/sounds
-python tools/setup/add-weapon.py --library "<library>" --slots 53,80 --stage build/more/stage --sounds build/more/sounds
-node tools/cs2/render-weapon-icons.mjs --maps-dir "<library>" --map shared --out "<library>/game-files/assets/weapon-icons" --slots 53,80
+python tools/setup/build-weapon.py --slots 80,42 --cs2 "<CS2>" --s2v "<Source2Viewer-CLI.exe>" --addon "<addon>" --hands "<library>/shared" --stage build/more/stage --work build/more/work
+python $B/build-sounds.py --slots 80,42 --cs2 "<CS2>" --s2v "<Source2Viewer-CLI.exe>" --out build/more/sounds
+python tools/setup/add-weapon.py --library "<library>" --slots 80,42 --stage build/more/stage --sounds build/more/sounds
+node tools/cs2/render-weapon-icons.mjs --maps-dir "<library>" --map shared --out "<library>/game-files/assets/weapon-icons" --slots 80,42
 ```
 
 The files are the same as those of the tools that make all weapons. `add-weapon.py` writes into `shared` and into the maps the set-up made, and no others; a map made later takes the weapon from `shared`. It can be run again at any time, and without `--slots` it gives the maps what they lack. Exit code 3 of the first and third script: some weapons were left out, and a line says why.

@@ -282,7 +282,7 @@ These sections decide who is in the scene and what they do. The recording itself
 | Shift+L | Play along as an actor |
 | Shift+X | Place the last cue again |
 
-- **People** lists everybody. Pick a person to move, turn, hide or rename them, or to change their team, weapon, finish and who they look at. Drag the handles in the picture. **Reset** makes a recorded person as recorded again.
+- **People** lists everybody. Pick a person to move, turn, hide or rename them, or to change their team, weapon and who they look at. Drag the handles in the picture. **Reset** makes a recorded person as recorded again.
 - **Duplicate** makes somebody who does the same.
 - **Play along** puts you in the scene at the playhead, with three seconds to get ready. **F9** ends it and **Enter** starts again. What you did becomes an actor. The others are pictures of the recording: they do not react, and bullets go through them.
 - **Import a take** adds the player, or everybody, from another take on the same map.
@@ -296,7 +296,7 @@ Limits: 16 actors besides the recorded people, 200 cues, and 3 minutes for one c
 
 The look shows in the editor, in still frames and in the video. The game itself keeps the map's normal light.
 
-- **Presets** start a look: Night, Dusk, Overcast, Rainstorm, Snowfall, Heavy fog, Cinematic, Vivid, CS:GO classic, Noir, Golden hour, Aurora night, Toxic, Neon dusk, Noir with one colour, Dream, VHS tape, Cel shade, White world and Grey world. **Map default** goes back.
+- **Presets** start a look: Night, Dusk, Overcast, Rainstorm, Snowfall, Heavy fog, Cinematic, Vivid, CS:GO classic, Noir, Golden hour, Aurora night, Toxic, Neon dusk, Noir, one colour, Dream, VHS tape, Cel shade, White world and Grey world. **Map default** goes back.
 - **Save and share** keeps your own presets and moves them between takes and computers as files.
 - The sliders cover colour, glow (halation, flare, streak) and the lens (fringe, distortion, vignette, sharpness, grain). Light and weather are in the Scene tab.
 - **Letterbox** adds black bars at 1.85:1, 2:1 or 2.39:1. **Motion blur** blurs with the camera.
@@ -343,7 +343,7 @@ The look shows in the editor, in still frames and in the video. The game itself 
 ## Weapon in hand (Scene tab)
 
 - **Own viewmodel for this take** gives the clip its own field of view, position, bob and sway, whatever your game settings are.
-- **Skins** gives each weapon in the take a finish of its own.
+- **Skins** needs weapon finishes, which the set-up does not make. Without them the weapons keep their stock look.
 
 ## Select, copy and undo
 

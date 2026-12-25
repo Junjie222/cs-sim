@@ -1,14 +1,20 @@
 # cs-sim
 
-Play Counter-Strike movement offline, record it, and turn the recording into a video. It is a Windows app with a practice mode, bots, and a built-in editor with a free camera and camera paths.
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE) ![Platform: Windows x64](https://img.shields.io/badge/platform-Windows_x64-blue.svg)
+
+Play Counter-Strike movement offline, record it, and turn the recording into a video with a free camera and camera paths.
+
+It is a Windows app of its own. It does not connect to a running CS2 or change anything in it, and it only goes online when you press a button that downloads files for a map or a weapon.
 
 This is a fan project. It is not affiliated with Valve, and no game files are included.
 
+If something breaks, [open an issue](https://github.com/Junjie222/cs-sim/issues/new/choose). If you want to help, see [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Features
 
-- Practice on CS2 and CS:GO maps, or play 1v5 against bots
-- KZTimer, competitive, bhop and surf movement, with checkpoints and jump stats
-- CS2's weapons, finishes, gloves and grenades
+- Practice on Mirage and Dust II, or 1v5 against bots
+- KZTimer, competitive, bhop, CS:S and surf movement, with checkpoints and jump stats
+- Rifles, pistols, the AWP, knives and grenades from CS2
 - Free camera, camera paths, cuts and split screen
 - Slow motion, freezes and rewinds
 - Move the people in a recording, or add new ones
@@ -17,9 +23,9 @@ This is a fan project. It is not affiliated with Valve, and no game files are in
 
 ## Start it
 
-There is no download yet, so it has to be run from source. You need Windows 10 or 11, Git and Node.js 24.
+There is no download yet, so it has to be run from source. You need 64-bit Windows 10 or 11, [Git](https://git-scm.com/downloads/win) and [Node.js 24](https://nodejs.org). Open a Command Prompt in the folder where you want to keep it:
 
-```powershell
+```bat
 git clone https://github.com/Junjie222/cs-sim
 cd cs-sim
 npm ci --ignore-scripts
@@ -27,20 +33,36 @@ node node_modules/electron/install.js
 npm start
 ```
 
-After that, `launch.bat` starts it with a double click.
+After that, `launch.bat` starts it with a double click. To update, run `git pull` and then the last three commands again.
 
-## Maps
+## Set up maps
 
-A fresh copy starts with an empty map list, because the maps are Valve's. They have to be made on your own computer from your own copy of the game. [tools/README.md](tools/README.md) says how.
+The maps, weapons and sounds are Valve's, so they are not included. cs-sim makes them on your own computer. The first time, the lobby says "No maps yet". Press **Set up maps**. It starts with Mirage:
 
-Finished maps go into `Documents\cs-sim\maps`. A map without its weapons or players still opens: missing guns and players are not drawn, and a line on the screen says so.
+- If CS2 is installed, cs-sim finds it, or you choose its folder. It only reads that folder and changes nothing in it.
+- If not, it offers to download the files it needs from Steam. They come from Valve's servers, and you don't need a Steam account.
+
+Before anything starts, it shows what it downloads, how much space it needs and about how long it takes:
+
+| | Download | Free space needed | Kept afterwards | Time |
+|---|---|---|---|---|
+| Mirage, with CS2 installed | 184 MB | 3.4 GB | 1.5 GB | about 10 minutes |
+| Mirage, from Steam | 1.5 GB | 4.9 GB | 1.5 GB | about 10 minutes after the download |
+| Then Dust II, with CS2 installed | nothing | 3.1 GB | 450 MB | about 9 minutes |
+| Then Dust II, from Steam | 825 MB | 3.8 GB | 450 MB | about 9 minutes after the download |
+
+It takes longer on a slower computer. 184 MB of the first download are free tools that make the maps, such as Python, FFmpeg and Source 2 Viewer. They go into cs-sim's own folder, and nothing is installed in Windows. The files from Steam are deleted when the map is made.
+
+You can play a map as soon as it is ready. If you close cs-sim before that, the work stops and you can go on later.
+
+**Add maps** in the lobby adds Dust II. **More weapons** in the buy menu (`B`) adds 20 more knives and the decoy grenade, one by one if you like. It shows the size of each.
 
 ## Record and edit
 
 1. Pick a map, a mode and a movement type, and press **Play**.
 2. `F9` starts a recording. `F10` saves the last 15 seconds instead.
-3. **End game** in the pause menu opens the recording in the editor.
-4. Fly with `WASD` and the right mouse button, and press `K` to set a camera key. Move along the timeline, fly on and press `K` again: two keys make a path.
+3. **End game** in the pause menu (`Esc`) opens the recording in the editor.
+4. Fly with `WASD` and the right mouse button, and press `K` to set a camera key. Move along the timeline, fly on and press `K` again: two keys make a path. `F3` plays it.
 5. **Export** at the top right makes the video.
 
 [PLAYING.md](PLAYING.md) has the controls, weapons, movement and settings. [GUIDE.md](GUIDE.md) goes through the editor.
@@ -50,7 +72,7 @@ Finished maps go into `Documents\cs-sim\maps`. A map without its weapons or play
 
 | Key | Does |
 |---|---|
-| `Space` or mouse wheel | Jump, hold for auto bhop |
+| `Space` or mouse wheel | Jump, hold `Space` for auto bhop |
 | `Ctrl`, `Shift` | Crouch, walk |
 | `Mouse 4`, `Mouse 5` | Pixel surf, edgebug (hold to slide) |
 | `Alt` | Edgejump |
@@ -67,15 +89,25 @@ Finished maps go into `Documents\cs-sim\maps`. A map without its weapons or play
 
 | What | Where |
 |---|---|
-| Maps and game files | `Documents\cs-sim` |
+| Maps, weapons and the tools that make them | `Documents\cs-sim` |
 | Recordings you save (`Ctrl+S`) | `Documents\cs-sim\Takes` |
 | The last 12 recordings, saved or not | `%APPDATA%\cs-sim\Recent takes` |
 | Videos | `Videos\cs-sim` |
 | Settings | `%APPDATA%\cs-sim` |
 
+To remove everything, delete those folders and the folder you cloned. Move the recordings and videos you want to keep first. To get about 0.5 GB back and keep the maps, delete only `Documents\cs-sim\setup\tools`. The tools are downloaded again when they are needed.
+
+## Known limits
+
+- Mirage and Dust II are the only maps so far.
+- The weapons have their stock look. There are no weapon finishes or glove skins.
+- It is made for mouse and keyboard. Controllers do not work.
+- Making Dust II takes up to 3 GB of memory.
+- A video can be up to 15 minutes long.
+
 ## Build and test
 
-`npm test` runs the tests. Those that need game files are skipped when there are none. `npm run package:win` makes a portable exe in `release`. It is not signed, so Windows will warn about it. [DEVELOPING.md](DEVELOPING.md) lists the longer checks.
+`npm test` runs the tests. Those that need game files are skipped when there are none. `npm run package:win` makes a portable exe in `release`. It is not signed, so Windows will warn about it. [DEVELOPING.md](DEVELOPING.md) lists the longer checks, and [tools/README.md](tools/README.md) says how maps and weapons are made.
 
 ## Credits
 
