@@ -71,18 +71,65 @@ test('decorative lights and fixtures never become player collision', () => {
   assert.deepEqual(nearbySolids(2, 0, 1, 0.9, 1.6), []);
 });
 
-test('Mirage removes decorative scaffold and tree collision while keeping the path and wall', () => {
+test('scaffolding, trunks and poles stop the player on Mirage, leaves and the fittings up on a pole do not', () => {
+  const stopsAt = (name, material = name, alphaTest = 0) => {
+    const scene = new Scene();
+    box(scene, 'Ground', [0, -0.2, 0], [14, 0.4, 14]);
+    box(scene, `n0_lr0_agg_merge_${name}_0_fragment1`, [1, 1, 0], [0.2, 2, 0.4]);
+    Object.assign(scene.children.at(-1).material, { name: material, alphaTest });
+    box(scene, 'CatwalkWall', [3, 1, 0], [0.2, 2, 1.5]);
+    const player = createPlayer({ x: 0, y: 0, z: 0, yaw: -Math.PI / 2 });
+    const { nearbySolids } = deriveMeshCollision(scene, [], [], 'local-mirage');
+    for (let i = 0; i < 140; i++) stepPlayer(player, { forward: 1 }, nearbySolids(player.x, player.z, 1));
+    assert.ok(player.grounded);
+    return player.x;
+  };
+  for (const solid of ['aztec_scaffolding_system', 'urban_trees_barks01_still', 'mall_trees_barks01', 'urban_palm_trunkdust_animated', 'telephone_pole001']) {
+    const x = stopsAt(solid);
+    assert.ok(x > 0.5 && x < 0.6, `${solid} stopped at ${x}`);
+  }
+  for (const [open, alphaTest] of [['urban_trees_branches03', 0.5], ['mall_trees_branches01', 0.5], ['telephone_pole_addons001', 0]]) {
+    const x = stopsAt(open, open, alphaTest);
+    assert.ok(x > 2.5 && x < 2.6, `${open} stopped at ${x}`);
+  }
+});
+
+test('CS props that are solid in the game stay solid when their name also names a light, water or a decal', () => {
+  const solid = (name, map = 'local-dust2', alphaTest = 0) => {
+    const scene = new Scene();
+    box(scene, 'Ground', [0, -0.2, 0], [14, 0.4, 14]);
+    box(scene, `n0_lr0_agg_merge_${name}_0_fragment1`, [0, 1, 0], [1, 2, 1]);
+    Object.assign(scene.children.at(-1).material, { name, alphaTest });
+    return deriveMeshCollision(scene, [], [], map).nearbySolids(0, 0, 0.6, 0.5, 1.5).length > 0;
+  };
+  for (const name of ['dust_shipping_crate_02_wood_decals', 'dust_shipping_crate_01_painted_decals', 'inferno_crate_wood_light_02', 'dust_light_pole_color',
+    'dust_light_pole_02_color', 'nuke_light_fixture_pole_color', 'light_floodlight', 'overpass_lamp', 'overpass_water_dispenser', 'cable_spool', 'cable_bundle_1b_tintable',
+    'hpe_plaster_trim_light', 'inferno_stone_trim_block_01_light', 'dust_trash_bag_02_color', 'debris_rock_pile_1', 'coop_inflatable_boat_water', 'lamps_off']) {
+    assert.ok(solid(name), name);
+  }
+  assert.ok(solid('flower_barrel', 'local-mirage', 0.5));
+  for (const name of ['inferno_wood_crate_decals_01', 'ceiling_light', 'wall_lamp_bulb', 'light_shop_off', 'wall_wires1', 'cable_kit_01_clean', 'flower_a',
+    'anubis_water_coast', 'composite_debris2', 'nuke_ceiling_light_color', 'recessed_lighting_fixture_color', 'dust_wires_01']) {
+    assert.ok(!solid(name), name);
+  }
+});
+
+test('Mirage keeps the broken plaster out of the way in the holes behind both vents', () => {
   const scene = new Scene();
-  box(scene, 'Ground', [0, -0.2, 0], [14, 0.4, 14]);
-  box(scene, 'n0_lr0_agg_merge_aztec_scaffolding_system_0_fragment1', [1, 1, 0], [0.2, 2, 0.2]);
-  box(scene, 'Props', [2, 1, 0], [0.3, 2, 0.3]);
-  scene.children.at(-1).material.name = 'mall_trees_barks01';
-  box(scene, 'CatwalkWall', [3, 1, 0], [0.2, 2, 1.5]);
-  const player = createPlayer({ x: 0, y: 0, z: 0, yaw: -Math.PI / 2 });
+  box(scene, 'Ground', [-18, -5, -31], [24, 0.4, 24]);
+  const plaster = (position, size) => {
+    box(scene, 'n0_lr0_agg_merge_wall_hole_diffuse_0_fragment1', position, size);
+    scene.children.at(-1).material.name = 'wall_hole_diffuse';
+  };
+  plaster([-11, -1.3, -29.7], [0.2, 0.3, 1]);
+  plaster([-24.7, -4.2, -33.9], [0.8, 0.2, 0.2]);
+  plaster([-25.9, -3.2, -33.9], [0.2, 1.6, 0.2]);
+  plaster([-24.7, -2.4, -33.9], [0.8, 0.2, 0.2]);
   const { nearbySolids } = deriveMeshCollision(scene, [], [], 'local-mirage');
-  for (let i = 0; i < 140; i++) stepPlayer(player, { forward: 1 }, nearbySolids(player.x, player.z, 1));
-  assert.ok(player.x > 2.4 && player.x < 2.6);
-  assert.ok(player.grounded);
+  assert.equal(nearbySolids(-11, -29.7, 0.3, -1.4, -1.2).length, 0, 'the edge of the ladder room hole');
+  assert.equal(nearbySolids(-24.7, -33.9, 0.3, -4.25, -4.15).length, 0, 'the rubble on the sill of the window room hole');
+  assert.ok(nearbySolids(-25.9, -33.9, 0.05, -3.4, -3).length > 0, 'its side');
+  assert.ok(nearbySolids(-24.7, -33.9, 0.3, -2.45, -2.35).length > 0, 'its top');
 });
 
 test('CS climbing ladder models do not block the player walking up to the wall behind them', () => {

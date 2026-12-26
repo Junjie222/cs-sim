@@ -19,7 +19,7 @@ const MAX_OCCUPIED_COLUMNS = 1_200_000;
 const MAX_FLAT_GRID_CELLS = 6_000_000;
 const MAX_COORDINATE = 100_000;
 const EPSILON = 1e-6;
-export const COLLISION_CACHE_VERSION = 16;
+export const COLLISION_CACHE_VERSION = 17;
 const FLOOR_NAME = /(?:floor|ground|terrain|walkway|platform)/i;
 const SPAWN_NAME = /(?:atk|attack(?:er)?)[_\s-]*spawn/i;
 const DECORATION = /(?:^|[_\s])(?:sky(?:box|dome)?|fog|decal|floater|puddle|tiretrack|graffiti|mural|billboard|leaves|foliage|canopy|plant|bush|vine|ivy|flower|grass|papers?|poster|banner|flag|cloth|curtain|cobweb|trash|debris|wires?|cables?|ropes?|chains?|cloud|vfx|fx|water|vista|background|snowpile|lights?|lamps?|lanterns?|fixtures?|chandeliers?|bulbs?|neon|fluorescent|spotlights?|streetlights?|ceiling_?lights?|wall_?lights?)(?:$|[_\s\d])|mesh_overlay/i;
@@ -34,7 +34,11 @@ const MARKER_OWNER = /^(?:BombSpawnLocation|BombDestination|BP_PlayerKillVolume)
 // CS2 climbing ladders are props the player passes through and attaches to; their rails and rungs must
 // not hold the player out from the wall (Nuke's ladders would sit under beams they climb past).
 const CS_CLIMBING_LADDER = /(?:^|_)metal_ladder_\d/i;
-const MIRAGE_SCENERY = /(?:^|_)(?:aztec_scaffolding_system|(?:mall|urban)_trees_(?:barks|branches)\d*|urban_palm_trunkdust|telephone_pole\d*)(?:_|$)/i;
+// The crossbars and insulators up on Mirage's wooden poles; the poles themselves are solid.
+const POLE_FITTINGS = /(?:^|_)telephone_pole_addons\d*(?:_|$)/i;
+// Solid things whose names read like decoration: a pole that carries a light, a crate with its labels painted on, a stone
+// in its light colour. Each was checked against the maps' own collision.
+const CS_SOLID_PROP = /(?:^|_)(?:shipping_crate_\d+_[a-z]+_decals|crate_wood_light|(?:trim|trim_block_\d+)_light|flower_barrel|cable_(?:spool|bundle)|water_dispenser|light_pole|light_fixture_pole|light_floodlight|overpass_lamp|lamps_off|trash_bag|debris_rock_pile|inflatable_boat)(?:_|$)/i;
 // Render-only clutter tracked by model name in the prepared CS map exports.
 const CS_DECORATIVE_PROPS = new Map([
   ['local-mirage', /(?:^|_)(?:garbage_(?:sodacup|metalcan|plasticbottle|glassbottle|spraypaintcan|coffeemug)\d+a|magixx_sauce_bottle_breakable_01a|metalbucket01a|paper_towels)(?:[_.]|$)/i],
@@ -43,11 +47,16 @@ const CS_DECORATIVE_PROPS = new Map([
   // through them instead of stepping up 10-20 cm on each one.
   ['local-train', /(?:^|_)train_tracks_rails_01(?:[_.]|$)/i],
 ]);
-// The B sign and nearby pole share merged render meshes with other panels
-// and railings. Keep only their individual triangles out of player collision.
-const MIRAGE_CATWALK_DECORATION = new Map([
-  ['metal_corrugated03a', new Box3(new Vector3(-12.86, -4.28, -23.12), new Vector3(-11.27, -2.37, -21.53))],
-  ['fence001', new Box3(new Vector3(-13.22, -4.50, -20.28), new Vector3(-13.05, -1.20, -20.16))],
+// Parts of merged render meshes that the game does not have as solid, by material. Only the triangles inside these
+// boxes stay out of player collision: the B sign and the pole beside it, the broken plaster around the hole behind the
+// ladder room vent, and the rubble on the sill of the window room vent.
+const MIRAGE_OPEN = new Map([
+  ['metal_corrugated03a', [new Box3(new Vector3(-12.86, -4.28, -23.12), new Vector3(-11.27, -2.37, -21.53))]],
+  ['fence001', [new Box3(new Vector3(-13.22, -4.50, -20.28), new Vector3(-13.05, -1.20, -20.16))]],
+  ['wall_hole_diffuse', [
+    new Box3(new Vector3(-11.20, -1.58, -31.03), new Vector3(-10.74, 0.70, -28.42)),
+    new Box3(new Vector3(-25.60, -4.42, -34.16), new Vector3(-23.85, -3.50, -33.71)),
+  ]],
 ]);
 
 function landingEdge(ax, az, bx, bz) {
@@ -99,7 +108,9 @@ function inspectMeshes(scene, mapId) {
   scene.traverseVisible(node => {
     if (!node.isMesh || !node.geometry.attributes.position) return;
     const fence = cs && CS_FENCE_PANEL.test(node.material?.name ?? '') && !/mesh_overlay/i.test(node.name);
-    if (!fence && DECORATION.test(node.name) && !(cs && isSurfaceMix(node))) return;
+    const materials = Array.isArray(node.material) ? node.material : [node.material];
+    const solidProp = cs && materials.some(material => CS_SOLID_PROP.test(material?.name ?? ''));
+    if (!fence && !solidProp && DECORATION.test(node.name) && !(cs && isSurfaceMix(node))) return;
     let placement = node;
     while (placement.parent && !placement.userData.mvmSourceMap && !placement.userData.mvmSourceLevel &&
            !placement.userData.mvmSourceOwner && !placement.userData.mvmSourceComponent) placement = placement.parent;
@@ -112,14 +123,12 @@ function inspectMeshes(scene, mapId) {
     if (CS_CLIMBING_LADDER.test(node.name)) return;
     if (decorativeProp && (decorativeProp.test(node.name) || decorativeProp.test(node.parent?.name ?? '') ||
         decorativeProp.test(mvmSourceOwner ?? ''))) return;
-    const materials = Array.isArray(node.material) ? node.material : [node.material];
-    if (materials.every(material => NON_SOLID_ALWAYS.test(material?.name ?? '') && !SOLID_MASK.test(material?.name ?? ''))) return;
-    if (mapId === 'local-mirage' && (MIRAGE_SCENERY.test(node.name) ||
-        materials.every(material => MIRAGE_SCENERY.test(material?.name ?? '')))) return;
-    if (materials.every(material => isNonSolidMaterial(material, fence))) return;
+    if (!solidProp && materials.every(material => NON_SOLID_ALWAYS.test(material?.name ?? '') && !SOLID_MASK.test(material?.name ?? ''))) return;
+    if (cs && POLE_FITTINGS.test(node.name)) return;
+    if (!solidProp && materials.every(material => isNonSolidMaterial(material, fence))) return;
     const materialName = materials[0]?.name;
-    const catwalkDecoration = mapId === 'local-mirage' && materials.every(material => material?.name === materialName)
-      ? MIRAGE_CATWALK_DECORATION.get(materialName)
+    const open = mapId === 'local-mirage' && materials.every(material => material?.name === materialName)
+      ? MIRAGE_OPEN.get(materialName)
       : undefined;
     const attackerLevel = SPAWN_NAME.test(level) || /_Art_Atk\.umap$/i.test(level);
     const floor = FLOOR_NAME.test(node.name) || FLOOR_NAME.test(mvmSourceOwner ?? '') ||
@@ -134,7 +143,7 @@ function inspectMeshes(scene, mapId) {
       if (Math.min(box.min.x, box.min.y, box.min.z) < -MAX_COORDINATE ||
           Math.max(box.max.x, box.max.y, box.max.z) > MAX_COORDINATE) return;
       meshes.push({ geometry: node.geometry, transform: transform.clone(), bounds: box.clone(),
-        ignoredBounds: catwalkDecoration && box.intersectsBox(catwalkDecoration) ? catwalkDecoration : undefined,
+        openParts: open?.filter(part => box.intersectsBox(part)),
         landOnTop: materialName === 'metal_corrugated03a' });
       if (size.x < 1.6 || size.z < 1.6 || size.y > Math.min(size.x, size.z) * 0.7) return;
       box.getCenter(center);
@@ -420,7 +429,7 @@ function collisionGrid(meshes, csMap) {
   let cellVisits = 0;
 
   for (let mIdx = 0; mIdx < meshes.length; mIdx++) {
-    const { geometry, transform, ignoredBounds, landOnTop } = meshes[mIdx];
+    const { geometry, transform, openParts, landOnTop } = meshes[mIdx];
     const position = geometry.attributes.position;
     const index = geometry.index;
     const indexArray = index && !index.isInterleavedBufferAttribute ? index.array : null;
@@ -477,10 +486,9 @@ function collisionGrid(meshes, csMap) {
       const maxX = ax > bx ? (ax > cx ? ax : cx) : (bx > cx ? bx : cx);
       const minZ = az < bz ? (az < cz ? az : cz) : (bz < cz ? bz : cz);
       const maxZ = az > bz ? (az > cz ? az : cz) : (bz > cz ? bz : cz);
-      if (ignoredBounds) {
-        const { min, max } = ignoredBounds;
-        if (minX >= min.x && maxX <= max.x && triMinY >= min.y && triMaxY <= max.y &&
-            minZ >= min.z && maxZ <= max.z) {
+      if (openParts) {
+        if (openParts.some(({ min, max }) => minX >= min.x && maxX <= max.x && triMinY >= min.y && triMaxY <= max.y &&
+            minZ >= min.z && maxZ <= max.z)) {
           const area = (bz - az) * (cx - ax) - (bx - ax) * (cz - az);
           if (landOnTop && triMaxY - triMinY <= EPSILON && area > EPSILON) {
             landingSurfaces.push({
