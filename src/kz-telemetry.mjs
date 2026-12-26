@@ -102,7 +102,6 @@ export function drawSpeedSparkline(ctx, buf, width, height, { refSpeed = 250, pe
   if (buf.count < 2) return;
   const stepX = width / Math.max(1, buf.capacity - 1);
   const startOffset = buf.capacity - buf.count;
-  // Subtle area fill
   ctx.beginPath();
   for (let i = 0; i < buf.count; i += 1) {
     const idx = (buf.head - buf.count + i + buf.capacity) % buf.capacity;
@@ -113,9 +112,13 @@ export function drawSpeedSparkline(ctx, buf, width, height, { refSpeed = 250, pe
   }
   const latestIdx = (buf.head - 1 + buf.capacity) % buf.capacity;
   const latest = buf.values[latestIdx];
+  // It lies on the picture without a box, so it has a thin dark edge like the numbers above it.
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.55)';
+  ctx.lineWidth = 3;
+  ctx.stroke();
   const color = latest >= 300 ? '#7dff8a' : latest >= 252 ? '#5ce8d2' : latest >= 200 ? '#ffe27a' : '#e9ebee';
   ctx.strokeStyle = color;
   ctx.lineWidth = 1.6;
-  ctx.lineJoin = 'round';
   ctx.stroke();
 }
