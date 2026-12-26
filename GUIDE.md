@@ -2,6 +2,8 @@
 
 From an open take to a finished video: every part of the editor and every key. Keys are the defaults; **Settings > Keys** changes most of them.
 
+![A frame from the free camera on Nuke](assets/readme/film-camera.jpg)
+
 If you only remember three keys: **Ctrl+K** searches every action by name, **F1** shows the shortcuts, and **Ctrl+Z** takes back the last step.
 
 ## A clip in ten steps
@@ -293,6 +295,8 @@ These sections decide who is in the scene and what they do. The recording itself
 Limits: 16 actors besides the recorded people, 200 cues, and 3 minutes for one clip. The kill list and the kill feed show only the recorded player's kills. A flashbang cue lights the scene but does not blind the first-person picture.
 
 ## The Look tab
+
+![Motion blur on Train](assets/readme/train-blur.jpg)
 
 The look shows in the editor, in still frames and in the video. The game itself keeps the map's normal light.
 

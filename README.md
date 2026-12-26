@@ -6,20 +6,37 @@ Play Counter-Strike movement offline, record it, and turn the recording into a v
 
 It is a Windows app of its own. It does not connect to a running CS2 or change anything in it, and it only goes online when you press a button that downloads files for a map or a weapon.
 
+![Up the ladder on Nuke and a shot in the air above A, with motion blur](assets/readme/nuke-ladder.webp)
+
 This is a fan project. It is not affiliated with Valve, and no game files are included.
 
 If something breaks, [open an issue](https://github.com/Junjie222/cs-sim/issues/new/choose). If you want to help, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Features
 
-- Practice on Mirage and Dust II, or 1v5 against bots
+- Practice on CS2 and CS:GO maps, or play 1v5 against bots
 - KZTimer, competitive, bhop, CS:S and surf movement, with checkpoints and jump stats
 - Rifles, pistols, the AWP, knives and grenades from CS2
 - Free camera, camera paths, cuts and split screen
 - Slow motion, freezes and rewinds
 - Move the people in a recording, or add new ones
-- Weather, sun, fog, colour and focus
+- Motion blur, focus, colour, weather, sun and fog
 - MP4 up to 4K and PNG frames, or ProRes and DNxHR if ffmpeg is installed
+
+## Clips
+
+All of these were played, recorded and exported in cs-sim.
+
+<table>
+  <tr>
+    <td width="50%"><img src="assets/readme/shot-nuke.webp" alt="A jump shot from the silo on Nuke, seen from the ground"><br>Free camera, Nuke</td>
+    <td width="50%"><img src="assets/readme/shot-lake.webp" alt="Low, tilted camera behind a player on Lake"><br>Free camera, Lake</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="assets/readme/mirage.webp" alt="A jump past the door on Mirage and a shot on landing"><br>First person, Mirage</td>
+    <td width="50%"><img src="assets/readme/train.webp" alt="Turning in the air between the trains on Train"><br>First person, Train</td>
+  </tr>
+</table>
 
 ## Start it
 
@@ -99,8 +116,9 @@ To remove everything, delete those folders and the folder you cloned. Move the r
 
 ## Known limits
 
-- Mirage and Dust II are the only maps so far.
-- The weapons have their stock look. There are no weapon finishes or glove skins.
+- Only Mirage and Dust II can be set up inside the app. Other maps, like the ones in the clips, are made on the command line: see [tools/README.md](tools/README.md).
+- Making a whole map from the Steam download alone has not been tested from start to finish yet. With CS2 installed it works.
+- The set-up makes weapons in their stock look, without finishes or glove skins.
 - It is made for mouse and keyboard. Controllers do not work.
 - Making Dust II takes up to 3 GB of memory.
 - A video can be up to 15 minutes long.

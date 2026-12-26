@@ -2,6 +2,8 @@
 
 Everything about the game side of cs-sim: maps, controls, weapons, movement and settings. [GUIDE.md](GUIDE.md) is about the editor.
 
+![Jumping past the door on Mirage with the shadow daggers](assets/readme/knives-air.jpg)
+
 ## Choose a map
 
 The first time, the lobby has no maps. **Set up maps** makes Mirage on your computer, from an installed CS2 or from files it downloads from Steam. [README.md](README.md#set-up-maps) says how much it downloads and how long it takes. When Mirage is ready, **Add maps** above the pictures adds Dust II. You can play one map while cs-sim makes the next.
@@ -53,6 +55,8 @@ The console lists its commands with `help`.
 
 ## Movement
 
+![Along the A site of Mirage](assets/readme/mirage-a.webp)
+
 **Esc → Movement** picks the physics: CS:GO KZ, CS:GO Comp, Bhop, CS:S or Surf.
 
 The **CS:GO KZTimer** preset uses the settings of the GOKZ KZTimer mode at 128 tick: 6.5 ground acceleration, 100 air acceleration with the 30-unit air wish-speed cap, friction 5 and no stamina. Turning into a strafe on the ground builds a prestrafe toward 276 u/s, and a perfect bhop (a jump on the landing tick) leaves at no more than 380 u/s. Airborne speed is otherwise uncapped. **CS:GO Competitive** uses the Valve defaults: 5.5 acceleration, 12 air acceleration, friction 5.2, a takeoff limit of 1.1 times your weapon's run speed and ladders at 0.78 speed. Its air acceleration steps at 64 Hz, the rate of CS2 and Valve matchmaking, so an air strafe gains what it does there rather than the larger 128-tick amount. It has no stamina, so unlike in the game every bunny hop reaches the full 57 units. A jump that comes down onto the face of a stair riser lands on its tread and keeps its speed, standing in for the clip ramp a Source staircase carries.
@@ -80,6 +84,8 @@ The first map brings the AK-47, M4A4, M4A1-S, AWP, Desert Eagle, USP-S, Glock-18
 **More weapons** below the list adds 20 CS2 knives and the decoy. Tick the ones you want, and it says what they take before anything starts. They are made when you are back in the lobby, and then stand in the buy menu like the others.
 
 ## Guns
+
+![Scoped in the air on Nuke](assets/readme/scope-air.jpg)
 
 The guns use the numbers from CS2's own weapon file: damage by body part, armour, range falloff, fire rate, inaccuracy and recovery, scope zoom and run speed. Right click scopes, stabs, switches the Glock-18 to bursts, or takes the silencer off the USP-S and M4A1-S.
 
