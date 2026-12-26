@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import * as legs from '../src/anim-gait.mjs';
+import * as blood from '../src/blood.mjs';
 import * as accuracy from '../src/cs2-accuracy.mjs';
 import * as damage from '../src/cs2-damage.mjs';
 import * as recoil from '../src/cs2-recoil.mjs';
 import { CS2_WEAPON_DATA } from '../src/cs2-weapon-data.mjs';
 import * as movement from '../src/movement.mjs';
+import * as shots from '../src/shot-log.mjs';
 import * as utility from '../src/utility.mjs';
-import { grenadeResults, shootingResults } from './stored/scenes.mjs';
+import * as hands from '../src/viewmodel-motion.mjs';
+import { bodyResults, grenadeResults, shootingResults } from './stored/scenes.mjs';
 
 const stored = name => JSON.parse(readFileSync(new URL(`./stored/${name}.json`, import.meta.url), 'utf8'));
 
@@ -29,4 +33,10 @@ test('shooting and damage give the stored results', () => {
 
 test('grenades and the ground give the stored results', () => {
   sameNumbers(grenadeResults({ movement, utility }), stored('grenades'), 0);
+});
+
+test('hands, barrel smoke, blood and ladders give the stored results', () => {
+  const before = stored('body'), now = bodyResults({ hands, shots, blood, legs });
+  sameNumbers(now.hands, before.hands, 1e-12, 'hands');
+  for (const part of ['smoke', 'blood', 'ladder']) sameNumbers(now[part], before[part], 0, part);
 });

@@ -188,3 +188,45 @@ function numbersIn(value) {
   if (typeof value !== 'object') return [];
   return (Array.isArray(value) ? value : Object.keys(value).sort().map(key => value[key])).flatMap(numbersIn);
 }
+
+/** The gun in the hands, barrel smoke, blood and the legs on a ladder. */
+export function bodyResults({ hands, shots, blood, legs }) {
+  const next = numbers(17), between = (low, high) => low + next() * (high - low);
+  const out = { hands: [], smoke: [], blood: [], ladder: [] };
+  const guns = [{ category: 'Rifle', reload: 2.5 }, { category: 'Sniper', reload: 3 }, { category: 'Pistol', reload: 2 }, { category: 'Melee', melee: true }];
+  for (let run = 0; run < 24; run++) {
+    const state = hands.createViewmodelState(), speed = between(0, 6);
+    for (let tick = 0; tick < 480; tick++) {
+      const part = Math.floor(tick / 120), player = { vx: part === 0 ? 0 : speed, vz: part === 2 ? speed / 2 : 0, vy: part === 3 ? 3 - (tick - 360) / 20 : 0, grounded: part !== 3, ladder: run % 8 === 7 && part === 2 };
+      hands.stepViewmodelState(state, player, Math.sin(tick / 40 + run) * 0.03, Math.cos(tick / 25) * 0.01, TICK, 0.98, true);
+      if (tick % 24) continue;
+      const pose = { ...player, ...state, pitch: between(-1.5, 1.5), weapon: [9, 40, 1, 0][run % 4], scoped: run % 4 === 1 && run > 12, crouched: run % 5 === 0, viewmodelMotion: run % 3 ? [0.4, 0.25, 0.98, 1, 21] : [0.1, 0.1, 0.98, 1, 5],
+        viewmodelShiftLeftAmt: 0.5, viewmodelShiftRightAmt: 0.25, reloadAge: run % 7 === 0 ? 1 : -1 };
+      out.hands.push(...numbersIn(hands.viewmodelMotion(pose, tick * TICK, run % 6 !== 5, guns[run % 4])));
+    }
+  }
+
+  const heat = shots.createGunHeat();
+  for (let i = 0, seconds = 0; i < 400; i++) out.smoke.push(Number(heat.shot({ seconds: seconds += i % 9 ? 0.1 : between(0, 3), weapon: 9 + Math.floor(i / 50) % 2, shooter: i % 11 === 0 ? 3 : undefined })));
+
+  const cast = (from, direction, reach) => {
+    const axis = [1, 0, 2].find(k => Math.abs(direction[k]) > 0.4 && ((k === 1 ? 0 : Math.sign(direction[k]) * 3) - from[k]) / direction[k] > 0);
+    if (axis === undefined) return null;
+    const distance = ((axis === 1 ? 0 : Math.sign(direction[axis]) * 3) - from[axis]) / direction[axis], normal = [0, 0, 0];
+    normal[axis] = -Math.sign(direction[axis]);
+    return distance <= reach ? { distance, normal } : null;
+  };
+  for (let i = 0; i < 150; i++) {
+    const turn = between(-3, 3), tilt = between(-0.6, 0.2), vector = [Math.cos(tilt) * Math.sin(turn), Math.sin(tilt), Math.cos(tilt) * Math.cos(turn)];
+    out.blood.push(...numbersIn(blood.bloodImpacts({ hit: [between(-1, 1), between(0.5, 1.7), between(-1, 1)], vector, damage: between(1, 60), zone: ['head', 'chest', 'leg'][i % 3], cast })));
+  }
+
+  const tracker = legs.createGaitTracker();
+  for (let tick = 0, y = 0; tick < 900; tick++) {
+    const vy = [0, 1, 4, -3.2, 0.2, 5][Math.floor(tick / 150)];
+    y += vy * TICK;
+    const pose = tracker.step({ y, vy, vx: 0, vz: 0, yaw: 0.2, ladder: true, ladderYaw: 0, grounded: false }, TICK);
+    if (tick % 15 === 0) out.ladder.push(pose.ladderPhase, pose.ladderWeight);
+  }
+  return out;
+}
