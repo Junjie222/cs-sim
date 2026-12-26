@@ -1,6 +1,6 @@
 [package]
 name = "cs-sim"
-version = "0.29.43"
+version = "0.30.0"
 description = "cs-sim: an offline movement sandbox and cinematic replay studio."
 edition = "2021"
 publish = false

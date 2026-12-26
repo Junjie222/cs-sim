@@ -11,5 +11,5 @@ execFileSync(process.execPath, [path.join(root, 'node_modules', '@tauri-apps', '
 fs.mkdirSync(out, { recursive: true });
 fs.copyFileSync(path.join(root, 'src-tauri', 'target', 'release', 'cs-sim.exe'), path.join(out, 'cs-sim.exe'));
 fs.copyFileSync(path.join(root, 'build', 'cursor-guard', 'StrafeCursorGuard.exe'), path.join(out, 'StrafeCursorGuard.exe'));
-for (const notice of ['THIRD_PARTY_NOTICES.md']) fs.copyFileSync(path.join(root, notice), path.join(out, notice));
+for (const notice of ['LICENSE', 'THIRD_PARTY_NOTICES.md']) fs.copyFileSync(path.join(root, notice), path.join(out, notice));
 console.log(`Tauri build: ${path.join(out, 'cs-sim.exe')}`);
