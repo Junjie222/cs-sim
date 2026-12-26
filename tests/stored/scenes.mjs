@@ -230,3 +230,27 @@ export function bodyResults({ hands, shots, blood, legs }) {
   }
   return out;
 }
+
+/** The eye's exposure, fog, lamps and crosshair codes. */
+export function lightResults({ eye, fog, lamps, crosshair }) {
+  const next = numbers(23), between = (low, high) => low + next() * (high - low);
+  const out = { eye: [], fog: [], lamps: [], crosshairs: [] };
+  for (const rate of [0.1, 0.2, 1, 4]) {
+    let exposure = 1;
+    for (let tick = 0; tick < 1500; tick++) {
+      exposure = eye.stepExposure(exposure, [1.3, 0.6, 2.4][Math.floor(tick / 500)], rate, TICK);
+      if (tick % 50 === 0) out.eye.push(exposure);
+    }
+  }
+  for (let i = 0; i < 40; i++) out.fog.push(...fog.source1Fog({ color: [100, 120, 140], start: between(-10, 40), end: between(41, 300), maxDensity: between(0.1, 1.2) }, between(0.3, 2)));
+  for (let i = 0; i < 300; i++) {
+    const facing = between(-3, 3), lamp = [0, 0, 0, 1, 1, 1, i % 4 ? 0 : 1, i % 3 ? 0 : 0.01, i % 5 ? 0.001 : 0, i % 7 ? 0 : 300, Math.sin(facing), 0, Math.cos(facing), 0.8, 0.8 - between(0, 0.7), [0, 1, 2, 5][Math.floor(i / 3) % 4]].slice(0, [10, 13, 16][i % 3]);
+    out.lamps.push(lamps.lampFalloff(lamp, Math.sin(facing + 0.4), 0, Math.cos(facing + 0.4), between(1, 500)));
+  }
+  for (let i = 0; i < 60; i++) {
+    const code = crosshair.crosshairToCode({ color: '#32fa32', length: i % 23, thickness: 1 + i % 7, gap: i / 4 - 7, dot: i % 2 === 0 }, { game: 'csgo', stageHeight: [720, 1080, 1440][i % 3] });
+    const { length, thickness, gap } = crosshair.crosshairFromCode(code);
+    out.crosshairs.push(length, thickness, gap);
+  }
+  return out;
+}

@@ -3,15 +3,19 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import * as legs from '../src/anim-gait.mjs';
 import * as blood from '../src/blood.mjs';
+import * as crosshair from '../src/crosshair.mjs';
+import * as fog from '../src/cs-source1.mjs';
 import * as accuracy from '../src/cs2-accuracy.mjs';
 import * as damage from '../src/cs2-damage.mjs';
 import * as recoil from '../src/cs2-recoil.mjs';
 import { CS2_WEAPON_DATA } from '../src/cs2-weapon-data.mjs';
+import * as eye from '../src/eye-exposure.mjs';
 import * as movement from '../src/movement.mjs';
+import * as lamps from '../src/prop-lamps.mjs';
 import * as shots from '../src/shot-log.mjs';
 import * as utility from '../src/utility.mjs';
 import * as hands from '../src/viewmodel-motion.mjs';
-import { bodyResults, grenadeResults, shootingResults } from './stored/scenes.mjs';
+import { bodyResults, grenadeResults, lightResults, shootingResults } from './stored/scenes.mjs';
 
 const stored = name => JSON.parse(readFileSync(new URL(`./stored/${name}.json`, import.meta.url), 'utf8'));
 
@@ -39,4 +43,10 @@ test('hands, barrel smoke, blood and ladders give the stored results', () => {
   const before = stored('body'), now = bodyResults({ hands, shots, blood, legs });
   sameNumbers(now.hands, before.hands, 1e-12, 'hands');
   for (const part of ['smoke', 'blood', 'ladder']) sameNumbers(now[part], before[part], 0, part);
+});
+
+test('exposure, fog, lamps and crosshair codes give the stored results', () => {
+  const before = stored('light'), now = lightResults({ eye, fog, lamps, crosshair });
+  sameNumbers(now.eye, before.eye, 1e-6, 'eye');
+  for (const part of ['fog', 'lamps', 'crosshairs']) sameNumbers(now[part], before[part], 0, part);
 });
