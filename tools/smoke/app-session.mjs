@@ -12,7 +12,8 @@ export async function launchApp(outDir, { perf = false, benchmark = false, size 
   await fs.mkdir(outDir, { recursive: true });
   const saveDir = path.resolve(outDir, 'saved');
   await fs.mkdir(saveDir, { recursive: true });
-  const electron = path.resolve('node_modules/electron/dist/electron.exe');
+  // CSSIM_ELECTRON names another copy of Electron, for a checkout without its own.
+  const electron = path.resolve(process.env.CSSIM_ELECTRON || 'node_modules/electron/dist/electron.exe');
   const child = spawn(electron, ['.', `--remote-debugging-port=${port}`, `--user-data-dir=${path.resolve(outDir, 'profile')}`, ...extraArgs], {
     env: { ...process.env, STRAFE_SMOKE: '1', STRAFE_SMOKE_SAVE_DIR: saveDir,
       STRAFE_PERF: perf ? '1' : '0', STRAFE_BENCHMARK: benchmark ? '1' : '0', STRAFE_SMOKE_SIZE: size ?? '' }, stdio: ['ignore', 'pipe', 'pipe'],

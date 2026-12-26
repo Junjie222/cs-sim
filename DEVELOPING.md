@@ -11,6 +11,7 @@ More checks, all off screen. Run `npm run build` first; all but `map-bots` open 
 | Command | Checks |
 | --- | --- |
 | `node tools/smoke/map-check.mjs <out folder> <codes...>` | Loads maps and saves two pictures and a JSON per map |
+| `node tools/smoke/map-speed.mjs [codes] [--try no-water,msaa=0]` | How fast maps are drawn, in one table: pictures a second, processor and graphics card time, draws, triangles, shadow maps. Its switches leave out one thing at a time; they are listed at the top of the file |
 | `node tools/smoke/map-bots.mjs <code> [seeds] [seconds]` | Without a window: bots reach every objective; exit 1 below 95%. `TRACE=1` prints where late bots were, `COLLISION_CACHE=<folder>` keeps the collision grid |
 | `node tools/smoke/lobby.mjs [--play <code>]` | The lobby; with `--play` also a failed map load and map change, and the way back |
 | `node tools/smoke/impact-fx.mjs <out> [map code] [names]` | Marks, body hits, sprays, casings and tracers, and a short live fight |
