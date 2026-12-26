@@ -50,23 +50,25 @@ function radarPlayers(replay, tick, hud) {
   return { bots, spotting: { marks, shots }, showAll, now };
 }
 
+/** The held binds as the game writes them, [name, whether it shines], from holdsAt (hud-log.mjs). */
+export const holdTokens = holds => holds ? TOKENS.filter(([, bit]) => holds.held & bit).map(([name, bit]) => [name, Boolean(holds.hit & bit)]) : [];
+
 // How far down the indicators can reach, whatever happens to be on now: what is drawn below them must not jump about.
-function deepestIndicator(hud, { prefs, skip, hasKeys }) {
+function deepestIndicator(hud, { prefs, skip, hasKeys, holds }) {
   let deepest = 0;
   for (const [on, height] of [[prefs.indShowSpeed && !skip.speed, 18.7], [prefs.indShowTakeoff && !skip.jump && hud, 13.2], [prefs.indShowSparkline, 28],
-    [prefs.indShowTech && !skip.holds && hud, 19.8], [prefs.indShowKeys && !skip.keys && hasKeys, 76], [prefs.indShowJumpstats && !skip.jump && hud, 48]]) if (on) deepest += height + 3;
+    [(prefs.indShowTech || holds) && hud, 19.8], [prefs.indShowKeys && !skip.keys && hasKeys, 76], [prefs.indShowJumpstats && !skip.jump && hud, 48]]) if (on) deepest += height + 3;
   return deepest;
 }
 
-function indicators(replay, pose, tick, hud, { prefs, skip, hasKeys }) {
+function indicators(replay, pose, tick, hud, { prefs, skip, hasKeys, holds }) {
   if (!(pose.health === undefined || pose.health > 0)) return null;
-  const holds = prefs.indShowTech && !skip.holds ? holdsAt(replay, tick) : null;
   const age = name => hud?.[`${name}Tick`] === undefined ? Infinity : (tick - hud[`${name}Tick`]) / replay.tickRate;
   return {
     speed: prefs.indShowSpeed && !skip.speed ? Math.round(Math.hypot(pose.vx ?? 0, pose.vz ?? 0) * SOURCE_UNITS_PER_METER) : null,
     takeoff: prefs.indShowTakeoff && !skip.jump && hud?.takeoff > 0 && age('takeoff') < TAKEOFF_SECONDS ? hud.takeoff : null,
     spark: prefs.indShowSparkline ? Math.floor(tick) : null,
-    tokens: holds ? TOKENS.filter(([, bit]) => holds.held & bit).map(([name, bit]) => [name, Boolean(holds.hit & bit)]) : [],
+    tokens: prefs.indShowTech || holds ? holdTokens(holdsAt(replay, tick)) : [],
     keys: prefs.indShowKeys && !skip.keys && hasKeys ? pose.keys ?? 0 : null,
     jump: prefs.indShowJumpstats && !skip.jump && age('jump') < JUMP_SECONDS ? hud.jump : null,
   };
@@ -110,7 +112,8 @@ function csgoHud(replay, pose, tick, hud, { solo, itemFor, labelFor, iconFor, co
  *   style          'csgo', 'indicators' or 'clean', the player's own choice
  *   csMap, solo    a Counter-Strike map shows the indicators in every style; a movement map has no score and money
  *   prefs          the settings of the indicators and the radar, by their names in settings-model.mjs
- *   skip           { speed, keys, jump, holds }: drawn beside the HUD already, so not in it
+ *   skip           { speed, keys, jump }: drawn beside the HUD already, so not in it
+ *   holds          true to have the held binds among the indicators whatever the settings say
  *   hasKeys        false for a take that does not know which keys were held
  *   itemFor, labelFor, iconFor   a weapon slot's data, name and picture
  *   color, alpha, plain          of the CS:GO HUD; plain without the game's pictures
@@ -262,6 +265,27 @@ function sparkline(replay, tick, s) {
   return sparkCanvas;
 }
 
+// The held binds in a row, around `x` or from it to the right.
+function drawTokens(pen, tokens, x, y, face, align = 'center') {
+  const { context } = pen, options = { face, spacing: 0.36, weight: 700 }, widths = tokens.map(([name]) => pen.width(name, 18, options));
+  let at = align === 'left' ? x : x - (widths.reduce((sum, width) => sum + width, 0) + 10 * (tokens.length - 1)) / 2;
+  for (const [i, [name, glows]] of tokens.entries()) {
+    const middle = at + widths[i] / 2;
+    context.save();
+    if (glows) { context.translate(middle, y + 9.9); context.scale(1.08, 1.08); context.translate(-middle, -y - 9.9); }
+    pen.text(name, middle, y, 18, { ...options, align: 'center', line: 19.8, color: glows ? '#ffe478' : '#f5f5f5', shadows: glows ? GLOW : IND_SHADOW });
+    context.restore();
+    at += widths[i] + 10;
+  }
+}
+/** The held binds (holdTokens) by themselves, as they look among the indicators: `x` and `y` in the frame's pixels, `s` pixels per HUD pixel. */
+export function drawHolds(context, tokens, { x, y, s, align, font }) {
+  context.save();
+  context.scale(s, s);
+  drawTokens(penFor(context, s), tokens, x / s, y / s, `${font}, sans-serif`, align);
+  context.restore();
+}
+
 function drawIndicators(pen, model, replay, W, H, font) {
   const { context, s } = pen, x = W / 2, face = `${font}, sans-serif`;
   let y = H / 2 + UNDER_MIDDLE;
@@ -278,16 +302,7 @@ function drawIndicators(pen, model, replay, W, H, font) {
     y += 29;
   }
   if (tokens.length) {
-    const options = { face, spacing: 0.36, weight: 700 }, widths = tokens.map(([name]) => pen.width(name, 18, options));
-    let at = x - (widths.reduce((sum, width) => sum + width, 0) + 10 * (tokens.length - 1)) / 2;
-    for (const [i, [name, glows]] of tokens.entries()) {
-      const middle = at + widths[i] / 2;
-      context.save();
-      if (glows) { context.translate(middle, y + 9.9); context.scale(1.08, 1.08); context.translate(-middle, -y - 9.9); }
-      pen.text(name, middle, y, 18, { ...options, align: 'center', line: 19.8, color: glows ? '#ffe478' : '#f5f5f5', shadows: glows ? GLOW : IND_SHADOW });
-      context.restore();
-      at += widths[i] + 10;
-    }
+    drawTokens(pen, tokens, x, y, face);
     y += 22.8;
   }
   if (keys !== null) {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createHudLog, createHudSampler, eventAge, holdsAt, hudAt, HOLD_BITS, NO_BLOOM, normalizeHudLog, SEES_ALL, shotTickBefore, SURFING, usesEdgeJump } from '../src/hud-log.mjs';
+import { createHudLog, createHudSampler, eventAge, holdsAt, hudAt, HOLD_BITS, NO_BLOOM, normalizeHudLog, SEES_ALL, shotTickBefore, SURFING } from '../src/hud-log.mjs';
 import { createRollingClip, createSampleStore } from '../src/live-sample.mjs';
 import { createCrouchView } from '../src/crouch-view.mjs';
 import { createPlayer } from '../src/movement.mjs';
@@ -49,7 +49,6 @@ test('a take keeps the HUD through its file: only what changed, tick by tick', (
   assert.deepEqual([hudAt(back, 4).paidTick, hudAt(back, 5).paidTick], [4, 5]);
   assert.equal(shotTickBefore(back, 4, 3), 3);
   assert.equal(shotTickBefore(back, 5, 1), -1);
-  assert.equal(usesEdgeJump(back), true);
 });
 
 test('a bind is lit while it is held, and shines after what it is for', () => {
@@ -66,7 +65,6 @@ test('a bind is lit while it is held, and shines after what it is for', () => {
   assert.deepEqual(holdsAt(take, 105), { held: HOLD_BITS.pixelSurf, hit: HOLD_BITS.pixelSurf });
   assert.deepEqual(holdsAt(take, 120), { held: 0, hit: HOLD_BITS.pixelSurf });
   assert.deepEqual(holdsAt(take, 170), { held: 0, hit: 0 });
-  assert.equal(usesEdgeJump(take), false);
   assert.equal(eventAge(take, 'edgebug', 50), Infinity);
 });
 

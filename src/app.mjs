@@ -49,7 +49,7 @@ import { EXPORT_PRESET_FIELDS, EXPORT_PRESETS, matchExportPreset } from './expor
 import { backCueTimes, createBackPlayer } from './back-sound.mjs';
 import { createCueSounds, cuesBetween, exportCueTimes, filmCueTimes, mixTakeAudio, takeSoundCues } from './take-audio.mjs';
 import { captionAlpha, drawClipHud, keyBits, preloadNoticeIcons } from './clip-hud.mjs';
-import { createHudSampler, hasHudLog, HOLD_BITS, holdsAt, hudAt, NO_BLOOM, SEES_ALL, SURFING, usesEdgeJump } from './hud-log.mjs';
+import { createHudSampler, hasHudLog, HOLD_BITS, holdsAt, hudAt, NO_BLOOM, SEES_ALL, SURFING } from './hud-log.mjs';
 import { BULLET, createHudPictures, drawPlayerHud, EMBLEMS, hudRoom, KILL_PIP, playerHud, playerHudKey } from './player-hud.mjs';
 import { takeCuesOf } from './look-cues.mjs';
 import { sceneSettings } from './look-extra.mjs';
@@ -6559,11 +6559,11 @@ const takeWeaponLabel = slot => {
 const takeHudStyle = ({ style } = { style: hudStyle }) => style === 'valorant' ? isCounterStrikeMap(map) || map?.team ? 'indicators' : null : style;
 
 // `look` is the HUD as it was chosen when the film was put on the render list, or as it is now (hud-style.mjs hudLook).
-function playerHudOver(pose, seconds, skip, look) {
+function playerHudOver(pose, seconds, skip, look, holds) {
   const style = takeHudStyle(look);
   if (!style) return null;
   hudFace ??= loadHudFaces().then(redrawTakeHud);
-  const model = playerHud(replay, pose, seconds, { style, csMap: isCounterStrikeMap(map), solo: Boolean(isSoloMap(map)), prefs: look.prefs, skip, radar: true, hasKeys: takeHasKeys(replay),
+  const model = playerHud(replay, pose, seconds, { style, csMap: isCounterStrikeMap(map), solo: Boolean(isSoloMap(map)), prefs: look.prefs, skip, holds, radar: true, hasKeys: takeHasKeys(replay),
     itemFor: slot => weaponFor(map, slot), labelFor: takeWeaponLabel, iconFor: scaleformWeaponIconUrl,
     color: look.color, alpha: look.alpha, plain: look.plain });
   if (!model) return null;
@@ -6579,7 +6579,7 @@ function playerHudOver(pose, seconds, skip, look) {
   };
   // The name of the place is found as the radar is drawn.
   const round = model.radar && { draw: drawRadar, label: () => { drawRadar(takeRadar.canvas?.width ?? 284); return callout.textContent; } };
-  return { key: playerHudKey(model, pose), room: (width, height) => hudRoom(model, width, height),
+  return { key: playerHudKey(model, pose), indicated: style === 'indicators' || isCounterStrikeMap(map), room: (width, height) => hudRoom(model, width, height),
     draw: (context, width, height) => drawPlayerHud(context, model, width, height, { pictures: hudPictures, radar: round, font: hudFont }) };
 }
 // What the HUD needs before a frame with it is saved: the typeface, every picture it can show and the map's radar.
@@ -6609,15 +6609,16 @@ function clipHudState(pose, { playerHud: ownHud, playerHudLook: look = hudLook(h
   const alpha = caption?.text ? clipTime ? captionAlpha(clipTime.seconds, clipTime.duration, caption.timing) : 1 : 0;
   const seconds = pose.replayTime ?? time;
   const worn = Boolean(ownHud && replay && mode === 'pov');
-  const player = worn ? playerHudOver(pose, seconds, { speed: speedo, keys: keys && takeHasKeys(replay), jump, holds }, look) : null;
+  const player = worn ? playerHudOver(pose, seconds, { speed: speedo, keys: keys && takeHasKeys(replay), jump }, look, holds) : null;
   // Like the live crosshair: hidden for unscoped snipers, while scoped, and after death.
   const aiming = (withCrosshair || worn) && mode === 'pov' && !scopeOnlyAim(pose.weapon) && !pose.scopeLevel && !pose.scoped && !(pose.health <= 0);
   const jumped = jump && replay ? jumpShown(takeJumps(replay), seconds) : null;
-  const binds = holds && replay ? holdsAt(replay, Math.min(replay.frames.length - 1, seconds * replay.tickRate)) : null;
+  // The indicators have them already.
+  const binds = holds && replay && !player?.indicated ? holdsAt(replay, Math.min(replay.frames.length - 1, seconds * replay.tickRate)) : null;
   return {
     player, speed: speedo ? speedUnits(pose) : null, jump: jumped && jumpText(jumped), mayJump: Boolean(jump && replay), hud,
     keys: keys && replay && takeHasKeys(replay) ? pose.keys ?? 0 : null,
-    holds: binds && { ...binds, edgejump: usesEdgeJump(replay) },
+    holds: binds,
     crosshair: aiming && crosshairVisible(crosshair.config) ? crosshair.config : null, spread: aiming && worn ? takeCrosshairSpread(pose, seconds) : 0,
     killFeed: (killFeed || (worn && takeHudStyle(look) === 'csgo')) && replay ? clipKillFeed(seconds) : null,
     caption: alpha > 0 ? { text: caption.text, place: caption.place, alpha } : null,

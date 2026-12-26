@@ -53,8 +53,8 @@ test('every style shows its own parts', () => {
 });
 
 test('what is drawn beside the HUD is not in it as well', () => {
-  const { indicators } = shown(45, { skip: { speed: true, keys: true, jump: true, holds: true } });
-  assert.deepEqual([indicators.speed, indicators.takeoff, indicators.keys, indicators.jump, indicators.tokens], [null, null, null, null, []]);
+  const { indicators } = shown(45, { skip: { speed: true, keys: true, jump: true } });
+  assert.deepEqual([indicators.speed, indicators.takeoff, indicators.keys, indicators.jump], [null, null, null, null]);
 });
 
 test('the radar has the enemies the player knew of then', () => {
@@ -108,9 +108,9 @@ test('the overlays beside the HUD keep off it', () => {
   const model = shown(50), room = hudRoom(model, 1920, 1080), parts = { speed: true, keys: true, holds: true };
   const at = movementLayout({ ...parts, room }, 1080, 1920, 1080);
   assert.ok(at.speedY - 1080 * 0.021 >= room.below - 1e-6);
-  assert.ok(at.keysY > at.speedY && Math.abs(at.holdsY - at.keysY - 3.3 * at.unit) < 1e-6);
+  assert.ok(at.keysY > at.speedY && at.holdsY > at.keysY + 3.2 * at.unit);
   const corner = movementLayout({ ...parts, place: 'corner', room }, 1080, 1920, 1080);
-  assert.ok(corner.holdsY + corner.unit <= 1080 - 60);
+  assert.ok(corner.holdsY + 19.8 <= 1080 - 60);
   assert.ok(corner.speedY < corner.keysY && corner.keysY < corner.holdsY);
   // A narrow frame has the bars where the middle is; a wide one does not.
   const [tall, wide] = [[1080, 1920], [1920, 1080]].map(([width, height]) => height - movementLayout({ holds: true, place: 'lower', room }, 1080, width, height).holdsY);
@@ -123,7 +123,7 @@ test('the overlays stay in the frame at every size, and where they were without 
   // With every indicator on, which is the least room there can be.
   for (const [width, height] of [[1920, 1080], [1080, 1920], [1080, 1080], [2560, 1080]]) for (const size of [0.75, 1, 1.5, 2]) for (const jump of [false, true]) for (const speed of [false, true]) {
     const room = hudRoom(shown(50, { prefs: { ...prefs, indShowSparkline: true } }), width, height), scale = Math.sqrt(width * height * 9 / 16), at = movementLayout({ speed, jump, keys: true, holds: true, size, room }, scale, width, height);
-    assert.ok(at.holdsY + at.unit <= height, `${width}x${height} at ${size}`);
+    assert.ok(at.holdsY + scale * at.size * 19.8 / 1080 <= height, `${width}x${height} at ${size}`);
     assert.ok(at.size >= Math.min(size, 0.7) - 1e-9, `${width}x${height} at ${size} is ${at.size}`);
   }
   assert.equal(movementLayout({ speed: true, jump: true, keys: true, size: 2 }, 1080, 1920, 1080).size, 2);
@@ -133,7 +133,7 @@ test('the overlays keep their size while the jump line comes and goes', () => {
   for (const [width, height] of [[1920, 1080], [2560, 1080]]) for (const size of [1, 1.5, 2]) for (const speed of [true, false]) {
     const [without, shows] = [false, true].map(jump => movementLayout({ speed, jump, mayJump: true, keys: true, holds: true, size }, Math.sqrt(width * height * 9 / 16), width, height));
     assert.equal(without.size, shows.size);
-    assert.ok(without.holdsY + without.unit <= height);
+    assert.ok(without.holdsY + without.unit * 0.55 <= height);
   }
 });
 
@@ -160,11 +160,27 @@ test('the crosshair in a picture opens as far as it is told', () => {
   assert.deepEqual([closed[0][1] - open[0][1], open[1][1] - closed[1][1]], [20, 20]);
 });
 
-test('the hold buttons are a row of their own, with edge jump only where it is used', () => {
-  const labels = holds => { const { context, texts } = paper(); drawClipHud(context, { holds }, 1920, 1080); return texts.map(row => row[0]); };
-  assert.deepEqual(labels({ held: HOLD_BITS.jumpbug, hit: 0, edgejump: false }), ['EB', 'JB', 'PX']);
-  assert.deepEqual(labels({ held: 0, hit: 0, edgejump: true }), ['EB', 'JB', 'EJ', 'PX']);
-  assert.deepEqual(labels(null), []);
+test('the hold buttons look as in the game, wherever they are drawn', () => {
+  const drawn = state => { const { context, texts } = paper(); drawClipHud(context, state, 1920, 1080); return texts; };
+  const names = held => [...new Set(drawn({ holds: { held, hit: 0 } }).map(row => row[0]))];
+  assert.deepEqual(names(HOLD_BITS.jumpbug), ['jb']);
+  assert.deepEqual(names(HOLD_BITS.edgebug | HOLD_BITS.jumpbug | HOLD_BITS.pixelSurf), ['eb', 'jb', 'px']);
+  // Nothing at all while no button is held.
+  assert.deepEqual(names(0), []);
+  assert.deepEqual(drawn({ holds: null }), []);
+  // The very same strokes as among the indicators, at the same height when they are alone.
+  const only = { ...prefs, indShowTakeoff: false, indShowSparkline: true, indShowKeys: false, indShowJumpstats: false, indShowTech: false };
+  const inHud = paper();
+  globalThis.OffscreenCanvas ??= class { getContext() { return paper().context; } };
+  drawPlayerHud(inHud.context, shown(35, { style: 'indicators', prefs: only, holds: true }), 1920, 1080, { pictures });
+  assert.deepEqual(inHud.texts.filter(row => row[0] === 'jb').map(row => row.map(value => typeof value === 'number' ? Math.round(value) : value)),
+    drawn({ holds: { held: HOLD_BITS.jumpbug, hit: 0 } }).map(row => row.map(value => typeof value === 'number' ? Math.round(value) : value)));
+});
+
+test('the hold buttons are in the HUD when they are asked for, also with the setting off', () => {
+  const off = { ...prefs, indShowTech: false };
+  assert.deepEqual(shown(35, { prefs: off }).indicators.tokens, []);
+  assert.deepEqual(shown(35, { prefs: off, holds: true }).indicators.tokens, [['jb', false]]);
 });
 
 test('an export with only one of the two has overlays and says so', () => {

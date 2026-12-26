@@ -2,6 +2,7 @@
 // movement key overlay, the held binds, the player's crosshair, a kill feed and a caption. All draw on a 2D canvas so the preview and the export match exactly.
 
 import { drawCrosshair } from './crosshair.mjs';
+import { drawHolds, holdTokens } from './player-hud.mjs';
 import { NOTICE_ICON_IDS } from './notice-icons.mjs';
 import { labelFont, NOTICE, NOTICE_FONT, noticeIconUrl, noticeIconWidth, noticeParts } from './kill-notice.mjs';
 
@@ -61,14 +62,15 @@ export const HUD_PLACES = Object.freeze({ middle: 'Under the middle', lower: 'Bo
 export const HUD_SIZES = Object.freeze([0.75, 1, 1.25, 1.5, 2]);
 const SPEED_SIZE = 0.042, JUMP_SIZE = 0.022, KEY_SIZE = 0.034, KEY_COLUMNS = 3.2, KEY_GAP = 0.1;
 
-// The held movement binds under the keys, as wide as they are: [label, bit of HOLD_BITS in hud-log.mjs]. Edge jump only where it is used.
-const HOLD_CAPS = Object.freeze([['EB', 1], ['JB', 2], ['EJ', 4], ['PX', 8]]);
+// The line of the held movement binds, as high as in the game, and how far under the middle the game has it (player-hud.mjs).
+const HOLD_SIZE = 19.8 / 1080, HOLDS_UNDER = 96.7 / 1080, HOLD_GAP = 0.008;
 
 /**
  * Where the speed number, the jump line and the keys go in a frame: the middles of the two lines of text and the top left of the keys, all
  * `unit`s of `scale` large, and `holdsY` the top of the held binds. In the middle everything hangs from a fixed height; at the bottom it
  * stands on the margin, without gaps for what is not shown. `room` is what the player's HUD keeps for itself (player-hud.mjs hudRoom).
- * `mayJump`: the jump line comes and goes, so the size is the one that fits with it. `size` comes back smaller where the largest one would not leave the held binds or what is moved down for the HUD in the frame.
+ * `mayJump`: the jump line comes and goes, so the size is the one that fits with it.
+ * `size` comes back smaller where the largest one would not leave the held binds or what is moved down for the HUD in the frame.
  */
 export function movementLayout({ place = 'middle', size = 1, speed, jump, mayJump, keys, holds, room }, scale, width, height) {
   if (place === 'middle' && mayJump && !jump) size = movementLayout({ size, speed, jump: true, keys, holds, room }, scale, width, height).size;
@@ -80,16 +82,18 @@ export function movementLayout({ place = 'middle', size = 1, speed, jump, mayJum
     // Under the player's own numbers, not on them.
     const top = speed ? y - k * SPEED_SIZE / 2 : jump ? y - k * JUMP_SIZE / 2 : at.keysY, down = Math.max(0, (room?.below ?? 0) - top);
     if (down) { at.speedY += down; at.jumpY += down; at.keysY += down; }
-    if (holds) at.holdsY = at.keysY + (keys ? (KEY_COLUMNS + KEY_GAP) * unit : 0);
-    const lowest = holds ? at.holdsY + unit : keys ? at.keysY + KEY_COLUMNS * unit : 0;
-    if ((holds || down) && lowest > height - scale * 0.01 && size > 0.5) return movementLayout({ place, size: size - 0.05, speed, jump, keys, holds, room }, scale, width, height);
+    // Under what else is there, or where the game has them.
+    if (holds) at.holdsY = keys ? at.keysY + KEY_COLUMNS * unit + k * HOLD_GAP : jump || mayJump ? at.jumpY + k * (JUMP_SIZE / 2 + HOLD_GAP) : speed ? at.speedY + k * (SPEED_SIZE / 2 + HOLD_GAP)
+      : Math.max(height / 2 + scale * HOLDS_UNDER, room?.below ?? 0);
+    const lowest = holds ? at.holdsY + k * HOLD_SIZE : keys ? at.keysY + KEY_COLUMNS * unit : 0;
+    if ((holds || down) && lowest > height - scale * 0.01 && size > 0.5) return movementLayout({ place, size: size - 0.05, speed, jump, mayJump, keys, holds, room }, scale, width, height);
     return at;
   }
   const margin = scale * 0.05, corner = place === 'corner', lift = room?.lift ?? 0;
   // Above the bars of the player's HUD where it would stand on them.
   let bottom = height - margin - (lift && (corner || width / 2 - KEY_COLUMNS * unit < lift * 9) ? lift : 0);
   const at = { size, unit, x: corner ? margin : width / 2, align: corner ? 'left' : 'center', keysX: corner ? margin : width / 2 - KEY_COLUMNS / 2 * unit };
-  if (holds) { at.holdsY = bottom - unit; bottom = at.holdsY - (keys ? KEY_GAP * unit : k * 0.012); }
+  if (holds) { at.holdsY = bottom - k * HOLD_SIZE; bottom = at.holdsY - k * HOLD_GAP; }
   if (keys) { at.keysY = bottom - KEY_COLUMNS * unit; bottom = at.keysY - k * 0.012; }
   if (jump) { at.jumpY = bottom - k * JUMP_SIZE / 2; bottom -= k * (JUMP_SIZE + 0.01); }
   at.speedY = bottom - k * SPEED_SIZE / 2;
@@ -99,7 +103,7 @@ export function movementLayout({ place = 'middle', size = 1, speed, jump, mayJum
 /**
  * Draws the HUD into a width × height frame. `speed` is in units per second (or null to hide it),
  * `keys` a key bitmask (or null to hide the overlay), `crosshair` the crosshair settings (or null) and `spread` how far it is open, `holds` the held binds
- * { held, hit, edgejump } (or null), `player` the player's own HUD { draw(context, width, height), room(width, height) } (or null),
+ * { held, hit } (or null), `player` the player's own HUD { draw(context, width, height), room(width, height) } (or null),
  * `jump` a line about the last jump (or null), `hud` { place, size, plain } how the four movement ones are drawn,
  * `killFeed` [kill notices (kill-notice.mjs) with an `alpha`] (or null) and `caption` { text, place, alpha } or null.
  */
@@ -136,30 +140,26 @@ export function drawClipHud(context, { speed = null, keys = null, holds = null, 
     context.fillText(jump, at.x, at.jumpY);
   }
   context.textAlign = 'center';
-  if (at && (keys !== null || holds)) {
-    const { unit, keysX: left, keysY: top, holdsY } = at;
+  if (keys !== null) {
+    const { unit, keysX: left, keysY: top } = at;
     context.font = `700 ${Math.round(unit * 0.42)}px ${font}, sans-serif`;
     context.lineWidth = Math.max(1, unit * 0.05);
-    const cap = (label, column, y, span, held, lit = '255, 255, 255') => {
+    const cap = (label, column, y, span, held) => {
       const x = left + column * unit, w = span * unit;
       context.beginPath();
       context.roundRect(x, y, w, unit, unit * 0.14);
-      context.fillStyle = held ? `rgba(${lit}, 0.92)` : 'rgba(10, 12, 16, 0.42)';
+      context.fillStyle = held ? 'rgba(255, 255, 255, 0.92)' : 'rgba(10, 12, 16, 0.42)';
       context.fill();
-      context.strokeStyle = held ? `rgba(${lit}, 0.95)` : 'rgba(255, 255, 255, 0.28)';
+      context.strokeStyle = held ? 'rgba(255, 255, 255, 0.95)' : 'rgba(255, 255, 255, 0.28)';
       context.stroke();
       context.fillStyle = held ? '#101317' : 'rgba(255, 255, 255, 0.55)';
       context.fillText(label, x + w / 2, y + unit / 2 + unit * 0.02);
     };
-    if (keys !== null) for (const [label, bit, column, row, span] of KEY_LAYOUT) cap(label, column, top + row * unit, span, (keys & bit) !== 0);
-    if (holds) {
-      const caps = HOLD_CAPS.filter(([label]) => label !== 'EJ' || holds.edgejump), span = (KEY_COLUMNS - KEY_GAP * (caps.length - 1)) / caps.length;
-      // Yellow for a moment when the bind did what it is for, as in the game.
-      for (const [i, [label, bit]] of caps.entries()) {
-        cap(label, i * (span + KEY_GAP), holdsY, span, (holds.held & bit) !== 0, holds.hit & bit && !hud.plain ? '255, 228, 120' : undefined);
-      }
-    }
+    for (const [label, bit, column, row, span] of KEY_LAYOUT) cap(label, column, top + row * unit, span, (keys & bit) !== 0);
   }
+  // The way the game writes them, only while they are held.
+  const tokens = holdTokens(holds);
+  if (tokens.length) drawHolds(context, hud.plain ? tokens.map(([name]) => [name, false]) : tokens, { x: at.x, y: at.holdsY, s: k / 1080, align: at.align, font });
   if (crosshair) drawCrosshair(context, crosshair, width, height, spread);
   if (killFeed?.length) drawKillFeed(context, killFeed, scale / 1080, width);
   if (caption?.text && caption.alpha > 0) drawCaption(context, caption, font, scale, width, height);

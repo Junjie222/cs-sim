@@ -137,7 +137,6 @@ function statesOf(replay) {
   statesByTake.set(replay, states);
   return states;
 }
-const holding = new WeakMap();
 /** The last state that begins at or before `tick`, as its place in the list; -1 before the first. */
 function placeAt(states, tick) {
   let low = 0, high = states.length;
@@ -162,13 +161,8 @@ export function shotTickBefore(replay, tick, ticks) {
   }
   return -1;
 }
-/** Whether a take knows which binds were held, and whether the edge jump one was used in it at all. */
+/** Whether a take knows what its HUD showed. */
 export const hasHudLog = replay => Boolean(replay?.hud?.rows.length);
-export function usesEdgeJump(replay) {
-  if (!hasHudLog(replay)) return false;
-  if (!holding.has(replay)) holding.set(replay, replay.hud.rows.some(([, { holds = 0 }]) => holds & HOLD_BITS.edgejump));
-  return holding.get(replay);
-}
 
 const ticksByType = new WeakMap();
 /** Seconds since the last event of a type at or before `tick`, Infinity without one. */
