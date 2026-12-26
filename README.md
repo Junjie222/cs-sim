@@ -18,9 +18,9 @@ If something breaks, [open an issue](https://github.com/Junjie222/cs-sim/issues/
 
 - Practice on CS2 and CS:GO maps, or play 1v5 against bots
 - KZTimer, competitive, bhop, CS:S and surf movement, with checkpoints and jump stats
+- Edgebugs, jumpbugs, edgejumps and pixel surfs, each on its own key
 - Rifles, pistols, the AWP, knives and grenades from CS2
-- Free camera, camera paths, cuts and split screen
-- Slow motion, freezes and rewinds
+- Free camera, camera paths, cuts, split screen and slow motion
 - Move the players in a recording, or add new ones
 - Motion blur, depth of field, colour, weather, sun and fog
 - Your HUD, kill feed, crosshair, speed and key hints in the video, if you want them
@@ -107,7 +107,9 @@ You can play a map as soon as it is ready. If you close cs-sim before that, the 
 |---|---|
 | `Space` or mouse wheel | Jump, hold `Space` for auto bhop |
 | `Ctrl`, `Shift` | Crouch, walk |
-| `Mouse 4`, `Mouse 5` | Pixel surf, edgebug (hold to slide) |
+| `Mouse 5` | Edgebug, hold it while you fall towards an edge |
+| Middle mouse | Jumpbug, hold it while you fall |
+| `Mouse 4` | Pixel surf, hold it while you fall along a wall |
 | `Alt` | Edgejump |
 | `Z` | Noclip |
 | `B` | Buy menu |

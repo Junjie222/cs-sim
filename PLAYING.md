@@ -23,9 +23,9 @@ Rounds have no time limit. cs-sim remembers your sensitivity, keys, map, loadout
 | A or D plus mouse in the same direction | Air-strafe |
 | Ctrl | Crouch. For a manual jumpbug, release Ctrl and tap jump just above the floor. |
 | Left Shift | Walk |
-| Middle mouse | Hold during descent to time a jumpbug. |
-| Mouse 5 | Hold to slide with your current momentum and air-strafe input. Release to regain normal grounding and auto-hop. |
-| Mouse 4 | Hold to pixel surf while falling beside a wall with sideways momentum. |
+| Middle mouse | Jumpbug. Hold it while you fall and the jump comes at the right moment. |
+| Mouse 5 | Edgebug. Hold it while you fall towards an edge: you slide over it with your momentum and air-strafe input instead of landing. Release to regain normal grounding and auto-hop. |
+| Mouse 4 | Pixel surf. Hold it while you fall beside a wall with sideways momentum. |
 | Left Alt | Edgejump |
 | Z | Toggle noclip. Fly with WASD and the mouse, or use Space to rise and Ctrl to descend. |
 | V | Toggle the aim assist |
