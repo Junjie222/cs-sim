@@ -38,6 +38,20 @@ export async function warmPasses(renderer, passes, { cancelled = () => false } =
 }
 
 /**
+ * Makes the blurred copies of a reflection picture before anything that shows it is drawn. three makes them in the middle of
+ * the first such draw otherwise, and then goes on counting that draw's textures from where the frame before left off: a
+ * weapon with 12 textures asked for a 17th unit on a card that has 16.
+ */
+export function warmReflection(renderer, reflection) {
+  if (!renderer.isWebGLRenderer || !renderer.compile || !reflection) return;
+  const material = new THREE.MeshStandardMaterial({ envMap: reflection });
+  const geometry = new THREE.PlaneGeometry();
+  renderer.compile(new THREE.Mesh(geometry, material), new THREE.PerspectiveCamera(), new THREE.Scene());
+  geometry.dispose();
+  material.dispose();
+}
+
+/**
  * Prepares the meshes that lie hidden straight in a scene until play shows them, such as the smoke off a hot barrel in the
  * gun's own scene. A program belongs to a scene's lights, so having compiled the same material with the map does not help.
  */

@@ -185,7 +185,7 @@ export function createNativeWeaponLighting() {
   const environment = new DataTexture(pixels, width, height)
   environment.mapping = EquirectangularReflectionMapping
   environment.needsUpdate = true
-  return scene => {
+  const lightWeapon = scene => {
     scene.traverse(node => {
       for (const material of Array.isArray(node.material) ? node.material : [node.material]) {
         if (!material?.isMeshStandardMaterial || !material.metalnessMap && !material.userData.cs2MetalShare) continue
@@ -213,6 +213,8 @@ export function createNativeWeaponLighting() {
       }
     })
   }
+  // The one picture every weapon reflects, for whoever makes it ready before a weapon is drawn.
+  return Object.assign(lightWeapon, { reflection: environment })
 }
 
 // With `textures` (asset-textures.mjs) the model's textures belong to that pool: identical images are shared with the

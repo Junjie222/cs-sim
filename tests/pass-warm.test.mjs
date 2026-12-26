@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
-import { warmHidden } from '../src/pass-warm.mjs';
+import { createNativeWeaponLighting } from '../src/local-weapon.mjs';
+import { warmHidden, warmReflection } from '../src/pass-warm.mjs';
 
 // Records what a warm-up compiles and draws.
 function recorder() {
@@ -53,4 +54,21 @@ test('nothing hidden or a closed map costs no draw', async () => {
   smoke.visible = true;
   await warmHidden(renderer, scene, new THREE.PerspectiveCamera());
   assert.equal(log.compiled.length, 1);
+});
+
+test('the picture weapons reflect is made by a compile, before any weapon is drawn', () => {
+  const lightWeapon = createNativeWeaponLighting();
+  const knife = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshStandardMaterial({ metalnessMap: new THREE.Texture(), name: 'weapon_knife_m9' }));
+  lightWeapon(knife);
+  const asked = [], released = [];
+  warmReflection({ isWebGLRenderer: true, compile(mesh, camera, scene) {
+    assert.ok(scene.isScene && camera.isCamera);
+    mesh.material.addEventListener('dispose', () => released.push(mesh.material));
+    asked.push(mesh.material);
+  } }, lightWeapon.reflection);
+  // three blurs a picture for the standard materials only.
+  assert.ok(asked.length === 1 && asked[0].isMeshStandardMaterial);
+  assert.equal(asked[0].envMap, knife.material.envMap, 'the very picture the weapons use');
+  assert.deepEqual(released, asked, 'the stand-in is let go');
+  assert.doesNotThrow(() => warmReflection({ isWebGLRenderer: true, compile: assert.fail }, undefined));
 });

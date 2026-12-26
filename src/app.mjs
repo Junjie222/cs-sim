@@ -8,6 +8,7 @@ import {
 import { openLocalLibrary } from './local-library.mjs';
 import { disposeLocalWeapon, loadLocalWeapon } from './local-weapon.mjs';
 import { createNativeAssets, IDLE_RELEASE_MS } from './native-assets.mjs';
+import { warmReflection } from './pass-warm.mjs';
 import { prepareLocalMap } from './map-load.mjs';
 import { DEFAULT_WORLD_DETAIL, normalizeWorldDetail, WorldBatchError, worldDetailPixels, worldLayerFiles, worldStreamFile } from './map-world.mjs';
 import { portalArrival, stepAscender, stepLadder, toggleAscender } from './map-traversal.mjs';
@@ -7785,6 +7786,7 @@ function prepareMapGraphics(course) {
     // instead of the first frame of play.
     applyLook(view, motionBlurControl.valueAsNumber);
     applyFrame(view);
+    warmReflection(renderer, nativeAssets.lightWeapon.reflection);
     view.draw(renderer, { ...spawn, weapon, health: 100 }, 'pov', 0);
     if ($('dynamic-resolution').value === 'auto') void framePipeline.warmRebuild(renderer);
     view.warmWorld?.(renderer, { motionBlur: motionBlurControl.valueAsNumber > 0, botEsp: prefs.botEsp })
