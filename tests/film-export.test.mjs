@@ -50,5 +50,5 @@ test('three times supersampling is really drawn at three times', () => {
 
 test('overlays are drawn only when one is asked for', () => {
   assert.equal(hasOverlays({ caption: { text: '' } }), false);
-  assert.equal(hasOverlays({ keys: true, caption: { text: '' } }), true);
+  assert.equal(hasOverlays({ speedo: true, caption: { text: '' } }), true);
 });

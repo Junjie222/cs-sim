@@ -129,7 +129,7 @@ import {
   teleportToCheckpoint, undoLastTeleport,
 } from './kz-tools.mjs';
 import {
-  createSpeedSparkline, drawSpeedSparkline, formatJumpStats, jumpBests, jumpRecord, parseJumpPbs, pushSpeedSparkline, resetSpeedSparkline,
+  createSpeedSparkline, drawSpeedSparkline, jumpBests, jumpRecord, parseJumpPbs, pushSpeedSparkline, resetSpeedSparkline,
 } from './kz-telemetry.mjs';
 import { cleanExportName, exportNameFor } from './export-name.cjs';
 import { takeThrows } from './take-throws.mjs';
@@ -216,8 +216,6 @@ const MAX_TICKS_PER_FRAME = 4;
 const PHYSICS_REVISION = 2;
 const HUD_REVISION = 2;
 const MAX_SIM_MS_PER_FRAME = 10;
-// The jumpstats toast under the crosshair shows jumps from this many units on, also those too short to report.
-const MIN_TOAST_JUMP = 100;
 
 // The settings a new profile starts with
 const USER_DEFAULT_SETTINGS = Object.freeze({
@@ -473,8 +471,6 @@ const liveEye = createLiveEye();
 const reviewEye = createReviewEye({ grid: () => map?.eyeGrid, take: () => replay, editor: () => replayEditor });
 let rollingClipOn = stored.rollingClip ?? USER_DEFAULT_SETTINGS.rollingClip;
 const tickSample = createSampleStore(1);
-let lastJumpToastAt = -Infinity;
-let lastJumpToastData = null;
 let runboostTeammate = null;
 let routeDraft = { waypoints: [] };
 let routeJob;
@@ -687,7 +683,6 @@ if ($('camera').value === 'path') $('camera').value = 'pov';
 $('video-player-hud').checked = stored.videoPlayerHud === true;
 $('video-holds').checked = stored.videoHolds === true;
 $('video-speedo').checked = stored.videoSpeedo === true;
-$('video-keys').checked = stored.videoKeys === true;
 $('video-crosshair').checked = stored.videoCrosshair === true;
 $('video-killfeed').checked = stored.videoKillFeed === true;
 $('video-quick-save').checked = stored.videoQuickSave === true;
@@ -704,7 +699,7 @@ let workspace;
 // The export page's own settings (export-spec.mjs) and its controls (export-page.mjs).
 let exportMore = normalizeExportMore(stored.exportMore);
 let exportPage;
-// Movement keys held this tick, recorded into takes for the key overlay.
+// Movement keys held this tick, recorded into takes for the players' movement and the jump marks.
 let tickKeys = 0;
 // The movement binds held in the last tick (HOLD_BITS).
 let tickHolds = 0;
@@ -1280,7 +1275,6 @@ function settingsSnapshot() {
     videoPlayerHud: $('video-player-hud').checked,
     videoHolds: $('video-holds').checked,
     videoSpeedo: $('video-speedo').checked,
-    videoKeys: $('video-keys').checked,
     videoCrosshair: $('video-crosshair').checked,
     videoKillFeed: $('video-killfeed').checked,
     videoQuickSave: $('video-quick-save').checked,
@@ -2504,8 +2498,6 @@ function startSession(course, requestedMode = lobbyMode) {
   setDevConsoleOpen(false);
   jumpstatOutput.clear();
   devConsole.print(`Map loaded: ${course.name} (${solo ? 'Solo LJ/KZ' : requestedMode})`);
-  lastJumpToastData = null;
-  lastJumpToastAt = -Infinity;
   runboostTeammate = null;
   course.mapProps?.reset();
   atMenu = false;
@@ -4016,17 +4008,13 @@ function resetPosition() {
 
 // Filled again every tick, so timing the jumps allocates nothing.
 const jumpInput = { forward: false, left: false, right: false };
-const jumpOptions = { modeLabel: 'KZT', playerName: '', minDistance: 225, minorDistance: null, showFailed: true };
+const jumpOptions = { modeLabel: 'KZT', playerName: '', minDistance: 225, showFailed: true };
 
 function finishJump(jump) {
   if (jump.newBest) {
     try { localStorage.setItem('kz-jump-pbs', JSON.stringify(jumpPbs)); } catch { /* The record still counts this session. */ }
   }
-  if (prefs.jumpStats.enabled && !jump.minor) jumpstatOutput.publish(jump);
-  if (jump.failed) return;
-  lastJumpToastData = formatJumpStats(jump);
-  lastJumpToastAt = simulated;
-  hudSampler.moments.jump = lastJumpToastData;
+  if (prefs.jumpStats.enabled) jumpstatOutput.publish(jump);
 }
 
 function advance(yawDelta = 0) {
@@ -4195,17 +4183,15 @@ function advance(yawDelta = 0) {
     } else {
       stepCrouchView(crouchView, player, solids, canMove && !climbing && !(kzPaused && isSoloMap(map)));
     }
-    // One tracker times every jump: the report, the stored records and the toast under the crosshair all read its result.
+    // One tracker times every jump: the report and the stored records read its result.
     const { jumpStats } = prefs;
-    const toastJumps = prefs.indShowJumpstats;
-    if (canMove && !planned && (jumpStats.enabled || toastJumps) && !(kzPaused && isSoloMap(map))) {
+    if (canMove && !planned && jumpStats.enabled && !(kzPaused && isSoloMap(map))) {
       jumpInput.forward = forwardInput > 0 && !(ejLatch?.action === 'forward');
       jumpInput.left = nullAd ? strafeInput < 0 : pressed('left');
       jumpInput.right = nullAd ? strafeInput > 0 : pressed('right');
       jumpOptions.modeLabel = jumpstatModeLabel(physicsPreset);
       jumpOptions.playerName = ownPlayerName();
       jumpOptions.minDistance = jumpStats.min;
-      jumpOptions.minorDistance = toastJumps ? MIN_TOAST_JUMP : null;
       jumpOptions.showFailed = jumpStats.failed;
       const jump = stepJumpstatTracker(jumpstatTracker, player, jumpInput, yawDelta, events, jumpOptions);
       if (jump) finishJump(jump);
@@ -4932,7 +4918,7 @@ if ($('msl-bind')) {
 }
 $('left-hand').onchange = () => { needsDraw = true; saveSettings(); refresh(); };
 for (const id of ['video-fps', 'rate', 'video-resolution', 'video-aspect', 'video-quality',
-  'video-speed', 'video-player-hud', 'video-holds', 'video-speedo', 'video-keys', 'video-crosshair', 'video-killfeed', 'video-quick-save', 'video-hide-viewmodel', 'video-audio', 'video-blend', 'video-shutter',
+  'video-speed', 'video-player-hud', 'video-holds', 'video-speedo', 'video-crosshair', 'video-killfeed', 'video-quick-save', 'video-hide-viewmodel', 'video-audio', 'video-blend', 'video-shutter',
   'video-fade-in', 'video-fade-out', 'video-supersample']) {
   $(id).onchange = () => { needsDraw = true; saveSettings(); refreshVideoSummary(); };
 }
@@ -5158,7 +5144,7 @@ $('route-file').onchange = async () => {
 
 // HUD & Indicator controls
 for (const id of ['fake-score-ally', 'fake-score-enemy', 'fake-armor', 'fake-money', 'fake-player-name',
-  'clean-rec-hud', 'ind-show-tech', 'ind-show-speed', 'ind-show-takeoff', 'ind-show-sparkline', 'ind-show-keys', 'ind-show-jumpstats', 'val-show-minimap', 'radar-enemies']) {
+  'clean-rec-hud', 'ind-show-tech', 'ind-show-speed', 'ind-show-takeoff', 'ind-show-sparkline', 'val-show-minimap', 'radar-enemies']) {
   $(id).onchange = () => {
     if (id === 'fake-money') showMoneyChange(setMoney(economy, prefs.fakeMoney));
     saveSettings();
@@ -6409,7 +6395,7 @@ function exportSettings() {
   const { width, height } = $('video-resolution').value === 'custom' ? exportMore : videoSize(Number($('video-resolution').value), $('video-aspect').value);
   const fade = id => FADE_CHOICES.includes(Number($(id).value)) ? Number($(id).value) : 0;
   return { fps, speed, width, height, quality: $('video-quality').value, playerHud: $('video-player-hud').checked, playerHudLook: hudLook(hudStyle, prefs, plainHud()), holds: $('video-holds').checked, speedo: $('video-speedo').checked,
-    keys: $('video-keys').checked, audio: $('video-audio').checked, crosshair: $('video-crosshair').checked,
+    audio: $('video-audio').checked, crosshair: $('video-crosshair').checked,
     killFeed: $('video-killfeed').checked, jump: exportMore.hudJump, hud: { place: exportMore.hudPlace, size: exportMore.hudSize, plain: exportMore.hudPlain },
     blend: normalizeBlend(Number($('video-blend').value), Number($('video-shutter').value)),
     supersample: [1, 1.5, 2, 3].includes(Number($('video-supersample').value)) ? Number($('video-supersample').value) : 1,
@@ -6504,7 +6490,7 @@ function refreshReviewOverlays(pose, choice) {
   const w = Math.max(1, Math.round(cssWidth * ratio));
   const h = Math.max(1, Math.round(cssHeight * ratio));
   const caption = state.caption && `${state.caption.text}:${state.caption.place}:${state.caption.alpha.toFixed(2)}`;
-  const key = `${w}x${h}:${state.player?.key ?? ''}:${state.speed}:${state.keys}:${state.holds?.held}/${state.holds?.hit}:${state.jump}:${state.hud?.place}${state.hud?.size}${state.hud?.plain}:${caption}:${state.crosshair ? JSON.stringify([state.crosshair, state.spread]) : ''}:` +
+  const key = `${w}x${h}:${state.player?.key ?? ''}:${state.speed}:${state.holds?.held}/${state.holds?.hit}:${state.jump}:${state.hud?.place}${state.hud?.size}${state.hud?.plain}:${caption}:${state.crosshair ? JSON.stringify([state.crosshair, state.spread]) : ''}:` +
     (state.killFeed ? JSON.stringify(state.killFeed) : '');
   if (key === lastHudState) return;
   lastHudState = key;
@@ -6532,12 +6518,6 @@ function clipKillFeed(t) {
 
 function speedUnits(pose) { return Math.round(Math.hypot(pose.vx ?? 0, pose.vz ?? 0) * SOURCE_UNITS_PER_METER); }
 
-const takesWithKeys = new WeakMap();
-function takeHasKeys(take) {
-  if (!takesWithKeys.has(take)) takesWithKeys.set(take, take.frames.some(frame => frame.keys));
-  return takesWithKeys.get(take);
-}
-
 let hudFont;
 // The player's own HUD over a take (player-hud.mjs): its pictures, and a radar of its own beside the one of the running game.
 const redrawTakeHud = () => { lastHudState = ''; needsDraw = true; };
@@ -6563,7 +6543,7 @@ function playerHudOver(pose, seconds, skip, look, holds) {
   const style = takeHudStyle(look);
   if (!style) return null;
   hudFace ??= loadHudFaces().then(redrawTakeHud);
-  const model = playerHud(replay, pose, seconds, { style, csMap: isCounterStrikeMap(map), solo: Boolean(isSoloMap(map)), prefs: look.prefs, skip, holds, radar: true, hasKeys: takeHasKeys(replay),
+  const model = playerHud(replay, pose, seconds, { style, csMap: isCounterStrikeMap(map), solo: Boolean(isSoloMap(map)), prefs: look.prefs, skip, holds, radar: true,
     itemFor: slot => weaponFor(map, slot), labelFor: takeWeaponLabel, iconFor: scaleformWeaponIconUrl,
     color: look.color, alpha: look.alpha, plain: look.plain });
   if (!model) return null;
@@ -6599,17 +6579,16 @@ function takeCrosshairSpread(pose, seconds) {
     bloom: hud.bloom === NO_BLOOM ? undefined : hud.bloom * (crosshair.config.screenHeight ?? 1080) / 1080 });
 }
 
-// What the clip HUD shows for a pose: the player's own HUD, the speed counter, the key overlay (takes recorded before keys were saved
-// have none), the held binds, the crosshair in first person and the caption. `clipTime` ({ seconds, duration } into the rendered
-// clip) times a start or end caption; without it the caption shows in full. `mode` is the camera mode drawn. Nothing is there twice:
+// What the clip HUD shows for a pose: the player's own HUD, the speed counter, the held binds, the crosshair in first person
+// and the caption. `clipTime` ({ seconds, duration } into the rendered clip) times a start or end caption; without it the caption shows in full. `mode` is the camera mode drawn. Nothing is there twice:
 // what is asked for by itself keeps its own place and leaves the player's HUD.
-function clipHudState(pose, { playerHud: ownHud, playerHudLook: look = hudLook(hudStyle, prefs, plainHud()), speedo, keys, holds, jump, hud, crosshair: withCrosshair, killFeed, caption }, clipTime = null,
+function clipHudState(pose, { playerHud: ownHud, playerHudLook: look = hudLook(hudStyle, prefs, plainHud()), speedo, holds, jump, hud, crosshair: withCrosshair, killFeed, caption }, clipTime = null,
   mode = elements.camera.value) {
   hudFont ??= getComputedStyle($('ind-speed')).fontFamily || 'Verdana';
   const alpha = caption?.text ? clipTime ? captionAlpha(clipTime.seconds, clipTime.duration, caption.timing) : 1 : 0;
   const seconds = pose.replayTime ?? time;
   const worn = Boolean(ownHud && replay && mode === 'pov');
-  const player = worn ? playerHudOver(pose, seconds, { speed: speedo, keys: keys && takeHasKeys(replay), jump }, look, holds) : null;
+  const player = worn ? playerHudOver(pose, seconds, { speed: speedo, jump }, look, holds) : null;
   // Like the live crosshair: hidden for unscoped snipers, while scoped, and after death.
   const aiming = (withCrosshair || worn) && mode === 'pov' && !scopeOnlyAim(pose.weapon) && !pose.scopeLevel && !pose.scoped && !(pose.health <= 0);
   const jumped = jump && replay ? jumpShown(takeJumps(replay), seconds) : null;
@@ -6617,7 +6596,6 @@ function clipHudState(pose, { playerHud: ownHud, playerHudLook: look = hudLook(h
   const binds = holds && replay && !player?.indicated ? holdsAt(replay, Math.min(replay.frames.length - 1, seconds * replay.tickRate)) : null;
   return {
     player, speed: speedo ? speedUnits(pose) : null, jump: jumped && jumpText(jumped), mayJump: Boolean(jump && replay), hud,
-    keys: keys && replay && takeHasKeys(replay) ? pose.keys ?? 0 : null,
     holds: binds,
     crosshair: aiming && crosshairVisible(crosshair.config) ? crosshair.config : null, spread: aiming && worn ? takeCrosshairSpread(pose, seconds) : 0,
     killFeed: (killFeed || (worn && takeHudStyle(look) === 'csgo')) && replay ? clipKillFeed(seconds) : null,
@@ -8345,12 +8323,6 @@ const indicatorEls = {
   takeoff: $('ind-takeoff'),
   sparkline: $('ind-sparkline'),
   sparklineCtx: $('ind-sparkline')?.getContext('2d') ?? null,
-  keys: $('ind-keys'),
-  keyEls: [...document.querySelectorAll('#ind-keys .ih-k')],
-  jumpToast: $('ind-jump-toast'),
-  jumpHead: $('ind-jump-head'),
-  jumpPb: $('ind-jump-pb'),
-  jumpDetail: $('ind-jump-detail'),
   eb: { el: $('ind-eb'), glow: null },
   jb: { el: $('ind-jb'), glow: null },
   ej: { el: $('ind-ej'), glow: null },
@@ -8413,30 +8385,7 @@ function renderIndicators(pose, isLive) {
   if (showSparkline && indicatorEls.sparklineCtx) {
     drawSpeedSparkline(indicatorEls.sparklineCtx, speedSparkline, indicatorEls.sparkline.width, indicatorEls.sparkline.height);
   }
-
-  const showKeys = Boolean(indicatorEls.keys && prefs.indShowKeys);
-  setHudHidden(indicatorEls.keys, !showKeys);
-  if (showKeys) {
-    const bits = tickKeys;
-    if (bits !== lastIndKeyBits) {
-      lastIndKeyBits = bits;
-      for (let i = 0; i < indicatorEls.keyEls.length; i += 1) {
-        const el = indicatorEls.keyEls[i];
-        el.classList.toggle('on', (bits & Number(el.dataset.k)) !== 0);
-      }
-    }
-  }
-
-  const showJump = Boolean(indicatorEls.jumpToast && prefs.indShowJumpstats && lastJumpToastData &&
-    simulated - lastJumpToastAt >= 0 && simulated - lastJumpToastAt < 2.8);
-  setHudHidden(indicatorEls.jumpToast, !showJump);
-  if (showJump && lastJumpToastData) {
-    setHudText(indicatorEls.jumpHead, lastJumpToastData.headline);
-    setHudText(indicatorEls.jumpDetail, lastJumpToastData.detail);
-    setHudHidden(indicatorEls.jumpPb, !lastJumpToastData.isNewPb);
-  }
 }
-let lastIndKeyBits = -1;
 
 const frameEls = {
   viewmodelFov: $('viewmodel-fov'),

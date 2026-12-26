@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { HULL_EDGE_BONUS, createJumpstatTracker, stepJumpstatTracker } from '../src/kz-jumpstats.mjs';
 import {
-  createSpeedSparkline, formatJumpStats, jumpBests, jumpRecord, parseJumpPbs, pushSpeedSparkline, resetSpeedSparkline,
+  createSpeedSparkline, jumpBests, jumpRecord, parseJumpPbs, pushSpeedSparkline, resetSpeedSparkline,
 } from '../src/kz-telemetry.mjs';
 import { SOURCE_UNITS_PER_METER, TICK } from '../src/movement.mjs';
 
@@ -58,7 +58,6 @@ test('the tracker raises the stored records itself, and the toast reads the same
   const longer = jump(300);
   assert.equal(longer.isPB && longer.newBest, true);
   assert.equal(store['local-mirage']['KZT:LJ'], longer.distance);
-  assert.deepEqual(formatJumpStats(longer), { headline: `LJ ${longer.distance.toFixed(1)} u`, detail: 'PRE 300 · PEAK 300 · 0% SYNC · 1 STR', isNewPb: true });
 
   assert.equal(jump(200), null, 'a short jump is not reported');
   const minor = jump(200, { minorDistance: 100 });

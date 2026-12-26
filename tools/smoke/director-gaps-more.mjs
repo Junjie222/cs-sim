@@ -217,7 +217,7 @@ try {
   });
   await part('overlays', async () => {
     await page('export');
-    for (const id of ['video-speedo', 'video-keys']) await evaluate(`document.getElementById('${id}').checked || document.getElementById('${id}').click(), true`);
+    for (const id of ['video-speedo']) await evaluate(`document.getElementById('${id}').checked || document.getElementById('${id}').click(), true`);
     const at = 3.9, out = {};
     for (const [name, place, size] of [['under', null, null], ['bottom', 'bottom', '1.5'], ['corner', 'corner', '1']]) {
       if (place) { await row('Take-off', true, '#editor-export'); await row('Overlay place', place, '#editor-export'); await row('Overlay size', size, '#editor-export'); }

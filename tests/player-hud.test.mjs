@@ -11,11 +11,11 @@ import { crosshairRects } from '../src/crosshair.mjs';
 import { cleanHudLook, hudLook } from '../src/hud-style.mjs';
 import { cleanSettings } from '../src/render-rows.mjs';
 
-const prefs = { indShowTech: true, indShowSpeed: true, indShowTakeoff: true, indShowSparkline: false, indShowKeys: true, indShowJumpstats: true, valShowMinimap: true };
+const prefs = { indShowTech: true, indShowSpeed: true, indShowTakeoff: true, indShowSparkline: false, valShowMinimap: true };
 const still = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, yaw: 0, pitch: 0, grounded: true, crouched: false };
 const gun = WEAPONS.findIndex(row => row.magazine === 30);
 const base = { holds: 0, ammo: 30, reserve: 90, primary: gun, sidearm: 1, melee: 12, grenade: -1, armor: 100, money: 800, ct: 8, t: 6, ctAlive: 1, tAlive: 5, round: 3, winner: 0, kills: 0, bloom: 0, seen: 0 };
-const options = more => ({ style: 'csgo', csMap: true, solo: false, prefs, skip: {}, radar: true, hasKeys: true, itemFor: slot => WEAPONS[slot], labelFor: slot => WEAPONS[slot].name, iconFor: () => null, color: '#96c8ff', alpha: 0.72, plain: true, ...more });
+const options = more => ({ style: 'csgo', csMap: true, solo: false, prefs, skip: {}, radar: true, itemFor: slot => WEAPONS[slot], labelFor: slot => WEAPONS[slot].name, iconFor: () => null, color: '#96c8ff', alpha: 0.72, plain: true, ...more });
 
 // 200 ticks: a jump at 40, a jumpbug held 30-90, shots at 100 and 101, an enemy seen 0-60, a payment at 120.
 function record(old = false) {
@@ -53,8 +53,8 @@ test('every style shows its own parts', () => {
 });
 
 test('what is drawn beside the HUD is not in it as well', () => {
-  const { indicators } = shown(45, { skip: { speed: true, keys: true, jump: true } });
-  assert.deepEqual([indicators.speed, indicators.takeoff, indicators.keys, indicators.jump], [null, null, null, null]);
+  const { indicators } = shown(45, { skip: { speed: true, jump: true } });
+  assert.deepEqual([indicators.speed, indicators.takeoff], [null, null]);
 });
 
 test('the radar has the enemies the player knew of then', () => {
@@ -105,35 +105,35 @@ test('the HUD is inside the frame at every shape and leaves the canvas as it was
 });
 
 test('the overlays beside the HUD keep off it', () => {
-  const model = shown(50), room = hudRoom(model, 1920, 1080), parts = { speed: true, keys: true, holds: true };
+  const model = shown(50), room = hudRoom(model, 1920, 1080), parts = { speed: true, holds: true };
   const at = movementLayout({ ...parts, room }, 1080, 1920, 1080);
   assert.ok(at.speedY - 1080 * 0.021 >= room.below - 1e-6);
-  assert.ok(at.keysY > at.speedY && at.holdsY > at.keysY + 3.2 * at.unit);
+  assert.ok(at.holdsY > at.speedY + 1080 * 0.021);
   const corner = movementLayout({ ...parts, place: 'corner', room }, 1080, 1920, 1080);
   assert.ok(corner.holdsY + 19.8 <= 1080 - 60);
-  assert.ok(corner.speedY < corner.keysY && corner.keysY < corner.holdsY);
+  assert.ok(corner.speedY < corner.holdsY);
   // A narrow frame has the bars where the middle is; a wide one does not.
   const [tall, wide] = [[1080, 1920], [1920, 1080]].map(([width, height]) => height - movementLayout({ holds: true, place: 'lower', room }, 1080, width, height).holdsY);
   assert.ok(Math.abs(tall - wide - 60) < 1e-6);
   // Without the HUD nothing moves.
-  assert.deepEqual(movementLayout({ speed: true, keys: true }, 1080, 1920, 1080), movementLayout({ speed: true, keys: true, room: undefined }, 1080, 1920, 1080));
+  assert.deepEqual(movementLayout({ speed: true }, 1080, 1920, 1080), movementLayout({ speed: true, room: undefined }, 1080, 1920, 1080));
 });
 
 test('the overlays stay in the frame at every size, and where they were without the new row', () => {
   // With every indicator on, which is the least room there can be.
   for (const [width, height] of [[1920, 1080], [1080, 1920], [1080, 1080], [2560, 1080]]) for (const size of [0.75, 1, 1.5, 2]) for (const jump of [false, true]) for (const speed of [false, true]) {
-    const room = hudRoom(shown(50, { prefs: { ...prefs, indShowSparkline: true } }), width, height), scale = Math.sqrt(width * height * 9 / 16), at = movementLayout({ speed, jump, keys: true, holds: true, size, room }, scale, width, height);
+    const room = hudRoom(shown(50, { prefs: { ...prefs, indShowSparkline: true } }), width, height), scale = Math.sqrt(width * height * 9 / 16), at = movementLayout({ speed, jump, holds: true, size, room }, scale, width, height);
     assert.ok(at.holdsY + scale * at.size * 19.8 / 1080 <= height, `${width}x${height} at ${size}`);
     assert.ok(at.size >= Math.min(size, 0.7) - 1e-9, `${width}x${height} at ${size} is ${at.size}`);
   }
-  assert.equal(movementLayout({ speed: true, jump: true, keys: true, size: 2 }, 1080, 1920, 1080).size, 2);
+  assert.equal(movementLayout({ speed: true, jump: true, size: 2 }, 1080, 1920, 1080).size, 2);
 });
 
 test('the overlays keep their size while the jump line comes and goes', () => {
   for (const [width, height] of [[1920, 1080], [2560, 1080]]) for (const size of [1, 1.5, 2]) for (const speed of [true, false]) {
-    const [without, shows] = [false, true].map(jump => movementLayout({ speed, jump, mayJump: true, keys: true, holds: true, size }, Math.sqrt(width * height * 9 / 16), width, height));
+    const [without, shows] = [false, true].map(jump => movementLayout({ speed, jump, mayJump: true, holds: true, size }, Math.sqrt(width * height * 9 / 16), width, height));
     assert.equal(without.size, shows.size);
-    assert.ok(without.holdsY + without.unit * 0.55 <= height);
+    assert.ok(without.holdsY + Math.sqrt(width * height * 9 / 16) * without.size * 19.8 / 1080 <= height);
   }
 });
 
@@ -141,11 +141,6 @@ test('the overlays beside the HUD do not jump when the player dies', () => {
   const dead = playerHud(take, { ...sampleReplay(take, 50 / 128), health: 0 }, 50 / 128, options({ style: 'indicators' }));
   assert.equal(dead.indicators, null);
   assert.deepEqual(hudRoom(dead, 1920, 1080), hudRoom(shown(50, { style: 'indicators' }), 1920, 1080));
-});
-
-test('a take that does not know the keys has no key caps', () => {
-  assert.equal(shown(50, { hasKeys: false }).indicators.keys, null);
-  assert.equal(shown(50).indicators.keys, 0);
 });
 
 test('a film on the render list keeps the HUD it was added with', () => {
@@ -169,7 +164,7 @@ test('the hold buttons look as in the game, wherever they are drawn', () => {
   assert.deepEqual(names(0), []);
   assert.deepEqual(drawn({ holds: null }), []);
   // The very same strokes as among the indicators, at the same height when they are alone.
-  const only = { ...prefs, indShowTakeoff: false, indShowSparkline: true, indShowKeys: false, indShowJumpstats: false, indShowTech: false };
+  const only = { ...prefs, indShowTakeoff: false, indShowSparkline: true, indShowTech: false };
   const inHud = paper();
   globalThis.OffscreenCanvas ??= class { getContext() { return paper().context; } };
   drawPlayerHud(inHud.context, shown(35, { style: 'indicators', prefs: only, holds: true }), 1920, 1080, { pictures });

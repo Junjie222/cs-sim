@@ -4,7 +4,7 @@ export const HUD_STYLES = Object.freeze(['csgo', 'indicators', 'valorant', 'clea
 export const DEFAULT_HUD_STYLE = 'csgo';
 
 /** The choices a film with the player's HUD is drawn by, by their names in settings-model.mjs. */
-export const HUD_LOOK_PREFS = Object.freeze(['indShowTech', 'indShowSpeed', 'indShowTakeoff', 'indShowSparkline', 'indShowKeys', 'indShowJumpstats', 'valShowMinimap']);
+export const HUD_LOOK_PREFS = Object.freeze(['indShowTech', 'indShowSpeed', 'indShowTakeoff', 'indShowSparkline', 'valShowMinimap']);
 
 /** The HUD as it is chosen now, for a film that may be rendered later: { style, color, alpha, plain, prefs }. */
 export const hudLook = (style, prefs, plain) => ({ style, color: prefs.csgoHudColor, alpha: prefs.csgoHudAlpha, plain,

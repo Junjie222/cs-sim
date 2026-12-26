@@ -31,7 +31,7 @@ const MAX_BOTS = 9;
 
 const whole = (value, [min, max]) => Number.isFinite(value) ? Math.min(max, Math.max(min, Math.round(value))) : Math.max(0, min);
 const textOf = value => String(value ?? '').slice(0, JUMP_TEXT);
-// A moment as the take keeps it: a take-off speed, an amount of money, the lines about a jump, or only that it was.
+// A moment as the take keeps it: a take-off speed, an amount of money, the lines about a jump (only in takes of December 2026), or only that it was.
 const PACK = {
   takeoff: ({ speed }) => whole(speed, [0, 99999]),
   paid: ({ delta }) => whole(delta, [-WHOLE, WHOLE]),

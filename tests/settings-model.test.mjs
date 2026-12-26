@@ -18,8 +18,8 @@ const OLD_PROFILE = {
   jumpStats: { enabled: true, chat: false, console: false, sound: false, pack: 'kztimer', failed: false, detail: 'full', min: 240 },
   cpKeepVel: true, liveBotFire: true, autoRespawnTargets: true, botEsp: true, sfxEnabled: false, stepSounds: false, sfxVolume: 0.3,
   csgoHudColor: '#ff8b2c', csgoHudAlpha: 0.35, fakeScoreAlly: 11, fakeScoreEnemy: 9, fakeArmor: 25, fakeMoney: 4300, fakePlayerName: 'someone',
-  cleanRecHud: false, indShowTech: false, indShowSpeed: false, indShowTakeoff: false, indShowSparkline: false, indShowKeys: true,
-  indShowJumpstats: true, valShowMinimap: false, shadingTemp: 0.1, shadingContrast: 1.2, shadingSaturation: 0.9, shadingExposure: 1.1,
+  cleanRecHud: false, indShowTech: false, indShowSpeed: false, indShowTakeoff: false, indShowSparkline: false,
+  valShowMinimap: false, shadingTemp: 0.1, shadingContrast: 1.2, shadingSaturation: 0.9, shadingExposure: 1.1,
 };
 
 test('a saved profile comes back from the inputs exactly as it was saved', () => {

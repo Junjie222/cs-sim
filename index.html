@@ -363,7 +363,7 @@
           <i class="hm-tl"></i><i class="hm-tr"></i><i class="hm-bl"></i><i class="hm-br"></i>
         </div>
 
-        <!-- Movement indicators under the crosshair: speed, takeoff speed, sparkline, jumpstats and held binds -->
+        <!-- Movement indicators under the crosshair: speed, takeoff speed, sparkline and held binds -->
         <div id="ih-indicators" class="ih-indicators" aria-hidden="true" hidden>
           <span id="ind-speed" class="ih-speed">0</span>
           <span id="ind-takeoff" class="ih-takeoff" hidden></span>
@@ -373,19 +373,6 @@
             <span id="ind-jb" class="ih-tok" hidden>jb</span>
             <span id="ind-ej" class="ih-tok" hidden>ej</span>
             <span id="ind-px" class="ih-tok" hidden>px</span>
-          </div>
-          <div id="ind-keys" class="ih-keys" hidden>
-            <span class="ih-k" data-k="1">W</span>
-            <span class="ih-k" data-k="4">A</span>
-            <span class="ih-k" data-k="2">S</span>
-            <span class="ih-k" data-k="8">D</span>
-            <span class="ih-k wide" data-k="16">JMP</span>
-            <span class="ih-k wide" data-k="32">DUCK</span>
-          </div>
-          <div id="ind-jump-toast" class="ih-jump-toast" hidden>
-            <strong id="ind-jump-head">LJ 248 u</strong>
-            <span id="ind-jump-pb" class="ih-pb-tag" hidden>PB</span>
-            <small id="ind-jump-detail">PRE 276 · PEAK 318 · 84% SYNC · 5 STR</small>
           </div>
         </div>
 
@@ -785,7 +772,6 @@
             <label class="check" title="Your own HUD as you play with it: health, armour, ammo, weapons, score, money and radar where its style has them, with the crosshair and kills. In first person"><input id="video-player-hud" type="checkbox"> Player HUD in first person</label>
             <label class="check" title="eb, jb, ej and px while you hold the button, the way the game shows them. Also in free camera shots"><input id="video-holds" type="checkbox"> Hold buttons (eb, jb, px)</label>
             <label class="check"><input id="video-speedo" type="checkbox"> Speed counter in the video</label>
-            <label class="check"><input id="video-keys" type="checkbox"> Key overlay in the video (WASD, jump, duck)</label>
             <label class="check"><input id="video-crosshair" type="checkbox"> Crosshair in first person</label>
             <label class="check"><input id="video-killfeed" type="checkbox"> Kill feed in the video</label>
             <label class="check"><input id="video-hide-viewmodel" type="checkbox"> Hide the weapon in first person</label>
@@ -1311,8 +1297,6 @@
             <label class="check"><input id="ind-show-speed" type="checkbox" checked> Show speed</label>
             <label class="check"><input id="ind-show-takeoff" type="checkbox" checked> Show takeoff speed</label>
             <label class="check"><input id="ind-show-sparkline" type="checkbox" checked> Show velocity sparkline</label>
-            <label class="check"><input id="ind-show-keys" type="checkbox"> Show live key overlay (WASD · JMP · DUCK)</label>
-            <label class="check"><input id="ind-show-jumpstats" type="checkbox"> Show LJ / bhop landing stats</label>
             <label class="look setting-select" for="ind-font"><span>Indicator font</span><select id="ind-font">
               <option value="Verdana" selected>Verdana</option>
               <option value="Tahoma">Tahoma</option>

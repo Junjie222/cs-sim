@@ -45,7 +45,7 @@ export function normalizeExportMore(more) {
     depthFar: Math.round(number(from.depthFar, 60, [2, 400])),
     centerShutter: from.centerShutter === true,
     stillScale: STILL_SCALES.includes(from.stillScale) ? from.stillScale : 1,
-    // How the speed, the keys and the last jump are drawn over the picture (clip-hud.mjs).
+    // How the speed, the held binds and the last jump are drawn over the picture (clip-hud.mjs).
     hudPlace: Object.hasOwn(HUD_PLACES, from.hudPlace) ? from.hudPlace : 'middle',
     hudSize: HUD_SIZES.includes(from.hudSize) ? from.hudSize : 1,
     hudPlain: from.hudPlain === true,

@@ -42,15 +42,6 @@ export function jumpRecord(store, mapId) {
   return result;
 }
 
-/** The two lines shown under the crosshair after a jump lands. */
-export function formatJumpStats(js) {
-  return {
-    headline: `${js.type} ${js.distance.toFixed(1)} u`,
-    detail: `PRE ${Math.round(js.pre)} · PEAK ${Math.round(js.max)} · ${Math.round(js.sync)}% SYNC · ${js.strafes.length} STR`,
-    isNewPb: js.isPB,
-  };
-}
-
 /** Zero-GC ring buffer for the live velocity sparkline HUD. */
 export function createSpeedSparkline(capacity = DEFAULT_SPARKLINE_SAMPLES) {
   const size = Math.max(8, Math.floor(capacity));

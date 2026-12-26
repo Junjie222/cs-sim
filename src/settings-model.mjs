@@ -76,8 +76,6 @@ export const SETTING_FIELDS = Object.freeze([
   ['indShowSpeed', 'ind-show-speed', 'check', true],
   ['indShowTakeoff', 'ind-show-takeoff', 'check', true],
   ['indShowSparkline', 'ind-show-sparkline', 'check', true],
-  ['indShowKeys', 'ind-show-keys', 'check', false],
-  ['indShowJumpstats', 'ind-show-jumpstats', 'check', false],
   ['valShowMinimap', 'val-show-minimap', 'check', true],
   ['radarEnemies', 'radar-enemies', 'select', 'practice', { values: ['spotted', 'practice', 'all'] }],
   // Image: a grade on top of the map's own CS2 colours. Neutral is no grade (see shading.mjs for old settings).

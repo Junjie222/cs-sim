@@ -8,12 +8,12 @@ import { alliedBotCount } from './match.mjs';
 import { SOURCE_UNITS_PER_METER } from './movement.mjs';
 import { LAST_SEEN_SECONDS, SHOT_MARK_SECONDS } from './radar-spotting.mjs';
 
-const FACE = 'Stratum2, Bahnschrift, sans-serif', MONO = "Consolas, 'Cascadia Mono', monospace", DISPLAY = "Bahnschrift, 'DIN Alternate', 'Segoe UI', sans-serif";
+const FACE = 'Stratum2, Bahnschrift, sans-serif';
 const PICTURES = 'assets/scaleform/';
 export const BULLET = `${PICTURES}ui/bullet.svg`;
 export const KILL_PIP = `${PICTURES}ui/kill_pip_default.svg`;
 export const EMBLEMS = Object.freeze({ ct: `${PICTURES}hud/teamcounter/teamcounter_alivebgCT.png`, t: `${PICTURES}hud/teamcounter/teamcounter_alivebgT.png` });
-const SPARK_TICKS = 96, TAKEOFF_SECONDS = 0.85, JUMP_SECONDS = 2.8, PAID_SECONDS = 2.9;
+const SPARK_TICKS = 96, TAKEOFF_SECONDS = 0.85, PAID_SECONDS = 2.9;
 const TOKENS = Object.freeze([['eb', HOLD_BITS.edgebug], ['jb', HOLD_BITS.jumpbug], ['ej', HOLD_BITS.edgejump], ['px', HOLD_BITS.pixelSurf]]);
 /** How high the CS:GO HUD's bars at the bottom are, and how far down the indicators begin. */
 const BAR = 60, UNDER_MIDDLE = 44;
@@ -54,14 +54,14 @@ function radarPlayers(replay, tick, hud) {
 export const holdTokens = holds => holds ? TOKENS.filter(([, bit]) => holds.held & bit).map(([name, bit]) => [name, Boolean(holds.hit & bit)]) : [];
 
 // How far down the indicators can reach, whatever happens to be on now: what is drawn below them must not jump about.
-function deepestIndicator(hud, { prefs, skip, hasKeys, holds }) {
+function deepestIndicator(hud, { prefs, skip, holds }) {
   let deepest = 0;
   for (const [on, height] of [[prefs.indShowSpeed && !skip.speed, 18.7], [prefs.indShowTakeoff && !skip.jump && hud, 13.2], [prefs.indShowSparkline, 28],
-    [(prefs.indShowTech || holds) && hud, 19.8], [prefs.indShowKeys && !skip.keys && hasKeys, 76], [prefs.indShowJumpstats && !skip.jump && hud, 48]]) if (on) deepest += height + 3;
+    [(prefs.indShowTech || holds) && hud, 19.8]]) if (on) deepest += height + 3;
   return deepest;
 }
 
-function indicators(replay, pose, tick, hud, { prefs, skip, hasKeys, holds }) {
+function indicators(replay, pose, tick, hud, { prefs, skip, holds }) {
   if (!(pose.health === undefined || pose.health > 0)) return null;
   const age = name => hud?.[`${name}Tick`] === undefined ? Infinity : (tick - hud[`${name}Tick`]) / replay.tickRate;
   return {
@@ -69,8 +69,6 @@ function indicators(replay, pose, tick, hud, { prefs, skip, hasKeys, holds }) {
     takeoff: prefs.indShowTakeoff && !skip.jump && hud?.takeoff > 0 && age('takeoff') < TAKEOFF_SECONDS ? hud.takeoff : null,
     spark: prefs.indShowSparkline ? Math.floor(tick) : null,
     tokens: prefs.indShowTech || holds ? holdTokens(holdsAt(replay, tick)) : [],
-    keys: prefs.indShowKeys && !skip.keys && hasKeys ? pose.keys ?? 0 : null,
-    jump: prefs.indShowJumpstats && !skip.jump && age('jump') < JUMP_SECONDS ? hud.jump : null,
   };
 }
 
@@ -112,9 +110,8 @@ function csgoHud(replay, pose, tick, hud, { solo, itemFor, labelFor, iconFor, co
  *   style          'csgo', 'indicators' or 'clean', the player's own choice
  *   csMap, solo    a Counter-Strike map shows the indicators in every style; a movement map has no score and money
  *   prefs          the settings of the indicators and the radar, by their names in settings-model.mjs
- *   skip           { speed, keys, jump }: drawn beside the HUD already, so not in it
+ *   skip           { speed, jump }: drawn beside the HUD already, so not in it
  *   holds          true to have the held binds among the indicators whatever the settings say
- *   hasKeys        false for a take that does not know which keys were held
  *   itemFor, labelFor, iconFor   a weapon slot's data, name and picture
  *   color, alpha, plain          of the CS:GO HUD; plain without the game's pictures
  *   radar          true while the map has one
@@ -248,7 +245,7 @@ function penFor(context, s) {
 
 const IND_SHADOW = [[0, 1, 2, 'rgba(0, 0, 0, 0.92)'], [1, 1, 0, 'rgba(0, 0, 0, 0.72)']];
 const GLOW = [[0, 0, 18, 'rgba(255, 196, 60, 0.78)'], [0, 0, 8, 'rgba(255, 228, 120, 0.95)'], [0, 1, 2, 'rgba(0, 0, 0, 0.95)']];
-const CAPS = Object.freeze([['W', 1, 31, 0, 28], ['A', 4, 0, 25, 28], ['S', 2, 31, 25, 28], ['D', 8, 62, 25, 28], ['JMP', 16, 0, 50, 42], ['DUCK', 32, 48, 50, 42]]);
+
 
 let sparkCanvas = null;
 function sparkline(replay, tick, s) {
@@ -287,10 +284,10 @@ export function drawHolds(context, tokens, { x, y, s, align, font }) {
 }
 
 function drawIndicators(pen, model, replay, W, H, font) {
-  const { context, s } = pen, x = W / 2, face = `${font}, sans-serif`;
+  const { s } = pen, x = W / 2, face = `${font}, sans-serif`;
   let y = H / 2 + UNDER_MIDDLE;
   const line = (value, size, options) => { pen.text(value, x, y, size, { align: 'center', face, line: size * 1.1, shadows: IND_SHADOW, ...options }); y += size * 1.1 + 3; };
-  const { speed, takeoff, spark, tokens, keys, jump } = model;
+  const { speed, takeoff, spark, tokens } = model;
   if (speed !== null) {
     line(String(speed), 17, speed < 220 ? { color: '#ff8a8a' } : speed < 280 ? { color: '#f5f5f5' }
       : { color: '#62f2a2', shadows: [[0, 0, 8, 'rgba(98, 242, 162, 0.48)'], [0, 1, 2, 'rgba(0, 0, 0, 0.92)']] });
@@ -301,36 +298,7 @@ function drawIndicators(pen, model, replay, W, H, font) {
     pen.picture(sparkline(replay, spark, s), x - 71, y + 1, 142, 24);
     y += 29;
   }
-  if (tokens.length) {
-    drawTokens(pen, tokens, x, y, face);
-    y += 22.8;
-  }
-  if (keys !== null) {
-    y += 4;
-    for (const [label, bit, left, top, width] of CAPS) {
-      const on = (keys & bit) !== 0, size = width > 28 ? 8.5 : 9.5;
-      if (on) pen.shadow(0, 0, 8, 'rgba(255, 255, 255, 0.35)');
-      pen.box(x - 45 + left, y + top, width, 22, on ? 'rgba(255, 255, 255, 0.9)' : 'rgba(10, 12, 16, 0.42)', 4);
-      pen.plainShadow();
-      pen.frame(x - 45 + left, y + top, width, 22, on ? '#ffffff' : 'rgba(255, 255, 255, 0.2)', 4);
-      pen.text(label, x - 45 + left + width / 2, y + top, size, { align: 'center', face: MONO, line: 22, color: on ? '#101317' : 'rgba(255, 255, 255, 0.56)', shadows: [] });
-    }
-    y += 75;
-  }
-  if (jump) {
-    y += 6;
-    const [headline, detail, best] = jump, head = { face: DISPLAY, spacing: 0.39 }, small = { face: MONO, weight: 600 }, shadows = [[0, 1, 2, 'rgba(0, 0, 0, 0.85)']];
-    const wide = Math.max(pen.width(headline, 13, head), pen.width(detail, 9.5, small)) + 22, tall = 12 + 16 + (best ? 14 : 0) + 12;
-    pen.box(x - wide / 2, y, wide, tall, 'rgba(12, 16, 22, 0.78)', 6);
-    pen.frame(x - wide / 2, y, wide, tall, 'rgba(255, 255, 255, 0.14)', 6);
-    pen.text(headline, x, y + 6, 13, { ...head, align: 'center', line: 15.6, color: '#7dff8a', shadows });
-    if (best) {
-      pen.box(x - 12, y + 22.6, 24, 13, 'rgba(245, 176, 65, 0.25)', 3);
-      pen.frame(x - 12, y + 22.6, 24, 13, 'rgba(245, 176, 65, 0.65)', 3);
-      pen.text('PB', x, y + 22.6, 9, { face: DISPLAY, align: 'center', line: 13, color: '#ffd47a', shadows });
-    }
-    pen.text(detail, x, y + tall - 17.5, 9.5, { ...small, align: 'center', line: 11.2, color: 'rgba(226, 232, 240, 0.82)', shadows });
-  }
+  if (tokens.length) drawTokens(pen, tokens, x, y, face);
 }
 
 /** Where in a round trip of `seconds` each way a value is, 0 to 1 and back. */

@@ -85,8 +85,8 @@ try {
   results.afterRedo = await keyCount();
   await tap('KeyZ', 0, { ctrlKey: true });
 
-  // The speed counter and key overlay over the view.
-  await evaluate(`(() => { for (const id of ['video-speedo', 'video-keys']) { const box = document.getElementById(id); box.checked = true; box.dispatchEvent(new Event('change')); } return true; })()`);
+  // The speed counter over the view.
+  await evaluate(`(() => { for (const id of ['video-speedo']) { const box = document.getElementById(id); box.checked = true; box.dispatchEvent(new Event('change')); } return true; })()`);
   await setValue('seek', 1.5, 'input');
   await sleep(800);
   results.hudVisible = await evaluate(`!document.getElementById('review-hud').hidden`);

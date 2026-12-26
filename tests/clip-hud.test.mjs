@@ -64,13 +64,13 @@ test('a long caption shrinks to fit the frame', () => {
 });
 
 test('the movement overlays stay where they were, and stand on the margin at the bottom', () => {
-  const plain = movementLayout({ speed: true, keys: true, jump: false }, 1080, 1920, 1080);
-  assert.deepEqual([plain.x, plain.speedY, plain.keysX, plain.keysY, plain.unit], [960, 1080 * 0.62, 960 - 1.6 * 1080 * 0.034, 1080 * 0.68, 1080 * 0.034]);
+  const plain = movementLayout({ speed: true, jump: false }, 1080, 1920, 1080);
+  assert.deepEqual([plain.x, plain.speedY], [960, 1080 * 0.62]);
   for (const size of [0.75, 1, 2]) for (const place of ['lower', 'corner']) {
-    const at = movementLayout({ place, size, speed: true, keys: true, jump: true }, 1080, 1920, 1080);
-    // From the top: the number, the line about the jump, the keys, and then the margin.
-    assert.ok(at.speedY + 1080 * size * 0.021 <= at.jumpY - 1080 * size * 0.011 && at.jumpY + 1080 * size * 0.011 <= at.keysY);
-    assert.ok(Math.abs(at.keysY + 3.2 * at.unit - 1026) < 1e-6);
+    const at = movementLayout({ place, size, speed: true, jump: true }, 1080, 1920, 1080);
+    // From the top: the number, the line about the jump, and then the margin.
+    assert.ok(at.speedY + 1080 * size * 0.021 <= at.jumpY - 1080 * size * 0.011);
+    assert.ok(Math.abs(at.jumpY + 1080 * size * 0.011 - 1026) < 1e-6);
     assert.equal(at.align, place === 'corner' ? 'left' : 'center');
   }
   const alone = movementLayout({ place: 'lower', speed: true }, 1080, 1920, 1080);

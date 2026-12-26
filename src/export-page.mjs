@@ -70,15 +70,15 @@ export function createExportPage({ $, editor, host }) {
 
   // ── How the movement overlays are drawn ──
   const jump = check({ label: 'Take-off speed and distance of a jump', title: 'A line for the last jump: the speed it began with and, on level ground, how far it went', change: on => set({ hudJump: on }) });
-  const hudPlace = select({ label: 'Overlay place', options: Object.entries(HUD_PLACES), title: 'Where the speed, the keys, the hold buttons and the jump are', change: value => set({ hudPlace: value }) });
+  const hudPlace = select({ label: 'Overlay place', options: Object.entries(HUD_PLACES), title: 'Where the speed, the hold buttons and the jump are', change: value => set({ hudPlace: value }) });
   const hudSize = select({ label: 'Overlay size', options: HUD_SIZES.map(size => [String(size), `${size * 100}%`]), title: 'How large they are', change: value => set({ hudSize: Number(value) }) });
   const hudColor = check({ label: 'Colour the speed and hits', title: 'The speed is yellow from 220 and green from 280; a hold button is yellow for a moment when it worked', change: on => set({ hudPlain: !on }) });
-  $('video-keys').closest('label').after(jump.el, hudPlace.el, hudSize.el, hudColor.el);
+  $('video-speedo').closest('label').after(jump.el, hudPlace.el, hudSize.el, hudColor.el);
   // What a take from before these were kept, or the HUD chosen, leaves out: one line under the checkbox it is about.
   const hudNote = note(''), holdsNote = note('');
   $('video-player-hud').closest('label').after(hudNote);
   $('video-holds').closest('label').after(holdsNote);
-  for (const id of ['video-player-hud', 'video-holds', 'video-speedo', 'video-keys']) $(id).addEventListener('change', () => refresh());
+  for (const id of ['video-player-hud', 'video-holds', 'video-speedo']) $(id).addEventListener('change', () => refresh());
 
   // ── Typed sizes and rates, under their lists while those say Custom ──
   const size = field({ label: 'Size', placeholder: '1920 × 1080', title: 'Width × height in pixels, 64 to 7680', commit(text) {
@@ -203,10 +203,10 @@ export function createExportPage({ $, editor, host }) {
     layerNote.hidden = !more.layers.length;
     // A whole video that is slowed down says so without being looked for.
     if (settings.speed !== 1) $('video-more').open = true;
-    const { speedo, keys, holds } = settings, lines = host.hudNotes?.() ?? {};
+    const { speedo, holds } = settings, lines = host.hudNotes?.() ?? {};
     for (const [line, text] of [[hudNote, lines.playerHud], [holdsNote, lines.holds]]) { line.hidden = !text; line.textContent = text ?? ''; }
     jump.set(more.hudJump);
-    hudPlace.el.hidden = hudSize.el.hidden = !(speedo || keys || holds || more.hudJump);
+    hudPlace.el.hidden = hudSize.el.hidden = !(speedo || holds || more.hudJump);
     hudPlace.set(more.hudPlace);
     hudSize.set(String(more.hudSize));
     hudColor.el.hidden = !(speedo || holds);
@@ -253,7 +253,7 @@ export function createExportPage({ $, editor, host }) {
     const on = (id, name) => $(id).checked && name;
     return { exportSaving: [host.name().typed, folderName].filter(Boolean).join(' · '),
       exportMotion: [blend.samples > 1 && `Blur ${blend.samples}×`, (fadeIn || fadeOut) && 'Fades', speed !== 1 && `${speed}× speed`].filter(Boolean).join(', '),
-      exportOverlays: list([on('video-audio', 'Sound'), on('video-player-hud', 'Player HUD'), on('video-holds', 'Hold buttons'), on('video-speedo', 'Speed'), on('video-keys', 'Keys'), more.hudJump && 'Jumps', on('video-crosshair', 'Crosshair'), on('video-killfeed', 'Kill feed'), on('video-hide-viewmodel', 'No weapon')]) || 'No sound',
+      exportOverlays: list([on('video-audio', 'Sound'), on('video-player-hud', 'Player HUD'), on('video-holds', 'Hold buttons'), on('video-speedo', 'Speed'), more.hudJump && 'Jumps', on('video-crosshair', 'Crosshair'), on('video-killfeed', 'Kill feed'), on('video-hide-viewmodel', 'No weapon')]) || 'No sound',
       exportMore: [more.format !== 'mp4' && EXPORT_FORMATS[more.format], more.layers.length && `${more.layers.length} ${more.layers.length === 1 ? 'layer' : 'layers'}`].filter(Boolean).join(', ') };
   }
   return { refresh, blocked, notes, get warning() { return memory?.text ?? ''; }, afterSave: () => void folder(), get previewOpen() { return dialog.isOpen; } };
