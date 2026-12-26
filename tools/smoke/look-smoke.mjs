@@ -149,28 +149,17 @@ try {
     for (const text of ['Wide flare', 'Film grain', 'Thick dust']) { await button('lensFx', text); await sleep(300); }
     await stage('lens-looks'); await undoAll(); await tap('Digit3');
   });
-  await check('shader', async () => {
+  await check('special effect', async () => {
     await evaluate(openPage('effects'));
-    const names = await evaluate(`[...document.querySelectorAll('[data-panel="shader"] select')][0].options.length`);
-    for (const id of await evaluate(`[...document.querySelectorAll('[data-panel="shader"] select option')].map(option => option.value).filter(Boolean)`)) {
-      await evaluate(`(() => { const list = document.querySelector('[data-panel="shader"] select'); list.value = '${id}'; list.dispatchEvent(new Event('change')); return true; })()`);
+    const effects = await evaluate(`[...document.querySelectorAll('[data-panel="specialEffect"] select option')].map(option => option.value).filter(Boolean)`);
+    assert.ok(effects.length > 0);
+    for (const id of [...effects, '']) {
+      const picked = await evaluate(`(() => { const list = document.querySelector('[data-panel="specialEffect"] select'); list.value = '${id}'; list.dispatchEvent(new Event('change')); return list.value; })()`);
+      assert.equal(picked, id); // an effect the graphics card refuses goes back to what was picked before
       await go(kill + 0.25);
-      await stage(`shader-${id}`);
-      const errors = await evaluate(`document.querySelector('.look-shader-errors').textContent`);
-      assert.equal(errors, '', id);
+      await stage(`effect-${id || 'none'}`);
     }
-    const type = code => evaluate(`(() => { const box = document.querySelector('.look-shader-code'); box.dispatchEvent(new Event('focus')); box.value = ${JSON.stringify(code)}; box.dispatchEvent(new Event('input')); return true; })()`);
-    await type('vec3 final(vec2 uv) {\n  return scene(uv) * wrong;\n}');
-    await sleep(800);
-    const text = await evaluate(`document.querySelector('.look-shader-errors').textContent`);
-    assert.match(text, /Line 2/);
-    await evaluate(`document.querySelector('.look-shader-code').scrollIntoView({ block: 'center' }), true`);
-    await sleep(200);
-    await shot('shader-page');
-    await type('vec3 final(vec2 uv) {\n  return scene(uv).bgr;\n}');
-    await sleep(800);
-    await stage('shader-typed');
-    return { names, text };
+    return { effects };
   });
   await check('feel', async () => {
     await tap('Digit1'); await go(kill + 0.02);
