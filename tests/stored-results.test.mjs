@@ -1,0 +1,26 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import * as accuracy from '../src/cs2-accuracy.mjs';
+import * as damage from '../src/cs2-damage.mjs';
+import * as recoil from '../src/cs2-recoil.mjs';
+import { CS2_WEAPON_DATA } from '../src/cs2-weapon-data.mjs';
+import { shootingResults } from './stored/scenes.mjs';
+
+const stored = name => JSON.parse(readFileSync(new URL(`./stored/${name}.json`, import.meta.url), 'utf8'));
+
+/** Compares every number in two trees and names the first place that differs by more than `limit`. */
+function sameNumbers(now, before, limit, place = '') {
+  if (typeof before === 'number') {
+    assert.ok(Math.abs(now - before) <= limit, `${place}: ${now}, stored ${before}`);
+    return;
+  }
+  assert.deepEqual(Object.keys(now), Object.keys(before), `${place} has the same parts`);
+  for (const key of Object.keys(before)) sameNumbers(now[key], before[key], limit, place ? `${place} ${key}` : key);
+}
+
+test('shooting and damage give the stored results', () => {
+  const before = stored('shooting'), now = shootingResults({ accuracy, damage, recoil, weapons: CS2_WEAPON_DATA });
+  for (const part of ['kicks', 'bullets', 'knife']) sameNumbers(now[part], before[part], 0, part);
+  sameNumbers(now, before, 1e-9);
+});
