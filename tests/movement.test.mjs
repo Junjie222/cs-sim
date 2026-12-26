@@ -249,30 +249,62 @@ test('a falling player is lifted onto a low lip only from stair-like ground', ()
   assert.ok(wall.feet < 56 && wall.speed < 1, JSON.stringify(wall));
 });
 
-test('every bunny hop reaches the full jump height in every preset', () => {
+const hopHeights = (options, { late = 0, drop = 0, seconds = 4 } = {}) => {
+  const player = createPlayer({ x: 0, y: drop / SOURCE_UNITS_PER_METER, z: 0 });
+  if (!drop) tick(player, {}, [floor], options);
+  const heights = [];
+  let ground = 0;
+  for (let i = 0; i < seconds * TICK_RATE; i++) {
+    ground = player.grounded ? ground + 1 : 0;
+    const events = tick(player, { forward: 1, jump: options.autoHop || ground > late }, [floor], options);
+    if (events.some(event => event === 'jump' || event === 'bhop')) heights.push(0);
+    if (heights.length) heights[heights.length - 1] = Math.max(heights.at(-1), player.y * SOURCE_UNITS_PER_METER);
+  }
+  return heights.slice(0, -1);
+};
+
+test('every bunny hop reaches the full jump height in every preset but CS:GO Comp', () => {
   const U = SOURCE_UNITS_PER_METER;
-  const apexes = (options, late = 0) => {
-    const player = createPlayer({ x: 0, y: 0, z: 0 });
-    tick(player, {}, [floor], options);
-    const heights = [];
-    let ground = 0;
-    for (let i = 0; i < 4 * TICK_RATE; i++) {
-      ground = player.grounded ? ground + 1 : 0;
-      const events = tick(player, { forward: 1, jump: options.autoHop || ground > late }, [floor], options);
-      if (events.some(event => event === 'jump' || event === 'bhop')) heights.push(0);
-      if (heights.length) heights[heights.length - 1] = Math.max(heights.at(-1), player.y * U);
-    }
-    return heights.slice(0, -1);
-  };
-  const runs = [mirageMovement(12, true), mirageMovement(12), ...Object.values(MOVEMENT_PRESETS)
-    .map(({ physics }) => ({ physics, autoHop: true }))];
-  for (const options of runs) {
-    const full = (options.physics.jumpSpeed * U) ** 2 / (2 * options.physics.gravity * U);
-    const heights = apexes(options);
+  for (const { physics } of Object.values(MOVEMENT_PRESETS)) {
+    const full = (physics.jumpSpeed * U) ** 2 / (2 * physics.gravity * U);
+    const heights = hopHeights({ physics, autoHop: true });
     assert.ok(heights.length >= 4);
     for (const height of heights) assert.ok(Math.abs(height - full) < 0.05, `${height} of ${full}`);
   }
-  for (const height of apexes(mirageMovement(12), 8)) assert.ok(Math.abs(height - 57) < 0.05, `late ${height}`);
+});
+
+test('in CS:GO Comp a hop off a landing rises 43 units, the same after every hop and every drop', () => {
+  const [first, ...hops] = hopHeights(mirageMovement(12, true));
+  assert.ok(Math.abs(first - 57) < 0.05, `from standing ${first}`);
+  assert.ok(hops.length >= 4);
+  for (const height of [...hops, ...[64, 128, 200, 400].flatMap(drop => hopHeights(mirageMovement(12, true), { drop }))]) {
+    assert.ok(Math.abs(height - 43) < 0.7, `${height}`);
+  }
+  // A small step down costs less, and a moment on the ground gives the whole jump back.
+  const [step] = hopHeights(mirageMovement(12, true), { drop: 8 });
+  assert.ok(step > 48 && step < 54, `after 8 units ${step}`);
+  for (const height of hopHeights(mirageMovement(12), { late: 26 })) assert.ok(Math.abs(height - 57) < 0.05, `late ${height}`);
+});
+
+test('a jumpbug and an edgejump in CS:GO Comp keep their height right after a landing', () => {
+  const options = mirageMovement(12);
+  const landed = () => {
+    const player = createPlayer({ x: 0, y: 1, z: 0 });
+    while (!player.grounded) tick(player, {}, [floor], options);
+    return player;
+  };
+  const edge = landed();
+  edge.x = 60 + PLAYER_RADIUS - 0.001;
+  const strip = { ...floor, x: 0, w: 120 };
+  let events = [];
+  for (let i = 0; i < 12 && !events.length; i++) events = tick(edge, { forward: 1, yaw: -Math.PI / 2, edgejump: true }, [strip], options);
+  assert.deepEqual(events, ['edgejump']);
+  assert.ok(Math.abs(edge.vy - options.physics.jumpSpeed) < 1e-9);
+  const bug = createPlayer({ x: 0, y: 2, z: 0 });
+  events = [];
+  for (let i = 0; i < TICK_RATE && !events.length; i++) events = tick(bug, { jumpbugAssist: true, jump: true }, [floor], options);
+  assert.deepEqual(events, ['jumpbug']);
+  assert.ok(bug.vy > options.physics.jumpSpeed * options.physics.jumpbugBoost - 2 * options.physics.gravity * TICK);
 });
 
 test('a competitive landing keeps the run speed', () => {
