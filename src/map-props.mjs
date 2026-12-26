@@ -251,10 +251,10 @@ export function createMapProps(definitions, models, staticNearby, pieces = new M
       if (distance <= radius) visit(row, boxCenter.toArray(), distance);
     }
   }
-  /** The breakables that broke since the last call: { def, pos }. */
+  /** The breakables that broke since the last call: { def, pos, size }, with the middle and size of their box as they stand in the map. */
   function takeBroken() {
     if (!broken.length) return NONE;
-    const list = broken.map(({ def, bounds }) => ({ def, pos: bounds.getCenter(new Vector3()).toArray() }));
+    const list = broken.map(({ def, bounds }) => ({ def, pos: bounds.getCenter(new Vector3()).toArray(), size: bounds.getSize(new Vector3()).toArray() }));
     broken = [];
     return list;
   }

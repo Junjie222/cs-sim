@@ -11,15 +11,14 @@ const SPACING = 0.45, MOST = 4;
 /** The surface (impact-surfaces.mjs) a prop's surface property stands for, or undefined. */
 export const breakSurface = name => LIKE[name] ?? (Object.hasOwn(IMPACT_SURFACES, name ?? '') ? name : undefined);
 
-/** The `break` event of a prop { def, pos } of takeBroken (map-props.mjs), or null for one that breaks unseen and unheard. */
-export function breakEvent({ def, pos }) {
+/** The `break` event of a prop { def, pos, size } of takeBroken (map-props.mjs), or null for one that breaks unseen and unheard. */
+export function breakEvent({ def, pos, size }) {
   const surface = breakSurface(def.surface);
   if (!surface && !def.sound) return null;
-  const { min, max } = def.bounds;
   // A vent cover's model is what is seen of it; the brush in front of it only makes the noise.
   const seen = !def.parts || def.parts.length > 0;
   return { type: 'break', pos, data: { ...(surface && { surface }), ...(def.sound && { sound: def.sound }),
-    ...(seen && { size: [max[0] - min[0], max[1] - min[1], max[2] - min[2]] }) } };
+    ...(seen && { size }) } };
 }
 
 /** Impacts of the bits of a `break` event: a few places on the prop's broad face, looking either way in turn. */

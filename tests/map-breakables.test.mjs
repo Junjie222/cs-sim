@@ -4,7 +4,7 @@ import { Box3, BoxGeometry, BufferAttribute, Group, Mesh, MeshBasicMaterial, Pla
 import { breakEvent, breakImpacts } from '../src/break-fx.mjs'
 import { collectPieces, cutGeometry, mergedPieces, takePieces } from '../src/map-breakables.mjs'
 import { planWorldBatches, attributeView, createScratch, writeIndices } from '../src/map-batches.mjs'
-import { attachMapProps, prepareMapProps } from '../src/map-props.mjs'
+import { attachMapProps, createMapProps, prepareMapProps } from '../src/map-props.mjs'
 import { createPracticeRange, equipWeapon, placePracticeBot, stepPracticeRange } from '../src/match.mjs'
 import { createPlayer, stepPlayer, stepThrownGrenade } from '../src/movement.mjs'
 import { createRecorder, parseReplay, sampleReplay } from '../src/replay.mjs'
@@ -264,9 +264,27 @@ test('what broke is told once, seen as bits of its material and heard as the gam
   assert.deepEqual([brush.data.sound, brush.data.surface, brush.data.size], ['Breakable.MatMetal', 'metal', undefined], 'the brush is not drawn')
   assert.equal(model, null, 'its model has neither material nor sound of its own here')
   assert.deepEqual(breakImpacts(brush), [])
-  const bits = breakImpacts(breakEvent({ def: { ...row('w', '5', [0, 0, 0, 1, 2, 0.02], { surface: 'glass' }), parts: [{}] }, pos: [0.5, 1, 0.01] }))
+  const bits = breakImpacts(breakEvent({ def: { ...row('w', '5', [0, 0, 0, 1, 2, 0.02], { surface: 'glass' }), parts: [{}] }, pos: [0.5, 1, 0.01], size: [1, 2, 0.02] }))
   assert.ok(bits.length >= 4 && bits.length <= 16)
   assert.ok(bits.every(({ surface, normal, pos }) => surface === 'glass' && Math.abs(normal[2]) === 1 && pos[0] > 0 && pos[0] < 1 && pos[1] > 0 && pos[1] < 2))
   const cues = createWorldCueReader()
   assert.equal(cues.read([{ type: 'break', pos: brush.pos, data: brush.data }], 1)[0].name, 'Breakable.MatMetal')
+})
+
+test('the bits of a turned vent cover stay on the cover, so its marks go with it', () => {
+  // Mirage's cover in the Window room: thin along x in its model, a quarter turn in the map.
+  const id = 'turned-vent', meshSha256 = 'c'.repeat(64)
+  const definition = { id, meshSha256, kind: 'break', hp: 1, surface: 'metal', sound: 'Breakable.MatMetal',
+    base: { p: [-24.7, -3.3, -33.9], q: [0, -Math.SQRT1_2, 0, Math.SQRT1_2], s: [1, 1, 1] },
+    bounds: { min: [-0.06, -0.95, -0.98], max: [0.06, 0.95, 0.98] } }
+  const props = createMapProps([definition], new Map([[meshSha256, new Group()]]), () => [])
+  const [struck] = props.along([-24.7, -3.3, -30], [0, 0, -1], 10)
+  assert.ok(props.strike(struck.row, 50))
+  const bits = breakImpacts(breakEvent(props.takeBroken()[0]))
+  assert.ok(bits.length > 4)
+  for (const { pos, normal } of bits) {
+    assert.ok(Math.abs(pos[2] + 33.9) < 0.07, `beside the cover at ${pos}`)
+    assert.equal(Math.abs(normal[2]), 1)
+    assert.equal(props.markedAt(pos), struck.row)
+  }
 })
