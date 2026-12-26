@@ -73,12 +73,12 @@ export function takeMoments(replay, { scopeOnly = () => false } = {}) {
 
 /** What to say about a kill besides the weapon, best first. */
 export function killTags(kill) {
-  return [kill.clutch > 1 && `1v${kill.clutch}`, kill.lastRound && 'last bullet', kill.together > 1 && `${kill.together} with one shot`, kill.noscope && 'no scope', kill.wallbang && 'wallbang', kill.inAir && 'in the air', kill.headshot && 'headshot',
+  return [kill.clutch > 1 && `1v${kill.clutch}`, kill.lastRound && 'last bullet', kill.together > 1 && `${kill.together} collateral`, kill.noscope && 'no scope', kill.wallbang && 'wallbang', kill.inAir && 'in the air', kill.headshot && 'headshot',
     kill.flick >= FLICK_SPEED && 'flick', kill.distance >= LONG_SHOT && `${Math.round(kill.distance)} m`].filter(Boolean);
 }
 export const MOMENT_FILTERS = Object.freeze([
   ['all', 'All', () => true], ['headshot', 'Headshots', kill => kill.headshot], ['flick', 'Flicks', kill => kill.flick >= FLICK_SPEED],
-  ['special', 'Special', kill => kill.wallbang || kill.noscope || kill.inAir || kill.together > 1 || kill.lastRound],
+  ['special', 'Trick shots', kill => kill.wallbang || kill.noscope || kill.inAir || kill.together > 1 || kill.lastRound],
   ['clutch', 'Clutch', kill => kill.clutch > 0],
 ]);
 /** The stretch of take a clip of `kills` covers. */

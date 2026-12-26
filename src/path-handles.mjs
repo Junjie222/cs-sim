@@ -139,10 +139,10 @@ export function createPathHandles({ stage, editor, camera, path }) {
       if (!found) return false;
       const { key } = found;
       openContextMenu(event.clientX, event.clientY, [
-        { label: 'Go to this key', run: () => goTo(key) },
-        { label: 'Look from this key', run() { goTo(key); editor.flyFrom(path().poseAt(key.t)); } },
+        { label: 'Go to keyframe', run: () => goTo(key) },
+        { label: 'Look from keyframe', run() { goTo(key); editor.flyFrom(path().poseAt(key.t)); } },
         null,
-        { label: 'Delete this key', run() { select(key.t); editor.deleteKeys(); } },
+        { label: 'Delete keyframe', run() { select(key.t); editor.deleteKeys(); } },
       ]);
       return true;
     },

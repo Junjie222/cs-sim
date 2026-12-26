@@ -76,8 +76,8 @@ try {
   if (awp) await pick('actor-person', 'Weapon', awp);
   await pick('actor-person', 'Look at', 'player');
   await sleep(2500);
-  results.finishes = await evaluate(`(() => { const list = [...document.querySelectorAll('section[data-panel=actor-person] label')].find(row => row.firstElementChild?.textContent === 'Finish'); return list && !list.hidden ? [...list.querySelectorAll('option')].slice(0, 5).map(option => [option.value, option.textContent]) : null; })()`);
-  if (results.finishes?.[4]) { await pick('actor-person', 'Finish', results.finishes[4][0]); await sleep(3500); }
+  results.finishes = await evaluate(`(() => { const list = [...document.querySelectorAll('section[data-panel=actor-person] label')].find(row => row.firstElementChild?.textContent === 'Skin'); return list && !list.hidden ? [...list.querySelectorAll('option')].slice(0, 5).map(option => [option.value, option.textContent]) : null; })()`);
+  if (results.finishes?.[4]) { await pick('actor-person', 'Skin', results.finishes[4][0]); await sleep(3500); }
   await shot('04-dressed');
 
   // A route of three points, and he runs it.
@@ -155,7 +155,7 @@ try {
   await sleep(1500);
   results.layer = [await evaluate(`document.body.className`), await status(), await people(), await lanes(), await at(), await undoName()];
   assert.match(results.layer[0], /screen-review/);
-  results.layerLasts = await evaluate(`[...document.querySelectorAll('section[data-panel=actor-clips] label')].find(row => row.firstElementChild?.textContent === 'Lasts').querySelector('input').value`);
+  results.layerLasts = await evaluate(`[...document.querySelectorAll('section[data-panel=actor-clips] label')].find(row => row.firstElementChild?.textContent === 'Duration').querySelector('input').value`);
   assert.ok(Number.parseFloat(results.layerLasts) < 3, 'only the second go is kept');
   await go(start + 1);
   await sleep(1200);
@@ -176,7 +176,7 @@ try {
   await evaluate(`(() => { const rig = document.getElementById('cam-rig'); rig.value = 'eyes'; rig.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
   results.subjects = await evaluate(`[...document.querySelectorAll('section[data-panel=follow] select')].map(list => [...list.options].map(option => [option.value, option.textContent]))`);
   const copy = results.subjects.flat().find(([, name]) => name === 'Player copy');
-  if (copy) { await pick('follow', 'Who', copy[0]); await go(start + 0.5); await sleep(1200); await shot('14-actor-eyes'); }
+  if (copy) { await pick('follow', 'Target', copy[0]); await go(start + 0.5); await sleep(1200); await shot('14-actor-eyes'); }
   await tap('Digit2');
 
   if (render) {

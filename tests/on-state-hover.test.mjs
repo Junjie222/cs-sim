@@ -19,13 +19,13 @@ function rules(css) {
   const list = [];
   for (const [, selectors, body] of css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
     const paints = pieces(body, ';').map(line => line.split(':')[0].trim())
-      .map(name => name.startsWith('background') ? 'background' : name).filter(name => ['background', 'color', 'box-shadow'].includes(name));
+      .map(name => name.startsWith('background') ? 'background' : name).filter(name => ['background', 'color', 'box-shadow', 'border-color'].includes(name));
     for (const selector of pieces(selectors, ',')) list.push({ selector, paints, at: list.length });
   }
   return list;
 }
 
-const ON = /:checked|\[aria-(?:checked|pressed|selected)=true\]/g;
+const ON = /:checked|\.is-(?:animated|keyed)|\[aria-(?:checked|pressed|selected)=true\]/g;
 const weight = selector => {
   const plain = selector.replace(/:where\([^()]*(?:\([^()]*\)[^()]*)*\)/g, '').replace(/:not\(([^()]*)\)/g, (_, inner) => ` ${pieces(inner, ',')[0]}`);
   const ids = plain.match(/#[\w-]+/g)?.length ?? 0;

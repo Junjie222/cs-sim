@@ -126,7 +126,7 @@ try {
     await fly({ x: p.x - 4, y: p.y + 3, z: p.z + 2, yaw: -Math.PI / 4, pitch: -0.3, roll: 0, fov: 90 });
     await tap('KeyK');
     await sleep(200);
-    await stageMenu(0.5, 0.7, 'Look at this place');
+    await stageMenu(0.5, 0.7, 'Set as camera target');
     await sleep(400);
     const kept = { said: await status(), camera: await film('camera') };
     await page('camera');
@@ -154,7 +154,7 @@ try {
     await tap('Digit2');
     await command('cameraThrow');
     await sleep(900);
-    const out = { said: await status(), camera: await film('camera'), steps: await labels(), who: await evaluate(`[...[...document.querySelectorAll('.inspector label')].find(node => node.textContent.trim().startsWith('Who')).querySelector('select').options].map(option => option.textContent)`) };
+    const out = { said: await status(), camera: await film('camera'), steps: await labels(), who: await evaluate(`[...[...document.querySelectorAll('.inspector label')].find(node => node.textContent.trim().startsWith('Target')).querySelector('select').options].map(option => option.textContent)`) };
     await shot('throw-1');
     await go(await seekAt() + 0.6);
     await sleep(500);
@@ -200,10 +200,10 @@ try {
     const victim = await evaluate(`window.__rv.editor.markers?.() ?? null`).catch(() => null);
     await go(1.3);
     await page('look');
-    const people = await evaluate(`(() => { const row = [...document.querySelectorAll('.inspector label')].find(label => label.textContent.trim().startsWith('Focus on') || [...label.querySelectorAll('option')].some(option => option.textContent === 'A distance')); return [...row.querySelectorAll('option')].map(option => [option.value, option.textContent]); })()`);
+    const people = await evaluate(`(() => { const row = [...document.querySelectorAll('.inspector label')].find(label => label.textContent.trim().startsWith('Focus on') || [...label.querySelectorAll('option')].some(option => option.textContent === 'Distance')); return [...row.querySelectorAll('option')].map(option => [option.value, option.textContent]); })()`);
     const out = { people, said: [] };
     for (const [id] of people.filter(([id]) => /\d/.test(id)).slice(0, 9)) {
-      await evaluate(`(() => { const row = [...document.querySelectorAll('.inspector label')].find(label => [...label.querySelectorAll('option')].some(option => option.textContent === 'A distance')), input = row.querySelector('select'); input.value = ${JSON.stringify(id)}; input.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+      await evaluate(`(() => { const row = [...document.querySelectorAll('.inspector label')].find(label => [...label.querySelectorAll('option')].some(option => option.textContent === 'Distance')), input = row.querySelector('select'); input.value = ${JSON.stringify(id)}; input.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
       await sleep(150);
       const chosen = await status();
       await command('focusKey');
@@ -298,7 +298,7 @@ try {
     await go(11);
     await command('shot-orbit');
     await sleep(500);
-    await pressed('Save this camera');
+    await pressed('Save camera move');
     await sleep(200);
     const kept = await status();
     await undoAll();
@@ -333,7 +333,7 @@ try {
   });
   await part('punch-page', async () => {
     await page('effects');
-    await evaluate(`[...document.querySelectorAll('.inspector label')].find(node => node.offsetParent && node.textContent.includes('Zoom')).scrollIntoView({ block: 'center' }), true`);
+    await evaluate(`[...document.querySelectorAll('.inspector label')].find(node => node.offsetParent && node.textContent.includes('Kill zoom')).scrollIntoView({ block: 'center' }), true`);
     await sleep(200);
     await shot('punch-page');
   });

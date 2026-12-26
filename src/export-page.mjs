@@ -114,7 +114,7 @@ export function createExportPage({ $, editor, host }) {
   const folderRow = buttons([{ text: 'Change…', title: 'Choose the output folder', run: () => folder('choose') }, { text: 'Use Videos', title: 'Use the folder in Videos', run: () => folder('reset') }]);
   const ownFolder = check({ label: 'New folder for each video', title: 'Save each video, its look and layers in a new folder',
     change: on => folder(on ? 'separate' : 'together') });
-  if (studio.outputFolder) saving.append(fileName.el, where, folderRow, ownFolder.el); else saving.hidden = true;
+  if (studio.outputFolder) saving.append(fileName.el, where, folderRow, ownFolder.el, rowOf('video-quick-save')); else saving.hidden = true;
   async function folder(action = 'get') {
     if (!studio.outputFolder) return;
     try {

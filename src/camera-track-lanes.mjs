@@ -102,7 +102,7 @@ export function createCameraTrackLane({ editor, id, openPage = () => {} }) {
       const key = keysNow().find(row => Math.abs(row.t - t) <= 1e-3);
       if (!key) return [];
       return [...TRACK_EASES.map(ease => ({ label: EASE_NAMES[ease], checked: (key.ease ?? 'smooth') === ease, run: () => editor.editCamera(`${name} ease`, { tracks: changeTrackKeys(camera, id, [key.t], () => ({ ease })) }) })), null,
-        { label: 'Remove keyframe', run: () => editor.editCamera(`Remove ${name.toLowerCase()} keyframe`, { tracks: dropTrackKeys(camera, id, [key.t]) }) },
+        { label: 'Delete keyframe', run: () => editor.editCamera(`Delete ${name.toLowerCase()} keyframe`, { tracks: dropTrackKeys(camera, id, [key.t]) }) },
         { label: `Remove the ${name.toLowerCase()} track`, run: () => dropTrack(editor, id) }];
     },
   };

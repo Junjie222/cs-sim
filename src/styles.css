@@ -1512,8 +1512,8 @@ body.screen-review .ed-tabs [role=tab]:hover { background: none; color: var(--ed
 body.screen-review .ed-seg button[aria-checked=true],
 body.screen-review .ed-tabs [role=tab][aria-selected=true] { color: var(--ed-accent); }
 body.screen-review .inspector .ed-seg { grid-auto-columns: minmax(0, 1fr); }
-body.screen-review .inspector .ed-tabs [role=tab] { padding: 0 5px; }
-body.screen-review .inspector .ed-seg button { min-width: 0; padding: 0 4px; }
+body.screen-review .inspector .ed-tabs [role=tab] { padding: 0 3px; }
+body.screen-review .inspector .ed-seg button { min-width: 0; padding: 0; }
 /* A segmented row takes the panel's full width under its label, so its equal cells always clear their text. */
 body.screen-review .inspector .ed-row:has(> .ed-seg) { grid-template-columns: minmax(0, 1fr); row-gap: 4px; }
 body.screen-review .ed-seg.is-disabled { opacity: .4; }
@@ -2149,7 +2149,7 @@ body.screen-review .ed-tabs {
   flex: none;
   display: grid;
   grid-auto-flow: column;
-  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-columns: minmax(max-content, 1fr);
   height: 32px;
   margin: var(--ed-panel-pad) var(--ed-panel-pad) 0;
   padding: 3px;
@@ -2160,9 +2160,9 @@ body.screen-review .ed-tabs {
 body.screen-review[data-ed-density=compact] .ed-tabs, body.screen-review[data-ed-density=tight] .ed-tabs { height: 30px; }
 /* The search field between the tabs and their pages (editor-find.mjs); its results take the pages' place. */
 body.screen-review .ed-find { position: relative; flex: none; margin: 8px var(--ed-panel-pad) 0; }
-body.screen-review .ed-find > svg { position: absolute; left: 9px; top: 6px; color: var(--ed-text-faint); pointer-events: none; }
+body.screen-review .ed-find > svg { position: absolute; left: 9px; top: calc((var(--ed-control) - 12px) / 2); color: var(--ed-text-faint); pointer-events: none; }
 body.screen-review .inspector .ed-find input { width: 100%; height: var(--ed-control); padding: 0 26px 0 28px; }
-body.screen-review .inspector .ed-find button { position: absolute; right: 2px; top: 2px; width: 20px; height: 20px; padding: 0; }
+body.screen-review .inspector .ed-find button { position: absolute; right: 2px; top: calc((var(--ed-control) - 20px) / 2); width: 20px; height: 20px; padding: 0; }
 body.screen-review .inspector .ed-find button[hidden] { display: none; }
 body.screen-review .ed-find-list { flex: 1; min-height: 0; overflow: hidden auto; padding: 8px var(--ed-panel-pad); scrollbar-width: thin; scrollbar-color: var(--ed-line) transparent; }
 body.screen-review .ed-find-list[hidden], body.screen-review .ed-pages[hidden] { display: none; }
@@ -2192,7 +2192,8 @@ body.screen-review .ed-reset {
 body.screen-review .ed-reset:hover:not(:disabled) { background: none; color: var(--ed-text); }
 body.screen-review .inspector :is(.look, .ed-row) {
   display: grid;
-  grid-template-columns: 48% minmax(0, 1fr);
+  /* A long name takes the room it needs from the control beside it. */
+  grid-template-columns: minmax(50%, max-content) minmax(64px, 1fr);
   align-items: center;
   gap: 0;
   min-height: var(--ed-control);
@@ -2201,7 +2202,7 @@ body.screen-review .inspector :is(.look, .ed-row) {
   justify-content: stretch;
 }
 /* The names of presets and sizes are longer than the labels beside them. */
-body.screen-review .inspector #editor-export :is(.look, .ed-row):not(:has(> .ed-seg)) { grid-template-columns: 42% minmax(0, 1fr); }
+body.screen-review .inspector #editor-export :is(.look, .ed-row):not(:has(> .ed-seg)) { grid-template-columns: minmax(min(42%, 100% - 146px), max-content) minmax(68px, 1fr); }
 body.screen-review .inspector :is(.look, .ed-row) > span:first-child {
   min-width: 0;
   padding-right: 10px;
@@ -2239,7 +2240,7 @@ body.screen-review .inspector .check {
   line-height: var(--ed-lh);
 }
 body.screen-review .ed-buttons { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; margin: 0 0 var(--ed-gap); }
-body.screen-review .ed-buttons > button { min-width: 0; padding: 0 8px; overflow: hidden; }
+body.screen-review .ed-buttons > button { min-width: 0; padding: 0 2px; overflow: hidden; }
 body.screen-review .inspector .fine-print { margin: 0 0 8px; color: var(--ed-text-dim); font-size: var(--ed-fs-cap); line-height: 1.45; }
 body.screen-review .inspector .fine-print:empty { display: none; }
 body.screen-review .inspector .fine-print b { color: var(--ed-text); font-weight: 400; }
@@ -2647,7 +2648,8 @@ body.screen-review .cam-key-ease-tag {
   background: var(--ed-inset);
 }
 body.screen-review .ed-retime-row { grid-auto-flow: column; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
-body.screen-review .ed-seg-len { margin: 0; grid-template-columns: auto minmax(0, 1fr); }
+body.screen-review .ed-retime-row > button { padding: 0 8px; }
+body.screen-review .inspector .ed-seg-len { margin: 0; grid-template-columns: auto minmax(0, 1fr); }
 body.screen-review .ed-seg-len input { width: 100%; min-width: 0; padding: 2px 4px; }
 body.screen-review .look-key-marker.is-new { animation: ed-key-flash .9s ease-out; }
 /* A key just added or updated flashes once, in the list and on the timeline. */
@@ -2827,9 +2829,9 @@ body.screen-review .ed-buttons.rd-presets { grid-auto-flow: row; grid-template-c
 body.screen-review .ed-buttons.rd-presets > button[aria-pressed=true] { border-color: var(--ed-accent, #e8a04c); color: var(--ed-text); }
 
 /* Keyframe diamonds: every Look and World setting has one. Hollow is plain, outlined in the effects colour is animated, filled is keyed here. */
-body.screen-review .inspector :is(.look, .ed-row).has-key { grid-template-columns: 20px calc(48% - 20px) minmax(0, 1fr); }
+body.screen-review .inspector :is(.look, .ed-row).has-key { grid-template-columns: 20px minmax(calc(50% - 20px), max-content) minmax(64px, 1fr); }
 body.screen-review .inspector :is(.look, .ed-row).has-key > span:first-of-type {
-  grid-column: 2; min-width: 0; padding-right: 4px; overflow: hidden; color: var(--ed-text); text-overflow: ellipsis; white-space: nowrap;
+  grid-column: 2; min-width: 0; padding-right: 8px; overflow: hidden; color: var(--ed-text); text-overflow: ellipsis; white-space: nowrap;
 }
 body.screen-review .inspector :is(.look, .ed-row).has-key > :not(.ed-diamond, span:first-of-type) { grid-column: 3; }
 body.screen-review .inspector .look.has-key > output { grid-column: 3; }
@@ -2841,7 +2843,7 @@ body.screen-review .ed-diamond::before {
   content: ''; position: absolute; left: 50%; top: 50%; width: 9px; height: 9px; translate: -50% -50%; rotate: 45deg;
   box-sizing: border-box; border: 1.5px solid var(--ed-text-faint); transition: background-color .1s, border-color .1s;
 }
-body.screen-review .ed-diamond:hover:not(:disabled)::before { border-color: var(--ed-text); }
+body.screen-review .ed-diamond:hover:not(:disabled, .is-animated, .is-keyed)::before { border-color: var(--ed-text); }
 body.screen-review .ed-diamond.is-animated::before { border-color: var(--tape-effects); }
 body.screen-review .ed-diamond.is-keyed::before { border-color: var(--tape-effects); background: var(--tape-effects); }
 body.screen-review .ed-diamond:disabled { opacity: .35; cursor: default; }
@@ -2988,7 +2990,7 @@ body.screen-review .sun-pad:focus-visible { outline: 1px solid var(--ed-accent, 
 body.screen-review .sun-pad[aria-disabled=true] { cursor: default; opacity: 0.6; }
 body.screen-review .sun-readout { margin: 5px 0 6px; font-size: 11.5px; color: var(--ed-text-dim, #ababab); }
 body.screen-review .ed-buttons.sun-buttons { margin-bottom: 6px; }
-body.screen-review .ed-buttons.sun-buttons > button { padding: 0 4px; font-size: 11.5px; }
+body.screen-review .ed-buttons.sun-buttons > button { padding: 0 2px; font-size: 11.5px; }
 
 /* ── CS:GO KZ / GOKZ Left-Side Checkpoint Radio Menu ── */
 .kz-cp-hud {
@@ -3302,7 +3304,7 @@ body.screen-review .time-markers :is(button, input) { height: 26px; font-variant
 body.screen-review .time-markers button { padding: 0 8px; }
 body.screen-review .time-markers .time-marker-drop { padding: 0; }
 body.screen-review .film-versions li.is-on button[aria-pressed=true] { color: var(--ed-accent); }
-body.screen-review .film-versions li > button:first-child { min-width: 52px; }
+body.screen-review .film-versions li > button:first-child { min-width: 70px; }
 body.screen-review .render-list-open { height: 26px; min-height: 0; padding: 0 8px; font-size: var(--ed-fs-cap); }
 body.screen-review .render-list li { grid-template-columns: minmax(0, 1fr) auto repeat(3, 26px); row-gap: 4px; margin-bottom: 10px; }
 body.screen-review .render-list input { grid-column: 1 / -1; }
@@ -3387,7 +3389,7 @@ body.screen-review .ed-fold-body { padding: 2px 0 8px; }
 body.screen-review .ed-fold-body > .ed-sec.is-lead { padding-top: 0; border-top: 0; }
 body.screen-review .ed-fold-body > .ed-sec:first-child { border-top: 0; padding-top: 2px; }
 body.screen-review .ed-sec.is-lead > .ed-sec-head > span { visibility: hidden; }
-body.screen-review .ed-sec.is-lead > .ed-sec-head:not(:has(> :is(button:not(:disabled), output:not(:empty)))), body.screen-review .ed-fold.is-plain .ed-sec-head { display: none; }
+body.screen-review .ed-sec.is-lead > .ed-sec-head:not(:has(> :is(button:not(:disabled), output:not(:empty)))), body.screen-review .ed-page[data-page=hud] .ed-fold.is-plain .ed-sec-head, body.screen-review [data-panel=exportHud] > .ed-sec-head { display: none; }
 body.screen-review [data-panel=keyList] > .ed-sec-head > output { display: none; }
 body.screen-review :is([data-panel=length], [data-panel=loop]) .ed-buttons kbd { display: none; }
 body.screen-review :is([data-panel=length], [data-panel=loop]) .ed-buttons > button { padding: 0 4px; }
@@ -3407,7 +3409,7 @@ body.screen-review .ed-ol-foot button { width: 100%; height: 30px; }
 
 /* The HUD tab and its row on the Export page (hud-page.mjs). */
 body.screen-review .inspector .check small { margin-left: 6px; color: var(--ed-text-faint); font-size: var(--ed-fs-cap); }
-body.screen-review .inspector #editor-export .export-hud { grid-template-columns: 42% minmax(0, 1fr) auto; }
+body.screen-review .inspector #editor-export .ed-row.export-hud { grid-template-columns: 42% minmax(0, 1fr) auto; }
 body.screen-review .export-hud-on { min-width: 0; overflow: hidden; color: var(--ed-text-dim); text-overflow: ellipsis; white-space: nowrap; }
 body.screen-review .inspector .export-hud > button { margin-left: 8px; padding: 0 10px; }
 
@@ -3491,8 +3493,8 @@ body.screen-review .ed-seam.is-dragged { background: var(--ed-accent); opacity: 
 body.screen-review:not([data-ed-left=on]) .ed-seam.is-left, body.screen-review[data-ed-right=off] .ed-seam.is-right,
 body.screen-review[data-ed-timeline=off] .ed-seam.is-timeline { display: none; }
 
-/* The chosen option sits in the middle of its field and never takes a second line. */
-body.screen-review .inspector .look > select { align-items: center; white-space: nowrap; }
+/* The chosen option sits in the middle of its field, on one line that ends before the arrow. */
+body.screen-review .inspector .look > select { display: block; padding: 0 23px 0 9px; overflow: clip; overflow-clip-margin: content-box; white-space: nowrap; }
 
 /* Cameras, shots and the numbers of a key (camera-tools.mjs, shot-tools.mjs, shot-lane.mjs) */
 body.screen-review .cam-rows { display: grid; gap: 2px; margin-bottom: var(--ed-gap); }
@@ -3657,7 +3659,7 @@ body.screen-review[data-ed-clean] :is(.ed-guides, .ed-guides-label, .ed-gizmo, .
 /* The text of a dropdown sits in its middle: a base-select button lays its text out from the top. */
 body.screen-review :is(.topbar, .ed-outliner, .inspector, .take) select { line-height: var(--ed-control); }
 /* Look tools: who is shown and the lights of the film. */
-body.screen-review .look-hide { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 16px; }
+body.screen-review .look-hide { display: grid; }
 body.screen-review .look-lights:empty { display: none; }
 body.screen-review .look-lights { margin-bottom: var(--ed-gap); }
 body.screen-review .ed-panel-body > div[hidden] { display: none; }

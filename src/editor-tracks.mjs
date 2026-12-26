@@ -5,7 +5,7 @@
 import { cameraId, camerasOf } from './film-cameras.mjs';
 
 export const TRACKS = Object.freeze([
-  Object.freeze({ id: 'highlights', label: 'Highlights' }),
+  Object.freeze({ id: 'highlights', label: 'Movement' }),
   Object.freeze({ id: 'kills', label: 'Kills' }),
   Object.freeze({ id: 'path', label: 'Camera path' }),
   Object.freeze({ id: 'effects', label: 'Look' }),

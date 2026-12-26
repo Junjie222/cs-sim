@@ -53,8 +53,8 @@ export function createTimeTools({ $, editor, shell, clips, rate, soundMode, back
 
   // ── Speed ──
   function recipe(id) {
-    const { name } = SPEED_RECIPES[id];
-    bend(`${name} slow motion`, applySpeedRecipe(time(), id, takeNow(), editor.clock.takeSeconds), () => `${name} at ${formatTime(now())}.${hint('timeClear', 'resets it')}`);
+    const { label } = SPEED_RECIPES[id];
+    bend(label, applySpeedRecipe(time(), id, takeNow(), editor.clock.takeSeconds), () => `${label} at ${formatTime(now())}.${hint('timeClear', 'resets it')}`);
   }
   function setSpeed(v) {
     const key = speedKeyHere();
@@ -145,10 +145,10 @@ export function createTimeTools({ $, editor, shell, clips, rate, soundMode, back
   function stepRate(direction) {
     const values = [...rate.options].map(option => Number(option.value)).sort((a, b) => a - b);
     const next = values[values.indexOf(Number(rate.value)) + direction];
-    if (next === undefined) return notify(`This is the ${direction > 0 ? 'fastest' : 'slowest'} preview.`);
+    if (next === undefined) return notify(`This is the ${direction > 0 ? 'fastest' : 'slowest'} playback speed.`);
     rate.value = String(next);
     rate.dispatchEvent(new Event('change', { bubbles: true }));
-    notify(`Preview speed ${next}×.`);
+    notify(`Playback speed ${next}×.`);
   }
   /** The film second a typed time means, inside the film, or null after saying what can be typed. */
   function typed(text) {
@@ -188,15 +188,15 @@ export function createTimeTools({ $, editor, shell, clips, rate, soundMode, back
   const SPEED = { group: 'Time', menu: 'time', section: 'speed' };
   const HOLD = { group: 'Time', menu: 'time', section: 'hold' };
   const LENGTH = { group: 'Time', menu: 'time', section: 'length' };
-  const LOOP = { group: 'Timeline', menu: 'time', section: 'loop' };
-  const MARKERS = { group: 'Timeline', menu: 'time', section: 'markers' };
+  const LOOP = { group: 'Time', menu: 'time', section: 'loop' };
+  const MARKERS = { group: 'Time', menu: 'time', section: 'markers' };
   registry.commands.add(
-    { ...SPEED, id: 'timeDip', label: 'Slow motion', keys: ['KeyB'], keywords: 'dip slowmo slow-mo ramp', run: () => recipe('dip') },
-    { ...SPEED, id: 'timeSnap', label: 'Slow motion: snap', keywords: 'recipe ramp', run: () => recipe('snap') },
-    { ...SPEED, id: 'timeSlam', label: 'Slow motion: slam', keywords: 'recipe ramp stop', run: () => recipe('slam') },
-    { ...SPEED, id: 'timeDrift', label: 'Slow motion: drift', keywords: 'recipe ramp ease', run: () => recipe('drift') },
-    { ...SPEED, id: 'timeVelocity', label: 'Speed ramp', keywords: 'recipe fast slow edit', run: () => recipe('velocity') },
-    { ...SPEED, id: 'timeEnding', label: 'Slow motion to the end', keywords: 'recipe ramp outro', run: () => recipe('ending') },
+    { ...SPEED, id: 'timeDip', label: SPEED_RECIPES.dip.label, keys: ['KeyB'], keywords: 'dip slowmo slow-mo ramp', run: () => recipe('dip') },
+    { ...SPEED, id: 'timeSnap', label: SPEED_RECIPES.snap.label, keywords: 'recipe ramp', run: () => recipe('snap') },
+    { ...SPEED, id: 'timeSlam', label: SPEED_RECIPES.slam.label, keywords: 'recipe ramp stop', run: () => recipe('slam') },
+    { ...SPEED, id: 'timeDrift', label: SPEED_RECIPES.drift.label, keywords: 'recipe ramp ease', run: () => recipe('drift') },
+    { ...SPEED, id: 'timeVelocity', label: SPEED_RECIPES.velocity.label, keywords: 'recipe fast slow edit', run: () => recipe('velocity') },
+    { ...SPEED, id: 'timeEnding', label: SPEED_RECIPES.ending.label, keywords: 'recipe ramp outro', run: () => recipe('ending') },
     { ...HOLD, id: 'timeFreeze', label: 'Freeze frame', keys: ['KeyF'], keywords: 'frozen moment pause stop hold bullet time', run: freezeHere },
     { ...HOLD, id: 'timeRewind', label: 'Rewind', keys: ['Shift+KeyR'], keywords: 'reverse back replay again', run: rewindHere },
     { ...HOLD, id: 'timeReverse', label: 'Reverse video', keywords: 'reverse', checked: () => Boolean(time()?.reverse),
@@ -214,8 +214,8 @@ export function createTimeTools({ $, editor, shell, clips, rate, soundMode, back
     { ...MARKERS, id: 'markerPrev', label: 'Previous marker', keys: ['Ctrl+ArrowLeft'], run: () => jumpMarker(-1) },
     { ...MARKERS, id: 'markerNext', label: 'Next marker', keys: ['Ctrl+ArrowRight'], run: () => jumpMarker(1) },
     { ...MARKERS, id: 'goToTime', label: 'Go to time…', keys: ['KeyG'], keywords: 'timecode jump tick', run: typeTime },
-    { id: 'previewSlower', label: 'Slower preview', group: 'Timeline', keys: ['Shift+Comma'], keywords: 'playback speed', run: () => stepRate(-1) },
-    { id: 'previewFaster', label: 'Faster preview', group: 'Timeline', keys: ['Shift+Period'], keywords: 'playback speed 8x 4x', run: () => stepRate(1) },
+    { id: 'previewSlower', label: 'Slower playback', group: 'Playback', keys: ['Shift+Comma'], keywords: 'preview speed', run: () => stepRate(-1) },
+    { id: 'previewFaster', label: 'Faster playback', group: 'Playback', keys: ['Shift+Period'], keywords: 'preview speed 8x 4x', run: () => stepRate(1) },
   );
 
   registry.lanes.add(createTimeLane({ editor, openPage: fold => shell.openPage(fold) }));
@@ -240,20 +240,24 @@ export function createTimeTools({ $, editor, shell, clips, rate, soundMode, back
     build(host) {
       speed = slider({ label: 'Speed', min: log(SPEED_RANGE.min), max: log(SPEED_RANGE.max), step: 0.01, value: 0, reset: 0, title: 'Adds a speed keyframe at the playhead. Double click for normal speed.',
         format: value => speedText(2 ** value), typed: { show: value => 2 ** value, read: log }, input: value => setSpeed(Math.abs(value) < 0.03 ? 1 : Math.round(2 ** value * 1000) / 1000) });
-      ease = select({ label: 'Easing', options: [['smooth', 'Eased'], ['linear', 'Linear'], ['hold', 'Hold']], change(value) {
+      ease = select({ label: 'Easing', options: [['smooth', 'Smooth'], ['linear', 'Linear'], ['hold', 'Hold']], change(value) {
         const key = speedKeyHere();
         if (key) bend('Speed easing', easeSpeedKey(time(), key.t, value));
       } });
-      const recipes = buttons(Object.entries(SPEED_RECIPES).map(([id, { name, title }]) => ({ text: name, title, run: () => { if (editor.enabled()) recipe(id); } })), { columns: 3 });
-      const remove = buttons([{ text: 'Remove keyframe', danger: true, title: 'Remove the speed keyframe at the playhead', run() {
+      const remove = buttons([{ text: 'Delete keyframe', danger: true, title: 'Delete the speed keyframe at the playhead', run() {
         const key = speedKeyHere();
-        if (key) bend('Remove speed keyframe', dropSpeedKeys(time(), [key.t]), 'Removed the speed keyframe.');
+        if (key) bend('Delete speed keyframe', dropSpeedKeys(time(), [key.t]), 'Deleted the speed keyframe.');
       } }]);
       [removeSpeed] = remove.children;
-      host.append(speed.el, ease.el, remove, recipes, buttons([{ text: 'Reset speed', command: 'timeClear', title: 'Remove slow motion, freeze or rewind at the playhead' }]));
+      host.append(speed.el, ease.el, remove, buttons([{ text: 'Reset speed', command: 'timeClear', title: 'Remove slow motion, freeze or rewind at the playhead' }]));
     },
     // The film may be the same and the slider not, after a drag that was given up.
     refresh: () => { shownSpeed = ''; showSpeed(); }, tick: showSpeed });
+  registry.panels.add({ id: 'speedPresets', page: 'time', title: 'Slow motion', order: 15,
+    build(host) {
+      const presets = Object.entries(SPEED_RECIPES).map(([id, { name, title }]) => ({ text: name, title, run: () => { if (editor.enabled()) recipe(id); } }));
+      host.append(buttons(presets.slice(0, 4), { columns: 4 }), buttons(presets.slice(4), { columns: 2 }));
+    } });
 
   let freeze, back, backSpeed, again, holdNote;
   let shownHold = '';
@@ -305,7 +309,7 @@ export function createTimeTools({ $, editor, shell, clips, rate, soundMode, back
       } });
       inField = mark('In', typed, t => setMarks('Mark in', t, marks().end));
       outField = mark('Out', typed, t => setMarks('Mark out', marks().start, t));
-      lengthField = mark('In to out', text => parseTime(text), t => setMarks('In to out', marks().start, Math.min(editor.duration, marks().start + t)));
+      lengthField = mark('Duration', text => parseTime(text), t => setMarks('Duration', marks().start, Math.min(editor.duration, marks().start + t)));
       lengthNote = note('');
       host.append(inField.el, outField.el, lengthField.el, buttons([{ text: 'Trim to in/out', command: 'trimToMarks', title: 'Keep only the part between Mark in and Mark out' },
         { text: 'Cut in to out', command: 'cutMarks', title: 'Remove the part between Mark in and Mark out' }, { text: 'Only kills', command: 'onlyKills', title: 'Keep only the parts around kills' },

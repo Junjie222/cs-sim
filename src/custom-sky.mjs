@@ -12,7 +12,7 @@ const SKY = {
 export const SKY_PRESETS = Object.freeze({
   map: { name: 'Map sky' },
   clear: { name: 'Clear day', clouds: 0.12 },
-  cumulus: { name: 'Fair-weather clouds', zenith: '#3874c2', horizon: '#b6d2ea', clouds: 0.5, cloudShade: '#94a2b6', cloudScale: 1.2 },
+  cumulus: { name: 'Light clouds', zenith: '#3874c2', horizon: '#b6d2ea', clouds: 0.5, cloudShade: '#94a2b6', cloudScale: 1.2 },
   cirrus: { name: 'High cirrus', zenith: '#2c68b8', horizon: '#b4cfe6', clouds: 0.5, cloudScale: 0.45, cloudShade: '#c8d4e2',
     cloudSpeed: 0.01, elevation: 62 },
   golden: { name: 'Golden hour', zenith: '#4c6ea2', horizon: '#f0b878', ground: '#5d4d42', sun: '#ffd08c', elevation: 9,

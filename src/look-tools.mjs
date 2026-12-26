@@ -15,7 +15,7 @@ import { formatTime } from './timecode.mjs';
 
 const RAD = Math.PI / 180;
 const el = (tag, className, props = {}) => Object.assign(document.createElement(tag), className ? { className } : {}, props);
-const FOCUS_AIDS = [['0', 'Off'], ['1', 'Near red, far blue'], ['2', 'Sharp edges green']];
+const FOCUS_AIDS = [['0', 'Off'], ['1', 'Depth colours'], ['2', 'Focus peaking']];
 const LIGHT_PLACE = ['X', 'Y', 'Z', 'Yaw', 'Pitch'];
 const lightProps = n => [`light${n}`, ...[...LIGHT_PLACE, 'Reach', 'Cone', 'Color', 'On'].map(part => `light${n}${part}`)];
 
@@ -56,16 +56,16 @@ export function createLookTools({ editor, shell, actors, subjectAt, camera, sun,
     }
     const lens = look().dof > 0 ? {} : { dof: 0.5, fstop: look().fstop || 2 };
     if (hit) {
-      change('Focus on somebody', { ...lens, focusOn: hit.subject, focusBone: hit.y > 1.42 ? 'head' : hit.y > 1.1 ? 'chest' : 'hips' });
+      change('Set focus', { ...lens, focusOn: hit.subject, focusBone: hit.y > 1.42 ? 'head' : hit.y > 1.1 ? 'chest' : 'hips' });
       return notify(`Focus follows ${nameOf(hit.subject)}.${bodyNote(hit.subject)}`);
     }
     // The distance a lens focuses at is measured along the view.
     const { yaw, pitch } = from;
     const metres = -Math.sin(yaw) * Math.cos(pitch) * way[0] + Math.sin(pitch) * way[1] - Math.cos(yaw) * Math.cos(pitch) * way[2];
-    change('Focus here', { ...lens, focusOn: 'distance', focus: Math.max(0.3, Math.round(metres * 100) / 100) });
+    change('Set focus', { ...lens, focusOn: 'distance', focus: Math.max(0.3, Math.round(metres * 100) / 100) });
     notify(`Focus at ${metres.toFixed(1)} m.`);
   }
-  const pickFocus = () => stageThings.pickPoint({ hint: 'Click what should be sharp', done: focusAt });
+  const pickFocus = () => stageThings.pickPoint({ hint: 'Click a player or position to focus', done: focusAt });
   /** Keys the whole focus at the playhead, so moving on and choosing another subject racks between the two. */
   function keyFocus() {
     const { focusOn, focus, focusShift } = look();
@@ -84,7 +84,7 @@ export function createLookTools({ editor, shell, actors, subjectAt, camera, sun,
         control('focus', { label: 'Focus distance', title: 'Metres from the camera. 0: centre of the frame', when: value => value.focusOn === 'distance' }),
         control('focusShift', { title: 'Moves the focus nearer or farther', when: value => value.focusOn !== 'distance' }),
         buttons([{ text: 'Click to focus', title: 'Click a player or a position in the viewport', run: () => { if (on()) pickFocus(); } },
-          { text: 'Add focus keyframe', title: 'Keyframe at the playhead, for a rack focus', run: () => { if (on()) keyFocus(); } }]),
+          { text: 'Add keyframe', title: 'Keyframe at the playhead, for a rack focus', run: () => { if (on()) keyFocus(); } }]),
         control('fstop', { title: 'A lower number blurs more', when: blurs }), control('bokeh', { when: blurs }),
         control('bokehSqueeze', { title: 'Oval bokeh', when: blurs }), control('bokehGlow', { title: 'Brightness of lights that are out of focus', when: blurs }), aid.el);
     }, refresh });
@@ -104,13 +104,13 @@ export function createLookTools({ editor, shell, actors, subjectAt, camera, sun,
   function keyAnimated() {
     const props = Object.keys(editor.lookTracks);
     if (!props.length) return notify('No animated settings yet. Click the diamond beside a setting to add a keyframe.');
-    keyLook('Add keyframes to animated settings', keyValues(editor.lookTracks, now(), Object.fromEntries(props.map(prop => [prop, look()[prop]]))));
+    keyLook('Keyframe all animated settings', keyValues(editor.lookTracks, now(), Object.fromEntries(props.map(prop => [prop, look()[prop]]))));
     notify(`${props.length} ${props.length === 1 ? 'keyframe' : 'keyframes'} added at ${formatTime(now())}.`);
   }
   let evenness = 0.7;
   async function evenOut() {
     const { start, end } = marks();
-    if (!(end - start > 0.5)) return notify('Set in and out points at least 0.5 s apart first.');
+    if (!(end - start > 0.5)) return notify('Set Mark in and Mark out at least 0.5 s apart first.');
     const count = Math.min(56, Math.max(6, Math.ceil((end - start) * 3)));
     const samples = [];
     await hold(async () => {
@@ -138,7 +138,7 @@ export function createLookTools({ editor, shell, actors, subjectAt, camera, sun,
     build(host) {
       host.append(
         slider({ label: 'Auto exposure', min: 0, max: 1, step: 0.05, value: evenness, reset: 0.7, format: value => `${Math.round(value * 100)}%`, title: 'Strength of the exposure adjustment', input: value => { evenness = value; } }).el,
-        buttons([{ text: 'Apply auto exposure', command: 'exposureEven', title: 'Adds exposure keyframes between the in and out points' }]));
+        buttons([{ text: 'Apply auto exposure', command: 'exposureEven', title: 'Adds exposure keyframes between Mark in and Mark out' }]));
     } });
 
   // ── Fade, styles (Effects page) ──
@@ -146,7 +146,7 @@ export function createLookTools({ editor, shell, actors, subjectAt, camera, sun,
     keyLook(out ? 'Fade out' : 'Fade in', fadeKeys(editor.lookTracks, now(), 1, out, editor.duration));
     notify(`Fade ${out ? 'out' : 'in'} added at ${formatTime(now())}.`);
   }
-  const stylePresets = [['redNoir', 'Noir'], ['dream', 'Dream'], ['vhs', 'VHS'], ['cel', 'Cel shading'], ['whiteWorld', 'White world'], ['greyWorld', 'Grey world']];
+  const stylePresets = [['redNoir', 'Red noir'], ['dream', 'Dream'], ['vhs', 'VHS'], ['cel', 'Cel shading'], ['whiteWorld', 'White world'], ['greyWorld', 'Grey world']];
   registry.panels.add({ id: 'styles', page: 'effects', title: 'Style', order: 10,
     build(host) {
       host.append(buttons(stylePresets.map(([id, text]) => ({ text, title: `${text} preset`, run: () => { if (on()) editor.applyPreset(id); } })), { columns: 2 }),
@@ -262,6 +262,7 @@ export function createLookTools({ editor, shell, actors, subjectAt, camera, sun,
       effectControls.forEach((row, index) => {
         row.querySelector('span').textContent = params[index]?.label ?? '';
         row.dataset.used = params[index] ? '1' : '';
+        row.querySelector('input').setAttribute('aria-label', params[index]?.label ?? '');
       });
     }
     effectControls.forEach((row, index) => {
@@ -388,7 +389,7 @@ export function createLookTools({ editor, shell, actors, subjectAt, camera, sun,
   function sweep() {
     const { start, end } = marks();
     if (!sun()?.available) return notify('This map has no sun.');
-    if (!(end - start > 0.2)) return notify('Set in and out points first.');
+    if (!(end - start > 0.2)) return notify('Set Mark in and Mark out first.');
     keyLook('Time lapse', sunSweep(editor.lookTracks, { start, end, from: hours.from, to: hours.to, noon: noon() }), { sunPlace: 'placed' });
     notify(`Time lapse added: ${hourText(hours.from)} to ${hourText(hours.to)}.`);
   }
@@ -396,7 +397,7 @@ export function createLookTools({ editor, shell, actors, subjectAt, camera, sun,
     build(host) {
       const hour = (label, name, input, title) => slider({ label, title, min: 0, max: 24, step: 0.25, value: hours[name], reset: hours[name], format: hourText, input }).el;
       host.append(hour('Time of day', 'at', sunNow), hour('Time lapse start', 'from', value => { hours.from = value; }), hour('Time lapse end', 'to', value => { hours.to = value; }),
-        buttons([{ text: 'Add time lapse', command: 'sunSweep', title: 'Moves the sun from start to end between the in and out points' }]));
+        buttons([{ text: 'Add time lapse', command: 'sunSweep', title: 'Moves the sun from start to end between Mark in and Mark out' }]));
     } });
 
   // ── The feel of the camera (Camera page) ──
@@ -410,7 +411,7 @@ export function createLookTools({ editor, shell, actors, subjectAt, camera, sun,
   registry.commands.add(
     { id: 'lookCopy', label: 'Copy look', group: 'Look', menu: 'edit', section: 'look', keywords: 'grade colours settings', run: copyLook },
     { id: 'lookPaste', label: 'Paste look', group: 'Look', menu: 'edit', section: 'look', keywords: 'grade colours settings', when: () => Boolean(copied) && on(), run: pasteLook },
-    { id: 'lookKeyAll', label: 'Add keyframes to all animated settings', group: 'Look', menu: 'edit', section: 'look', keywords: 'keyframe effects', when: on, run: keyAnimated },
+    { id: 'lookKeyAll', label: 'Keyframe all animated settings', group: 'Look', menu: 'edit', section: 'look', keywords: 'keyframe effects', when: on, run: keyAnimated },
     { id: 'focusPick', label: 'Click to focus', group: 'Look', keys: ['Shift+KeyF'], keywords: 'depth of field blur sharp dof', when: on, run: () => { shell.openPage('focus'); pickFocus(); } },
     { id: 'focusKey', label: 'Add focus keyframe', group: 'Look', keywords: 'rack pull depth of field dof', when: on, run: keyFocus },
     { id: 'fadeIn', label: 'Add fade in', group: 'Look', keywords: 'black white', when: on, run: () => fade(false) },

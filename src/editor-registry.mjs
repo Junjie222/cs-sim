@@ -42,7 +42,7 @@ export function createEditorRegistry({ keyboard, keymap }) {
       keyboard.handle({ [command.id]: run }, { repeat: Boolean(command.repeat) });
     }
     // Every command shows in Settings > Keys, so one without a key can be given one.
-    keymap.extend(rows.map(({ id, label, group = 'Timeline', keys = [] }) => ({ id, label, group, keys })));
+    keymap.extend(rows.map(({ id, label, group = 'Playback', keys = [] }) => ({ id, label, group, keys })));
     changed(kind, rows);
   }, command => { if (typeof command.run !== 'function' || !command.label) throw new Error(`The command "${command.id}" needs a label and run().`); });
   return {

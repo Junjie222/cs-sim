@@ -21,7 +21,7 @@ export const KEY_ACTIONS = [
   { id: 'graph', group: 'Playback', label: 'Graph editor', keys: ['Shift+F3'] },
   { id: 'cameraPov', group: 'Cameras', label: 'First person', keys: ['Digit1'] },
   { id: 'cameraFree', group: 'Cameras', label: 'Free cam', keys: ['Digit2'] },
-  { id: 'cameraFollow', group: 'Cameras', label: 'Follow', keys: ['Digit3'] },
+  { id: 'cameraFollow', group: 'Cameras', label: 'Third person', keys: ['Digit3'] },
   { id: 'cameraWide', group: 'Cameras', label: 'Wide', keys: ['Digit4'] },
   { id: 'cameraPath', group: 'Cameras', label: 'Camera path', keys: ['Digit5'] },
   { id: 'filmCamera', group: 'Cameras', label: 'Camera path on/off', keys: ['KeyV'] },

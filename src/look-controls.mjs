@@ -22,10 +22,10 @@ export function createLookControls({ editor }) {
    * The control of `prop`, as an element. `label`, a shorter `text` for the row and `title` are optional, `when(look)` hides the row while it has nothing to say,
    * `options(look)` gives a dropdown's choices as they are now ([[value, text]]), and `also(value, look)` returns more settings to change with it.
    */
-  function control(prop, { label = editor.labelFor(prop), text = label, title = '', when, options, also = () => ({}), min, max } = {}) {
-    const field = LOOK_FIELDS[prop];
+  function control(prop, { label: own, text = own ?? editor.labelFor(prop), title = '', when, options, also = () => ({}), min, max } = {}) {
+    const field = LOOK_FIELDS[prop], label = own ?? editor.labelFor(prop);
     let row, set;
-    const put = (value, gesture) => { if (editor.enabled()) change(label, { ...also(value, editor.film.look), [prop]: value }, gesture); };
+    const put = (value, gesture) => { if (editor.enabled()) change(own ?? editor.labelFor(prop), { ...also(value, editor.film.look), [prop]: value }, gesture); };
     if (field) {
       const built = slider({ label, title, min: min ?? field.min, max: max ?? field.max, step: field.step, value: field.value, reset: field.value, format: value => formatValue(prop, value),
         input: value => put(value, `look-${prop}`) });

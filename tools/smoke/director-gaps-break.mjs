@@ -209,7 +209,7 @@ try {
     await go(11.04);
     await sleep(400);
     await shot('six-lights');
-    const cues = (await film('cues')).map(cue => cue.t), said = () => evaluate(`[...document.querySelectorAll('[data-panel=cues] .fine-print')].filter(node => node.offsetParent && node.textContent.startsWith('All four')).length`);
+    const cues = (await film('cues')).map(cue => cue.t), said = () => evaluate(`[...document.querySelectorAll('[data-panel=cues] .fine-print')].filter(node => node.offsetParent && node.textContent.startsWith('All 4')).length`);
     const free = await said();
     await evaluate(`window.__rv.editor.updateLook('Look', { light1: 1, light2: 1, light3: 1, light4: 1 }), true`);
     await sleep(300);
@@ -222,7 +222,7 @@ try {
   });
   await part('list', async () => {
     await page('export');
-    for (const index of [0, 1]) { await moment(index, '▾'); await choose('Add this clip'); await sleep(400); }
+    for (const index of [0, 1]) { await moment(index, '▾'); await choose('Add clip to render queue'); await sleep(400); }
     const rows = () => evaluate(`[...document.querySelectorAll('.render-list li')].map(row => row.querySelector('input').value + ' | ' + row.querySelector('small').textContent)`);
     const out = { rows: await rows(), between: await evaluate(`[...[...document.querySelectorAll('#editor-export label')].find(label => label.textContent.trim().startsWith('Transition')).querySelectorAll('option')].map(option => option.textContent)`) };
     await row('Transition', 'flash', '#editor-export');

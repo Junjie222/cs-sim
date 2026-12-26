@@ -19,7 +19,7 @@ export const MOTION_FORMATS = Object.freeze({
   py: { name: 'Blender', title: 'Script for Blender: open it in the Text Editor and press Run' },
   jsx: { name: 'After Effects', title: 'Script for After Effects: File > Scripts > Run Script File' },
   csv: { name: 'Table', title: 'One row for every frame' },
-  json: { name: 'cs-sim camera', title: 'Can be imported into any take' },
+  json: { name: 'cs-sim', title: 'Can be imported into any take' },
 });
 
 const cut = (value, digits) => Number(value.toFixed(digits));

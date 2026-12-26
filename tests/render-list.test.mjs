@@ -54,7 +54,7 @@ test('a film put away comes back with its history', () => {
 const kept = (more = {}) => ({ name: 'Ace', ref: { key: 'local-mirage-27s-1a2b3c4d', map: 'local-mirage', frames: 3457 }, edit: { trimIn: 1 }, span: { start: 1, end: 4 },
   settings: { speed: 1, width: 1920, height: 1080, fps: 60, format: 'mp4', quality: 'high', layers: ['matte'], blend: { samples: 8, shutter: 0.5 }, supersample: 1, fadeIn: 0.5, fadeOut: 0, depthFar: 60, centerShutter: false, jump: true, hud: { place: 'lower', size: 1.5, plain: true }, speedo: true, caption: { text: '', place: 'lower-left', timing: 'clip' } }, camera: 'pov', ...more });
 test('every way two films can meet is offered, the plain ones first', () => {
-  assert.deepEqual(JOINT_ORDER.map(id => JOINTS[id].name), ['Cut', 'Through black', 'Slowly through black', 'White flash']);
+  assert.deepEqual(JOINT_ORDER.map(id => JOINTS[id].name), ['Cut', 'Dip to black', 'Slow dip to black', 'White flash']);
   assert.equal(JOINT_ORDER.length, Object.keys(JOINTS).length);
 });
 test('the list comes back as it was, without the takes themselves', () => {

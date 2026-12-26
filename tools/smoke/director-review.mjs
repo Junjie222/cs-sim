@@ -196,7 +196,7 @@ try {
   await check('typedSpeed', async () => {
     const said = await evaluate(`(async () => { const range = document.querySelector('section[data-panel=speed] input[type=range]'), box = range.getBoundingClientRect();
       range.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: box.left + 5, clientY: box.top + 5 })); await new Promise(done => setTimeout(done, 150));
-      [...document.querySelectorAll('#ed-context-menu .ed-menu-item')].find(item => item.textContent.startsWith('Type')).click(); await new Promise(done => setTimeout(done, 150));
+      [...document.querySelectorAll('#ed-context-menu .ed-menu-item')].find(item => item.textContent.startsWith('Enter value')).click(); await new Promise(done => setTimeout(done, 150));
       const input = document.querySelector('.ed-type-value'), first = input.value; input.value = '0.5'; input.dispatchEvent(new KeyboardEvent('keydown', { code: 'Enter', bubbles: true }));
       await new Promise(done => setTimeout(done, 150)); return [first, range.closest('label').querySelector('output').textContent]; })()`);
     assert.equal(said[1], '0.5×', said.join(' '));

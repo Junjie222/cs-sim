@@ -1,6 +1,6 @@
 // The versions of a film (film-versions.mjs): a list on the Time page to switch between, name and remove them, and the commands.
 import { buttons, note } from './editor-ui.mjs';
-import { addVersion, dropVersion, renameVersion, switchVersion, versionIndex, versionsOf, VERSION_NAME_LENGTH } from './film-versions.mjs';
+import { addVersion, dropVersion, renameVersion, switchVersion, versionIndex, versionsOf, VERSION_LIMIT, VERSION_NAME_LENGTH } from './film-versions.mjs';
 
 const el = (tag, className, props = {}) => Object.assign(document.createElement(tag), className ? { className } : {}, props);
 
@@ -9,7 +9,7 @@ export function createVersionsPanel({ editor }) {
   const film = () => editor.film;
   function add() {
     const change = addVersion(film());
-    if (!change) return notify('This take already has the most versions it can have.');
+    if (!change) return notify(`Version limit reached (${VERSION_LIMIT}).`);
     editor.edit('New version', change);
     notify(`${change.versions.at(-1).name} added.`);
   }
@@ -40,7 +40,7 @@ export function createVersionsPanel({ editor }) {
       hint.hidden = rows.length > 1;
       list.replaceChildren(...rows.length < 2 ? [] : rows.map((row, index) => {
         const item = el('li', row.edit ? '' : 'is-on');
-        const show = el('button', '', { type: 'button', textContent: row.edit ? 'Open' : 'Open', disabled: !on, title: row.edit ? 'Open this version' : 'Current version' });
+        const show = el('button', '', { type: 'button', textContent: row.edit ? 'Open' : 'Current', disabled: !on, title: row.edit ? 'Open this version' : 'Current version' });
         show.setAttribute('aria-pressed', String(!row.edit));
         show.addEventListener('click', () => go(index));
         const name = el('input', '', { type: 'text', value: row.name, maxLength: VERSION_NAME_LENGTH, spellcheck: false, disabled: !on });

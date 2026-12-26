@@ -37,7 +37,7 @@ export const ROOMS = Object.freeze([
     { id: 'preset', title: 'Presets', open: true, parts: ['preset', 'lookKeys', 'takeShading'] },
     { id: 'blur', title: 'Motion blur', open: true, parts: ['motionBlur'] },
     { id: 'colour', title: 'Colour', open: true, parts: ['look-colour', 'autoExposure'] },
-    { id: 'focus', title: 'Depth of field', parts: ['look-focus', 'focus'] },
+    { id: 'focus', title: 'Depth of field', parts: ['focus'] },
     { id: 'glow', title: 'Bloom and flares', parts: ['look-glow', 'flarePresets'] },
     { id: 'glass', title: 'Lens and grain', parts: ['look-lens', 'lensFx', 'look-grain', 'grainPresets'] },
     { id: 'frame', title: 'Letterbox and fades', parts: ['letterbox', 'fades'] },
@@ -46,7 +46,7 @@ export const ROOMS = Object.freeze([
     { id: 'kills', title: 'Kill effects', parts: ['kills'] },
   ] },
   { id: 'time', label: 'Time', folds: [
-    { id: 'speed', title: 'Speed', open: true, parts: ['speed'] },
+    { id: 'speed', title: 'Speed', open: true, parts: ['speed', 'speedPresets'] },
     { id: 'holds', title: 'Freeze and rewind', parts: ['holds'] },
     { id: 'length', title: 'Trim and loop', parts: ['length', 'loop'] },
     { id: 'markers', title: 'Markers', parts: ['markers', 'highlightList'] },

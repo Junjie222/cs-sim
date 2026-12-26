@@ -181,9 +181,9 @@ export function stillPlan(width, height, scale = 1, { maxSize = 16384, freeMemor
   const base = { width: Math.round(fullWidth / parts), height: Math.round(fullHeight / parts) };
   const plan = { width: base.width * parts, height: base.height * parts, base, parts };
   const pixels = plan.width * plan.height;
-  if (pixels > MAX_STILL_PIXELS) plan.error = `${plan.width}×${plan.height} is too large. Choose a smaller still.`;
+  if (pixels > MAX_STILL_PIXELS) plan.error = `${plan.width}×${plan.height} is too large. Choose a lower screenshot resolution.`;
   // The woven picture, the base frame's targets and the PNG on its way out.
-  else if (parts > 1 && pixels * 4 + base.width * base.height * 24 > freeMemory * 0.8) plan.error = 'Not enough free memory for a still this large.';
+  else if (parts > 1 && pixels * 4 + base.width * base.height * 24 > freeMemory * 0.8) plan.error = 'Not enough free memory for a screenshot this large.';
   return plan;
 }
 /** The sub-pixel offsets of a still drawn in parts: per draw the cell it fills and up to four samples inside that cell. */

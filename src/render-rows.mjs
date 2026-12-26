@@ -9,8 +9,8 @@ export const RENDER_LIST_LIMIT = 50;
 /** How two films meet when the list becomes one video. The value is what the choice is kept as. */
 export const JOINTS = Object.freeze({
   0: { name: 'Cut' },
-  0.5: { name: 'Through black', fall: 0.25, rise: 0.25 },
-  1: { name: 'Slowly through black', fall: 0.5, rise: 0.5 },
+  0.5: { name: 'Dip to black', fall: 0.25, rise: 0.25 },
+  1: { name: 'Slow dip to black', fall: 0.5, rise: 0.5 },
   flash: { name: 'White flash', fall: 0.08, rise: 0.35, color: '#ffffff', sound: false },
 });
 /** The order they are offered in: an object puts its whole numbers first. */

@@ -264,7 +264,7 @@ export function createFilmExport(host) {
         },
       });
       if (layer) return;
-      if (audio && !made.audioCodec) note = ' This runtime cannot encode audio, so the video has no sound.';
+      if (audio && !made.audioCodec) note = ' Saved without sound: the audio could not be encoded.';
       if (made.streamed) saved = opened.saved ?? opened.filename ?? null; else result = made;
     }
     // An installed ffmpeg makes the file: it gets the finished frames as they are, one after the other.

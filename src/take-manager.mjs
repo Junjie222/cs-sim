@@ -275,7 +275,7 @@ export function createTakeManager(dialog, { api, open, mapName = id => id, mapPi
     const picture = el('span', { className: 'tm-picture' }, plate);
     const title = el('span', { className: 'tm-title' }), line = el('span', { className: 'tm-line' });
     const button = el('button', { type: 'button', className: 'tm-open', tabIndex: -1 }, picture, el('span', { className: 'tm-text' }, title, line));
-    const more = iconButton('tm-more', 'More', DOTS);
+    const more = iconButton('tm-more', 'Options', DOTS);
     more.setAttribute('aria-haspopup', 'menu');
     more.tabIndex = -1;
     const node = el('div', { className: 'tm-card', role: 'listitem' }, button, more);
@@ -292,7 +292,7 @@ export function createTakeManager(dialog, { api, open, mapName = id => id, mapPi
     card.line.textContent = line;
     card.plate.textContent = row.mapId ? mapName(row.mapId) : '';
     card.button.setAttribute('aria-label', [row.label, line].join(', '));
-    card.more.setAttribute('aria-label', `More for ${row.label}`);
+    card.more.setAttribute('aria-label', `Options for ${row.label}`);
     card.node.classList.toggle('is-bad', row.valid === false);
   }
   function forget(card) {

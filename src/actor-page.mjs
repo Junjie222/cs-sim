@@ -119,11 +119,11 @@ export function createActorPage(tools) {
     team = select({ label: 'Team', options: [], change: set('Change team', 'team') });
     agent = select({ label: 'Agent', options: [], change: set('Change agent', 'agent') });
     weapon = select({ label: 'Weapon', options: [], change: value => change(tools.picked, 'Change weapon', ({ weapon: _w, finish: _f, ...actor }) => value === '' ? actor : { ...actor, weapon: Number(value) }) });
-    finish = select({ label: 'Finish', options: [], change: set('Change finish', 'finish') });
+    finish = select({ label: 'Skin', options: [], change: set('Change skin', 'finish') });
     aim = select({ label: 'Look at', options: [], title: 'Where the player looks and shoots', change(value) {
       const key = tools.picked;
       if (value !== 'point') return change(key, 'Look at', ({ aim: _old, ...actor }) => value === '' ? actor : { ...actor, aim: { who: value === 'player' ? value : Number(value) } });
-      stageThings.pickPoint({ hint: 'Click the place to look at', done: ({ x, y, z }) => change(key, 'Look at', actor => ({ ...actor, aim: { x, y, z } })), ended: refreshPerson });
+      stageThings.pickPoint({ hint: 'Click the position to look at', done: ({ x, y, z }) => change(key, 'Look at', actor => ({ ...actor, aim: { x, y, z } })), ended: refreshPerson });
     } });
     crouch = check({ label: 'Crouch', change: on => change(tools.picked, 'Crouch', ({ crouch: _old, ...actor }) => on ? { ...actor, crouch: true } : actor) });
     away = check({ label: 'Only during clips', title: 'Hide the player before and after their clips', change: on => change(tools.picked, 'Only during clips', ({ away: _old, ...actor }) => on ? { ...actor, away: true } : actor) });
@@ -147,7 +147,7 @@ export function createActorPage(tools) {
     weapon.set(String(actor.weapon ?? ''), off());
     const slot = actor.weapon ?? sampleOf(picked)?.weapon, finishes = Number.isInteger(slot) ? host.finishes(slot) : null;
     finish.el.hidden = !finishes?.length;
-    if (finishes?.length) fillList(finish.input, [['', 'Default'], ['stock', 'None'], ...finishes.map(({ id, name }) => [id, name])]);
+    if (finishes?.length) fillList(finish.input, [['', 'Default'], ['stock', 'Stock'], ...finishes.map(({ id, name }) => [id, name])]);
     finish.set(actor.finish ?? '', off());
     fillList(aim.input, [['', own || actor.blocks ? 'Recorded' : 'Forward'], ['point', 'Position on the map…'], ...everybody().filter(key => key !== picked).map(key => [subjectOf(key) ?? 'player', nameOf(key)])]);
     aim.set(!actor.aim ? '' : actor.aim.who === undefined ? 'point' : String(actor.aim.who), off());

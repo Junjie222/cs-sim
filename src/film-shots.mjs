@@ -7,7 +7,7 @@ import { pathCameraAt } from './camera-rig.mjs';
 import { limitCameraPose, shakeCamera } from './editor-camera.mjs';
 import { anglesFromQuat, quatFromAngles, slerp } from './quat.mjs';
 
-export const SHOT_VIEWS = Object.freeze({ pov: 'First person', follow: 'Follow', wide: 'Wide' });
+export const SHOT_VIEWS = Object.freeze({ pov: 'First person', follow: 'Third person', wide: 'Wide' });
 export const SPLIT_LAYOUTS = Object.freeze({ columns: 'Side by side', rows: 'Stacked', grid: 'Grid of four' });
 /** Views beside the first one. */
 export const SPLIT_LIMIT = 3;

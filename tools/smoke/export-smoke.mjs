@@ -96,7 +96,7 @@ try {
   await tap('KeyG', 0, { shiftKey: true });
   await waitFor(`/Saved .*frame.*png \\(1920/.test(document.getElementById('status').textContent)`, 60_000, 'grab');
   results.grab = await status();
-  await evaluate(`[...document.querySelectorAll('[data-panel=exportStill] label')].filter(label => label.textContent.trim().startsWith('Size')).forEach(row => { const list = row.querySelector('select'); if (list) { list.value = '4'; list.dispatchEvent(new Event('change')); } }), true`);
+  await evaluate(`[...document.querySelectorAll('[data-panel=exportStill] label')].filter(label => label.textContent.trim().startsWith('Resolution')).forEach(row => { const list = row.querySelector('select'); if (list) { list.value = '4'; list.dispatchEvent(new Event('change')); } }), true`);
   results.stillNote = await evaluate(`[...document.querySelectorAll('#editor-export .fine-print')].map(note => note.textContent).find(text => /passes/.test(text))`);
   const began = Date.now();
   await evaluate(`document.getElementById('video-still').click(), true`);

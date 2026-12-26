@@ -95,7 +95,7 @@ try {
       await row('Kill feed', true, '#editor-export').catch(() => {});
       await go(at);
       await page('time');
-      await row('Rewind by', back, 'section[data-panel=holds]');
+      await row('Rewind length', back, 'section[data-panel=holds]');
       await tap('KeyR', 0, { shiftKey: true });
       await page('export');
       await row('Format', 'png', '#editor-export');
@@ -160,7 +160,7 @@ try {
       await go(10.5);
       const view = await readPng(await grab(`trip-${name}-view`));
       await page('shots');
-      await row('For', 'json', 'section[data-panel=motion]');
+      await row('Format', 'json', 'section[data-panel=motion]');
       const before = new Set(await fs.readdir(kit.saveDir));
       await command('cameraExport');
       await sleep(1500);
@@ -204,7 +204,7 @@ try {
     // A move put on the same spot of the map at another time shows the same place.
     await go(1); await page('shots'); await command('shot-orbit'); await page('shots');
     await row('Name', 'Proof spot', 'section[data-panel=moves]');
-    await evaluate(`[...document.querySelectorAll('section[data-panel=moves] button')].find(button => button.textContent.startsWith('Save this')).click(), true`);
+    await evaluate(`[...document.querySelectorAll('section[data-panel=moves] button')].find(button => button.textContent.startsWith('Save camera move')).click(), true`);
     await go(await kit.seekAt());
     await grab('spot-made');
     await undoAll();
@@ -223,7 +223,7 @@ try {
     await command('shot-orbit');
     await page('shots');
     await row('Name', 'Proof orbit', 'section[data-panel=moves]');
-    await evaluate(`[...document.querySelectorAll('section[data-panel=moves] button')].find(button => button.textContent.startsWith('Save this')).click(), true`);
+    await evaluate(`[...document.querySelectorAll('section[data-panel=moves] button')].find(button => button.textContent.startsWith('Save camera move')).click(), true`);
     const said = [await status()];
     await undoAll();
     await go(30);

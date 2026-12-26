@@ -29,7 +29,7 @@ try {
     const at = breaks[0] + 0.6, rows = [];
     await go(at);
     await page('time');
-    await row('Rewind by', 1.2, 'section[data-panel=holds]');
+    await row('Rewind length', 1.2, 'section[data-panel=holds]');
     await tap('KeyR', 0, { shiftKey: true });
     await page('export');
     await row('Format', 'png', '#editor-export');

@@ -1,6 +1,6 @@
 // From a kill or a run of movement to a finished clip in one step: the film cut down to it, its slow motion, and a camera on it. It puts
 // together what the Time and Shots pages do one at a time, and what it makes is changed there afterwards. Pure functions over the film.
-import { addCamera, cameraId, freeCameraName } from './film-cameras.mjs';
+import { addCamera, CAMERA_LIMIT, cameraId, freeCameraName } from './film-cameras.mjs';
 import { createFilmCamera } from './film-model.mjs';
 import { retimeFilm } from './film-retime.mjs';
 import { placeShot } from './film-shots.mjs';
@@ -26,7 +26,7 @@ export function clipTime(time, moments, takeSeconds, { slow = false, at = moment
 export const MOMENT_SHOTS = Object.freeze({
   eyes: { label: 'Clip in first person', step: 'Clip in first person', said: 'in first person' },
   orbit: { label: 'Clip with frozen orbit', step: 'Clip with frozen orbit', said: 'with a freeze and an orbit' },
-  whip: { label: 'Clip with whip pan to next kill', step: 'Clip with whip pan', said: 'with a whip to the next kill' },
+  whip: { label: 'Clip with whip pan to next kill', step: 'Clip with whip pan', said: 'with a whip pan to the next kill' },
   follow: { label: 'Clip following the player', step: 'Clip following the player', said: 'with a camera that runs along' },
 });
 
@@ -59,7 +59,7 @@ export function momentShot(kind, film, { moments, at, next, takeSeconds, slow = 
   if (!shot) return { problem: 'No space for a camera here. Use Clip in first person.' };
   const { clear: free, ...camera } = shot;
   const added = addCamera(clip, { ...createFilmCamera(), ...camera, name: freeCameraName(clip, kind === 'orbit' ? 'Frozen orbit' : camera.name) }, { replaceEmpty: true });
-  if (!added) return { problem: 'This video already has the most cameras it can have.' };
+  if (!added) return { problem: `Camera limit reached (${CAMERA_LIMIT}).` };
   const id = cameraId(added.camera);
   return { change: { ...clip, ...added, shots: placeShot(undefined, start, end, id, { base: 'pov', duration }) }, camera: id, start, tight: !free };
 }

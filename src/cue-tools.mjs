@@ -139,7 +139,7 @@ export function createCueTools({ editor, shell, host, actors }) {
       const line = make('div', `actor-row${row.id === picked ? ' is-picked' : ''}`), go = make('button', 'actor-name', { type: 'button', disabled });
       const tape = make('i', 'ed-tape'), at = editor.clock.filmAt(row.t);
       tape.style.setProperty('--tape', CUE_TAPES[row.kind]);
-      go.append(tape, make('span', '', { textContent: cueName(row) }), make('small', '', { textContent: at === null ? 'cut' : formatTime(at) }));
+      go.append(tape, make('span', '', { textContent: cueName(row) }), make('small', '', { textContent: at === null ? 'trimmed' : formatTime(at) }));
       go.addEventListener('click', () => pick(row.id === picked ? null : row.id, { go: true }));
       go.addEventListener('contextmenu', event => { event.preventDefault(); event.stopPropagation(); openContextMenu(event.clientX, event.clientY, menuOf(row)); });
       const drop = smallButton('Remove', 'Remove this effect', () => remove(row.id));

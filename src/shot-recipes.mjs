@@ -26,14 +26,14 @@ export const SHOT_RECIPES = Object.freeze({
   pull: { name: 'Pull out', title: 'Moves away from the player', seconds: 3, lens: 24, curve: 'both', at: (u, { fov }) => ({ turn: 10 * u, dist: mix(1.8, 7, u), height: mix(1.5, 2.4, u), fov, up: 0.2 * (1 - u) }) },
   craneUp: { name: 'Crane up', title: 'Rises above the player', seconds: 4, lens: 24, curve: 'both', keys: 4, at: (u, { fov }) => ({ turn: 25 * u, dist: mix(2.5, 4.6, u), height: mix(0.45, 6, u), fov }) },
   craneDown: { name: 'Crane down', title: 'Comes down to eye level', seconds: 4, lens: 24, curve: 'both', keys: 4, at: (u, { fov }) => ({ turn: 25 * u, dist: mix(6, 2.8, u), height: 1.5 + 6 * (1 - u) ** 1.6, fov }) },
-  track: { name: 'Track', title: 'Moves beside the player', seconds: 5, lens: 35, every: 0.5, travels: true, at: (u, { fov }) => ({ turn: 0, dist: 2.9, height: 1.25, fov }) },
+  track: { name: 'Tracking shot', title: 'Moves beside the player', seconds: 5, lens: 35, every: 0.5, travels: true, at: (u, { fov }) => ({ turn: 0, dist: 2.9, height: 1.25, fov }) },
   dolly: { name: 'Dolly zoom', title: 'Moves away while zooming in', seconds: 3, keys: 9,
     at(u) { const dist = mix(2, 6.8, rest(u)); return { turn: 0, dist, height: 1.5, fov: 2 * Math.atan(6.8 * tanHalf(46) / dist) / RAD, up: 0.15 }; } },
   rise: { name: 'Fly away', title: 'Flies up and away from the player', seconds: 5, curve: 'in', keys: 4, at: (u, { fov }) => ({ turn: 20 * u, dist: mix(3, 15, u), height: mix(1.8, 14, u), fov: mix(fov, Math.max(fov, 80), u), roll: -6 * u }) },
   reveal: { name: 'Reveal', title: 'Slides out from behind cover', seconds: 3, lens: 35 },
-  whip: { name: 'Whip', title: 'Fast pan to the player or the player hit', seconds: 1.6, lens: 24 },
-  eyesOut: { name: 'First person out', title: 'From first person to behind the player', seconds: 1.5, eyes: 'first' },
-  eyesIn: { name: 'First person in', title: 'Into first person, ends at the playhead', seconds: 1.5, ends: true, eyes: 'last' },
+  whip: { name: 'Whip pan', title: 'Fast pan to the player or the player hit', seconds: 1.6, lens: 24 },
+  eyesOut: { name: 'First to third person', short: 'First to third', title: 'From first person to behind the player', seconds: 1.5, eyes: 'first' },
+  eyesIn: { name: 'Third to first person', short: 'Third to first', title: 'Into first person, ends at the playhead', seconds: 1.5, ends: true, eyes: 'last' },
 });
 /** How near a recipe stays: it scales its distances. */
 export const SHOT_SIZES = Object.freeze({ close: { name: 'Close', scale: 0.65 }, medium: { name: 'Medium', scale: 1 }, wide: { name: 'Wide', scale: 1.7 } });

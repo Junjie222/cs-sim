@@ -164,7 +164,7 @@
       <button type="button" class="ed-menu-button" popovertarget="ed-menu-file" data-menu="ed-menu-file">File</button>
       <button type="button" class="ed-menu-button" popovertarget="ed-menu-edit" data-menu="ed-menu-edit">Edit</button>
       <button type="button" class="ed-menu-button" popovertarget="ed-menu-view" data-menu="ed-menu-view">View</button>
-      <button type="button" class="ed-menu-button" popovertarget="ed-menu-timeline" data-menu="ed-menu-timeline">Timeline</button>
+      <button type="button" class="ed-menu-button" popovertarget="ed-menu-timeline" data-menu="ed-menu-timeline">Playback</button>
       <button type="button" class="ed-menu-button" popovertarget="ed-menu-time" data-menu="ed-menu-time">Time</button>
       <button type="button" class="ed-menu-button" popovertarget="ed-menu-camera" data-menu="ed-menu-camera">Camera</button>
       <button type="button" class="ed-menu-button" popovertarget="ed-menu-scene" data-menu="ed-menu-scene">Scene</button>
@@ -223,7 +223,7 @@
       <button type="button" class="ed-menu-item" role="menuitemradio" data-camera="pov">First person<kbd>1</kbd></button>
       <button type="button" class="ed-menu-item" role="menuitemradio" data-camera="free">Free cam<kbd>2</kbd></button>
       <hr>
-      <button type="button" class="ed-menu-item" role="menuitemcheckbox" data-track="highlights">Highlights track</button>
+      <button type="button" class="ed-menu-item" role="menuitemcheckbox" data-track="highlights">Movement track</button>
       <button type="button" class="ed-menu-item" role="menuitemcheckbox" data-track="kills">Kills track</button>
       <button type="button" class="ed-menu-item" role="menuitemcheckbox" data-track="path">Camera path track</button>
       <button type="button" class="ed-menu-item" role="menuitemcheckbox" data-track="effects">Look track</button>
@@ -237,7 +237,7 @@
       <button type="button" class="ed-menu-item" role="menuitemradio" data-tab="time">Time settings</button>
       <button type="button" class="ed-menu-item" role="menuitemradio" data-tab="export">Export</button>
     </div>
-    <div id="ed-menu-timeline" class="ed-menu" popover role="menu" aria-label="Timeline">
+    <div id="ed-menu-timeline" class="ed-menu" popover role="menu" aria-label="Playback">
       <button type="button" class="ed-menu-item" role="menuitem" data-proxy="play">Play or pause<kbd>Space</kbd></button>
       <button type="button" class="ed-menu-item" role="menuitem" data-proxy="play-cine">Play camera path<kbd>F3</kbd></button>
       <button type="button" class="ed-menu-item" role="menuitem" data-action="cine-here">Play camera path from playhead<kbd>Shift+Space</kbd></button>
@@ -269,14 +269,14 @@
     <div id="ed-menu-camera" class="ed-menu" popover role="menu" aria-label="Camera"></div>
     <div id="ed-menu-scene" class="ed-menu" popover role="menu" aria-label="Scene"></div>
     <div id="ed-menu-tracks" class="ed-menu ed-menu-up" popover role="menu" aria-label="Tracks">
-      <button type="button" class="ed-menu-item" role="menuitemcheckbox" data-track="highlights">Highlights</button>
+      <button type="button" class="ed-menu-item" role="menuitemcheckbox" data-track="highlights">Movement</button>
       <button type="button" class="ed-menu-item" role="menuitemcheckbox" data-track="kills">Kills</button>
       <button type="button" class="ed-menu-item" role="menuitemcheckbox" data-track="path">Camera path</button>
       <button type="button" class="ed-menu-item" role="menuitemcheckbox" data-track="effects">Look</button>
     </div>
     <div id="ed-menu-settings" class="ed-menu" popover role="menu" aria-label="Settings">
-      <button type="button" class="ed-menu-item" role="menuitem" data-settings="general">General…</button>
-      <button type="button" class="ed-menu-item" role="menuitem" data-settings="keys">Keyboard…</button>
+      <button type="button" class="ed-menu-item" role="menuitem" data-settings="general" data-words="editor size ui scale accent colour color camera label animations">General…</button>
+      <button type="button" class="ed-menu-item" role="menuitem" data-settings="keys" data-words="keys shortcuts hotkeys binds">Keyboard…</button>
     </div>
     <div id="ed-menu-help" class="ed-menu ed-help" popover aria-label="Keyboard shortcuts">
       <p class="ed-help-title">Keyboard shortcuts</p>
@@ -306,7 +306,6 @@
             <div class="ed-sec-head"><span>Editor</span></div>
             <label class="check"><input id="ed-set-label" type="checkbox"> Camera label</label>
             <label class="check"><input id="ed-set-anim" type="checkbox"> Animations</label>
-            <label class="check"><input id="video-quick-save" type="checkbox"> Save without asking</label>
           </section>
         </div>
         <div class="ed-settings-page" data-settings-page="keys" hidden>
@@ -317,7 +316,7 @@
     </dialog>
     <!-- Camera options with no outliner row: still found by Ctrl+K. -->
     <div id="ed-palette-extra" hidden aria-label="Camera options">
-      <button type="button" class="ed-menu-item" role="menuitemradio" data-camera="follow">Follow camera</button>
+      <button type="button" class="ed-menu-item" role="menuitemradio" data-camera="follow">Third person camera</button>
       <button type="button" class="ed-menu-item" role="menuitemradio" data-camera="wide">Wide camera</button>
       <button type="button" class="ed-menu-item" role="menuitemradio" data-camera="path">Camera path view</button>
     </div>
@@ -581,8 +580,8 @@
         <div id="ed-sections" hidden>
           <section class="ed-sec" data-panel="view">
             <div class="ed-sec-head"><span>View</span></div>
-            <div class="ed-row"><span class="ed-row-label">Camera</span><div class="ed-seg" data-seg-for="cam-view" role="radiogroup" aria-label="Camera"></div><select id="cam-view" class="ed-seg-select" aria-label="Camera" disabled><option value="pov">First person</option><option value="free">Free cam</option><option value="follow">Follow</option><option value="wide">Wide</option></select></div>
-            <label class="look" for="cam-rig"><span>Follow</span><select id="cam-rig" aria-label="Follow" disabled><option value="own">Off</option><option value="watch">Look at player</option><option value="follow">Follow player</option><option value="orbit">Orbit player</option><option value="eyes">Player's eyes</option><option value="mount">Attached to body</option></select></label>
+            <div class="ed-row"><span class="ed-row-label">Camera</span><div class="ed-seg" data-seg-for="cam-view" role="radiogroup" aria-label="Camera"></div><select id="cam-view" class="ed-seg-select" aria-label="Camera" disabled><option value="pov">First person</option><option value="free">Free cam</option><option value="follow">Third person</option><option value="wide">Wide</option></select></div>
+            <label class="look" for="cam-rig"><span>Follow</span><select id="cam-rig" aria-label="Follow" disabled><option value="own">Off</option><option value="watch">Look at player</option><option value="follow">Follow player</option><option value="orbit">Orbit player</option><option value="eyes">Player's eyes</option><option value="mount">Attached</option></select></label>
           </section>
           <section class="ed-sec" data-panel="lensView">
             <div class="ed-sec-head"><span>Lens</span></div>
@@ -606,7 +605,7 @@
             </div>
             <label class="look" for="cam-key-ease"><span>Easing</span><select id="cam-key-ease" aria-label="Keyframe easing" disabled><option value="smooth">Smooth</option><option value="ease">Ease in and out</option><option value="ease-in">Ease in</option><option value="ease-out">Ease out</option><option value="linear">Linear</option><option value="hold">Hold</option></select></label>
             <div class="row ed-buttons ed-retime-row">
-              <label class="look ed-seg-len" for="cam-seg-seconds"><span>Spacing (s)</span><input id="cam-seg-seconds" type="number" min="0.1" max="60" step="0.25" value="2" disabled></label>
+              <label class="look ed-seg-len" for="cam-seg-seconds" title="Seconds between keyframes"><span>Spacing</span><input id="cam-seg-seconds" type="number" min="0.1" max="60" step="0.25" value="2" disabled></label>
               <button id="cam-retime" type="button" title="Space all camera keyframes evenly" disabled>Space evenly</button>
             </div>
             <div id="cam-motion-row" hidden>
@@ -624,7 +623,7 @@
             <label class="look" for="look-preset"><span>Preset</span><select id="look-preset" aria-label="Look preset" disabled></select></label>
             <div class="preset-files">
               <div class="row ed-buttons look-preset-save">
-                <input id="look-preset-name" type="text" maxlength="40" placeholder="Preset name" aria-label="Preset name" spellcheck="false" disabled>
+                <input id="look-preset-name" type="text" maxlength="40" placeholder="Name" aria-label="Preset name" spellcheck="false" disabled>
                 <button id="look-preset-save" type="button" title="Save the look as a preset" disabled>Save</button>
                 <button id="look-preset-delete" type="button" class="ed-remove" title="Delete the selected saved preset" disabled>Delete</button>
               </div>
@@ -665,7 +664,7 @@
               <button type="button" data-rd-preset="heavy" disabled>Heavy</button>
               <button type="button" data-rd-preset="flying" disabled>Launch</button>
               <button type="button" data-rd-preset="moon" disabled>Moon</button>
-              <button type="button" data-rd-preset="slowmo" disabled>Slow-mo</button>
+              <button type="button" data-rd-preset="slowmo" disabled>Slow</button>
             </div>
             <label class="look" for="rd-force"><span>Force</span><input id="rd-force" type="range" min="0" max="4" step="0.05" value="1" disabled><output id="rd-force-val">1.00×</output></label>
             <label class="look" for="rd-gravity"><span>Gravity</span><input id="rd-gravity" type="range" min="0.25" max="3" step="0.05" value="1" disabled><output id="rd-gravity-val">1.00×</output></label>
@@ -709,7 +708,7 @@
             <label class="look" for="vm-take-lower"><span>Lower amount</span><input id="vm-take-lower" type="range" min="0" max="30" step="1" value="21" disabled><output id="vm-take-lower-val">21</output></label>
           </section>
           <section class="ed-sec" data-panel="highlightList">
-            <div class="ed-sec-head"><span>Highlights</span><output id="ed-highlight-count" class="ed-ol-count"></output></div>
+            <div class="ed-sec-head"><span>Movement</span><output id="ed-highlight-count" class="ed-ol-count"></output></div>
             <ol id="ed-highlights" class="ed-ol-list ed-highlights"></ol>
             <p class="ed-ol-empty">None</p>
           </section>
@@ -781,6 +780,7 @@
           </section>
           <section class="ed-sec" data-panel="exportSaving">
             <div class="ed-sec-head"><span>Saving</span></div>
+            <label class="check"><input id="video-quick-save" type="checkbox"> Skip save dialog</label>
           </section>
         </div>
         <div class="ed-page" id="editor-camera" data-page="camera" role="tabpanel" aria-labelledby="ed-tab-camera"></div>
@@ -793,7 +793,7 @@
             <p id="video-summary" class="fine-print"></p>
             <button id="video" class="primary ed-render" type="button" disabled><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4.5 2.5v11L13 8z" fill="currentColor"/></svg><span class="ed-render-text">Render video</span></button>
             <div class="row ed-buttons">
-              <button id="video-still" type="button" title="Save the frame at the playhead as a PNG" aria-label="Save frame" disabled><svg class="ed-btn-glyph" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="1.8" y="2.8" width="12.4" height="10.4" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M3.5 11.5l3.2-3.6 2.2 2.3 1.5-1.5 2.1 2.8z" fill="currentColor"/><circle cx="10.6" cy="5.9" r="1.2" fill="currentColor"/></svg><span class="ed-btn-label">Frame</span></button>
+              <button id="video-still" type="button" title="Save the frame at the playhead as a PNG" aria-label="Save frame" disabled><svg class="ed-btn-glyph" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="1.8" y="2.8" width="12.4" height="10.4" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M3.5 11.5l3.2-3.6 2.2 2.3 1.5-1.5 2.1 2.8z" fill="currentColor"/><circle cx="10.6" cy="5.9" r="1.2" fill="currentColor"/></svg><span class="ed-btn-label">Save frame</span></button>
               <button id="video-open" type="button" class="ed-icon-text" title="Open video" aria-label="Open video" hidden><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="1.8" y="3" width="12.4" height="10" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M6.6 5.6v4.8L10.6 8z" fill="currentColor"/></svg></button>
               <button id="video-reveal" type="button" class="ed-icon-text" title="Show in folder" aria-label="Show in folder" hidden><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M1.8 4.2c0-.7.5-1.2 1.2-1.2h3.2l1.5 1.6H13c.7 0 1.2.5 1.2 1.2v6.2c0 .7-.5 1.2-1.2 1.2H3c-.7 0-1.2-.5-1.2-1.2z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg></button>
             </div>
@@ -831,7 +831,7 @@
           <button id="trim-cine" type="button" title="Set in/out to the camera path (J)" disabled><span class="ed-word">Path</span><kbd>J</kbd></button>
           <button id="trim-reset" type="button" class="ed-remove" title="Reset in/out" disabled>Reset</button>
         </div>
-        <label class="ed-cam-pick" for="camera" hidden><span>Camera</span><select id="camera" aria-label="Replay camera" disabled><option value="pov">First person</option><option value="follow">Follow</option><option value="wide">Wide</option><option value="free">Free cam</option><option value="path">Camera path</option></select></label>
+        <label class="ed-cam-pick" for="camera" hidden><span>Camera</span><select id="camera" aria-label="Replay camera" disabled><option value="pov">First person</option><option value="follow">Third person</option><option value="wide">Wide</option><option value="free">Free cam</option><option value="path">Camera path</option></select></label>
       </div>
       <div class="ed-lanes">
         <div id="ed-graph" class="ed-graph" hidden></div>
@@ -839,7 +839,7 @@
         <div class="ed-lane-grid">
           <div class="ed-lane-heads">
             <div class="ed-lane-head ed-ruler-head"><span>Tracks</span><button id="ed-tracks-hidden" type="button" popovertarget="ed-menu-tracks" title="Hidden tracks"></button><button id="ed-tracks-button" type="button" class="ed-lane-eye is-shown" popovertarget="ed-menu-tracks" title="Show or hide tracks" aria-label="Show or hide tracks"><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M3 4.5h10M3 8h10M3 11.5h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button></div>
-            <div class="ed-lane-head" data-lane="highlights"><i class="ed-tape tape-highlights"></i><span>Highlights</span><button type="button" class="ed-lane-eye" data-track="highlights" title="Hide track" aria-label="Hide the Highlights track"><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><circle cx="8" cy="8" r="2" fill="currentColor"/></svg></button></div>
+            <div class="ed-lane-head" data-lane="highlights"><i class="ed-tape tape-highlights"></i><span>Movement</span><button type="button" class="ed-lane-eye" data-track="highlights" title="Hide track" aria-label="Hide the Movement track"><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><circle cx="8" cy="8" r="2" fill="currentColor"/></svg></button></div>
             <div class="ed-lane-head" data-lane="kills"><i class="ed-tape tape-kills"></i><span>Kills</span><output id="ed-kill-count" class="ed-lane-count"></output><button type="button" class="ed-lane-eye" data-track="kills" title="Hide track" aria-label="Hide the Kills track"><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><circle cx="8" cy="8" r="2" fill="currentColor"/></svg></button></div>
             <div class="ed-lane-head" data-lane="path"><i class="ed-tape tape-path"></i><svg class="ed-cam-glyph" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><rect x="1.5" y="4.5" width="9" height="7" rx="1.5" fill="currentColor"/><path d="M11 7.2l3.5-2v5.6L11 8.8z" fill="currentColor"/></svg><span>Camera path</span><button type="button" class="ed-lane-eye" data-track="path" title="Hide track" aria-label="Hide the Camera path track"><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><circle cx="8" cy="8" r="2" fill="currentColor"/></svg></button></div>
             <div class="ed-lane-head" data-lane="effects"><i class="ed-tape tape-effects"></i><span>Look</span><output id="look-key-count-lane" class="ed-lane-count"></output><button type="button" class="ed-lane-eye" data-track="effects" title="Hide track" aria-label="Hide the Look track"><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><circle cx="8" cy="8" r="2" fill="currentColor"/></svg></button></div>
@@ -1399,8 +1399,8 @@
             <label class="look" for="sound-utility"><span>Grenades and bomb</span><input id="sound-utility" type="range" min="0" max="1" step="0.05" value="1"><output id="sound-utility-val">100%</output></label>
             <label class="look" for="sound-ui"><span>Interface</span><input id="sound-ui" type="range" min="0" max="1" step="0.05" value="1"><output id="sound-ui-val">100%</output></label>
             <label class="look setting-select" for="sound-space"><span>Direction</span><select id="sound-space"><option value="stereo">Stereo panning</option><option value="hrtf">3D for headphones (HRTF)</option></select></label>
-            <label class="look setting-select" for="sound-slow"><span>In slow motion</span><select id="sound-slow"><option value="pitch">Slower and lower</option><option value="natural">Normal speed</option><option value="mute">Silent</option></select></label>
-            <label class="look setting-select" for="sound-back"><span>Running backwards</span><select id="sound-back"><option value="reverse">Backwards too</option><option value="mute">Silent</option></select></label>
+            <label class="look setting-select" for="sound-slow"><span>In slow motion</span><select id="sound-slow"><option value="pitch">Slowed</option><option value="natural">Normal</option><option value="mute">Silent</option></select></label>
+            <label class="look setting-select" for="sound-back"><span>Running backwards</span><select id="sound-back"><option value="reverse">Reversed</option><option value="mute">Silent</option></select></label>
           </div>
         </section>
       </div>

@@ -64,7 +64,7 @@ try {
   await stage('plain-chase');
 
   await check('styles', async () => {
-    for (const [text, name] of [['Noir', 'noir'], ['Dream', 'dream'], ['VHS', 'vhs'], ['Cel', 'cel'], ['White', 'white-world'], ['Grey', 'grey-world']]) {
+    for (const [text, name] of [['Red noir', 'noir'], ['Dream', 'dream'], ['VHS', 'vhs'], ['Cel', 'cel'], ['White', 'white-world'], ['Grey', 'grey-world']]) {
       await evaluate(openPage('effects'));
       await button('styles', text);
       await sleep(400);
@@ -83,7 +83,7 @@ try {
     const names = await evaluate(`[...document.querySelectorAll('.look-hide label')].map(node => node.textContent.trim())`);
     await evaluate(`document.querySelector('[data-panel="hide"] select').value = 'player', document.querySelector('[data-panel="hide"] select').dispatchEvent(new Event('change')), true`);
     await sleep(400); await stage('solo-player'); await undoAll();
-    await tap('Digit1'); await evaluate(`[...document.querySelectorAll('.look-hide label')].find(node => node.textContent.includes('Gun')).querySelector('input').click(), true`);
+    await tap('Digit1'); await evaluate(`[...document.querySelectorAll('.look-hide label')].find(node => node.textContent.includes('Viewmodel')).querySelector('input').click(), true`);
     await sleep(400); await stage('no-gun'); await undoAll(); await tap('Digit3');
     return names;
   });
@@ -139,14 +139,14 @@ try {
     said.undo = await undoName();
     // Copied keys: the diamond, then all of them at another moment.
     await undoAll(); await set({ vhs: 0.3 }); await evaluate(`document.getElementById('look-vhs').closest('label').querySelector('button').click(), true`); await go(kill + 1); await command('lookKeyAll'); await sleep(300); said.keyed = await status();
-    assert.match(said.keyed, /Keyed 1 setting /);
+    assert.match(said.keyed, /1 keyframe added/);
     return said;
   });
   await check('lens', async () => {
     await evaluate(openPage('effects'));
     await tap('Digit1');
     await set({ lensRain: 1 }); await stage('lens-rain'); await undoAll();
-    for (const text of ['Wide flare', 'Film grain', 'Thick dust']) { await button('lensFx', text); await sleep(300); }
+    for (const [panel, text] of [['flarePresets', 'Wide flare'], ['grainPresets', 'Film grain'], ['dustPresets', 'Heavy dust']]) { await button(panel, text); await sleep(300); }
     await stage('lens-looks'); await undoAll(); await tap('Digit3');
   });
   await check('special effect', async () => {

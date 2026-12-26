@@ -149,7 +149,7 @@ export function feelIsNeutral(look) {
 
 /** Looks made of these settings, for the preset list. */
 export const EXTRA_PRESETS = Object.freeze({
-  redNoir: { name: 'Noir, selective colour', saturation: 1, contrast: 1.28, vignette: 0.5, grain: 0.28, exposure: 0.95, keepColor: 1, keepHue: '#c8281e', keepRange: 0.15 },
+  redNoir: { name: 'Red noir', saturation: 1, contrast: 1.28, vignette: 0.5, grain: 0.28, exposure: 0.95, keepColor: 1, keepHue: '#c8281e', keepRange: 0.15 },
   dream: { name: 'Dream', dream: 0.7, bloom: 0.4, bloomSize: 0.8, saturation: 1.06, contrast: 0.92, temperature: 0.08, vignette: 0.15 },
   vhs: { name: 'VHS', vhs: 0.75, saturation: 1.12, contrast: 1.05, grain: 0.22, vignette: 0.2 },
   cel: { name: 'Cel shading', cel: 0.85, celSteps: 4, ink: 0.9, saturation: 1.25, contrast: 1.06 },

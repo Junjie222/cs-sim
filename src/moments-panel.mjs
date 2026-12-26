@@ -46,7 +46,7 @@ export function createMomentsPanel({ $, editor, replay, weaponName, victimName, 
     const place = t => editor.clock.place({ t }, { near: true });
     const ends = [place(from), place(to)].sort((a, b) => a - b);
     if (placeOf(moments[0].t) === null || ends[1] - ends[0] < 1 / 64) return editor.notify(`This ${kind} is trimmed out.`);
-    editor.editRange(`Mark the ${kind}`, { in: ends[0], out: ends[1] });
+    editor.editRange(`Set in/out to ${kind}`, { in: ends[0], out: ends[1] });
     editor.seek(ends[0]);
     editor.notify(`Mark in and out: ${formatTime(ends[0])} to ${formatTime(ends[1])}.`);
   }
@@ -75,7 +75,7 @@ export function createMomentsPanel({ $, editor, replay, weaponName, victimName, 
     const { moments, name } = moment, at = placeOf(moments[0].t);
     const item = el('li', `moments-row${className}${at === null ? ' is-out' : ''}`);
     const main = el('button', 'moments-go', { type: 'button', title: `Go to ${LEAD_SECONDS} s before` });
-    main.append(el('span', 'moments-name', { textContent: name, title: name }), el('span', 'ed-ol-time', { textContent: at === null ? 'cut' : formatTime(at) }));
+    main.append(el('span', 'moments-name', { textContent: name, title: name }), el('span', 'ed-ol-time', { textContent: at === null ? 'trimmed' : formatTime(at) }));
     main.append(el('span', 'moments-tags', { textContent: detail, title: said }));
     main.addEventListener('click', () => { if (editor.enabled()) go(moment); });
     const acts = el('span', 'moments-acts');

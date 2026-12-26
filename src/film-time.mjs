@@ -378,15 +378,16 @@ export const easeSpeedKey = (time, t, ease) => withTime(time, { speed: (time?.sp
 
 /**
  * Ready-made ramps, as [seconds from the moment, speed]; null takes whatever speed the film already has there. Snap, Slam and Drift are
- * the sharp ones, Velocity and Slow ending the ones this editor had before.
+ * the sharp ones, the last two the ones this editor had before.
+ * `name` is the button under Slow motion, `label` the command, the undo step and the message.
  */
 export const SPEED_RECIPES = Object.freeze({
-  dip: { name: 'Dip', title: 'Down to 0.1× and back', keys: [[-0.5, null], [0, 0.1], [0.5, null]] },
-  snap: { name: 'Snap', title: 'Fast to 0.2×, hold, fast back', keys: [[-0.45, null], [-0.12, 0.2], [0.28, 0.2], [0.65, null]] },
-  slam: { name: 'Slam', title: 'Almost stops, then speeds up', keys: [[-0.2, null], [-0.03, 0.08], [0.26, 0.08], [0.7, 1.6], [1.1, null]] },
-  drift: { name: 'Drift', title: 'Slowly to 0.35× and back', keys: [[-1.4, null], [-0.3, 0.35], [0.5, 0.35], [1.9, null]] },
-  velocity: { name: 'Velocity', title: 'Fast, slow, fast', keys: [[-0.8, null], [-0.3, 2], [0, 0.2], [0.45, 0.25], [0.85, 2], [1.25, null]] },
-  ending: { name: 'Slow ending', title: 'Down to 0.25× until the end', keys: [[0, null], [0.8, 0.25]] },
+  dip: { name: 'Dip', label: 'Slow motion: dip', title: 'Down to 0.1× and back', keys: [[-0.5, null], [0, 0.1], [0.5, null]] },
+  snap: { name: 'Snap', label: 'Slow motion: snap', title: 'Fast to 0.2×, hold, fast back', keys: [[-0.45, null], [-0.12, 0.2], [0.28, 0.2], [0.65, null]] },
+  slam: { name: 'Slam', label: 'Slow motion: slam', title: 'Almost stops, then speeds up', keys: [[-0.2, null], [-0.03, 0.08], [0.26, 0.08], [0.7, 1.6], [1.1, null]] },
+  drift: { name: 'Drift', label: 'Slow motion: drift', title: 'Slowly to 0.35× and back', keys: [[-1.4, null], [-0.3, 0.35], [0.5, 0.35], [1.9, null]] },
+  velocity: { name: 'Speed ramp', label: 'Speed ramp', title: 'Fast, slow, fast', keys: [[-0.8, null], [-0.3, 2], [0, 0.2], [0.45, 0.25], [0.85, 2], [1.25, null]] },
+  ending: { name: 'Slow to the end', label: 'Slow motion to the end', title: 'Down to 0.25× until the end', keys: [[0, null], [0.8, 0.25]] },
 });
 /** Puts a recipe on take second `t`, replacing the keys inside its reach. */
 export function applySpeedRecipe(time, id, t, takeSeconds) {

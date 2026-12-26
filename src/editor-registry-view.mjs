@@ -21,7 +21,7 @@ export function createRegistryView({ $, editor, rooms, lanesChanged, trackHidden
     if (command.menu && command.section && menu.dataset.section !== command.section && menu.children.length) menu.append(el('hr'));
     else if (command.menu && !menu.dataset.section && menu.children.length) menu.append(el('hr'));
     menu.dataset.section = command.section ?? 'more';
-    if (!command.menu) item.dataset.group = command.group ?? 'Timeline';
+    if (!command.menu) item.dataset.group = command.group ?? 'Playback';
     menu.append(item);
   }
 

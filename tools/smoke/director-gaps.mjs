@@ -135,10 +135,10 @@ try {
   await part('list', () => check('list', async () => {
     await page('export');
     await press(0, '▾');
-    await choose('Add this clip');
+    await choose('Add clip to render queue');
     await sleep(500);
     await press(1, '▾');
-    await choose('Add this clip');
+    await choose('Add clip to render queue');
     await sleep(500);
     await evaluate(`document.querySelector('.render-list').scrollIntoView(), true`);
     await shot('list');

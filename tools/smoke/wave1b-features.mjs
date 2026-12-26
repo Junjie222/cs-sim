@@ -49,7 +49,7 @@ try {
     await click('#editor-camera .cam-row:last-of-type').catch(() => {});
     await command('keyLens');
     await go(await seekAt() + 1.2);
-    await row('Lens', '30', '#editor-camera', 'input').catch(error => console.log(error.message));
+    await row('Focal length', '30', 'section[data-panel=lens]').catch(error => console.log(error.message));
     await command('keyRoll');
     await go(await seekAt() + 0.6);
     await command('keyRoll');

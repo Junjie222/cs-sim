@@ -49,13 +49,16 @@ export function createRoomsView({ $, stored, keep, changed }) {
   }
   for (const section of document.querySelectorAll('.inspector [data-panel]')) put(section);
   $('ed-sections')?.remove();
+  // The fog's colour stands with the fog; the other light colours stay together.
+  $('look-fog')?.closest('label').after($('look-fogColor').closest('label'));
 
   /** After a section came, went or was hidden: a fold's own section needs no title under the fold's, and an empty fold is away. */
   function tidy() {
-    for (const { node, body, parts } of folds.values()) {
+    for (const { node, body, parts, plain, title } of folds.values()) {
       let first = true;
       for (const section of body.children) {
-        const lead = !section.hidden && first && section.dataset.panel === parts[0];
+        // Sections of an open list keep their titles (Range and Video of the Export page).
+        const lead = !section.hidden && first && !(plain && title) && section.dataset.panel === parts[0];
         if (!section.hidden) first = false;
         section.classList.toggle('is-lead', lead);
       }
@@ -100,7 +103,7 @@ export function createRoomsView({ $, stored, keep, changed }) {
           for (const section of fold.body.children) {
             if (section.hidden) continue;
             const head = section.querySelector('.ed-sec-head > span')?.textContent;
-            if (head && !section.classList.contains('is-lead') && head !== title) rows.push({ label: head, group, words: FOLD_WORDS[head] ?? '', row: section, fold: id });
+            if (head && !section.classList.contains('is-lead') && head !== title && section.dataset.panel !== 'exportHud') rows.push({ label: head, group, words: FOLD_WORDS[head] ?? '', row: section, fold: id });
             for (const row of section.querySelectorAll('.look, .check, .ed-row, .ed-buttons > button')) {
               // A setting that can have keyframes has its diamond before the name; a small text beside a name is not part of it.
               const label = row.matches('button') ? row.dataset.command ? '' : row.textContent.trim()

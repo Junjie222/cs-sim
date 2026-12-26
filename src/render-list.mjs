@@ -146,7 +146,7 @@ export function createRenderList({ $, editor, host, store = globalThis.localStor
     }, refresh });
   registry.commands.add(
     { id: 'renderListAdd', label: 'Add to render queue', group: 'Export', menu: 'file', section: 'export', keywords: 'queue batch sequence montage several takes', run: () => add(), when: editor.enabled },
-    { id: 'renderListEach', label: 'Render queue', group: 'Export', menu: 'file', section: 'export', keywords: 'queue batch all', run: () => void each(), when: () => rows.length > 0 && editor.enabled() },
+    { id: 'renderListEach', label: 'Render all in queue', group: 'Export', menu: 'file', section: 'export', keywords: 'queue batch all', run: () => void each(), when: () => rows.length > 0 && editor.enabled() },
     { id: 'renderListOne', label: 'Render queue as one video', group: 'Export', menu: 'file', section: 'export', keywords: 'sequence montage combine join takes', run: () => void one(), when: () => rows.length > 1 && editor.enabled() },
   );
   return { refresh, add, get rows() { return rows; } };

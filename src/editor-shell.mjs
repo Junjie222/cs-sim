@@ -26,9 +26,9 @@ const writeStore = (name, value) => {
 const SEGMENT_LABELS = {
   rate: { 0.1: '0.1×', 0.25: '0.25×', 0.5: '0.5×', 1: '1×', 2: '2×', 4: '4×', 8: '8×' },
   'look-letterbox': { 0: 'Off', 1.85: '1.85', 2: '2', 2.39: '2.39' },
-  'cam-view': { pov: 'First', free: 'Free', follow: 'Follow', wide: 'Wide' },
+  'cam-view': { pov: 'First', free: 'Free', follow: 'Third', wide: 'Wide' },
 };
-const CAMERA_NAMES = { pov: 'First person', follow: 'Follow', wide: 'Wide', free: 'Free cam', path: 'Camera path' };
+const CAMERA_NAMES = { pov: 'First person', follow: 'Third person', wide: 'Wide', free: 'Free cam', path: 'Camera path' };
 
 /**
  * Wires the editor's frame. `editor` is the replay editor (undo, redo, setMode, keyboard), `seek` moves the playhead and
@@ -177,6 +177,8 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, foldNotes = ()
     const next = placeOf(id)?.room;
     if (!next) return;
     const changed = next !== tab;
+    // First, as the results hide the page and with it how far it is scrolled.
+    if (changed && tab) find.clear();
     if (changed && tab) scrolled[tab] = pagesHost.scrollTop;
     tab = next;
     if (tab !== 'export') { room = tab; writeStore('ed-tab', tab); }

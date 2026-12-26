@@ -30,7 +30,7 @@ test('a quick turn before the shot is a flick, a teleport is not', () => {
 });
 test('tags say what made it good: two with one shot, no scope, distance', () => {
   const { kills } = takeMoments(take([600, 600]), { scopeOnly: () => true });
-  assert.deepEqual(killTags(kills[0]).slice(0, 2), ['2 with one shot', 'no scope']);
+  assert.deepEqual(killTags(kills[0]).slice(0, 2), ['2 collateral', 'no scope']);
   assert.ok(killTags(kills[1]).includes('50 m'));
 });
 test('a clip is the stretch around its kills, slowed on the last one, whatever the film showed before', () => {

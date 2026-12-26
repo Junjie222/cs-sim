@@ -14,7 +14,7 @@ import { CAMERA_TRACKS, dropTrackKeys, putTrackKey, retimeTracks, reverseTracks,
 import { createCameraTrackLane, setOnTrack } from './camera-track-lanes.mjs';
 import { CAMERA_MATH, normalizeCameraKeys } from './editor-camera.mjs';
 import { CURVE_PRESETS, curveKeys, curvePreset, easeWholePath } from './camera-curve.mjs';
-import { addCamera, cameraById, cameraId, cameraName, cameraTape, camerasOf, changeCamera, cleanCameraName, CAMERA_NAME_LENGTH, dropCamera, freeCameraName } from './film-cameras.mjs';
+import { addCamera, cameraById, cameraId, cameraName, cameraTape, camerasOf, changeCamera, cleanCameraName, CAMERA_LIMIT, CAMERA_NAME_LENGTH, dropCamera, freeCameraName } from './film-cameras.mjs';
 import { createCurveView } from './curve-view.mjs';
 import { createFilmCamera, KEY_SNAP_SECONDS, keyNear, moveCameraKeys } from './film-model.mjs';
 import { evenSpeed, fitPath, pathNumbers, reversePath, SHORTEST_PATH } from './path-tools.mjs';
@@ -66,14 +66,14 @@ export function createCameraTools({ $, editor, shell, actors, clear, throws = ()
   // ── Cameras ──
   function newCamera() {
     const change = addCamera(film(), createFilmCamera());
-    if (!change) return notify('This video already has the most cameras it can have.');
+    if (!change) return notify(`Camera limit reached (${CAMERA_LIMIT}).`);
     editor.edit('New camera', change);
     editor.chooseCamera(cameraId(change.camera));
     notify(`${cameraName(change.camera)} added. Press K to add a keyframe.`);
   }
   function duplicateCamera() {
     const change = addCamera(film(), { ...camera(), name: freeCameraName(film(), cameraName(camera())) });
-    if (!change) return notify('This video already has the most cameras it can have.');
+    if (!change) return notify(`Camera limit reached (${CAMERA_LIMIT}).`);
     editor.edit('Duplicate camera', change);
     editor.chooseCamera(cameraId(change.camera));
     notify(`${cameraName(change.camera)} added.`);
@@ -161,14 +161,14 @@ export function createCameraTools({ $, editor, shell, actors, clear, throws = ()
   function chooseWho(value) {
     const [kind, id] = value.split(':');
     // The list goes back to who it is until a place is clicked.
-    if (kind === 'point') { followRow(); return stageThings.pickPoint({ hint: 'Click the place to look at', done: keepAimed }); }
+    if (kind === 'point') { followRow(); return stageThings.pickPoint({ hint: 'Click the position to look at', done: keepAimed }); }
     if (kind === 'throw') return watchThrow(throws().find(row => row.id === Number(id)));
     editor.follow('Change target', { subject: value === '' ? undefined : Number(value) });
   }
   /** Every key of the camera turns to a place in the map and stays on it, wherever the camera is moved to later. */
   function keepAimed({ x, y, z }) {
     const { rig } = camera();
-    if (editor.follow('Look at a place', { subject: undefined, bone: undefined, turn: undefined, grenade: undefined, point: [x, y, z], rig: rig === 'orbit' ? rig : 'watch' }, { aim: true })) notify('The camera looks at that place.');
+    if (editor.follow('Look at a position', { subject: undefined, bone: undefined, turn: undefined, grenade: undefined, point: [x, y, z], rig: rig === 'orbit' ? rig : 'watch' }, { aim: true })) notify('The camera looks at that position.');
   }
   function watchThrow(row) {
     if (!row) return notify('There are no grenades in this take.');
@@ -190,7 +190,7 @@ export function createCameraTools({ $, editor, shell, actors, clear, throws = ()
   }
   registry.panels.add({ id: 'follow', page: 'camera', title: 'Target', order: 2, shown: film => film.camera.rig !== 'own',
     build(host) {
-      who = select({ label: 'Who', options: [['', 'Player']], title: 'A player, bot, grenade or place on the map', change: chooseWho });
+      who = select({ label: 'Target', options: [['', 'Player']], title: 'A player, bot, grenade or position on the map', change: chooseWho });
       part = select({ label: 'Body part', options: [['', 'Whole body']], change: value => editor.follow('Change body part', { bone: value || undefined }) });
       turn = check({ label: 'Match rotation', title: 'Turn with the body part', change: on => editor.follow('Match rotation', { turn: on || undefined }) });
       followNote = note('');
@@ -202,14 +202,14 @@ export function createCameraTools({ $, editor, shell, actors, clear, throws = ()
       if (rig === 'own' || !who) return;
       const place = Boolean(point), thing = grenade !== undefined, body = rig === 'eyes' || rig === 'mount';
       const off = { disabled: !editor.enabled() };
-      fillSelect(who.input, [...actors().map(({ id, name }) => [id === undefined ? '' : String(id), name]), ...(body ? [] : [...throws().map(row => [`throw:${row.id}`, throwName(row)]), ['point:', place ? 'A place on the map (click another)' : 'A place on the map…'], ...(place ? [['point', 'This place']] : [])])]);
+      fillSelect(who.input, [...actors().map(({ id, name }) => [id === undefined ? '' : String(id), name]), ...(body ? [] : [...throws().map(row => [`throw:${row.id}`, throwName(row)]), ['point:', place ? 'Position on the map (click another)' : 'Position on the map…'], ...(place ? [['point', 'This position']] : [])])]);
       who.set(place ? 'point' : thing ? `throw:${grenade}` : subject === undefined ? '' : String(subject), off);
       fillSelect(part.input, [...(rig === 'mount' ? [] : [['', 'Whole body']]), ...Object.entries(BONE_LABELS)]);
       part.set(bone ?? (rig === 'mount' ? 'head' : ''), off);
       part.el.hidden = rig === 'eyes' || rig === 'follow' || place || thing;
       turn.set(Boolean(turns), off);
       turn.el.hidden = rig !== 'mount';
-      followNote.textContent = place ? 'Looks at that place.' : thing ? 'Follows the grenade until it goes off.' : { watch: 'Stays on its path and looks at the player.', follow: 'Moves and turns with the player.', orbit: 'Orbits the player between keyframes.',
+      followNote.textContent = place ? 'Looks at that position.' : thing ? 'Follows the grenade until it goes off.' : { watch: 'Stays on its path and looks at the player.', follow: 'Moves and turns with the player.', orbit: 'Orbits the player between keyframes.',
         eyes: 'Follows the view of the player.', mount: 'Attached to the body part above.' }[rig];
   }
 
@@ -219,7 +219,7 @@ export function createCameraTools({ $, editor, shell, actors, clear, throws = ()
     const { name } = CAMERA_TRACKS[id];
     if (!camera().keys.length) return notify('Add a camera keyframe first.');
     const key = trackKeyAt(camera(), id, now());
-    if (key) { editor.editCamera(`Remove ${name.toLowerCase()} keyframe`, { tracks: dropTrackKeys(camera(), id, [key.t]) }); return; }
+    if (key) { editor.editCamera(`Delete ${name.toLowerCase()} keyframe`, { tracks: dropTrackKeys(camera(), id, [key.t]) }); return; }
     const pose = editor.mode === 'free' ? editor.poseNow() : editor.filmPose(now());
     if (!pose || !editor.editCamera(`Add ${name.toLowerCase()} keyframe`, { tracks: putTrackKey(camera(), id, now(), id === 'lens' ? pose.fov : trackAt(id) ?? pose.roll / RAD) })) return;
     notify(`Added a ${name.toLowerCase()} keyframe at ${formatTime(now())}.`);
@@ -241,7 +241,7 @@ export function createCameraTools({ $, editor, shell, actors, clear, throws = ()
       button.classList.toggle('is-keyed', here);
       button.setAttribute('aria-pressed', String(here));
       button.setAttribute('aria-label', `${name} keyframe`);
-      button.title = here ? `Remove the ${name} keyframe` : track ? `Add a ${name} keyframe` : `Animate the ${name} separately from the path`;
+      button.title = here ? `Delete the ${name} keyframe` : track ? `Add a ${name} keyframe` : `Animate the ${name} separately from the path`;
     }
   }
   /** The view on screen with something changed, in the free cam. Keying it is up to you. */
@@ -271,11 +271,11 @@ export function createCameraTools({ $, editor, shell, actors, clear, throws = ()
     // On a track the roll counts on past a full turn; the slider shows where that ends up.
     roll.set(pose ? pose.roll / RAD : 0, { disabled: !on });
   }
-  registry.panels.add({ id: 'lens', page: 'camera', title: 'Focal length', order: 3,
+  registry.panels.add({ id: 'lens', page: 'camera', title: 'Focal length and roll', order: 3,
     build(host) {
       lensRow = buttons(LENSES.map(mm => ({ text: String(mm), title: `${mm} mm lens`, run: () => { if (editor.enabled()) nudgeView({ fov: fovOfLens(mm) }); } })), { columns: LENSES.length });
       lensRow.classList.add('cam-lenses');
-      lensField = field({ label: 'Lens', title: '35mm, or degrees like 75', commit(text) {
+      lensField = field({ label: 'Focal length', title: '35mm, or degrees like 75', commit(text) {
         const fov = parseLens(text);
         if (fov === null) { notify('Enter a lens like 35mm, or a field of view like 75.'); return false; }
         nudgeView({ fov });
@@ -313,7 +313,7 @@ export function createCameraTools({ $, editor, shell, actors, clear, throws = ()
   }
   registry.panels.add({ id: 'keyNumbers', page: 'camera', title: 'Selected keyframe', order: 10, shown: film => film.camera.keys.length > 0,
     build(host) {
-      keyTime = field({ label: 'At', title: 'Time: 1:23.5, 12.25 or +0.5', commit(text) {
+      keyTime = field({ label: 'Time', title: '1:23.5, 12.25 or +0.5', commit(text) {
         const key = keyHere();
         const t = parseTime(text, { now: key?.t ?? 0 });
         if (!key || t === null) return false;
@@ -342,7 +342,7 @@ export function createCameraTools({ $, editor, shell, actors, clear, throws = ()
         numbers.set(name, { row, unit, digits });
         numberGrid.append(row.el);
       }
-      keyLens = field({ label: 'Lens', title: '35mm, or degrees like 75', commit(text) {
+      keyLens = field({ label: 'Focal length', title: '35mm, or degrees like 75', commit(text) {
         const key = keyHere(), fov = parseLens(text);
         if (!key || fov === null) return false;
         editor.editCamera('Edit keyframe', { keys: normalizeCameraKeys(camera().keys.map(other => other === key ? { ...other, fov } : other)) });
@@ -363,7 +363,7 @@ export function createCameraTools({ $, editor, shell, actors, clear, throws = ()
     const keys = fitPath(before, start, Math.min(editor.duration, end));
     if (!keys) return notify(`A path is at least ${SHORTEST_PATH} s long.`);
     const scale = (keys.at(-1).t - keys[0].t) / (before.at(-1).t - before[0].t);
-    if (editor.editCamera('Path length', { keys, ...(camera().tracks && { tracks: retimeTracks(camera().tracks, t => Math.max(0, keys[0].t + (t - before[0].t) * scale)) }) })) { editor.seek(keys[0].t); notify(said); }
+    if (editor.editCamera('Path duration', { keys, ...(camera().tracks && { tracks: retimeTracks(camera().tracks, t => Math.max(0, keys[0].t + (t - before[0].t) * scale)) }) })) { editor.seek(keys[0].t); notify(said); }
   }
   let between, pathLength, pathNote;
   let measured = null;
@@ -377,7 +377,7 @@ export function createCameraTools({ $, editor, shell, actors, clear, throws = ()
   registry.panels.add({ id: 'path', page: 'camera', title: 'Camera path', order: 20, shown: film => film.camera.keys.length > 1,
     build(host) {
       between = select({ label: 'Interpolation', options: [['smooth', 'Smooth, eased'], ['spline', 'Smooth'], ['linear', 'Linear'], ['ease', 'Stop at keyframes']],
-        title: 'Path shape between keyframes', change: value => editor.editCamera('Path', { interpolation: value, ...current }) });
+        title: 'Path shape between keyframes', change: value => editor.editCamera('Interpolation', { interpolation: value, ...current }) });
       pathLength = field({ label: 'Duration', title: 'Path duration in seconds', commit(text) {
         const seconds = parseTime(text), { keys } = camera();
         if (!(seconds > 0)) return false;
@@ -434,11 +434,11 @@ export function createCameraTools({ $, editor, shell, actors, clear, throws = ()
     plainButton.disabled = !on || !key?.curve;
     curveNote.textContent = `${times.length > 1 ? `${times.length} segments` : `Keyframe ${index + 1} to ${index + 2}`}${key?.curve ? '' : ', default easing'}`;
   }
-  registry.panels.add({ id: 'timing', page: 'camera', title: 'Easing', order: 30, shown: film => film.camera.keys.length > 1,
+  registry.panels.add({ id: 'timing', page: 'camera', title: 'Easing curve', order: 30, shown: film => film.camera.keys.length > 1,
     build(host) {
       curveView = createCurveView({ change: curve => setCurve('Easing curve', curve, { gesture: 'curve' }) });
       presets = buttons(Object.values(CURVE_PRESETS).map(({ name, title, curve }) => ({ text: name, title, run: () => { if (editor.enabled()) setCurve(name, curve); } })), { columns: 3 });
-      plainButton = el('button', '', { type: 'button', textContent: 'Default', title: 'Use the easing set under Keyframes' });
+      plainButton = el('button', '', { type: 'button', textContent: 'Default', title: 'Remove the curve' });
       plainButton.addEventListener('click', () => { if (editor.enabled()) setCurve('Default easing', undefined); });
       presets.append(plainButton);
       curveNote = note('');
@@ -462,7 +462,7 @@ export function createCameraTools({ $, editor, shell, actors, clear, throws = ()
     editor.setFlying(change);
     try { store?.setItem(FLYING_STORE, JSON.stringify(flying)); } catch { /* storage is off */ }
   };
-  registry.panels.add({ id: 'flying', page: 'camera', title: 'Movement', order: 40,
+  registry.panels.add({ id: 'flying', page: 'camera', title: 'Flying', order: 40,
     build(host) {
       const glide = slider({ label: 'Smoothing', min: 0, max: 1, step: 0.01, value: flying.glide, reset: 0, title: 'Smooth start and stop of the free cam', format: value => value > 0 ? `${Math.round(value * 100)}%` : 'Off',
         input: value => keepFlying({ glide: value }) });
@@ -508,14 +508,14 @@ export function createCameraTools({ $, editor, shell, actors, clear, throws = ()
   const PATH = { group: 'Camera path', menu: 'camera', section: 'path', when: () => camera().keys.length > 1 };
   registry.commands.add(
     { ...VIEW, id: 'cameraWalk', label: 'Walk mode', keywords: 'free cam foot handheld collision eye height', checked: () => walking, run: () => { setWalking(!walking); showWalk(); } },
-    { ...VIEW, id: 'cameraAimPlace', label: 'Look at a place', keywords: 'look at point fixed target watch', run: () => stageThings.pickPoint({ hint: 'Click the place to look at', done: keepAimed }) },
+    { ...VIEW, id: 'cameraAimPlace', label: 'Look at a position', keywords: 'look at a place point fixed target watch', run: () => stageThings.pickPoint({ hint: 'Click the position to look at', done: keepAimed }) },
     { ...VIEW, id: 'cameraThrow', label: 'Follow a grenade', keywords: 'smoke flash molotov he throw watch projectile', when: () => throws().length > 0, run: () => watchThrow(throwNear(throws(), editor.clock.takeAt(now()))) },
     { ...LIST, id: 'cameraNew', label: 'New camera', keywords: 'add another angle', run: newCamera },
     { ...LIST, id: 'cameraDuplicate', label: 'Duplicate camera', keywords: 'copy variant take', run: duplicateCamera },
     { ...LIST, id: 'cameraNext', label: 'Next camera', keys: ['KeyX'], keywords: 'switch cycle angle', run: nextCamera },
     { ...VIEW, id: 'lookAtSubject', label: 'Aim at player', keys: ['KeyH'], keywords: 'aim point subject target him', run: () => lookAt(false) },
     { ...VIEW, id: 'frameSubject', label: 'Frame player', keys: ['Shift+KeyH'], keywords: 'aim fit subject him full body', run: () => lookAt(true) },
-    { ...VIEW, id: 'appendKey', label: 'Add keyframe after the last', keys: ['Shift+KeyK'], keywords: 'append add key path', run: appendKey },
+    { ...VIEW, id: 'appendKey', label: 'Add keyframe at end of path', keys: ['Shift+KeyK'], keywords: 'append add key path', run: appendKey },
     { ...PATH, id: 'pathEven', label: 'Even speed on camera path', keywords: 'constant retime', run: () => whole('Even speed', evenSpeed(rough(), editor.subjectAt), 'Even speed set.') },
     { ...PATH, id: 'pathFit', label: 'Fit camera path to in/out', keywords: 'duration stretch length', run() {
       const { start, end } = rangeSpan(film().range, editor.duration);

@@ -54,6 +54,8 @@ export function createFind({ $, rows, reveal }) {
     const row = found[index];
     if (!row) return;
     clear();
+    // The keyboard belongs to what was found, or to the editor again.
+    input.blur();
     reveal(row);
   }
   input.addEventListener('input', render);

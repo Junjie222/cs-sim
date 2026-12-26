@@ -100,9 +100,9 @@ try {
   assert.ok(Math.hypot(moved.x - key.x - 60, moved.y - key.y + 40) < 3, 'the key followed the pointer');
   await onStage(moved, 2);
   results.keyMenu = await menuItems();
-  assert.ok(results.keyMenu.includes('Delete this key'));
+  assert.ok(results.keyMenu.includes('Delete keyframe'));
   await shot('02-key-menu');
-  await pick('Go to this key');
+  await pick('Go to keyframe');
   await onStage({ x: 40, y: 60 }, 2);
   results.stageMenu = await menuItems();
   assert.ok(results.stageMenu.includes('Guides *'));
@@ -150,7 +150,7 @@ try {
   await evaluate(`document.querySelector('.ed-lane-head[data-lane=path]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 60, clientY: 900 })), true`);
   results.laneMenu = await menuItems();
   await shot('07-solo');
-  await pick('Show every track');
+  await pick('Show all tracks');
   assert.equal(await evaluate(`document.body.dataset.edHide`), '');
 
   // Frames of the video.

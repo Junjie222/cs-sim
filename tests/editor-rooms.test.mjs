@@ -32,6 +32,8 @@ test('every section of the page and of the features is in the table, and the tab
   assert.deepEqual(all.filter(id => !parts.includes(id)), []);
   assert.deepEqual(parts.filter(id => !all.includes(id)), []);
   assert.deepEqual(Object.keys(LOOK_FIELDS).filter(name => !LOOK_FIELDS[name].own && !groups[name]), [], 'every slider has a group');
+  // Their panels build the controls of these themselves (look-controls.mjs).
+  assert.deepEqual(Object.keys(groups).filter(name => LOOK_FIELDS[name].own), [], 'no slider is built twice');
 });
 test('the tabs, pages and the export page of the table are in the page', () => {
   for (const room of ROOMS) {

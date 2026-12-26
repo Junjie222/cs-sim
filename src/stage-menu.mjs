@@ -8,7 +8,7 @@ const TAP_PIXELS = 4;
 /** Whether a press of the right button was a click for the menu and not a look around. */
 export const isTap = ({ ms, moved }) => ms <= TAP_MS && moved <= TAP_PIXELS;
 
-const CAMERAS = [['pov', 'First person', 'cameraPov'], ['free', 'Free cam', 'cameraFree'], ['follow', 'Follow', 'cameraFollow'], ['wide', 'Wide', 'cameraWide'], ['path', 'Camera path', 'cameraPath']];
+const CAMERAS = [['pov', 'First person', 'cameraPov'], ['free', 'Free cam', 'cameraFree'], ['follow', 'Third person', 'cameraFollow'], ['wide', 'Wide', 'cameraWide'], ['path', 'Camera path', 'cameraPath']];
 const keyOf = id => keyName(keymap.keys(id).find(Boolean));
 
 /** `handles` answers first when a camera key is under the pointer (path-handles.mjs); `mode()` is the camera shown. */
@@ -24,8 +24,8 @@ export function createStageMenu({ stage, editor, handles, mode, point = () => nu
     const spot = aim && point(event), keys = editor.selection.camera?.times.length ?? 0;
     openContextMenu(event.clientX, event.clientY, [
       { label: 'Add camera keyframe', key: keyOf('addKey'), run: () => keyboard.run('addKey') },
-      // Over the sky there is no place to look at.
-      ...(spot ? [{ label: keys > 1 ? `Aim ${keys} selected keyframes here` : keys ? 'Aim selected keyframe here' : 'Aim here', run: () => aim.aimHere(spot) }, { label: 'Look at this place', run: () => aim.keepAimed(spot) }] : []), null,
+      // Over the sky there is no position to look at.
+      ...(spot ? [{ label: keys > 1 ? `Aim ${keys} selected keyframes here` : keys ? 'Aim selected keyframe here' : 'Aim camera here', run: () => aim.aimHere(spot) }, { label: 'Set as camera target', run: () => aim.keepAimed(spot) }] : []), null,
       ...CAMERAS.map(([id, label, action]) => ({ label, key: keyOf(action), checked: mode() === id, disabled: id === 'path' && !editor.cineReady, run: () => keyboard.run(action) })), null,
       command('monitor'), command('pathShown'), command('guides'), command('cleanPlayback'), null,
       command('framePreview'), command('frameGrab'), command('frameCopy'),
@@ -102,7 +102,7 @@ export function createSliderMenu({ panel, editor }) {
     openContextMenu(event.clientX, event.clientY, [
       { label: 'Enter value…', run: () => type(range) },
       ...(range.dataset.resets === undefined ? [] : [{ label: 'Reset', key: 'Double click', run: () => range.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) }]),
-      ...(diamond && !diamond.disabled ? [null, { label: diamond.getAttribute('aria-pressed') === 'true' ? 'Remove keyframe' : 'Add keyframe', run: () => diamond.click() }] : []),
+      ...(diamond && !diamond.disabled ? [null, { label: diamond.getAttribute('aria-pressed') === 'true' ? 'Delete keyframe' : 'Add keyframe', run: () => diamond.click() }] : []),
     ]);
   });
 }

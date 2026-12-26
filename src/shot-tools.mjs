@@ -5,7 +5,7 @@ import { buttons, check, field, note, select, slider } from './editor-ui.mjs';
 import { fillSelect } from './camera-tools.mjs';
 import { anchorCameraPose } from './camera-rig.mjs';
 import { retimeTracks } from './camera-tracks.mjs';
-import { addCamera, cameraById, camerasOf, cameraId, cameraName, changeCamera, freeCameraName } from './film-cameras.mjs';
+import { addCamera, CAMERA_LIMIT, cameraById, camerasOf, cameraId, cameraName, changeCamera, freeCameraName } from './film-cameras.mjs';
 import { createFilmCamera } from './film-model.mjs';
 import { createFlightRecorder, fitFlight, smoothFlight } from './flight-path.mjs';
 import { createShotLane, shotCamera, shotChoices, shotName } from './shot-lane.mjs';
@@ -47,7 +47,7 @@ export function createShotTools({ $, editor, shell, actors, clear, kills = () =>
   /** Adds a camera to `from` (the film unless given) and cuts to it for its length if asked. Null when the film is full. */
   function withShot(from, camera, start, end, cut, duration, base = baseView()) {
     const change = addCamera(from, { ...createFilmCamera(), ...camera, name: freeCameraName(from, camera.name) }, { replaceEmpty: true });
-    if (!change) { notify('This video already has the most cameras it can have.'); return null; }
+    if (!change) { notify(`Camera limit reached (${CAMERA_LIMIT}).`); return null; }
     const id = cameraId(change.camera);
     return { id, change: { ...change, ...(cut && { shots: placeShot(from.shots, start, end, id, { base: base === id ? 'pov' : base, duration }) }) } };
   }
@@ -158,13 +158,13 @@ export function createShotTools({ $, editor, shell, actors, clear, kills = () =>
       size = pick('Distance', 'size', Object.entries(SHOT_SIZES).map(([id, { name }]) => [id, name]));
       size.set('medium');
       lens = pick('Lens', 'lens', [['', 'Standard'], ['auto', 'Automatic'], ...LENSES.map(mm => [String(mm), `${mm} mm`])], 'Lens of the new camera');
-      length = pick('Duration', 'length', [['auto', 'Automatic'], ...[1, 2, 3, 5, 8, 12].map(seconds => [String(seconds), `${seconds} s`]), ['marks', 'Mark in to Mark out']]);
+      length = pick('Duration', 'length', [['auto', 'Automatic'], ...[1, 2, 3, 5, 8, 12].map(seconds => [String(seconds), `${seconds} s`]), ['marks', 'In to out']]);
       cutBox = check({ label: 'Cut to this camera', title: 'Add cuts at the start and the end of the move', change: on => { wanted.cut = on; } });
       cutBox.set(true);
       const again = buttons([{ text: 'Play move', title: 'Play only this move', command: 'shot-replay' }]);
       replayButton = again.children[0];
       host.append(whom.el, side.el, size.el, lens.el, length.el, cutBox.el,
-        buttons([...Object.entries(SHOT_RECIPES).map(([id, { name, title }]) => ({ text: name, title, command: `shot-${id}` })), { text: 'Frozen orbit', command: 'shot-frozen', title: 'Freeze the take and orbit the player' }], { columns: 2 }), again);
+        buttons([...Object.entries(SHOT_RECIPES).map(([id, { name, short = name, title }]) => ({ text: short, title, command: `shot-${id}` })), { text: 'Frozen orbit', command: 'shot-frozen', title: 'Freeze the take and orbit the player' }], { columns: 2 }), again);
     },
     refresh() {
       const off = { disabled: !editor.enabled() };
@@ -492,7 +492,7 @@ export function createShotTools({ $, editor, shell, actors, clear, kills = () =>
   }
 
   const SHOT = { group: 'Cuts', menu: 'camera', section: 'cuts' };
-  const RECORD = { group: 'Camera', menu: 'camera', section: 'record' };
+  const RECORD = { group: 'Cameras', menu: 'camera', section: 'record' };
   const FILE = { group: 'File', menu: 'file', section: 'camera' };
   registry.commands.add(
     { ...SHOT, id: 'cutHere', label: 'Cut to this camera', keys: ['KeyT'], keywords: 'switch shot angle', run: () => cutHere(film().camera.keys.length || film().shots ? cameraId(film().camera) : 'pov') },

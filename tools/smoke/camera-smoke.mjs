@@ -81,7 +81,7 @@ try {
   await tap('Digit5');
   await sleep(200);
   results.film = await label();
-  assert.equal(results.film, 'Film with shots');
+  assert.equal(results.film, 'All cuts');
 
   // The numbers, the timing curve and the length of the path.
   await click('#editor-camera .cam-row:nth-of-type(2)');
@@ -111,7 +111,7 @@ try {
   await shot('05-mount-hand');
   results.mount = [await status(), await cameras()];
   await evaluate(`(() => { const rig = document.getElementById('cam-rig'); rig.value = 'eyes'; rig.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
-  await pick('follow', 'Who', '0');
+  await pick('follow', 'Target', '0');
   await sleep(1200);
   await shot('06-bot-eyes');
 
@@ -133,7 +133,7 @@ try {
   // The camera for other programs, and back.
   await evaluate(openPage('shots'));
   for (const format of ['py', 'jsx', 'csv', 'json']) {
-    await pick('motion', 'For', format);
+    await pick('motion', 'Format', format);
     await run('cameraExport');
     await waitFor(`/Saved .*\\.${format}/.test(document.getElementById('status').textContent)`, 20_000, `${format} export`);
   }

@@ -3786,7 +3786,7 @@ function startLayer() {
   const { probe } = actorHost, camera = viewFor(map).camera, look = camera.getWorldDirection(camera.position.clone());
   const start = takeAt(time), taken = sampleReplay(replay, start, SMOOTH);
   const session = createLayerSession({ take: replay, film: replayEditor.film, start, trace: probe.trace, floor: probe.floor, scene: () => map });
-  if (!session) return editorToast('Go back a little first: less than a second of the take is left here.');
+  if (!session) return editorToast('Not enough time after the playhead.');
   if (!actorTools.roomFor(session.end - start)) return;
   const spot = layerSpot({ camera: { x: camera.position.x, y: camera.position.y, z: camera.position.z, yaw: Math.atan2(-look.x, -look.z) }, player: taken, floor: probe.floor,
     stands: at => standingPosition(at, localMovementQuery(map)?.(at.x, at.z, 0.9, at.y - 1.5, at.y + STAND_HEIGHT + 0.5) ?? map.solids),
@@ -3807,7 +3807,7 @@ function startLayer() {
   session.count(simulated);
   recorder = startTakeRecorder();
   recordedTicks = 0;
-  toast(`Playing along in ${session.left(simulated)} · F9 ends it, Enter starts again`, 2.8);
+  toast(`Recording actor in ${session.left(simulated)} · F9 ends it, Enter starts again`, 2.8);
   tell();
   refresh();
   if (!active()) lock();
@@ -3856,7 +3856,7 @@ function finishLayer(keep = true) {
   reviewing = true;
   time = back.time;
   motionBlurCut = resized = needsDraw = true;
-  const added = made && replayDuration(made) > 0.2 && actorTools.importPeople(made, ['player'], { label: 'Play along', at: start, name: 'Layer' });
+  const added = made && replayDuration(made) > 0.2 && actorTools.importPeople(made, ['player'], { label: 'Record actor', at: start, name: 'Recording' });
   void sfx.setMapWeaponAudio(map.weaponAudio ?? []);
   trimNativeMapWeapons();
   void syncTakeFinishTextures();
@@ -6299,13 +6299,13 @@ $('trim-kills').onclick = () => {
   const rows = editorShell?.highlights ?? [], shown = rows.filter(row => row.type.startsWith('kill'));
   const moves = !kills.length && killWindow(rows, filmSeconds());
   if (moves) {
-    replayEditor.editRange('Mark the movement', { in: moves.start, out: moves.end });
+    replayEditor.editRange('Set in/out to movement', { in: moves.start, out: moves.end });
     seekReview(trimIn);
     return tell(`Mark in and out: ${clock(trimIn)} to ${clock(trimOut)}.`);
   }
   const span = killWindow(replayEditor.clock.identity ? kills : shown, filmSeconds());
   if (!span) return tell(kills.length ? 'The kills of this take are trimmed out.' : 'No kills in this take.');
-  replayEditor.editRange('Mark the kills', { in: span.start, out: span.end });
+  replayEditor.editRange('Set in/out to kills', { in: span.start, out: span.end });
   seekReview(trimIn);
   tell(`Mark in and out: ${clock(trimIn)} to ${clock(trimOut)}, ${kills.length} ${kills.length === 1 ? 'kill' : 'kills'}.`);
 };

@@ -19,9 +19,9 @@ export const LOOK_FIELDS = Object.freeze({
   fog: { min: 0, max: 1, step: 0.01, value: 0, label: 'Fog' },
   // Screen-space atmosphere (world-fx.mjs), drawn on the world before the viewmodel. Height fog thickens below fogHeight
   // (world metres) and thins above it at fogFalloff.
-  heightFog: { min: 0, max: 1, step: 0.01, value: 0, label: 'Height fog' },
-  fogHeight: { min: -100, max: 400, step: 0.5, value: 0, label: 'Fog height', unit: 'm' },
-  fogFalloff: { min: 0, max: 1, step: 0.01, value: 0.35, label: 'Fog falloff' },
+  heightFog: { min: 0, max: 1, step: 0.01, value: 0, label: 'Ground fog' },
+  fogHeight: { min: -100, max: 400, step: 0.5, value: 0, label: 'Ground fog height', unit: 'm' },
+  fogFalloff: { min: 0, max: 1, step: 0.01, value: 0.35, label: 'Ground fog falloff' },
   shafts: { min: 0, max: 1, step: 0.01, value: 0, label: 'Light shafts' },
   ao: { min: 0, max: 1, step: 0.01, value: 0, label: 'Ambient occlusion' },
   aoRadius: { min: 0.1, max: 3, step: 0.05, value: 0.8, label: 'AO radius', unit: 'm' },

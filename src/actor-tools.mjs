@@ -158,7 +158,7 @@ export function createActorTools({ editor, shell, host }) {
       const actorTakes = [...(next.actorTakes ?? []), { id: takeId, name: who === 'player' ? name : `${name}, bot ${who + 1}`, packed: packPerformance(performance) }];
       // What the film has no room for would be gone when it is saved, so it does not come in at all.
       if (normalizeActorTakes(actorTakes)?.length !== actorTakes.length) { full = true; break; }
-      const actor = tidy({ id, name: freshName(next, who === 'player' ? 'Runner' : 'Bot'), team: team ?? (who === 'player' || who < allies ? own : other),
+      const actor = tidy({ id, name: freshName(next, who === 'player' ? 'Actor' : 'Bot'), team: team ?? (who === 'player' || who < allies ? own : other),
         ...(performance.agentCode && { agent: performance.agentCode }), blocks: [{ t: at, in: 0, len: performanceSeconds(performance), take: takeId }] }, actorTakes);
       if (!actor) continue;
       next = { ...next, actorTakes, ...withActor(next, actor) };

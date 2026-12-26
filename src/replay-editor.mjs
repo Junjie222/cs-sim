@@ -26,6 +26,7 @@ import { snapTargets } from './timeline-snap.mjs';
 import { LOOK_FIELDS, LOOK_PRESETS, lookForPreset, normalizeLook } from './editor-look.mjs';
 import { SKY_PRESETS } from './custom-sky.mjs';
 import { EXTRA_COLOR_LABELS, LOOK_CHOICES, sceneSettings } from './look-extra.mjs';
+import { parseLookShader } from './look-shader.mjs';
 import { lookPresetFile, normalizeUserLooks, parseLookPreset, saveUserLook } from './look-preset.mjs';
 import { createGraphEditor } from './graph-editor.mjs';
 import { createCameraGraph } from './camera-graph.mjs';
@@ -50,13 +51,13 @@ const LOOK_GROUPS = {
   rain: 'Weather', snow: 'Weather', dust: 'Weather', lightning: 'Weather',
   saturation: 'Colour', contrast: 'Colour', temperature: 'Colour', tint: 'Colour', vignette: 'Lens', grain: 'Grain',
   grainSize: 'Grain', grainColor: 'Grain', sharpen: 'Lens', bloom: 'Glow', bloomSize: 'Glow', halation: 'Glow', flare: 'Glow',
-  streak: 'Glow', chromatic: 'Lens', distortion: 'Lens', dof: 'Focus', focus: 'Focus',
+  streak: 'Glow', chromatic: 'Lens', distortion: 'Lens',
 };
-const LOOK_TITLES = { Light: 'Ambient light', Glow: 'Bloom and flares', Focus: 'Depth of field', Grain: 'Film grain', Atmosphere: 'Fog and shadows' };
+const LOOK_TITLES = { Light: 'Ambient light', Glow: 'Bloom and flares', Grain: 'Film grain', Atmosphere: 'Fog and shadows' };
 // Light and weather belong to the Scene tab; the rest of the sliders to Look.
 const WORLD_GROUPS = new Set(['Light', 'Sun', 'Weather', 'Atmosphere', 'Reflections']);
 const EXTRA_LABELS = { fogColor: 'Fog colour', sunColor: 'Sun colour', ambientColor: 'Ambient light colour', letterbox: 'Letterbox', skybox: 'Sky', ...EXTRA_COLOR_LABELS };
-const labelFor = prop => LOOK_FIELDS[prop]?.label ?? EXTRA_LABELS[prop] ?? LOOK_CHOICES[prop]?.label ?? prop;
+const nameOfSetting = prop => LOOK_FIELDS[prop]?.label ?? EXTRA_LABELS[prop] ?? LOOK_CHOICES[prop]?.label ?? prop;
 
 const keyTimes = keys => keys.map(key => key.t);
 
@@ -76,6 +77,13 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   const history = createFilmHistory(createFilm());
   const film = () => history.film;
   const filmCam = () => history.film.camera;
+  /** A setting's name; the ones of a special effect go by what the effect calls them. */
+  const labelFor = prop => {
+    const [, index] = /^shader(\d+)$/.exec(prop) ?? [];
+    return (index && film().look.shader && parseLookShader(film().look.shader).params[index - 1]?.label) || nameOfSetting(prop);
+  };
+  /** An easing by its name in the list. */
+  const easeName = id => [...$('cam-key-ease').options ?? []].find(option => option.value === id)?.textContent ?? id;
   let free = createFreeCamera({ fov: 90 });
   let freeReady = false;
   // The keys picked on the timeline or in the list, by lane (film-selection.mjs). Only a click, a sweep or a drag picks: with none
@@ -604,7 +612,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     }
     const original = filmCam().math !== CAMERA_MATH;
     if (!editCamera('Keyframe easing', easeCameraKeys(filmCam(), times, ease))) return;
-    notify(`Easing set to ${ease}.${original ? ' This video now uses the new interpolation.' : ''}`);
+    notify(`Easing set to ${easeName(ease)}.${original ? ' This video now uses the new interpolation.' : ''}`);
   }
   function retimeKeys() {
     const { keys } = filmCam();
@@ -775,8 +783,8 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     const rig = normalizeCameraRig($('cam-rig').value);
     if (rig === filmCam().rig) return;
     follow('Follow', { rig });
-    notify({ own: 'Follow: Off.', watch: 'Follow: Look at player.', follow: 'Follow: Follow player.', orbit: 'Follow: Orbit player.',
-      eyes: 'Follow: Player\'s eyes.', mount: 'Follow: Attached to body.' }[rig] + followNote(filmCam()));
+    notify({ own: 'Follow off.', watch: 'Look at player.', follow: 'Follow player.', orbit: 'Orbit player.',
+      eyes: 'Player\'s eyes.', mount: 'Attached.' }[rig] + followNote(filmCam()));
   };
   $('cam-motion-upgrade').onclick = () => {
     if (editCamera('New interpolation', { math: CAMERA_MATH })) notify('This video now uses the new interpolation.');
@@ -832,7 +840,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     if (picksLabel) picksLabel.textContent = cameraPicks().times.length ? `${cameraPicks().times.length} selected` : '';
     // The camera path is the free cam keyed, so the view strip shows Free while it plays.
     $('cam-view').value = mode() === 'path' ? 'free' : mode();
-    const labels = { pov: 'First person', follow: 'Follow', wide: 'Wide', free: 'Free cam', path: pathLabel() };
+    const labels = { pov: 'First person', follow: 'Third person', wide: 'Wide', free: 'Free cam', path: pathLabel() };
     $('cam-mode-label').textContent = labels[mode()] ?? '';
     for (const listener of viewListeners) listener();
   }
@@ -890,7 +898,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
       const detail = Object.assign(document.createElement('span'), { className: 'fine-print', textContent: `FOV ${Math.round(key.fov)}°` });
       const children = [jump, detail];
       if (key.ease && key.ease !== 'smooth') {
-        children.push(Object.assign(document.createElement('span'), { className: 'cam-key-ease-tag', textContent: key.ease }));
+        children.push(Object.assign(document.createElement('span'), { className: 'cam-key-ease-tag', textContent: easeName(key.ease) }));
       }
       const remove = Object.assign(document.createElement('button'), { type: 'button', className: 'icon', textContent: '×',
         title: 'Delete keyframe' });
@@ -909,7 +917,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
       if (key.ease === 'hold') classes.push('is-hold');
       mark.className = classes.join(' ');
       mark.style.left = `${100 * Math.min(1, key.t / total)}%`;
-      const easeNote = key.ease ? ` · ${key.ease}` : '';
+      const easeNote = key.ease ? ` · ${easeName(key.ease)}` : '';
       mark.title = `Camera keyframe ${formatSeconds(key.t)}${easeNote} (drag to move, Ctrl/Shift to select more)`;
       cameraLane.bind(mark, key.t);
       return mark;
@@ -1021,7 +1029,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
       const label = Object.assign(document.createElement('label'), { className: 'look' });
       const select = Object.assign(document.createElement('select'), { disabled: !on || !options });
       select.dataset.slot = String(slot);
-      select.setAttribute('aria-label', `${name} finish`);
+      select.setAttribute('aria-label', `${name} skin`);
       const chosen = finishes?.[slot] ?? '';
       const entries = [['', 'Your skin'], ['stock', 'Stock'], ...(options ?? []).map(option => [option.id, option.name])];
       if (!options) entries.push([chosen || '__loading', 'Loading…']);
@@ -1031,14 +1039,14 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
         const next = { ...film().finishes };
         if (select.value) next[slot] = select.value;
         else delete next[slot];
-        edit(`${name} finish`, { finishes: normalizeTakeFinishes(next) });
+        edit(`${name} skin`, { finishes: normalizeTakeFinishes(next) });
       });
       label.append(Object.assign(document.createElement('span'), { textContent: name }), select);
       return label;
     }));
   }
   $('skin-take-reset').addEventListener('click', () => {
-    if (edit('Reset weapon finishes', { finishes: undefined })) notify('Skins reset.');
+    if (edit('Reset skins', { finishes: undefined })) notify('Skins reset.');
   });
   // ── Take ragdoll ──
   const RAGDOLL_SLIDERS = [['rd-force', 'force'], ['rd-gravity', 'gravity'], ['rd-friction', 'friction'], ['rd-speed', 'speed']];
@@ -1186,14 +1194,14 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     ['Haze', 'Light haze', { heightFog: 0.15, fogFalloff: 0.2 }],
     ['Mist', 'Ground mist', { heightFog: 0.4, fogFalloff: 0.45 }],
     ['Heavy', 'Thick fog', { heightFog: 0.8, fogFalloff: 0.3 }],
-    ['Clear', 'No height fog', { heightFog: 0 }],
+    ['Clear', 'No ground fog', { heightFog: 0 }],
   ];
   const atmosphereTools = Object.assign(document.createElement('div'), { className: 'atmosphere-tools' });
   const fogRow = Object.assign(document.createElement('div'), { className: 'row ed-buttons sun-buttons' });
   fogRow.append(...FOG_PRESETS.map(([text, title, values]) => sunButton(text, title,
     () => updateLook(`${text} fog`, { ...(values.heightFog > 0 ? fogLayer() : {}), ...values, preset: 'custom' }))));
   const layerRow = Object.assign(document.createElement('div'), { className: 'row ed-buttons sun-buttons' });
-  layerRow.append(sunButton('Fog at camera height', 'Move the height fog to the camera', () => updateLook('Fog height', { fogHeight: cameraHeight(), preset: 'custom' })),
+  layerRow.append(sunButton('Fog at camera height', 'Move the ground fog to the camera', () => updateLook('Ground fog height', { fogHeight: cameraHeight(), preset: 'custom' })),
     sunButton('Sunbeams', 'Light shafts with a little haze', () => updateLook('Sunbeams', { shafts: 0.6, ...(film().look.heightFog > 0 ? {} : { ...fogLayer(), heightFog: 0.12, fogFalloff: 0.2 }), preset: 'custom' })));
   atmosphereTools.append(fogRow, layerRow);
 
@@ -1383,8 +1391,8 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     const t = currentTime();
     const { look, lookTracks } = film();
     if (trackKeyAt(lookTracks[prop], t, KEY_SNAP_SECONDS)) {
-      edit(`Remove ${labelFor(prop)} keyframe`, { lookTracks: removeTrackKey(lookTracks, prop, t, KEY_SNAP_SECONDS) });
-      notify(`Removed the ${labelFor(prop)} keyframe at ${formatSeconds(t)}.`);
+      edit(`Delete ${labelFor(prop)} keyframe`, { lookTracks: removeTrackKey(lookTracks, prop, t, KEY_SNAP_SECONDS) });
+      notify(`Deleted the ${labelFor(prop)} keyframe at ${formatSeconds(t)}.`);
       return;
     }
     // Keying a sun angle while the map's sun is in use places the sun where the map has it, then keys that.
@@ -1408,7 +1416,8 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
       button.classList.toggle('is-animated', Boolean(keys));
       button.classList.toggle('is-keyed', on);
       button.setAttribute('aria-pressed', String(on));
-      button.title = on ? `Remove ${labelFor(prop)} keyframe`
+      button.setAttribute('aria-label', `${labelFor(prop)} keyframe`);
+      button.title = on ? `Delete ${labelFor(prop)} keyframe`
         : keys ? `Add ${labelFor(prop)} keyframe` : `Animate ${labelFor(prop)}`;
     }
   }
