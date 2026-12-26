@@ -308,6 +308,11 @@ test('a cut hides the casings from before it', () => {
   assert.equal(scene.getObjectByName('ShotCasings-rifle').count, 0);
 });
 
+test('a map that answers for the boxes near a point is never asked for all of them', () => {
+  const map = Object.defineProperty({ nearbySolids: () => [] }, 'solids', { get() { throw new Error('every box was asked for'); } });
+  assert.doesNotThrow(() => createImpactFx(new THREE.Scene(), { map }));
+});
+
 test('other casings at rest are a new picture, the same ones are not', () => {
   const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(), floor = { x: 0, y: -1, z: 0, w: 60, h: 2, d: 60 };
   const fx = createImpactFx(scene, { weaponName: () => 'AK-47', map: { nearbySolids: () => [floor] } });

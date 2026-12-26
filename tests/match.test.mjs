@@ -802,6 +802,17 @@ test('a bot takes a gap in the floor that is narrower than a link sample in one 
   assert.ok(at.x > 4.3 && at.y === 0, `x ${at.x}`);
 });
 
+test('a map that answers for the boxes near a point is never asked for all of them', () => {
+  const solids = [{ x: 0, y: -0.5, z: 0, w: 24, h: 1, d: 12 }];
+  let asked = 0;
+  const course = Object.defineProperty({ id: 'local-mirage', spawn: { x: -4, y: 0, z: 0 }, nearbySolids: queried(solids), matchSpawns: twoRows(-6, 10) },
+    'solids', { enumerable: true, configurable: true, get() { asked++; return solids; } });
+  const first = createMatch(course);
+  assert.equal(createMatch(course).nav, first.nav, 'the built navigation is kept');
+  assert.notEqual(createMatch({ ...course, nearbySolids: queried(solids) }).nav, first.nav);
+  assert.equal(asked, 1, 'only by the copy made here');
+});
+
 test('routes and steps stay out of a hollow bots cannot walk out of, but still drop to a floor with a way back', () => {
   const rim = (x, z, w, d) => ({ x, y: -1, z, w, h: 2, d });
   const basin = { x: 0, y: -1.7, z: 0, w: 4, h: 1, d: 4 };

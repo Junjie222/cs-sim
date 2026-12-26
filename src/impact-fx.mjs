@@ -109,7 +109,7 @@ export function createImpactFx(scene, { map = {}, viewmodelScene = null, weaponN
   for (const entry of [particles, decals, skins]) if (!entry.ready) entry.waiting.add(arrived);
   const updateBlood = createBloodDecals(scene);
   const cast = worldCast(map);
-  const walled = Boolean(map.solids || map.nearbySolids);
+  const walled = Boolean(map.nearbySolids || map.solids);
   let closed = false;
 
   // --- Meshes ---

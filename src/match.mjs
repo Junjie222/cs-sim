@@ -2925,7 +2925,7 @@ function matchLayout(map) {
   if (!layouts) builtLayouts.set(course, layouts = []);
   const signature = layoutSignature(map);
   let layout = layouts.find(entry => entry.signature === signature && entry.nearbySolids === map.nearbySolids &&
-    entry.solids === map.solids);
+    (map.nearbySolids || entry.solids === map.solids));
   if (layout) {
     // A match drops the edges its bots could not walk (breakStalledEdge); the next one starts from the graph as built,
     // and walks its spans afresh against the map's props as they now stand (the flat arena caches none).
@@ -2934,11 +2934,13 @@ function matchLayout(map) {
     layout.nav.resetTravelCache?.();
     return layout;
   }
-  const world = map.nearbySolids ? null : map.solids.map(boundsOf);
-  const worldIndex = map.nearbySolids ? createNearbyIndex(map) : createSpatialIndex(world, map.solids);
+  // A map with `nearbySolids` makes every one of its boxes, millions on some, when it is asked for `solids`.
+  const solids = map.nearbySolids ? null : map.solids;
+  const world = solids?.map(boundsOf) ?? null;
+  const worldIndex = solids ? createSpatialIndex(world, solids) : createNearbyIndex(map);
   const nav = createNavigation(map, world ?? [], worldIndex);
   // breakStalledEdge replaces a node's edge array rather than changing it, so these stay as built.
-  layout = { signature, nearbySolids: map.nearbySolids, solids: map.solids, world, worldIndex, nav,
+  layout = { signature, nearbySolids: map.nearbySolids, solids, world, worldIndex, nav,
     edges: nav.nodes.map(node => node.edges) };
   layouts.push(layout);
   if (layouts.length > LAYOUTS_PER_COURSE) layouts.shift();
