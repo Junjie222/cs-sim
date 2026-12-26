@@ -6,12 +6,15 @@ import { HUD_PLACES, HUD_SIZES } from './clip-hud.mjs';
 /** What the HUD row of the Export page says is on: "Kill feed, crosshair", or "Off". `on(id)` answers a checkbox of the tab. */
 export function hudSummary({ on, jump }) {
   const names = [on('video-player-hud') && 'Full HUD', on('video-killfeed') && 'Kill feed', on('video-crosshair') && 'Crosshair', on('video-speedo') && 'Speed',
-    on('video-holds') && 'Key hints', jump && 'Jump stats', on('review-bot-esp') && 'Bot ESP', !on('video-weapon') && 'No weapon'].filter(Boolean);
+    on('video-holds') && 'Key hints', jump && 'Jump stats', on('review-bot-esp') && 'Bot ESP', !on('video-weapon') && 'No viewmodel'].filter(Boolean);
   return names.map((name, index) => index && name !== 'Bot ESP' ? name[0].toLowerCase() + name.slice(1) : name).join(', ') || 'Off';
 }
 
-/** `more()` and `set(patch)` are the stored choices of the overlays, `notes()` what this take cannot show ({ playerHud, holds }). */
-export function createHudPage({ $, more, set, notes }) {
+/** The viewmodel has a switch here and one in Scene > Visibility, and shows while both are on: what each says while the other is off. */
+export const viewmodelNotes = ({ hud, hide }) => ({ hud: hide.split(',').includes('weapon') ? 'Off in Scene > Visibility.' : '', visibility: hud ? '' : 'Off in the HUD tab.' });
+
+/** `more()` and `set(patch)` are the stored choices of the overlays, `notes()` what this take cannot show ({ playerHud, holds }), `look()` the look at the playhead. */
+export function createHudPage({ $, more, set, notes, look }) {
   const rowOf = id => $(id).closest('label');
   const jump = check({ label: 'Jump stats', title: 'Take-off speed and distance of the last jump', change: on => set({ hudJump: on }) });
   const place = select({ label: 'Position', options: Object.entries(HUD_PLACES), title: 'Position of the speed, key hints and jump stats', change: value => set({ hudPlace: value }) });
@@ -20,17 +23,25 @@ export function createHudPage({ $, more, set, notes }) {
   rowOf('video-holds').after(jump.el);
   rowOf('review-bot-esp').after(place.el, size.el, colors.el);
   // What a take from before these were kept, or the HUD chosen, leaves out: one line under the checkbox it is about.
-  const hudNote = note(''), holdsNote = note('');
+  const hudNote = note(''), holdsNote = note(''), viewmodelNote = note('');
   rowOf('video-player-hud').after(hudNote);
   rowOf('video-holds').after(holdsNote);
+  rowOf('video-weapon').after(viewmodelNote);
+  viewmodelNote.hidden = true;
+  /** Also while the playhead moves: who is hidden can have keyframes. */
+  function refreshLook() {
+    const text = viewmodelNotes({ hud: $('video-weapon').checked, hide: look().hide }).hud;
+    if (viewmodelNote.textContent !== text) { viewmodelNote.textContent = text; viewmodelNote.hidden = !text; }
+  }
   function refresh() {
     const now = more(), said = notes() ?? {}, moving = $('video-speedo').checked || $('video-holds').checked || now.hudJump;
     for (const [line, text] of [[hudNote, said.playerHud], [holdsNote, said.holds]]) { line.hidden = !text; line.textContent = text ?? ''; }
+    refreshLook();
     jump.set(now.hudJump);
     for (const row of [place, size, colors]) row.el.hidden = !moving;
     place.set(now.hudPlace);
     size.set(String(now.hudSize));
     colors.set(!now.hudPlain);
   }
-  return { refresh, summary: () => hudSummary({ on: id => $(id).checked, jump: more().hudJump }) };
+  return { refresh, refreshLook, summary: () => hudSummary({ on: id => $(id).checked, jump: more().hudJump }) };
 }

@@ -11,6 +11,7 @@ import { trackCount } from './look-tracks.mjs';
 import { parseLookShader, SHADER_EXAMPLES, shaderDefaults, shaderValue } from './look-shader.mjs';
 import { rangeSpan } from './film-marks.mjs';
 import { stageThings } from './stage-gizmo.mjs';
+import { viewmodelNotes } from './hud-page.mjs';
 import { formatTime } from './timecode.mjs';
 
 const RAD = Math.PI / 180;
@@ -23,7 +24,7 @@ const lightProps = n => [`light${n}`, ...[...LIGHT_PLACE, 'Reach', 'Cone', 'Colo
  * `actors()` lists who is in the take, `kills()` its kills (look-cues.mjs), `camera()` the camera last drawn, `sun()` the map's own sun, `subjectAt(t, camera)` where
  * somebody is at take second `t`. `testShader(code)` compiles a shader and `meter(seconds)` draws a small picture of a film second.
  */
-export function createLookTools({ editor, shell, actors, subjectAt, camera, sun, testShader, meter, hold, redraw, kills }) {
+export function createLookTools({ $, editor, shell, actors, subjectAt, camera, sun, testShader, meter, hold, redraw, kills }) {
   const { registry, notify } = editor;
   const look = () => editor.film.look;
   const now = () => editor.time;
@@ -188,13 +189,14 @@ export function createLookTools({ editor, shell, actors, subjectAt, camera, sun,
   function refreshHide() {
     const rows = [...people(), ['weapon', 'Viewmodel'], ['effects', 'Tracers and blood']];
     const away = hidden(), off = !on();
-    const signature = JSON.stringify([rows, [...away], off]);
+    const { visibility } = viewmodelNotes({ hud: $('video-weapon').checked, hide: look().hide });
+    const signature = JSON.stringify([rows, [...away], off, visibility]);
     if (!hideHost || signature === hideShown) return;
     hideShown = signature;
-    hideHost.replaceChildren(...rows.map(([token, name]) => {
+    hideHost.replaceChildren(...rows.flatMap(([token, name]) => {
       const box = check({ label: name, change: shown => { const next = hidden(); if (shown) next.delete(token); else next.add(token); setHidden(`${shown ? 'Show' : 'Hide'} ${token.startsWith('bot:') ? name : name.toLowerCase()}`, next); } });
       box.set(!away.has(token), { disabled: off });
-      return box.el;
+      return token === 'weapon' && visibility ? [box.el, note(visibility)] : [box.el];
     }));
     fillOptions(solo.input, [['', 'Off'], ...people()]);
     const bodies = people().map(([id]) => id), left = bodies.filter(id => !away.has(id));
@@ -212,6 +214,7 @@ export function createLookTools({ editor, shell, actors, subjectAt, camera, sun,
       editor.addDiamond('hide', solo.el);
     }, refresh: refreshHide });
   editor.onLook(refreshHide);
+  $('video-weapon').addEventListener('change', refreshHide);
 
   // ── On kills (Effects page) ──
   const waves = value => value.killWave > 0;

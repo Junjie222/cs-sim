@@ -21,15 +21,16 @@ function openLook() {
   const add = editor.registry.panels.add;
   editor.registry.panels.add = panel => { panels.set(panel.id, panel); return add.call(editor.registry.panels, panel); };
   editor.loadTake();
-  createLookTools({ editor, shell: { openPage() {}, showTrack() {}, searchRows: { add() {} } }, actors: () => [{ id: undefined, name: 'The player' }], subjectAt: () => null, camera: () => null,
+  element('video-weapon').checked = true;
+  createLookTools({ $: element, editor, shell: { openPage() {}, showTrack() {}, searchRows: { add() {} } }, actors: () => [{ id: undefined, name: 'The player' }], subjectAt: () => null, camera: () => null,
     sun: () => null, testShader: () => refused ? [{ line: 1, text: 'no' }] : [], meter: () => null, hold: async run => run(), redraw() {}, kills: () => [] });
   const host = document.createElement('div');
   panels.get('specialEffect').build(host);
   const pick = host.children[0].querySelector('select');
-  return { editor, said, host, pick, choose(id) { pick.value = id; pick.dispatchEvent({ type: 'change' }); }, choices: () => pick.children.map(option => option.textContent) };
+  return { editor, said, host, pick, page, panels, choose(id) { pick.value = id; pick.dispatchEvent({ type: 'change' }); }, choices: () => pick.children.map(option => option.textContent) };
 }
 
-const { editor, said, host, pick, choose, choices } = openLook();
+const { editor, said, host, pick, page, panels, choose, choices } = openLook();
 
 test('a special effect is picked from a list, brings its own sliders and goes again', () => {
   assert.equal(host.querySelectorAll('textarea').length, 0);
@@ -59,4 +60,18 @@ test("an older film's own effect stays until it is taken off, and one the graphi
   const before = said.length;
   choose('heat');
   assert.deepEqual([editor.film.look.shader, pick.value, said.length - before], ['', '', 1]);
+});
+
+test('the Viewmodel switch in Visibility says when the one in the HUD tab is off', () => {
+  const hide = page.document.createElement('div'), hud = page.element('video-weapon');
+  panels.get('hide').build(hide);
+  panels.get('hide').refresh();
+  const texts = () => hide.querySelectorAll('p').map(line => line.textContent).filter(text => /HUD/.test(text));
+  assert.deepEqual(texts(), []);
+  hud.checked = false;
+  hud.dispatchEvent({ type: 'change' });
+  assert.deepEqual(texts(), ['Off in the HUD tab.']);
+  hud.checked = true;
+  hud.dispatchEvent({ type: 'change' });
+  assert.deepEqual(texts(), []);
 });

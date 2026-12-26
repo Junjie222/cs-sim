@@ -307,7 +307,7 @@ What is on here shows in the picture while you edit, and in the video.
 | Speed | The speed of the player |
 | Key hints (EB, JB, PX) | The game's own eb, jb, ej and px while you hold those buttons, also from a free camera |
 | Jump stats | Take-off speed and distance of the last jump |
-| Weapon | The weapon in first person |
+| Viewmodel | The weapon in first person. **Visibility** in the Scene tab has a Viewmodel switch too, which is saved with the take and can have keyframes. It shows only while both are on, and a line under a switch says when the other one is off |
 | Bot ESP | The players through walls |
 
 **Position** (below the crosshair, bottom, or bottom left), **Size** and **Speed colours** are for the speed, the key hints and the jump stats, and appear when one of them is on. Takes from before the HUD was recorded leave out what they do not know, and a line under the checkbox says so.

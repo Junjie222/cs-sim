@@ -70,7 +70,8 @@ export function createExportPage({ $, editor, host }) {
   section('exportLayers', 'Render layers', ...layers.map(layer => layer.el), far.el, layerNote);
 
   // ── What is drawn over the picture ──
-  const hud = createHudPage({ $, more: host.more, set, notes: () => host.hudNotes?.() });
+  const hud = createHudPage({ $, more: host.more, set, notes: () => host.hudNotes?.(), look: () => editor.film.look });
+  editor.onLook(hud.refreshLook);
   const hudRow = el('div', 'ed-row export-hud'), hudOn = el('output', 'export-hud-on'), hudOpen = el('button', '', { type: 'button', textContent: 'Edit', title: 'Open the HUD tab' });
   hudOpen.setAttribute('aria-label', 'Edit HUD');
   hudOpen.addEventListener('click', () => host.openPage('hud'));

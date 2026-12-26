@@ -23,7 +23,7 @@ test('the usual words find their setting among the first three', () => {
   for (const [query, label] of Object.entries(wanted)) assert.ok(top(query).includes(label), `${query}: ${top(query).join(' | ')}`);
 });
 test('a setting is still found by the name it had before', () => {
-  const wanted = { 'take-off speed': 'Jump stats', 'hide the weapon': 'Weapon', 'track player': 'Follow', 'what it follows': 'Target', 'every key': 'Keyframes', 'this key': 'Selected keyframe',
+  const wanted = { 'take-off speed': 'Jump stats', 'hide the weapon': 'Viewmodel', 'track player': 'Follow', 'what it follows': 'Target', 'every key': 'Keyframes', 'this key': 'Selected keyframe',
     'timing to the next key': 'Easing curve', 'whole path': 'Camera path', 'ready-made moves': 'Camera moves', 'cuts and split screen': 'Cuts', 'handheld and feel': 'Camera shake', 'flying and recording': 'Free cam',
     glide: 'Smoothing', 'record a flight': 'Record camera', 'saved views': 'Saved positions', 'framing guides': 'Guides', 'camera for other programs': 'Import / export camera', people: 'Players',
     'things that go off': 'Effects', cues: 'Effects', 'sky and light': 'Sky and lighting', 'sun over time': 'Time of day', 'film lights': 'Lights', 'show and hide': 'Visibility', 'weapon in hand': 'Viewmodel',

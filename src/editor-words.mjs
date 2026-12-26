@@ -24,7 +24,7 @@ export const FOLD_WORDS = Object.freeze({
 /** By the name of a setting. */
 export const SETTING_WORDS = Object.freeze({
   'Full HUD': 'player hud health ammo radar money', 'Kill feed': 'killfeed kills frags notices', Crosshair: 'xhair aim', Speed: 'velocity speedometer counter ups u/s', 'Key hints (EB, JB, PX)': 'hold buttons edgebug jumpbug pixelsurf keys keystrokes indicators',
-  'Jump stats': 'take-off speed and distance of a jump longjump lj takeoff', Weapon: 'viewmodel gun hide the weapon in first person', 'Bot ESP': 'wallhack boxes xray', Position: 'overlay place', Size: 'overlay size scale', 'Speed colours': 'colour the speed and hits color',
+  'Jump stats': 'take-off speed and distance of a jump longjump lj takeoff', Viewmodel: 'weapon gun hide the weapon in first person', 'Bot ESP': 'wallhack boxes xray', Position: 'overlay place', Size: 'overlay size scale', 'Speed colours': 'colour the speed and hits color',
   Follow: 'track player who what it follows target lock', Target: 'who what it follows', 'Field of view': 'fov zoom', 'Focal length': 'lens mm', Roll: 'tilt dutch angle', Interpolation: 'between keys spline linear smooth', Duration: 'length', Blend: 'glide in transition', Smoothing: 'glide inertia',
   'Walk mode': 'walk on the ground collision', 'Shake amount': 'handheld amount', 'Shake speed': 'handheld pace', 'Shake preset': 'handheld style bodycam', 'Show guides': 'thirds grid', 'Split screen': 'side by side compare',
   Exposure: 'brightness light', 'Motion blur': 'shutter', Letterbox: 'black bars 2.39 cinema', 'F-stop': 'aperture', 'Blur amount': 'dof bokeh', 'Anamorphic flare': 'light streak', 'Chromatic aberration': 'lens fringe rgb split', Bloom: 'glow', 'Bloom size': 'glow size',
