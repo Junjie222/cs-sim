@@ -26,9 +26,24 @@ If something breaks, [open an issue](https://github.com/Junjie222/cs-sim/issues/
 - Your HUD, kill feed, crosshair, speed and key hints in the video, if you want them
 - MP4 up to 4K and PNG frames, or ProRes and DNxHR if ffmpeg is installed
 
+## Edgebug, jumpbug and pixel surf
+
+Each has its own key, and the small `eb`, `jb` or `px` above your speed turns yellow when it works. You can change the keys in the settings.
+
+<table>
+  <tr>
+    <td width="50%"><img src="assets/readme/edgebug.webp" alt="A long fall onto the edge of a low wall in Mirage's middle, keeping the speed, then sliding along the next wall"><br>Edgebug, <code>Mouse 5</code></td>
+    <td width="50%"><img src="assets/readme/jumpbugs.webp" alt="A drop into Bombsite A on Mirage and three jumpbugs in a row across it, each one lighting up jb"><br>Jumpbug, middle mouse</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="assets/readme/pixel-surf.webp" alt="Sliding along a wall high above Palace Alley on Mirage without falling"><br>Pixel surf, <code>Mouse 4</code></td>
+    <td width="50%"><img src="assets/readme/in-a-row.webp" alt="A pixel surf, an edgebug, two jumpbugs and another edgebug in four seconds"><br>All of them in a row</td>
+  </tr>
+</table>
+
 ## Clips
 
-All of these were played, recorded and exported in cs-sim.
+All clips here were played, recorded and exported in cs-sim.
 
 <table>
   <tr>
