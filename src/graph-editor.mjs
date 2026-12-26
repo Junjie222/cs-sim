@@ -46,7 +46,7 @@ export function formatValue(prop, value) {
   }
   if (prop === 'skybox') return SKY_PRESETS[value]?.name ?? String(value);
   if (prop === 'letterbox') return value ? `${value}:1` : 'Off';
-  if (prop === 'shader') return value ? 'Shader' : 'None';
+  if (prop === 'shader') return value ? 'On' : 'None';
   if (LOOK_CHOICES[prop]?.options) return LOOK_CHOICES[prop].options.find(([id]) => id === value)?.[1] ?? String(value).replace(/^bot:(\d)$/, (_, index) => `Bot ${Number(index) + 1}`);
   return String(value);
 }

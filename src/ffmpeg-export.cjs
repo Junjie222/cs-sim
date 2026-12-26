@@ -1,4 +1,5 @@
-// Videos in the codecs editing programs like best (ProRes, DNxHR, H.265), made by an ffmpeg that is already on the computer. cs-sim brings none and needs none: without one these formats say so. The page sends finished frames and picks a format by its name;
+// Videos in the codecs editing programs like best (ProRes, DNxHR, H.265), made by an ffmpeg that is already on the computer. The app
+// brings none and needs none: without one these formats say so. The page sends finished frames and picks a format by its name;
 // every argument, the program and the file's place are decided here, and no shell is involved.
 const { execFile, spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
