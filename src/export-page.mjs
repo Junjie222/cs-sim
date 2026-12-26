@@ -8,10 +8,10 @@ import { exportBlocked, memoryWarning, EXPORT_FORMATS, EXPORT_LAYERS, EXPORT_RAN
 
 const el = (tag, className, props = {}) => Object.assign(document.createElement(tag), className ? { className } : {}, props);
 /** What the page says an export will be: "1920×1080 · 60 fps · 0:12 · 720 frames". `fit`: { fits, megabytes } of a size-capped video. */
-export function exportSummary({ format, width, height, fps, seconds, blend, fadeIn, fadeOut, layers, fit }, clock) {
+export function exportSummary({ format, width, height, fps, seconds, blend, fadeIn, fadeOut, layers, fit, playerHud, holds }, clock) {
   const frames = frameCount(seconds, fps);
   return [`${width}×${height}`, `${fps} fps`, clock(seconds), `${frames.toLocaleString()} frames`,
-    blend.samples > 1 && `${blend.samples}× frame blending`, (fadeIn || fadeOut) && 'fade',
+    blend.samples > 1 && `${blend.samples}× frame blending`, (fadeIn || fadeOut) && 'fade', playerHud && 'player HUD', holds && 'hold buttons',
     layers.length && `${layers.length} ${layers.length === 1 ? 'layer' : 'layers'}`,
     format === 'png' && `about ${sizeText(sequenceBytes(width, height, frames, layers))}`,
     isFfmpeg(format) && `about ${sizeText(ffmpegBytes(format, width, height, frames))}`,
@@ -21,7 +21,7 @@ export function exportSummary({ format, width, height, fps, seconds, blend, fade
 /**
  * `host`: settings() the whole export, more() and setMore(patch) this page's own part of it, span() what it covers, exporter
  * (film-export.mjs), hold(run) keeps the editor still while something draws, saveStill({...}), saveThumbnail(), clock, currentTime(),
- * changed(). spanOf(range) is what another range would cover, and cameraName() whose view is rendered. Returns { refresh, blocked,
+ * changed(). hudNotes() is what the player's HUD and the hold buttons leave out of this take ({ playerHud, holds }). spanOf(range) is what another range would cover, and cameraName() whose view is rendered. Returns { refresh, blocked,
  * afterSave, notes }.
  */
 export function createExportPage({ $, editor, host }) {
@@ -70,11 +70,15 @@ export function createExportPage({ $, editor, host }) {
 
   // ── How the movement overlays are drawn ──
   const jump = check({ label: 'Take-off speed and distance of a jump', title: 'A line for the last jump: the speed it began with and, on level ground, how far it went', change: on => set({ hudJump: on }) });
-  const hudPlace = select({ label: 'Overlay place', options: Object.entries(HUD_PLACES), title: 'Where the speed, the keys and the jump are', change: value => set({ hudPlace: value }) });
+  const hudPlace = select({ label: 'Overlay place', options: Object.entries(HUD_PLACES), title: 'Where the speed, the keys, the hold buttons and the jump are', change: value => set({ hudPlace: value }) });
   const hudSize = select({ label: 'Overlay size', options: HUD_SIZES.map(size => [String(size), `${size * 100}%`]), title: 'How large they are', change: value => set({ hudSize: Number(value) }) });
-  const hudColor = check({ label: 'Colour the speed', title: 'Yellow from 220, green from 280', change: on => set({ hudPlain: !on }) });
+  const hudColor = check({ label: 'Colour the speed and hits', title: 'The speed is yellow from 220 and green from 280; a hold button is yellow for a moment when it worked', change: on => set({ hudPlain: !on }) });
   $('video-keys').closest('label').after(jump.el, hudPlace.el, hudSize.el, hudColor.el);
-  for (const id of ['video-speedo', 'video-keys']) $(id).addEventListener('change', () => refresh());
+  // What a take from before these were kept, or the HUD chosen, leaves out: one line under the checkbox it is about.
+  const hudNote = note(''), holdsNote = note('');
+  $('video-player-hud').closest('label').after(hudNote);
+  $('video-holds').closest('label').after(holdsNote);
+  for (const id of ['video-player-hud', 'video-holds', 'video-speedo', 'video-keys']) $(id).addEventListener('change', () => refresh());
 
   // ── Typed sizes and rates, under their lists while those say Custom ──
   const size = field({ label: 'Size', placeholder: '1920 × 1080', title: 'Width × height in pixels, 64 to 7680', commit(text) {
@@ -199,12 +203,13 @@ export function createExportPage({ $, editor, host }) {
     layerNote.hidden = !more.layers.length;
     // A whole video that is slowed down says so without being looked for.
     if (settings.speed !== 1) $('video-more').open = true;
-    const { speedo, keys } = settings;
+    const { speedo, keys, holds } = settings, lines = host.hudNotes?.() ?? {};
+    for (const [line, text] of [[hudNote, lines.playerHud], [holdsNote, lines.holds]]) { line.hidden = !text; line.textContent = text ?? ''; }
     jump.set(more.hudJump);
-    hudPlace.el.hidden = hudSize.el.hidden = !(speedo || keys || more.hudJump);
+    hudPlace.el.hidden = hudSize.el.hidden = !(speedo || keys || holds || more.hudJump);
     hudPlace.set(more.hudPlace);
     hudSize.set(String(more.hudSize));
-    hudColor.el.hidden = !speedo;
+    hudColor.el.hidden = !(speedo || holds);
     hudColor.set(!more.hudPlain);
     size.el.hidden = !custom;
     size.set(`${more.width} × ${more.height}`);
@@ -248,7 +253,7 @@ export function createExportPage({ $, editor, host }) {
     const on = (id, name) => $(id).checked && name;
     return { exportSaving: [host.name().typed, folderName].filter(Boolean).join(' · '),
       exportMotion: [blend.samples > 1 && `Blur ${blend.samples}×`, (fadeIn || fadeOut) && 'Fades', speed !== 1 && `${speed}× speed`].filter(Boolean).join(', '),
-      exportOverlays: list([on('video-audio', 'Sound'), on('video-speedo', 'Speed'), on('video-keys', 'Keys'), more.hudJump && 'Jumps', on('video-crosshair', 'Crosshair'), on('video-killfeed', 'Kill feed'), on('video-hide-viewmodel', 'No weapon')]) || 'No sound',
+      exportOverlays: list([on('video-audio', 'Sound'), on('video-player-hud', 'Player HUD'), on('video-holds', 'Hold buttons'), on('video-speedo', 'Speed'), on('video-keys', 'Keys'), more.hudJump && 'Jumps', on('video-crosshair', 'Crosshair'), on('video-killfeed', 'Kill feed'), on('video-hide-viewmodel', 'No weapon')]) || 'No sound',
       exportMore: [more.format !== 'mp4' && EXPORT_FORMATS[more.format], more.layers.length && `${more.layers.length} ${more.layers.length === 1 ? 'layer' : 'layers'}`].filter(Boolean).join(', ') };
   }
   return { refresh, blocked, notes, get warning() { return memory?.text ?? ''; }, afterSave: () => void folder(), get previewOpen() { return dialog.isOpen; } };

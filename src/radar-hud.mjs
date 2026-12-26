@@ -24,7 +24,7 @@ export function overviewImage(overview, code, y) {
 
 /** `changed` runs when a picture or table has loaded and the radar has to be drawn again. */
 export function createRadar({ changed }) {
-  const tables = {};
+  const tables = {}, loading = {};
   const images = new Map();
   let lastKey = '';
 
@@ -35,7 +35,7 @@ export function createRadar({ changed }) {
   function table(name) {
     if (tables[name] === undefined) {
       tables[name] = null;
-      fetch(`${OVERVIEWS}${name}.json`).then(response => response.ok ? response.json() : {}).catch(() => ({}))
+      loading[name] = fetch(`${OVERVIEWS}${name}.json`).then(response => response.ok ? response.json() : {}).catch(() => ({}))
         .then(data => { tables[name] = data ?? {}; redraw(); });
     }
     return tables[name];
@@ -109,7 +109,17 @@ export function createRadar({ changed }) {
     context.restore();
   }
 
-  return { draw, invalidate() { lastKey = ''; } };
+  /** Loads what the radar of a Counter-Strike map needs, so the next draw has it. */
+  async function load(code) {
+    table('callouts'); table('overviews');
+    await Promise.all(Object.values(loading));
+    const overview = tables.overviews?.[code];
+    if (!overview) return;
+    const files = [overview.image ?? `${code}.png`, overview.lower].filter(Boolean);
+    await Promise.all(files.map(file => { picture(file); return images.get(file).decode().catch(() => {}); }));
+  }
+
+  return { draw, load, invalidate() { lastKey = ''; } };
 }
 
 function drawPicture(context, image, overview, pose, w, h, scale) {

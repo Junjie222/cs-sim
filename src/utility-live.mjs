@@ -19,6 +19,24 @@ const NO_KILLS = Object.freeze([]);
 const millimetre = value => Math.round(value * 1000) / 1000 || 0;
 
 /**
+ * The smokes, fires and decoys of a timeline as the radar draws them at `seconds`: { x, z, y, kind, radius, team, firing }. `teamOf` is the
+ * team of a bot that threw one, `shotsOf` when a decoy fires; `active` is a list to work in.
+ */
+export function utilityOnRadar(map, timeline, seconds, { teamOf, shotsOf, active = [] }) {
+  const list = [];
+  for (const effect of effectsAt(timeline, seconds, undefined, active)) {
+    const { kind, x, y, z } = effect, age = seconds - effect.at;
+    if (kind === 'smoke' && age < 18) list.push({ kind, x, y, z, radius: 144 / U });
+    else if (kind === 'fire' && age < fireEnds(map, effect, timeline)) list.push({ kind, x, y, z, radius: FIRE_RADIUS * 0.8 });
+    else if (kind === 'decoy') {
+      const team = effect.actor === undefined ? 0 : teamOf(effect.actor);
+      list.push({ kind, x, y, z, team, firing: shotsOf(effect).some(shot => shot <= age && age - shot < 0.35) });
+    }
+  }
+  return list;
+}
+
+/**
  * The two buttons while a grenade is held. The strength follows them at 1.3 a second, so letting go of one a moment before the
  * other still throws at half strength.
  */
@@ -367,17 +385,7 @@ export function createLiveUtility({ record = () => {} } = {}) {
     /** For the radar: { x, z, y, kind, radius, firing }, kind 'smoke', 'fire' or 'decoy'. */
     radar(seconds) {
       if (!timeline.effects.length) return NO_KILLS;
-      const list = [];
-      for (const effect of effectsAt(timeline, seconds, undefined, active)) {
-        const { kind, x, y, z } = effect, age = seconds - effect.at;
-        if (kind === 'smoke' && age < 18) list.push({ kind, x, y, z, radius: 144 / U });
-        else if (kind === 'fire' && age < fireEnds(map, effect, timeline)) list.push({ kind, x, y, z, radius: FIRE_RADIUS * 0.8 });
-        else if (kind === 'decoy') {
-          const team = effect.actor === undefined ? 0 : loadout?.bots[effect.actor]?.team ?? 1;
-          list.push({ kind, x, y, z, team, firing: shotsOf(effect).some(shot => shot <= age && age - shot < 0.35) });
-        }
-      }
-      return list;
+      return utilityOnRadar(map, timeline, seconds, { shotsOf, teamOf: actor => loadout?.bots[actor]?.team ?? 1, active });
     },
     /** A new round, a restart or another map: everything is gone. */
     clear(seconds, { marks: alsoMarks = false } = {}) {

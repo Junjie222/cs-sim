@@ -1,4 +1,4 @@
-import { createTacticalHud, tacticalLabel, tacticalSides, scoreboardAllies } from './tactical-hud.mjs';
+import { createTacticalHud, tacticalLabel, tacticalSides, tacticalSlots, scoreboardAllies, scoreboardAllyCount } from './tactical-hud.mjs';
 import { createBlockEncoder } from './block-encoder.mjs';
 import { BAKED_LIGHTING_FILE, CS_SUN_SHADOW_TAP_SHIFT, MAX_LOCAL_SCENE_TEXT_BYTES, SKY_PANORAMA_FILE } from './local-scene.mjs';
 import {
@@ -17,7 +17,7 @@ import { selectDirectorClipSlices } from './director-clips.mjs';
 import { loadDirectorPlayerModel } from './director-players.mjs';
 import { MOVEMENT_PRESETS, SOURCE_UNITS_PER_METER, STAND_HEIGHT, TICK, TICK_RATE, createPlayer, mirageMovement, resolvePhysics, standingPosition, stepPlayer, stepThrownGrenade, toggleNoclip } from './movement.mjs';
 import { bindingKeys, createNullingState, loadMovementBindings, mouseButtonInput, movementActionsForInput, movementKeyLabel, movementKeyPressed, noteNullingPress, rebindMovementKey, resolveNulledAxis, wheelInput } from './movement-bindings.mjs';
-import { pistolRoundAllows, AIM_ASSIST_PRESETS, AWP_SLOT, botAgentCodeForSlot, grenadeBotKills, createMatch, createPracticeLoadout, createPracticeRange, cycleGrenade, ENEMY_ARMOR_MODES, equipWeapon, findAimAssistTarget, FIREFLY_SLOT, KESTREL_SLOT, MAX_PRACTICE_BOTS, bombSites, P250_SLOT, USP_SLOT, infiniteAmmoEnabled, setInfiniteAmmo, placePracticeBot, refreshEnemyArmor, resetRound, respawnAllPracticeTargets, sightClear, respawnPracticeTarget, respawnPracticeTargets, selectCourseTeam, setEnemyArmor, setMatchSite, shotAim, stepMatch, stepPracticeRange, traceBulletSurface, tracePracticeShot, usesScope, visibleAgentCodes, weaponFor, WEAPONS, weaponReadySeconds, weaponSupportsAimAssist, worldCast } from './match.mjs';
+import { pistolRoundAllows, AIM_ASSIST_PRESETS, alliedBotCount, AWP_SLOT, botAgentCodeForSlot, grenadeBotKills, createMatch, createPracticeLoadout, createPracticeRange, cycleGrenade, ENEMY_ARMOR_MODES, equipWeapon, findAimAssistTarget, FIREFLY_SLOT, KESTREL_SLOT, MAX_PRACTICE_BOTS, bombSites, P250_SLOT, USP_SLOT, infiniteAmmoEnabled, setInfiniteAmmo, placePracticeBot, refreshEnemyArmor, resetRound, respawnAllPracticeTargets, sightClear, respawnPracticeTarget, respawnPracticeTargets, selectCourseTeam, setEnemyArmor, setMatchSite, shotAim, stepMatch, stepPracticeRange, traceBulletSurface, tracePracticeShot, usesScope, visibleAgentCodes, weaponFor, WEAPONS, weaponReadySeconds, weaponSupportsAimAssist, worldCast } from './match.mjs';
 import { createRecorder, MAX_REPLAY_TEXT_LENGTH, parseReplay, replayDuration, sampleReplay, takeRecordedFramesJson, TRACER_SECONDS } from './replay.mjs';
 import { createGaitTracker, groundBelow, KEY_WALK } from './anim-gait.mjs';
 import { GLOVE_STYLES, gloveStyleId, onGlovePreviews, PAINT_LAYER_IDS, releaseGloveTextures } from './gloves.mjs';
@@ -35,8 +35,8 @@ import { breakEvent, breakImpacts } from './break-fx.mjs';
 import { createRollingClip, createSampleStore } from './live-sample.mjs';
 import { createLivePose, finishFramePose, setFrameCamera } from './frame-pose.mjs';
 import { createLiveEye, createReviewEye } from './eye-exposure.mjs';
-import { createLiveUtility, createThrowHold } from './utility-live.mjs';
-import { groundedBodies, takeTimeline } from './utility.mjs';
+import { createLiveUtility, createThrowHold, utilityOnRadar } from './utility-live.mjs';
+import { decoyShots, groundedBodies, takeTimeline } from './utility.mjs';
 import { createFlickFollow, createFlickTravel, humanFlickAngles } from './aim-humanize.mjs';
 import { createFrameLog } from './frame-log.mjs';
 import { buildBenchmarkTour, createBenchmarkRunner } from './benchmark.mjs';
@@ -49,6 +49,8 @@ import { EXPORT_PRESET_FIELDS, EXPORT_PRESETS, matchExportPreset } from './expor
 import { backCueTimes, createBackPlayer } from './back-sound.mjs';
 import { createCueSounds, cuesBetween, exportCueTimes, filmCueTimes, mixTakeAudio, takeSoundCues } from './take-audio.mjs';
 import { captionAlpha, drawClipHud, keyBits, preloadNoticeIcons } from './clip-hud.mjs';
+import { createHudSampler, hasHudLog, HOLD_BITS, holdsAt, hudAt, NO_BLOOM, SEES_ALL, SURFING, usesEdgeJump } from './hud-log.mjs';
+import { BULLET, createHudPictures, drawPlayerHud, EMBLEMS, hudRoom, KILL_PIP, playerHud, playerHudKey } from './player-hud.mjs';
 import { takeCuesOf } from './look-cues.mjs';
 import { sceneSettings } from './look-extra.mjs';
 import { testLookShader } from './look-shader.mjs';
@@ -64,7 +66,7 @@ import { createNameBook, noticeIconUrl, takeNameBook, weaponIconId } from './kil
 import { scaleformEquipmentIconId, weaponBuyPrice, weaponKillReward } from './scaleform-hud.mjs';
 import { createSettingsModel } from './settings-model.mjs';
 import { migrateShading, NEUTRAL_SHADING, SHADING_SETTINGS, settingsFromShading, shadingFromSettings, WARM_SHADING, withShading } from './shading.mjs';
-import { HUD_STYLES, savedHudStyle } from './hud-style.mjs';
+import { HUD_STYLES, hudLook, savedHudStyle } from './hud-style.mjs';
 import { hasPlayers, hasValorantMaps, hudStyleFor, movementFor, offeredHudStyles, offerValorant } from './game-choices.mjs';
 import { createHudEconomy, earn, setMoney, settleRound, spend, startEconomy } from './hud-economy.mjs';
 import { createDevConsole } from './dev-console.mjs';
@@ -73,7 +75,7 @@ import { createCrosshairSettings } from './crosshair-settings.mjs';
 import { altFireText, createGunplayOptions, createScopeResume, crosshairBloom, scopeFov, scopeMagnification, scopeOnlyAim, scopeSensitivity } from './gunplay.mjs';
 import { createScoreboard, scoreboardModel } from './scoreboard-hud.mjs';
 import { createRadar } from './radar-hud.mjs';
-import { clearRadarSpotting, createRadarSpotting, noteRadarShot, radarShowsAll, stepRadarSpotting } from './radar-spotting.mjs';
+import { clearRadarSpotting, createRadarSpotting, noteRadarShot, radarShowsAll, spottedMask, stepRadarSpotting } from './radar-spotting.mjs';
 import { isTypingTarget, keymap } from './editor-keys.mjs';
 import { createEditorSettings } from './editor-settings.mjs';
 import { createReplayEditor } from './replay-editor.mjs';
@@ -682,6 +684,8 @@ for (const [id, value] of [['video-fps', stored.videoFps],
   if ([...$(id).options].some(option => option.value === value)) $(id).value = value;
 }
 if ($('camera').value === 'path') $('camera').value = 'pov';
+$('video-player-hud').checked = stored.videoPlayerHud === true;
+$('video-holds').checked = stored.videoHolds === true;
 $('video-speedo').checked = stored.videoSpeedo === true;
 $('video-keys').checked = stored.videoKeys === true;
 $('video-crosshair').checked = stored.videoCrosshair === true;
@@ -702,6 +706,8 @@ let exportMore = normalizeExportMore(stored.exportMore);
 let exportPage;
 // Movement keys held this tick, recorded into takes for the key overlay.
 let tickKeys = 0;
+// The movement binds held in the last tick (HOLD_BITS).
+let tickHolds = 0;
 const appliedLooks = new WeakMap();
 // Puts the editor's look on a view. Depth of field takes over the view's world pass and would switch the camera motion blur
 // off without a word, so while blur is on the look goes without it (see lookForMotionBlur). With effect keyframes the look is the
@@ -1271,6 +1277,8 @@ function settingsSnapshot() {
     videoSupersample: $('video-supersample').value,
     videoFadeIn: $('video-fade-in').value,
     videoFadeOut: $('video-fade-out').value,
+    videoPlayerHud: $('video-player-hud').checked,
+    videoHolds: $('video-holds').checked,
     videoSpeedo: $('video-speedo').checked,
     videoKeys: $('video-keys').checked,
     videoCrosshair: $('video-crosshair').checked,
@@ -2743,7 +2751,7 @@ function selectMap(course, waypoint = course.checkpoints.find(point => point.id 
   match = mode === 'match' ? createMatch(map, { includeAllies: false,
     targetSite: botSite, meleeWeapon: csKnifeSlot, pistolRound,
     seed: (Math.random() * 4294967296) >>> 0 }) : null;
-  clearRadarSpotting(radarSpotting);
+  forgetSpotted();
   if (match) startEconomy(economy, { match, pistolRound });
   if (match && !match.pistolRound) restoreMatchWeapons();
   const activeLoadout = match ?? practiceLoadout;
@@ -3600,7 +3608,7 @@ function knifeForPlayback(pose) {
 // The running game as the recorder, the F10 clip and the drawn frame read it (live-sample.mjs lists the fields). One
 // object, filled again for each of them: they copy what they keep.
 const live = { player: null, sway };
-function liveState(equip = false, inspect = false, tracer = null, routePose = routePlayback.active ? playedRoutePose : undefined) {
+function liveState(equip = false, inspect = false, tracer = null, routePose = routePlayback.active ? playedRoutePose : undefined, hud = null) {
   const loadout = match ?? practiceLoadout;
   live.player = player;
   live.crouchView = crouchView;
@@ -3618,6 +3626,7 @@ function liveState(equip = false, inspect = false, tracer = null, routePose = ro
   live.equip = equip;
   live.inspect = inspect;
   live.tracer = tracer;
+  live.hud = hud;
   return live;
 }
 
@@ -3820,7 +3829,7 @@ function stepLayer() {
     else {
       recorder = startTakeRecorder();
       recordedTicks = 0;
-      captureTick(recorder, [], tickSample.take(liveState(false, hasActiveInspect())), utility.rowsAt(simulated));
+      captureTick(recorder, [], tickSample.take(liveState(false, hasActiveInspect(), null, undefined, hudSample())), utility.rowsAt(simulated));
       toast('Go', 0.8);
     }
   }
@@ -3879,7 +3888,7 @@ function record() {
   recordedTicks = 0;
   elements['rec-time'].textContent = clock(0);
   rollingClip.clear();
-  captureTick(recorder, [], tickSample.take(liveState(false, hasActiveInspect())), utility.rowsAt(simulated));
+  captureTick(recorder, [], tickSample.take(liveState(false, hasActiveInspect(), null, undefined, hudSample())), utility.rowsAt(simulated));
   toast('Recording started · Press End game to finish', 1.8);
   tell();
   refresh();
@@ -3909,7 +3918,7 @@ function toggleMoveRecorder() {
   stopRoutePlayback(routePlayback);
   moveRecorder = startTakeRecorder({ route: true });
   moveRecordedTicks = 0;
-  captureTick(moveRecorder, [], tickSample.take(liveState(false, hasActiveInspect())));
+  captureTick(moveRecorder, [], tickSample.take(liveState(false, hasActiveInspect(), null, undefined, hudSample())));
   toast('Recording movement route… (F6 to save)');
   refresh();
 }
@@ -3949,7 +3958,7 @@ function toggleRoutePlayback({ recordToTake = false } = {}) {
     recorder = startTakeRecorder();
     recordedTicks = 0;
     elements['rec-time'].textContent = clock(0);
-    captureTick(recorder, [], tickSample.take(liveState(false, hasActiveInspect())), utility.rowsAt(simulated));
+    captureTick(recorder, [], tickSample.take(liveState(false, hasActiveInspect(), null, undefined, hudSample())), utility.rowsAt(simulated));
   }
   toast(recordToTake ? `Recording "${route.name}" to Replay…` : `Playing "${route.name}" (F7 stops)`, 1.6);
   refresh();
@@ -3960,7 +3969,7 @@ function resetPosition() {
   if (layer) return restartLayer();
   clearRoundNotices();
   // Everyone is back at their start, so where they were last seen means nothing.
-  clearRadarSpotting(radarSpotting);
+  forgetSpotted();
   motionBlurCut = true;
   rollingClip.clear();
   kzPaused = false;
@@ -4017,6 +4026,7 @@ function finishJump(jump) {
   if (jump.failed) return;
   lastJumpToastData = formatJumpStats(jump);
   lastJumpToastAt = simulated;
+  hudSampler.moments.jump = lastJumpToastData;
 }
 
 function advance(yawDelta = 0) {
@@ -4032,10 +4042,11 @@ function advance(yawDelta = 0) {
   let routeJump = false;
   // The last seconds are kept for F10 while nothing else records. A route's own file has no use for the world around it.
   const keepClip = rollingClipOn && canMove && !recorder && !moveRecorder && !calculatedRun && !benchmarkRunner;
+  const keepsHud = Boolean(recorder || moveRecorder) || keepClip;
   takeEvents.begin(Math.round(simulated * TICK_RATE), Boolean(recorder) || keepClip || worldSound.active);
   player.teleport = !benchmarkRunner && pendingResetTeleport;
   if (!benchmarkRunner) pendingResetTeleport = false;
-  tickKeys = 0;
+  tickKeys = tickHolds = 0;
 
   if (benchmarkRunner) {
     const done = benchmarkRunner.step(TICK, player);
@@ -4056,6 +4067,7 @@ function advance(yawDelta = 0) {
     if (step?.pose) {
       const p = playedRoutePose = playedPose = step.pose;
       tickKeys = p.keys ?? 0;
+      tickHolds = holdsAt(routePlayback.route.replay, routeTick)?.held ?? 0;
       player.x = p.x;
       player.y = p.y;
       player.z = p.z;
@@ -4129,6 +4141,7 @@ function advance(yawDelta = 0) {
       tagged: prefs.csTagging ? loadout.playerTag?.velocity : undefined,
     };
     tickKeys = keyBits(moveInput);
+    for (const action in HOLD_BITS) if (pressed(action)) tickHolds |= HOLD_BITS[action];
     let boostTakeoffSpeed;
     const preStepVy = player.vy;
     if (kzPaused && isSoloMap(map)) {
@@ -4163,9 +4176,11 @@ function advance(yawDelta = 0) {
     if (events.includes('jump') || events.includes('bhop') || events.includes('jumpbug') || events.includes('edgejump')) {
       takeoffSpeed = Math.round((boostTakeoffSpeed ?? preJumpSpeed) * SOURCE_UNITS_PER_METER);
       takeoffAt = simulated;
+      if (keepsHud) hudSampler.moments.takeoff = { speed: takeoffSpeed };
     } else if (!player.grounded && wasGroundedInd && player.vy > 0) {
       takeoffSpeed = Math.round(Math.hypot(player.vx, player.vz) * SOURCE_UNITS_PER_METER);
       takeoffAt = simulated;
+      if (keepsHud) hudSampler.moments.takeoff = { speed: takeoffSpeed };
     }
     wasGroundedInd = player.grounded;
     const arrival = beforePortal && portalArrival(portals, beforePortal, player, movementQuery);
@@ -4445,7 +4460,7 @@ function advance(yawDelta = 0) {
   }
   takeEvents.watch(loadout, player, thrownGrenades, map.surfaces);
   if (worldSound.active) worldSound.hear(liveWorldCues.read(takeEvents.events, simulated), simulated);
-  if (recorder || moveRecorder || keepClip) liveState(equipped, inspected, tracer, playedPose);
+  if (recorder || moveRecorder || keepClip) liveState(equipped, inspected, tracer, playedPose, hudSample());
   const sample = recorder || moveRecorder ? tickSample.take(live) : null;
   if (recorder) {
     if (captureTick(recorder, events, sample, openingRows ? [...openingRows, ...takeEvents.events] : takeEvents.events)) recordedTicks += 1;
@@ -4917,7 +4932,7 @@ if ($('msl-bind')) {
 }
 $('left-hand').onchange = () => { needsDraw = true; saveSettings(); refresh(); };
 for (const id of ['video-fps', 'rate', 'video-resolution', 'video-aspect', 'video-quality',
-  'video-speed', 'video-speedo', 'video-keys', 'video-crosshair', 'video-killfeed', 'video-quick-save', 'video-hide-viewmodel', 'video-audio', 'video-blend', 'video-shutter',
+  'video-speed', 'video-player-hud', 'video-holds', 'video-speedo', 'video-keys', 'video-crosshair', 'video-killfeed', 'video-quick-save', 'video-hide-viewmodel', 'video-audio', 'video-blend', 'video-shutter',
   'video-fade-in', 'video-fade-out', 'video-supersample']) {
   $(id).onchange = () => { needsDraw = true; saveSettings(); refreshVideoSummary(); };
 }
@@ -5153,6 +5168,8 @@ for (const id of ['fake-score-ally', 'fake-score-enemy', 'fake-armor', 'fake-mon
 }
 $('ind-font').onchange = () => {
   applyIndicatorFont($('ind-font').value);
+  hudFont = undefined;
+  redrawTakeHud();
   saveSettings();
 };
 $('trigger-fake-kill').onclick = pushTestKill;
@@ -6391,7 +6408,7 @@ function exportSettings() {
   const speed = VIDEO_SPEEDS.includes(Number($('video-speed').value)) ? Number($('video-speed').value) : 1;
   const { width, height } = $('video-resolution').value === 'custom' ? exportMore : videoSize(Number($('video-resolution').value), $('video-aspect').value);
   const fade = id => FADE_CHOICES.includes(Number($(id).value)) ? Number($(id).value) : 0;
-  return { fps, speed, width, height, quality: $('video-quality').value, speedo: $('video-speedo').checked,
+  return { fps, speed, width, height, quality: $('video-quality').value, playerHud: $('video-player-hud').checked, playerHudLook: hudLook(hudStyle, prefs, plainHud()), holds: $('video-holds').checked, speedo: $('video-speedo').checked,
     keys: $('video-keys').checked, audio: $('video-audio').checked, crosshair: $('video-crosshair').checked,
     killFeed: $('video-killfeed').checked, jump: exportMore.hudJump, hud: { place: exportMore.hudPlace, size: exportMore.hudSize, plain: exportMore.hudPlain },
     blend: normalizeBlend(Number($('video-blend').value), Number($('video-shutter').value)),
@@ -6478,7 +6495,7 @@ function refreshReviewOverlays(pose, choice) {
   if (!guide.hidden) guide.style.width = `${(100 * aspect / stageAspect).toFixed(2)}%`;
   const hud = $('review-hud');
   const state = clipHudState(pose, settings, null, hudMode(choice));
-  hud.hidden = state.speed === null && state.keys === null && !state.jump && !state.crosshair && !state.killFeed && !state.caption;
+  hud.hidden = !state.player && !state.holds && state.speed === null && state.keys === null && !state.jump && !state.crosshair && !state.killFeed && !state.caption;
   if (hud.hidden) return;
   // The HUD covers the exported framing, at the same proportions the render uses.
   const cssHeight = stageHeight;
@@ -6487,7 +6504,7 @@ function refreshReviewOverlays(pose, choice) {
   const w = Math.max(1, Math.round(cssWidth * ratio));
   const h = Math.max(1, Math.round(cssHeight * ratio));
   const caption = state.caption && `${state.caption.text}:${state.caption.place}:${state.caption.alpha.toFixed(2)}`;
-  const key = `${w}x${h}:${state.speed}:${state.keys}:${state.jump}:${state.hud?.place}${state.hud?.size}${state.hud?.plain}:${caption}:${state.crosshair ? JSON.stringify(state.crosshair) : ''}:` +
+  const key = `${w}x${h}:${state.player?.key ?? ''}:${state.speed}:${state.keys}:${state.holds?.held}/${state.holds?.hit}:${state.jump}:${state.hud?.place}${state.hud?.size}${state.hud?.plain}:${caption}:${state.crosshair ? JSON.stringify([state.crosshair, state.spread]) : ''}:` +
     (state.killFeed ? JSON.stringify(state.killFeed) : '');
   if (key === lastHudState) return;
   lastHudState = key;
@@ -6522,24 +6539,103 @@ function takeHasKeys(take) {
 }
 
 let hudFont;
-// What the clip HUD shows for a pose: the speed counter, the key overlay (takes recorded before keys were saved
-// have none), the crosshair in first person and the caption. `clipTime` ({ seconds, duration } into the rendered
-// clip) times a start or end caption; without it the caption shows in full. `mode` is the camera mode drawn.
-function clipHudState(pose, { speedo, keys, jump, hud, crosshair: withCrosshair, killFeed, caption }, clipTime = null,
+// The player's own HUD over a take (player-hud.mjs): its pictures, and a radar of its own beside the one of the running game.
+const redrawTakeHud = () => { lastHudState = ''; needsDraw = true; };
+const hudPictures = createHudPictures({ changed: redrawTakeHud });
+const takeRadar = { canvas: null, callout: { textContent: '' }, radar: createRadar({ changed: redrawTakeHud }) };
+// A canvas only has a typeface that was asked for. The heavy one is for the player's own name in the kill feed.
+const HUD_FACES = ['700 44px Stratum2', '900 20px Stratum2'];
+const loadHudFaces = () => Promise.all(HUD_FACES.map(face => document.fonts.load(face).catch(() => {})));
+let hudFace;
+// A function of its own: the export's settings are read while the page still starts.
+function plainHud() { return document.documentElement.classList.contains('plain-hud'); }
+const mapCode = target => target.code ?? standardMaps.find(entry => entry.id === target.id)?.code ?? '';
+const takeWeaponLabel = slot => {
+  // What the gun in the picture wears: the editor's Skins list goes before what was recorded.
+  const id = replayEditor.finishes?.[slot] ?? replay.weaponFinishes?.[slot], records = armoryFinishLibrary?.get?.(slot) ?? armoryFinishLibrary?.[slot];
+  return tacticalLabel(weaponBaseName(slot), id == null ? null : records?.find(entry => String(entry.id) === String(id))?.name);
+};
+/** The style the HUD is drawn in over a take: the one for playing, or null for the one of Valorant maps, which is only a page. */
+const takeHudStyle = ({ style } = { style: hudStyle }) => style === 'valorant' ? isCounterStrikeMap(map) || map?.team ? 'indicators' : null : style;
+
+// `look` is the HUD as it was chosen when the film was put on the render list, or as it is now (hud-style.mjs hudLook).
+function playerHudOver(pose, seconds, skip, look) {
+  const style = takeHudStyle(look);
+  if (!style) return null;
+  hudFace ??= loadHudFaces().then(redrawTakeHud);
+  const model = playerHud(replay, pose, seconds, { style, csMap: isCounterStrikeMap(map), solo: Boolean(isSoloMap(map)), prefs: look.prefs, skip, radar: true, hasKeys: takeHasKeys(replay),
+    itemFor: slot => weaponFor(map, slot), labelFor: takeWeaponLabel, iconFor: scaleformWeaponIconUrl,
+    color: look.color, alpha: look.alpha, plain: look.plain });
+  if (!model) return null;
+  const { callout, radar } = takeRadar;
+  const drawRadar = size => {
+    const target = takeRadar.canvas ??= new OffscreenCanvas(size, size);
+    if (target.width !== size || target.height !== size) { target.width = target.height = size; radar.invalidate(); }
+    const allies = alliedBotCount(replay.frames[0]);
+    radar.draw({ canvas: target, context: target.getContext('2d'), callout }, { csgo: true, map, code: mapCode(map), pose, ...model.radar,
+      utility: utilityOnRadar(map, takeTimeline(takeEventRows(actorHost.scene.take(replay)), replay.tickRate), seconds, { teamOf: actor => actor < allies ? 0 : 1,
+        shotsOf: decoy => decoy.shots ??= decoyShots(decoy.seed, weaponFor(map, decoy.weapon)) }) });
+    return target;
+  };
+  // The name of the place is found as the radar is drawn.
+  const round = model.radar && { draw: drawRadar, label: () => { drawRadar(takeRadar.canvas?.width ?? 284); return callout.textContent; } };
+  return { key: playerHudKey(model, pose), room: (width, height) => hudRoom(model, width, height),
+    draw: (context, width, height) => drawPlayerHud(context, model, width, height, { pictures: hudPictures, radar: round, font: hudFont }) };
+}
+// What the HUD needs before a frame with it is saved: the typeface, every picture it can show and the map's radar.
+async function loadTakeHud({ plain } = hudLook(hudStyle, prefs, plainHud()), style = hudStyle) {
+  if (takeHudStyle({ style }) !== 'csgo') return;
+  const slots = new Set(replay.frames.map(frame => frame.weapon));
+  for (const [, row] of replay.hud?.rows ?? []) for (const name of ['primary', 'sidearm', 'melee', 'grenade']) if (row[name] >= 0) slots.add(row[name]);
+  await Promise.all([loadHudFaces(), !isSoloMap(map) && takeRadar.radar.load(mapCode(map)),
+    hudPictures.load([...[...slots].map(scaleformWeaponIconUrl), plain ? noticeIconUrl('icon_headshot') : KILL_PIP, ...plain ? [] : [BULLET, EMBLEMS.ct, EMBLEMS.t]])]);
+}
+
+// How far the player's own crosshair was open. A take that does not know the gun's error then has it closed.
+function takeCrosshairSpread(pose, seconds) {
+  const hud = hudAt(replay, Math.min(replay.frames.length - 1, seconds * replay.tickRate));
+  if (!hud) return 0;
+  return crosshairSpread(crosshair.config, { speed: Math.hypot(pose.vx ?? 0, pose.vz ?? 0), grounded: Boolean(pose.grounded), sinceShot: pose.fireAge,
+    bloom: hud.bloom === NO_BLOOM ? undefined : hud.bloom * (crosshair.config.screenHeight ?? 1080) / 1080 });
+}
+
+// What the clip HUD shows for a pose: the player's own HUD, the speed counter, the key overlay (takes recorded before keys were saved
+// have none), the held binds, the crosshair in first person and the caption. `clipTime` ({ seconds, duration } into the rendered
+// clip) times a start or end caption; without it the caption shows in full. `mode` is the camera mode drawn. Nothing is there twice:
+// what is asked for by itself keeps its own place and leaves the player's HUD.
+function clipHudState(pose, { playerHud: ownHud, playerHudLook: look = hudLook(hudStyle, prefs, plainHud()), speedo, keys, holds, jump, hud, crosshair: withCrosshair, killFeed, caption }, clipTime = null,
   mode = elements.camera.value) {
   hudFont ??= getComputedStyle($('ind-speed')).fontFamily || 'Verdana';
   const alpha = caption?.text ? clipTime ? captionAlpha(clipTime.seconds, clipTime.duration, caption.timing) : 1 : 0;
+  const seconds = pose.replayTime ?? time;
+  const worn = Boolean(ownHud && replay && mode === 'pov');
+  const player = worn ? playerHudOver(pose, seconds, { speed: speedo, keys: keys && takeHasKeys(replay), jump, holds }, look) : null;
   // Like the live crosshair: hidden for unscoped snipers, while scoped, and after death.
-  const aiming = withCrosshair && mode === 'pov' && !scopeOnlyAim(pose.weapon) && !pose.scopeLevel && !pose.scoped && !(pose.health <= 0);
-  const jumped = jump && replay ? jumpShown(takeJumps(replay), pose.replayTime ?? time) : null;
+  const aiming = (withCrosshair || worn) && mode === 'pov' && !scopeOnlyAim(pose.weapon) && !pose.scopeLevel && !pose.scoped && !(pose.health <= 0);
+  const jumped = jump && replay ? jumpShown(takeJumps(replay), seconds) : null;
+  const binds = holds && replay ? holdsAt(replay, Math.min(replay.frames.length - 1, seconds * replay.tickRate)) : null;
   return {
-    speed: speedo ? speedUnits(pose) : null, jump: jumped && jumpText(jumped), hud,
+    player, speed: speedo ? speedUnits(pose) : null, jump: jumped && jumpText(jumped), mayJump: Boolean(jump && replay), hud,
     keys: keys && replay && takeHasKeys(replay) ? pose.keys ?? 0 : null,
-    crosshair: aiming ? crosshair.config : null,
-    killFeed: killFeed && replay ? clipKillFeed(pose.replayTime ?? time) : null,
+    holds: binds && { ...binds, edgejump: usesEdgeJump(replay) },
+    crosshair: aiming && crosshairVisible(crosshair.config) ? crosshair.config : null, spread: aiming && worn ? takeCrosshairSpread(pose, seconds) : 0,
+    killFeed: (killFeed || (worn && takeHudStyle(look) === 'csgo')) && replay ? clipKillFeed(seconds) : null,
     caption: alpha > 0 ? { text: caption.text, place: caption.place, alpha } : null,
     font: hudFont,
   };
+}
+
+// The lines under the two checkboxes on the export page: what this take or this HUD cannot show.
+function takeHudNotes() {
+  if (!replay) return {};
+  const old = !hasHudLog(replay), notes = {};
+  if (old && $('video-holds').checked) notes.holds = 'This take was recorded before the hold buttons were kept, so they are not shown.';
+  if (!$('video-player-hud').checked) return notes;
+  if (!takeHudStyle()) notes.playerHud = 'The match HUD is not drawn in videos. Only the crosshair is.';
+  else if (takeHudStyle() === 'csgo') { if (old) notes.playerHud = 'This take was recorded before ammo, armour, money and score were kept, so they are left out.'; }
+  else if (old && (takeHudStyle() === 'indicators' || isCounterStrikeMap(map))) notes.playerHud = 'This take was recorded before the take-off speed and the hold buttons were kept, so they are left out.';
+  else if (takeHudStyle() === 'clean' && !isCounterStrikeMap(map)) notes.playerHud = 'The Clean HUD is only the crosshair on this map.';
+  return notes;
 }
 
 // The overlays go by what the film shows, not by the camera list: a cut to first person has its crosshair, several cameras at once none.
@@ -6598,7 +6694,11 @@ const filmExport = createFilmExport({
   plainLook: view => { if (appliedLooks.get(view) !== DEFAULT_LOOK) { view.setLook(DEFAULT_LOOK); appliedLooks.set(view, DEFAULT_LOOK); } },
   applyFrame: (view, scale, { samples } = {}) => samples === undefined ? applyFrame(view, scale)
     : view.setFrame?.(framePipeline ??= createFramePipeline(), normalizeFrameSettings({ mode: 'off', scale, sharpness: 0, samples })),
-  prepare: async ({ killFeed }) => { await ensureDirectorPlayerModels(replay); if (killFeed) { await noticeIconsReady; await preloadNoticeIcons(); } },
+  prepare: async ({ killFeed, playerHud: ownHud, playerHudLook: look }) => {
+    await ensureDirectorPlayerModels(replay);
+    if (killFeed || ownHud) { await noticeIconsReady; await preloadNoticeIcons(); await loadHudFaces(); }
+    if (ownHud) await loadTakeHud(look, look?.style);
+  },
   usesUtility: () => takeTimeline(takeEventRows(actorHost.scene.take(replay)), replay.tickRate).effects.length > 0,
   freeMemory: () => window.studio?.freeMemory?.() ?? Infinity,
   videoStream: videoStreamFactory,
@@ -6697,7 +6797,7 @@ async function saveStill({ clean = false, quick = $('video-quick-save').checked,
   else await holdEditor(async () => save(await draw())).catch(error => tell(error.message));
 }
 exportPage = createExportPage({ $, editor: replayEditor, host: {
-  settings: exportSettings, more: () => exportMore, span: () => currentExportSpan(), spanOf: currentExportSpan,
+  settings: exportSettings, hudNotes: takeHudNotes, more: () => exportMore, span: () => currentExportSpan(), spanOf: currentExportSpan,
   setMore: patch => { if (patch.range) rangeGaveWay = null; exportMore = normalizeExportMore({ ...exportMore, ...patch }); saveSettings(); },
   changed: () => { needsDraw = true; updateTimeline(); editorShell.refreshLayout(); renderList?.refresh(); },
   // The finished frame is the one Render video would draw.
@@ -7944,6 +8044,62 @@ function scaleformWeaponIconUrl(slot) {
   return file ? `assets/scaleform/equipment/${file}.svg` : noticeIconUrl(weaponIconId(name));
 }
 
+// The same for the take being recorded while no radar is on the screen, so the one on the screen only knows what it has seen itself.
+const takeSpotting = createRadarSpotting();
+// Everyone is back at their start, or it is another game.
+function forgetSpotted() {
+  clearRadarSpotting(radarSpotting);
+  clearRadarSpotting(takeSpotting);
+  hudSampler.moments.reset = {};
+}
+
+function spotEnemies(spotting, pose, loadout) {
+  // Half the picture's view: 90 degrees across a 4:3 picture, narrower through a scope.
+  const tanV = 0.75 / scopeMagnification(loadout.weapon, scopeLevel);
+  stepRadarSpotting(spotting, { now: simulated, pose, alive: loadout.health > 0, bots: loadout.bots, tanV, tanH: tanV * stageWidth / Math.max(1, stageHeight),
+    sightClear: (from, to) => sightClear(loadout, from, to) });
+}
+
+// What the HUD shows in this tick, for the take being recorded (hud-log.mjs): the same whichever style is on.
+const hudSampler = createHudSampler();
+const spottingPose = {};
+function hudSample() {
+  const loadout = match ?? practiceLoadout, { next } = hudSampler, own = killFeedTeam(), { bots = [] } = loadout;
+  const [primary, sidearm, melee, grenade] = tacticalSlots(loadout);
+  next.holds = tickHolds | (player.pixelSurfing ? SURFING : 0);
+  next.ammo = loadout.ammo;
+  next.reserve = loadout.reserve;
+  next.primary = primary ?? -1;
+  next.sidearm = sidearm ?? -1;
+  next.melee = melee ?? -1;
+  next.grenade = grenade ?? -1;
+  next.armor = prefs.fakeArmor;
+  next.money = economy.money;
+  let allies = loadout.health > 0 ? match ? scoreboardAllyCount(match) : 1 : 0, enemies = 0;
+  for (const bot of bots) if (bot.alive) { if (bot.team !== 0) enemies += 1; else if (!match) allies += 1; }
+  const ally = match ? match.score[0] : prefs.fakeScoreAlly, enemy = match ? match.score[1] : prefs.fakeScoreEnemy, ct = own === 'ct';
+  next.ct = ct ? ally : enemy;
+  next.t = ct ? enemy : ally;
+  next.ctAlive = ct ? allies : enemies;
+  next.tAlive = ct ? enemies : allies;
+  next.round = loadout.round ?? 0;
+  next.winner = match?.phase !== 'ended' ? 0 : match.winner === null ? 3 : (match.winner === 0) === ct ? 1 : 2;
+  next.kills = Math.max(loadout.playerKills ?? 0, fakeKillStreak);
+  next.bloom = crosshairBloom(loadout, 1080) ?? NO_BLOOM;
+  next.seen = SEES_ALL;
+  if (!radarShowsAll(prefs.radarEnemies, mode === 'practice')) {
+    // The radar on the screen looks for itself; without one the take still learns who could be seen.
+    const onScreen = prefs.valShowMinimap && hudStyle === 'csgo';
+    if (bots.length && !isSoloMap(map) && !onScreen) {
+      Object.assign(spottingPose, player);
+      spottingPose.eyeY = crouchView.eyeY;
+      spotEnemies(takeSpotting, spottingPose, loadout);
+    }
+    next.seen = spottedMask(onScreen ? radarSpotting : takeSpotting, bots, simulated);
+  }
+  return hudSampler.sample();
+}
+
 function drawHudMinimap(pose, loadout) {
   const target = hudStyle === 'csgo' ? tacticalHud.map : valorantMap;
   const show = prefs.valShowMinimap && !isSoloMap(map);
@@ -7951,12 +8107,7 @@ function drawHudMinimap(pose, loadout) {
   if (!show) return;
   const showAll = radarShowsAll(prefs.radarEnemies, mode === 'practice');
   const { bots } = loadout;
-  if (!showAll) {
-    // Half the picture's view: 90 degrees across a 4:3 picture, narrower through a scope.
-    const tanV = 0.75 / scopeMagnification(loadout.weapon, scopeLevel);
-    stepRadarSpotting(radarSpotting, { now: simulated, pose, alive: loadout.health > 0, bots, tanV, tanH: tanV * stageWidth / Math.max(1, stageHeight),
-      sightClear: (from, to) => sightClear(loadout, from, to) });
-  }
+  if (!showAll) spotEnemies(radarSpotting, pose, loadout);
   radar.draw(target, { csgo: hudStyle === 'csgo', map, code: map.code ?? standardMaps.find(entry => entry.id === map.id)?.code ?? '',
     pose, bots, spotting: radarSpotting, showAll, now: simulated, utility: utility.radar(simulated) });
 }
@@ -8043,6 +8194,7 @@ let moneyDeltaTimer = null;
 
 // The amount the money moved by, next to the CS:GO counter for a moment.
 function showMoneyChange(delta) {
+  if (delta) hudSampler.moments.paid = { delta };
   if (!delta || hudStyle !== 'csgo') return;
   const el = tacticalHud.delta;
   el.hidden = false;

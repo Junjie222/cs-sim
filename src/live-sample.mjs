@@ -4,7 +4,7 @@
  * new field that a take should carry is added to `write` and `read` below and to checkedCombat in replay.mjs.
  *
  * The numbers live in typed arrays, so keeping the last 15 seconds makes no garbage. Only things the game never changes
- * once made are kept by reference: skin keys, the shot's tracer and the point a bullet killed someone at.
+ * once made are kept by reference: skin keys, the shot's tracer, the point a bullet killed someone at and the HUD.
  *
  * `live` is the game's own state, read at once and not kept:
  *   player, crouchView, recoil, ladderYaw (undefined off a ladder)
@@ -15,6 +15,7 @@
  *   scopeLevel, keys, grenades, boost (the runboost teammate's pose, or null)
  *   zoomFov        a CS2 scope's FOV (its zoom, against the game's 90) while it is up, else 0; the gun's error is then kept too
  *   equip, inspect, tracer   what this one tick did; false and null for a drawn frame
+ *   hud            what the HUD shows beside all that, or null (hud-log.mjs): never changed once made
  */
 import { BOT_FALL_SECONDS, WEAPONS } from './match.mjs';
 import { cameraRecoilPitch, cameraRecoilScale } from './recoil.mjs';
@@ -57,6 +58,7 @@ export function createSampleStore(capacity) {
   const skins = new Array(capacity).fill(null);
   const tracers = new Array(capacity).fill(null);
   const deathPoints = new Array(capacity).fill(null);
+  const huds = new Array(capacity).fill(null);
   let botNumbers = null, botFlags = null, botPoints = null;
   let grenadeNumbers = null;
 
@@ -131,6 +133,7 @@ export function createSampleStore(capacity) {
     numbers[at + INACCURACY] = zoomFov ? loadout.accuracy?.value ?? 0 : 0;
     skins[index] = live.skin;
     tracers[index] = live.tracer ?? null;
+    huds[index] = live.hud ?? null;
     flags[index] = (player.grounded ? GROUNDED : 0) | (player.crouched ? CROUCHED : 0) | (player.teleport ? TELEPORT : 0) |
       (player.ladder ? LADDER : 0) | (loadout.shot || loadout.grenadeThrown ? SHOT : 0) | (loadout.reloading ? RELOADING : 0) |
       (live.equip ? EQUIP : 0) | (live.inspect ? INSPECT : 0) | (live.scopeLevel > 0 ? SCOPED : 0) |
@@ -238,6 +241,7 @@ export function createSampleStore(capacity) {
     combat.csTurn = state & CS_TURN ? lag : undefined;
     combat.sway = state & SWAY ? lag : undefined;
     combat.tracer = tracers[index] ?? undefined;
+    combat.hud = huds[index] ?? undefined;
     combat.deathZone = ZONES[numbers[at + DEATH_ZONE]] ?? undefined;
     combat.deathYaw = known0(numbers[at + DEATH_YAW]);
     combat.deathPitch = known0(numbers[at + DEATH_PITCH]);
@@ -262,7 +266,7 @@ export function createSampleStore(capacity) {
     take(live) { write(0, live); return read(0); },
     /** Lets go of everything kept by reference. */
     forget() {
-      skins.fill(null); tracers.fill(null); deathPoints.fill(null); botPoints?.fill(null);
+      skins.fill(null); tracers.fill(null); huds.fill(null); deathPoints.fill(null); botPoints?.fill(null);
     },
   };
 }

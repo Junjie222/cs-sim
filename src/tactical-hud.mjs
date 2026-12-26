@@ -2,9 +2,9 @@
 import { roundRandom } from './match.mjs';
 
 // Cosmetic teammates only. Reusing the round seed keeps the count stable across HUD switches.
+export const scoreboardAllyCount = match => 1 + Math.floor(roundRandom(match, 517) * 5);
 export function scoreboardAllies(match) {
-  const count = 1 + Math.floor(roundRandom(match, 517) * 5);
-  return Array(count).fill(match.health > 0);
+  return Array(scoreboardAllyCount(match)).fill(match.health > 0);
 }
 
 /** Presentation for the standalone tactical HUD. Match teams are relative to the player. */

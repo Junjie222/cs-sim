@@ -3,6 +3,7 @@
 // (take-autosave.mjs autosaveName), the same however often the take is saved or renamed. Pure functions.
 import { EXPORT_FORMATS, EXPORT_LAYERS, normalizeExportMore } from './export-spec.mjs';
 import { normalizeBlend } from './export-effects.mjs';
+import { cleanHudLook } from './hud-style.mjs';
 
 export const RENDER_LIST_LIMIT = 50;
 /** How two films meet when the list becomes one video. The value is what the choice is kept as. */
@@ -26,6 +27,7 @@ export function cleanSettings(from) {
   const { caption, blend, ...rest } = from;
   return { ...rest, fps: more.fps, width: more.width, height: more.height, format: Object.hasOwn(EXPORT_FORMATS, from.format) ? from.format : 'mp4',
     layers: Object.keys(EXPORT_LAYERS).filter(id => from.layers?.includes?.(id)), depthFar: more.depthFar, centerShutter: more.centerShutter,
+    ...(from.playerHudLook !== undefined && { playerHudLook: cleanHudLook(from.playerHudLook) }),
     jump: from.jump === true, hud: { place: more.hudPlace, size: more.hudSize, plain: more.hudPlain },
     speed: number(from.speed, 1, 0.05, 4), supersample: number(from.supersample, 1, 1, 3), fadeIn: number(from.fadeIn, 0, 0, 10), fadeOut: number(from.fadeOut, 0, 0, 10),
     quality: typeof from.quality === 'string' ? from.quality : 'high', blend: normalizeBlend(blend?.samples, blend?.shutter),

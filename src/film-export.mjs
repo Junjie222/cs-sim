@@ -17,7 +17,7 @@ const PNG_WORKERS = 3;
 const HUD_BAND = 512;
 const SHARP = [0];
 
-export const hasOverlays = settings => settings.speedo || settings.keys || settings.jump || settings.crosshair || settings.killFeed || Boolean(settings.caption.text);
+export const hasOverlays = settings => settings.playerHud || settings.speedo || settings.keys || settings.holds || settings.jump || settings.crosshair || settings.killFeed || Boolean(settings.caption.text);
 const passOf = (layer, settings, packed = false) => layer && { kind: layer, far: settings.depthFar, packed };
 
 /** Cuts the players out of a frame: `frame` with them, `plate` without, `matte` where they are. Straight alpha, RGBA. */
@@ -135,7 +135,7 @@ export function createFilmExport(host) {
     return clipWith({ start, end, timeMap, duration: timeMap.duration });
   };
   async function prepare(settings) {
-    await host.prepare({ killFeed: settings.killFeed });
+    await host.prepare(settings);
     const view = host.view();
     if (host.usesUtility()) await view.utilityReady(renderer);
     return view;

@@ -52,9 +52,9 @@ export const ROOMS = Object.freeze([
   ] },
   { id: 'export', label: 'Export', tab: false, folds: [
     { id: 'exportForm', plain: true, parts: ['exportRange', 'exportPicture'] },
+    { id: 'exportOverlays', title: 'HUD, overlays and sound', open: true, parts: ['exportOverlays', 'exportSound'] },
     { id: 'exportSaving', title: 'Name and folder', parts: ['exportSaving'] },
     { id: 'exportMotion', title: 'Blur and fades', parts: ['exportMotion'] },
-    { id: 'exportOverlays', title: 'Sound and overlays', parts: ['exportSound', 'exportOverlays'] },
     { id: 'exportMore', title: 'More', mixed: true, parts: ['exportFormat', 'exportLayers', 'exportStill', 'renderList'] },
   ] },
 ]);

@@ -10,6 +10,7 @@ import { createViewmodelState, resetViewmodelState, stepViewmodelTravel } from '
 import { createGaitTracker, KEY_WALK, UNDER_FIELDS, wrapDegrees } from './anim-gait.mjs';
 import { IMPACT_SECONDS, MAX_IMPACTS, shotsUntil, takeShots } from './shot-log.mjs';
 import { createTakeEventLog, normalizeTakeEvents } from './take-events.mjs';
+import { createHudLog, normalizeHudLog } from './hud-log.mjs';
 
 const FORMAT = 'valorant-source-replay';
 const VERSION = 1;
@@ -425,6 +426,7 @@ export function createRecorder({ mapId, sceneSha256, checkpointId = null, tickRa
   const events = [];
   const propRecorder = createMapPropRecorder(sceneSha256 && readMapProps);
   const world = createTakeEventLog();
+  const hud = createHudLog();
   // Frame JSON in joined runs of 1024, so a long take is a few thousand strings rather than one per tick.
   const textRuns = [];
   let textRun = [];
@@ -435,7 +437,7 @@ export function createRecorder({ mapId, sceneSha256, checkpointId = null, tickRa
   let finished = false;
   let replay = null;
   const full = () => frames.length >= limit ||
-    textLength + eventTextLength + world.textLength + (propRecorder?.textLength ?? 0) >= maxTextLength;
+    textLength + eventTextLength + world.textLength + hud.textLength + (propRecorder?.textLength ?? 0) >= maxTextLength;
 
   return {
     get full() {
@@ -444,7 +446,8 @@ export function createRecorder({ mapId, sceneSha256, checkpointId = null, tickRa
 
     /**
      * Adds the next tick. Everything kept is copied, so a caller may hand over objects it reuses. `worldEvents` are
-     * this tick's rows for the take's event channel (take-events.mjs): `{ type, pos, data }`.
+     * this tick's rows for the take's event channel (take-events.mjs): `{ type, pos, data }`. `combat.hud` is what the HUD shows
+     * beside the frame (hud-log.mjs).
      */
     capture(player, markers = [], combat = {}, worldEvents = undefined) {
       if (finished || full()) {
@@ -490,6 +493,7 @@ export function createRecorder({ mapId, sceneSha256, checkpointId = null, tickRa
       }
       propRecorder?.capture(tick);
       world.add(tick, worldEvents);
+      hud.add(tick, combat.hud);
       if (markers.length > 0) {
         for (const type of new Set(markers)) {
           events.push({ tick, type });
@@ -514,6 +518,8 @@ export function createRecorder({ mapId, sceneSha256, checkpointId = null, tickRa
           if (props?.length) replay.mapProps = props;
           const takeEvents = world.finish();
           if (takeEvents) replay.takeEvents = takeEvents;
+          const shown = hud.finish();
+          if (shown) replay.hud = shown;
           if (keepText) {
             if (textRun.length) textRuns.push(textRun.join(','));
             recordedFrameTexts.set(replay, `[${textRuns.join(',')}]`);
@@ -583,12 +589,14 @@ export function parseReplay(text, mapIds) {
 
   const props = checkedMapProps(data.mapProps, frames.length);
   const takeEvents = normalizeTakeEvents(data.takeEvents, frames.length);
+  const hud = normalizeHudLog(data.hud, frames.length);
   const edit = normalizeTakeEdit(data.edit);
   if (props?.length && !data.sceneSha256) throw new Error('Recorded map props need their scene digest.');
   return { format: FORMAT, version: VERSION, mapId, checkpointId, tickRate, frames, events, ...recordedLoadout(data.agentCode, data.weaponSkins, data.weaponFinishes),
     ...(team && { team }),
     ...(props?.length && { mapProps: props }),
     ...(takeEvents && { takeEvents }),
+    ...(hud && { hud }),
     ...(data.sceneSha256 && { sceneSha256: data.sceneSha256 }),
     ...(quickEquip && { quickEquip: true }),
     ...(data.steadyAir === true && { steadyAir: true }),

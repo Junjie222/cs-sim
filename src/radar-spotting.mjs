@@ -62,6 +62,16 @@ export function stepRadarSpotting(spotting, { now, pose, alive = true, bots, sig
   }
 }
 
+/** The enemies the radar shows as a dot now, one bit for each place in `bots`: what a take keeps of the marks. */
+export function spottedMask(spotting, bots, now) {
+  let mask = 0;
+  for (let i = 0; i < bots.length && i < 9; i++) {
+    const mark = bots[i].team !== 0 && bots[i].alive && spotting.marks.get(bots[i].id);
+    if (mark && mark.seen && now - mark.seenAt <= CHECK_SECONDS) mask |= 1 << i;
+  }
+  return mask;
+}
+
 function playerSees(pose, bot, sightClear, tanH, tanV) {
   const head = bot.y + (bot.crouched ? 1.2 : 1.62), chest = bot.y + (bot.crouched ? 0.75 : 1.15);
   for (const height of [head, chest]) {

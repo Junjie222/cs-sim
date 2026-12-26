@@ -104,9 +104,9 @@ export function crosshairSizes(config, scale, spread = 0) {
 /** Picture pixels per setting pixel for a render `height` pixels high. */
 export const renderScale = (config, height) => height / (config.screenHeight ?? CODE_HEIGHT);
 
-/** The crosshair in a width × height render as [x, y, w, h] rectangles, snapped to whole pixels. */
-export function crosshairRects(config, width, height) {
-  const { bar, length, half, before, after } = crosshairSizes(config, renderScale(config, height));
+/** The crosshair in a width × height render as [x, y, w, h] rectangles, snapped to whole pixels and opened by `spread` (crosshairSpread). */
+export function crosshairRects(config, width, height, spread = 0) {
+  const { bar, length, half, before, after } = crosshairSizes(config, renderScale(config, height), spread);
   const cx = Math.round(width / 2);
   const cy = Math.round(height / 2);
   const { shape } = crosshairStyle(config);
@@ -129,10 +129,10 @@ export function crosshairColors(config) {
     halfOutline: config.cs?.outlineMode === 2 };
 }
 
-/** Draws the crosshair over a width × height render. */
-export function drawCrosshair(context, config, width, height) {
-  const rects = crosshairRects(config, width, height);
-  const { bar, gap, outline } = crosshairSizes(config, renderScale(config, height));
+/** Draws the crosshair over a width × height render, opened by `spread` (crosshairSpread). */
+export function drawCrosshair(context, config, width, height, spread = 0) {
+  const rects = crosshairRects(config, width, height, spread);
+  const { bar, gap, outline } = crosshairSizes(config, renderScale(config, height), spread);
   const circle = crosshairStyle(config).shape === 'circle';
   if (!rects.length && !circle) return;
   const colors = crosshairColors(config);
