@@ -168,8 +168,15 @@ export async function normalizeCs2Materials(scene) {
 
 // Bayonet 0.36, karambit 0.27, Deagle 0.79; the AK, painted rifles and SMGs are near 0.
 const CS2_REFLECTIVE_METAL_SHARE = 0.2
+// The node of a CS2 gun's CS:GO body; its children carry their own names. The loader drops the dot before "body".
+const OLD_BODY = /body_legacy(?:_\d+)?$/
 const DARK_NATIVE_METALS = /^weapon_(?:knife_m9|knife_default_ct|knife_butterfly|smokegrenade)$/
 const BRIGHT_NATIVE_METALS = /^weapon_pist_deagle$/
+
+function inOldBody(node) {
+  for (let at = node; at; at = at.parent) if (OLD_BODY.test(at.name)) return true
+  return false
+}
 
 export function createNativeWeaponLighting() {
   const width = 64, height = 32
@@ -192,8 +199,11 @@ export function createNativeWeaponLighting() {
         if (material.userData.cs2RoughMetal || !material.metalnessMap) {
           // Metalness now comes from the map's real data; metal reads as black without a reflection.
           // The studio panorama also adds grey ambient light, which washes painted and wooden
-          // weapons out, so only materials that are mostly bare metal get it.
-          if (material.userData.cs2MetalShare >= CS2_REFLECTIVE_METAL_SHARE) material.envMap = environment
+          // weapons out, so only materials that are mostly bare metal get it. The worn edges of the
+          // others are drawn in the colour of their texture. A CS:GO body keeps its own look.
+          const share = material.userData.cs2MetalShare
+          if (share >= CS2_REFLECTIVE_METAL_SHARE) material.envMap = environment
+          else if (share > 0 && !inOldBody(node)) material.metalness = 0
         } else if (BRIGHT_NATIVE_METALS.test(material.name)) {
           // Source 2 packs metalness into the blue channel of this map; the CS2 Deagle atlas leaves it at
           // zero, which rendered the silver slide as flat paper. The gun is polished steel: drive metalness

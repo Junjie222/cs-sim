@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { AnimationMixer } from 'three'
+import { AnimationMixer, Group, Mesh, MeshStandardMaterial, Texture } from 'three'
 import { clone } from 'three/addons/utils/SkeletonUtils.js'
-import { loadLocalWeapon, MAX_LOCAL_WEAPON_GLB_BYTES } from '../src/local-weapon.mjs'
+import { createNativeWeaponLighting, loadLocalWeapon, MAX_LOCAL_WEAPON_GLB_BYTES } from '../src/local-weapon.mjs'
 
 function weaponGlb({ uri, positions = [-0.05, 0, 0, 0.05, 0, 0, 0, 0.03, -0.4], orphan = false } = {}) {
   const binary = Buffer.from(new Float32Array([...positions, 0, 1, 0, 0, 0, 0.08, 0, 0]).buffer)
@@ -85,4 +85,25 @@ test('rejects external resources and malformed, oversized, or empty weapon geome
   await assert.rejects(loadLocalWeapon(new ArrayBuffer(MAX_LOCAL_WEAPON_GLB_BYTES + 1)), /64 MiB/)
   await assert.rejects(loadLocalWeapon(weaponGlb({ positions: Array(9).fill(0) })), /visible|empty/)
   await assert.rejects(loadLocalWeapon(weaponGlb({ positions: [-0.05, 0, 0, Infinity, 0, 0, 0, 0.03, -0.4] })), /finite/)
+})
+
+test('worn metal on a mostly painted gun takes the colour of its texture, and a CS:GO body stays as it is', () => {
+  const part = (body, metalShare, slots = 1) => {
+    const map = new Texture()
+    const material = new MeshStandardMaterial({ roughnessMap: map, metalnessMap: map, metalness: 1 })
+    Object.assign(material.userData, { cs2RoughMetal: true, cs2MetalShare: metalShare })
+    // The loader keeps a mesh of one part as the node itself, and puts more parts below it.
+    const mesh = Object.assign(new Mesh(undefined, material), { name: slots > 1 ? 'mesh_1' : body })
+    const node = slots > 1 ? Object.assign(new Group(), { name: body }).add(mesh) : mesh
+    return { material, node }
+  }
+  const worn = part('Weapon_weapon_rif_ak47body_hd', 0.063), painted = part('Weapon_weapon_pist_p250body_hd', 0)
+  const steel = part('Weapon_weapon_pist_deaglebody_hd', 0.79)
+  const old = [part('Weapon_weapon_rif_ak47body_legacy', 0.063), part('weapon_rif_ak47body_legacy_1', 0.063, 2)]
+  createNativeWeaponLighting()(new Group().add(...[worn, painted, steel, ...old].map(row => row.node)))
+  assert.deepEqual([worn.material.metalness, worn.material.envMap], [0, null])
+  assert.deepEqual([painted.material.metalness, painted.material.envMap], [1, null])
+  assert.equal(steel.material.metalness, 1)
+  assert.ok(steel.material.envMap, 'a gun of bare metal reflects')
+  for (const { material } of old) assert.deepEqual([material.metalness, material.envMap], [1, null])
 })
