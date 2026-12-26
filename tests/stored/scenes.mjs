@@ -105,3 +105,86 @@ export function shootingResults({ recoil, accuracy, damage, weapons }) {
   }
   return out;
 }
+
+/** Throws in a small yard, what goes off where, the push of the ground, fires, decoys and what a smoke hides. */
+export function grenadeResults({ movement, utility }) {
+  const next = numbers(8), between = (low, high) => low + next() * (high - low);
+  const out = { flights: [], ahead: [], blasts: [], flashes: [], white: [], fires: [], decoys: [], shake: [], smoke: [], walks: [] };
+  const yard = (panes = 0) => {
+    const pane = { x: 0, y: 1.5, z: -4, w: 6, h: 3, d: 0.03, propId: 'pane' }, thick = { x: -5, y: 1.5, z: 0, w: 0.03, h: 3, d: 5, propId: 'thick' };
+    const props = new Map([[pane, { def: { id: 'pane' }, solid: pane, health: 1 }], [thick, { def: { id: 'thick' }, solid: thick, health: 500 }]]);
+    // A row of panes close together, more of them than a grenade can go through in one go.
+    for (let i = 0; i < panes; i++) {
+      const solid = { x: 0, y: 2, z: 2 - i * 0.05, w: 12, h: 4, d: 0.01, propId: `row ${i}` };
+      props.set(solid, { def: { id: `row ${i}` }, solid, health: 1 });
+    }
+    const map = { solids: [{ x: 0, y: -0.5, z: 0, w: 40, h: 1, d: 40 }, { x: 0, y: 3, z: -12.5, w: 40, h: 8, d: 1 }, { x: 8, y: 3, z: 0, w: 1, h: 8, d: 30 },
+      { x: 3, y: 0.6, z: -7, w: 2, h: 1.2, d: 2 }, { x: -2, y: 2.9, z: -8, w: 4, h: 0.2, d: 4 }, ...props.keys()] };
+    map.mapProps = { owner: solid => props.get(solid), breaksAt: (prop, amount) => amount >= prop.health,
+      strike(prop, amount) { if ((prop.health -= amount) > 0) return false; map.solids = map.solids.filter(solid => solid !== prop.solid); return true; } };
+    return map;
+  };
+  const place = grenade => [grenade.x, grenade.y, grenade.z, grenade.vx, grenade.vy, grenade.vz];
+
+  for (let i = 0; i < 48; i++) {
+    const map = yard(i % 6 === 5 ? 12 : 0), player = { x: between(-3, 3), y: between(0, 1), z: between(0, 5), vx: between(-6, 6), vy: between(-3, 7), vz: between(-6, 6) };
+    const grenade = movement.throwGrenade(map, i, 37 + i % 6, player, player.y + 1.62, { yaw: between(-1.2, 1.2), pitch: between(-0.6, 0.9) }, [1, 0.5, 0][i % 3]);
+    // Two of them are faster than a grenade may be.
+    if (i === 20 || i === 41) grenade.vx = 200;
+    out.flights.push(...place(grenade));
+    const end = utility.predictFlight(map, grenade);
+    out.ahead.push(...numbersIn(end.end), end.seconds, end.points.length, ...numbersIn(end.bounces.slice(0, 4)));
+    let off = -1;
+    for (let tick = 0; tick < 900; tick++) {
+      movement.stepThrownGrenade(grenade, map, { breaks: true });
+      if (off < 0 && utility.grenadeGoesOff(grenade)) off = tick;
+      if (tick % 45 === 0) out.flights.push(...place(grenade));
+    }
+    out.flights.push(off, map.solids.length);
+  }
+
+  for (let i = 0; i < 200; i++) {
+    const from = [between(-6, 6), between(0, 2), between(-6, 6)], actor = { x: between(-6, 6), y: between(0, 1), z: between(-6, 6), yaw: between(-4, 4), crouched: i % 3 === 0, armor: i % 2 ? between(0, 100) : 0 };
+    if (i % 4 === 1) actor.eyeY = actor.y + 1.3;
+    const open = (a, b) => (a[0] + b[2]) * 31 % 1 < 0.6, roll = between(0, 1);
+    out.blasts.push(...numbersIn(utility.blastHit(from, actor, open, roll)), utility.blastDamage(between(0, 12)));
+    const flash = utility.flashHit(from, [between(-30, 30), 1.6, between(-30, 30)], between(-4, 4), between(-1, 1), open);
+    out.flashes.push(...numbersIn(flash));
+    if (flash) for (const age of [0, 0.5, 2, 4]) out.white.push(utility.blindSeconds(flash), utility.whiteSeconds(flash), utility.whiteness(flash, age));
+  }
+
+  for (let seed = 1; seed < 13; seed++) {
+    out.fires.push(...numbersIn(utility.spreadFire(yard(), { x: between(-4, 4), y: 0.02, z: between(-6, 4), seed })));
+    out.decoys.push(...numbersIn(utility.decoyShots(seed, { category: ['Rifle', 'Pistol', 'Sniper'][seed % 3], interval: 0.1 })));
+  }
+
+  const map = yard(), timeline = utility.createTimeline();
+  utility.addToTimeline(timeline, { type: 'detonate', pos: [0, 0.05, 0], data: { id: 1, slot: 39, seed: 5 } }, 0);
+  utility.addToTimeline(timeline, { type: 'detonate', pos: [2, 0.05, 1], data: { id: 2, slot: 37, seed: 6 } }, 4);
+  for (let i = 0; i < 400; i++) {
+    const at = i % 25, from = [between(-7, 7), between(0.2, 2.5), between(-3, 7)], to = [between(-7, 7), between(0.2, 2.5), between(-3, 7)];
+    out.smoke.push(Number(utility.smokeBlocks(map, timeline, from, to, at)));
+    out.shake.push(...numbersIn(utility.cameraShake(timeline, ...from, 4 + at / 20)));
+  }
+
+  // Running, letting go, turning in the air, walking and crouching.
+  for (const rules of [{}, { competitive: true }, movement.mirageMovement(9), movement.mirageMovement(1)]) {
+    const player = movement.createPlayer({ x: 0, y: 0, z: 8, yaw: 0 }), { solids } = yard();
+    for (let tick = 0; tick < 900; tick++) {
+      const part = Math.floor(tick / 150), input = [{ forward: 1 }, {}, { strafe: 1, jump: tick % 150 < 20 }, { forward: 1, walk: true }, { forward: 0.5, strafe: -1, crouch: true }, { strafe: -1, tagged: 0.5 }][part];
+      player.yaw += part === 2 ? 0.01 : 0;
+      movement.stepPlayer(player, input, solids, rules);
+      if (tick % 30 === 0) out.walks.push(player.x, player.y, player.z, player.vx, player.vy, player.vz);
+    }
+  }
+  return out;
+}
+
+/** Every number in a result, in the order of the keys. Yes and no count as 1 and 0, and nothing at all as -1. */
+function numbersIn(value) {
+  if (typeof value === 'number') return [value];
+  if (typeof value === 'boolean') return [Number(value)];
+  if (value === null || value === undefined) return [-1];
+  if (typeof value !== 'object') return [];
+  return (Array.isArray(value) ? value : Object.keys(value).sort().map(key => value[key])).flatMap(numbersIn);
+}
