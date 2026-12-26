@@ -153,10 +153,11 @@ export function resolvePhysics(physics) {
   };
 }
 
-// CS:GO Comp: a hop straight off a landing leaves the ground a little slower than a jump from standing. Measured on 460 such
-// hops in recordings of real matches: they rise 43 units instead of 57, and no lower after a long drop. HOP_LOSS is the part of
-// the jump speed that is missing, and the one number to change for higher or lower hops (0 gives every hop its full height).
-const HOP_LOSS = 0.135;
+// CS:GO Comp: a hop straight off a landing leaves the ground a little slower than a jump from standing, and no slower after a long
+// drop. It rises 50 units instead of 57, about halfway to the 43 units of such hops in recordings of real matches (0.135), which
+// felt too low. HOP_LOSS is the part of the jump speed that is missing, and the one number to change for higher or lower hops (0
+// gives every hop its full height).
+const HOP_LOSS = 0.065;
 // A landing slower than this many units a second costs less, in proportion, and after this many seconds nothing is left of it.
 const HOP_LOSS_FULL_FALL = 272, HOP_LOSS_SECONDS = 0.19;
 

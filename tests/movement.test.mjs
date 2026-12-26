@@ -273,17 +273,32 @@ test('every bunny hop reaches the full jump height in every preset but CS:GO Com
   }
 });
 
-test('in CS:GO Comp a hop off a landing rises 43 units, the same after every hop and every drop', () => {
+test('in CS:GO Comp a hop off a landing rises 50 units, the same after every hop and every drop', () => {
   const [first, ...hops] = hopHeights(mirageMovement(12, true));
   assert.ok(Math.abs(first - 57) < 0.05, `from standing ${first}`);
   assert.ok(hops.length >= 4);
   for (const height of [...hops, ...[64, 128, 200, 400].flatMap(drop => hopHeights(mirageMovement(12, true), { drop }))]) {
-    assert.ok(Math.abs(height - 43) < 0.7, `${height}`);
+    assert.ok(Math.abs(height - 50) < 0.7, `${height}`);
   }
   // A small step down costs less, and a moment on the ground gives the whole jump back.
   const [step] = hopHeights(mirageMovement(12, true), { drop: 8 });
-  assert.ok(step > 48 && step < 54, `after 8 units ${step}`);
+  assert.ok(step > 52 && step < 56, `after 8 units ${step}`);
   for (const height of hopHeights(mirageMovement(12), { late: 26 })) assert.ok(Math.abs(height - 57) < 0.05, `late ${height}`);
+});
+
+test('in CS:GO Comp a crouched hop off a ledge gets over a wall 47 units above it', () => {
+  // The player lands on the ledge from 28 units above, already crouched, and hops at once: no crouch in the air helps any more.
+  const U = SOURCE_UNITS_PER_METER, options = mirageMovement(12, true), wall = { x: 0, y: 23.5 / U, z: -3, w: 10, h: 47 / U, d: 0.2 };
+  const player = createPlayer({ x: 0, y: 28 / U, z: -2.5 });
+  for (let i = 0; i < 8; i++) tick(player, { crouch: true }, [], { ...options, physics: { ...options.physics, gravity: 1e-9 } });
+  Object.assign(player, { y: 28 / U, vy: 0 });
+  let top = 0;
+  for (let i = 0; i < TICK_RATE; i++) {
+    tick(player, { crouch: true, jump: true, forward: 1, yaw: 0 }, [floor, wall], options);
+    if (player.vy > 0) top = Math.max(top, player.y * U);
+  }
+  assert.ok(top > 49, `${top}`);
+  assert.ok(player.z < -2.7, `held up by the wall at ${player.z}`);
 });
 
 test('a jumpbug and an edgejump in CS:GO Comp keep their height right after a landing', () => {
