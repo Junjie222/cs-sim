@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { AIM_ASSIST_PRESETS, AWP_SLOT, createMatch, createPracticeRange, DEAGLE_SLOT, equipWeapon, findAimAssistTarget, placePracticeBot,
+import { AIM_ASSIST_PRESETS, AWP_SLOT, createMatch, createPracticeRange, DEAGLE_SLOT, equipWeapon, findAimAssistTarget, movePracticeBot, placePracticeBot,
   refreshEnemyArmor, respawnPracticeTarget, setEnemyArmor, setInfiniteAmmo, stepMatch, stepPracticeRange, USP_SLOT, weaponFor } from '../src/match.mjs';
 import { hitboxAimPoint, stanceHitboxes } from '../src/cs2-hitboxes.mjs';
 import { CS2_HITBOXES } from '../src/cs2-hitbox-data.mjs';
@@ -390,4 +391,36 @@ test('a match uses the same guns: one AK headshot kills and the round goes on', 
   assert.equal(target.alive, false);
   assert.equal(target.deathZone, 'head');
   assert.equal(match.phase, 'playing');
+});
+
+test('practice bots only shoot when they are told to, recording or not', () => {
+  const shots = told => {
+    const range = duel(0, 8);
+    let count = 0;
+    for (let i = 0; i < TICK_RATE * 4; i += 1) {
+      stepPracticeRange(range, still, {}, told, { playerInvulnerable: true });
+      count += range.botTracers.length;
+    }
+    return count;
+  };
+  assert.equal(shots(false), 0);
+  assert.ok(shots(true) > 0);
+  const app = readFileSync(new URL('../src/app.mjs', import.meta.url), 'utf8');
+  assert.match(app, /stepPracticeRange\(practiceLoadout, shotPose, input, prefs\.liveBotFire, stepOptions\)/);
+});
+
+test('a target can be moved without leaving its place in the list', () => {
+  const range = duel(0, 8);
+  assert.ok(placePracticeBot(range, { x: 5, y: 0, z: -8, yaw: 0 }));
+  const [first, second] = range.bots;
+  assert.equal(movePracticeBot(range, 0, { x: 5.2, y: 0, z: -8, yaw: 1 }), false, 'the other target stands there');
+  assert.equal(range.bots[0], first);
+  first.alive = false;
+  first.health = 0;
+  assert.ok(movePracticeBot(range, 0, { x: -4, y: 0, z: -6, yaw: 1 }));
+  const moved = range.bots[0];
+  assert.deepEqual([moved.x, moved.y, moved.z, moved.scanBaseYaw, moved.id, moved.alive, moved.health], [-4, 0, -6, 1, 0, true, 100]);
+  assert.equal(range.bots[1], second);
+  assert.ok(movePracticeBot(range, 0, { x: -4.1, y: 0, z: -6, yaw: 1 }), 'a step aside is not blocked by itself');
+  assert.equal(movePracticeBot(range, 7, { x: 0, y: 0, z: 0, yaw: 0 }), false);
 });

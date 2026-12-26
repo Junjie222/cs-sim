@@ -2403,10 +2403,20 @@ export function createPracticeRange(map, loadout = createPracticeLoadout(map)) {
   return Object.assign(loadout, { practice: true, map, bots: [], botTracers: [], player: {}, health: 100, playerKills: 0, shotTrace: null, stats: createMatchStats() });
 }
 
+const practiceSpotTaken = (range, point, except) => range.bots.some(bot => bot !== except &&
+  Math.abs(bot.y - point.y) < BOT_HEIGHT && horizontalDistance(bot, point) < 0.72);
+
 export function placePracticeBot(range, point) {
-  if (range.bots.length >= MAX_PRACTICE_BOTS || range.bots.some(bot =>
-    Math.abs(bot.y - point.y) < BOT_HEIGHT && horizontalDistance(bot, point) < 0.72)) return false;
+  if (range.bots.length >= MAX_PRACTICE_BOTS || practiceSpotTaken(range, point)) return false;
   range.bots.push(newPracticeTarget(range, point, range.bots.length));
+  return true;
+}
+
+/** Stands target `index` at another point, alive. It keeps its place in the list, so a running recording shows the same target. */
+export function movePracticeBot(range, index, point) {
+  const bot = range.bots[index];
+  if (!bot || practiceSpotTaken(range, point, bot)) return false;
+  range.bots[index] = newPracticeTarget(range, point, bot.id);
   return true;
 }
 

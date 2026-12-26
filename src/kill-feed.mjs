@@ -63,7 +63,8 @@ export function takeKills(replay) {
     const allies = alliedBotCount(frame);
     for (const [bot, row] of bots.entries()) {
       const hp = row[5];
-      if (index > 0 && hp === 0 && health[bot] > 0 && bot >= allies && (frame.shot || !bots.slice(0, allies).some(ally => ally[6]))) {
+      // A target taken away during the recording moves the later ones up a row: nobody died then.
+      if (index > 0 && health.length === bots.length && hp === 0 && health[bot] > 0 && bot >= allies && (frame.shot || !bots.slice(0, allies).some(ally => ally[6]))) {
         kills.push({ t: index / replay.tickRate, bot, weapon, headshot: frame.botDeathZones?.[bot] === 'head',
           wallbang: frame.botDeathWall?.[bot] === true,
           practice: Boolean(frame.practiceBots),

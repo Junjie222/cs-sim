@@ -17,7 +17,7 @@ import { selectDirectorClipSlices } from './director-clips.mjs';
 import { loadDirectorPlayerModel } from './director-players.mjs';
 import { MOVEMENT_PRESETS, SOURCE_UNITS_PER_METER, STAND_HEIGHT, TICK, TICK_RATE, createPlayer, mirageMovement, resolvePhysics, standingPosition, stepPlayer, stepThrownGrenade, toggleNoclip } from './movement.mjs';
 import { bindingKeys, createNullingState, loadMovementBindings, mouseButtonInput, movementActionsForInput, movementKeyLabel, movementKeyPressed, noteNullingPress, rebindMovementKey, resolveNulledAxis, wheelInput } from './movement-bindings.mjs';
-import { pistolRoundAllows, AIM_ASSIST_PRESETS, alliedBotCount, AWP_SLOT, botAgentCodeForSlot, grenadeBotKills, createMatch, createPracticeLoadout, createPracticeRange, cycleGrenade, ENEMY_ARMOR_MODES, equipWeapon, findAimAssistTarget, FIREFLY_SLOT, KESTREL_SLOT, MAX_PRACTICE_BOTS, bombSites, P250_SLOT, USP_SLOT, infiniteAmmoEnabled, setInfiniteAmmo, placePracticeBot, refreshEnemyArmor, resetRound, respawnAllPracticeTargets, sightClear, respawnPracticeTarget, respawnPracticeTargets, selectCourseTeam, setEnemyArmor, setMatchSite, shotAim, stepMatch, stepPracticeRange, traceBulletSurface, tracePracticeShot, usesScope, visibleAgentCodes, weaponFor, WEAPONS, weaponReadySeconds, weaponSupportsAimAssist, worldCast } from './match.mjs';
+import { pistolRoundAllows, AIM_ASSIST_PRESETS, alliedBotCount, AWP_SLOT, botAgentCodeForSlot, grenadeBotKills, createMatch, createPracticeLoadout, createPracticeRange, cycleGrenade, ENEMY_ARMOR_MODES, equipWeapon, findAimAssistTarget, FIREFLY_SLOT, KESTREL_SLOT, MAX_PRACTICE_BOTS, bombSites, P250_SLOT, USP_SLOT, infiniteAmmoEnabled, setInfiniteAmmo, movePracticeBot, placePracticeBot, refreshEnemyArmor, resetRound, respawnAllPracticeTargets, sightClear, respawnPracticeTarget, respawnPracticeTargets, selectCourseTeam, setEnemyArmor, setMatchSite, shotAim, stepMatch, stepPracticeRange, traceBulletSurface, tracePracticeShot, usesScope, visibleAgentCodes, weaponFor, WEAPONS, weaponReadySeconds, weaponSupportsAimAssist, worldCast } from './match.mjs';
 import { createRecorder, MAX_REPLAY_TEXT_LENGTH, parseReplay, replayDuration, sampleReplay, takeRecordedFramesJson, TRACER_SECONDS } from './replay.mjs';
 import { createGaitTracker, groundBelow, KEY_WALK } from './anim-gait.mjs';
 import { GLOVE_STYLES, gloveStyleId, onGlovePreviews, PAINT_LAYER_IDS, releaseGloveTextures } from './gloves.mjs';
@@ -3312,8 +3312,8 @@ function refresh() {
   $('practice-bots').hidden = mode !== 'practice' || liveSolo;
   const botCount = practiceLoadout?.bots.length ?? 0;
   $('bot-count').textContent = `${botCount} / ${MAX_PRACTICE_BOTS}`;
-  $('place-bot').disabled = liveSolo || !practiceLoadout || practiceLoadout.health <= 0 || Boolean(recorder) || botCount >= MAX_PRACTICE_BOTS || !enemies;
-  $('clear-bots').disabled = !botCount || Boolean(recorder);
+  $('place-bot').disabled = liveSolo || !practiceLoadout || practiceLoadout.health <= 0 || botCount >= MAX_PRACTICE_BOTS || !enemies;
+  $('clear-bots').disabled = !botCount;
   $('respawn-targets').disabled = !practiceLoadout?.bots.some(bot => !bot.alive);
   elements.checkpoints.disabled = busy || reviewing || Boolean(recorder);
   refreshBotList();
@@ -4293,7 +4293,7 @@ function advance(yawDelta = 0) {
   const stepOptions = { playerInvulnerable: true, aimAssist: aimSettings, respawnTargets, corpseClips, ...gunplayOptions(loadout) };
   utility.enter(map, loadout, simulated + TICK, thrownGrenades);
   if (match) stepMatch(match, shotPose, input, stepOptions);
-  else stepPracticeRange(practiceLoadout, shotPose, input, Boolean(recorder) || prefs.liveBotFire, stepOptions);
+  else stepPracticeRange(practiceLoadout, shotPose, input, prefs.liveBotFire, stepOptions);
   if (loadout.altToggled) toast(altFireText(loadout), 1.4);
   if (!wasReloading && loadout.reloading) sfx.reload(weaponFor(loadout, loadout.weapon), loadout.weapon);
 
@@ -4764,26 +4764,29 @@ $('respawn-targets').onclick = () => {
   refresh();
 };
 $('clear-bots').onclick = () => {
-  if (!practiceLoadout || recorder) return;
+  if (!practiceLoadout) return;
   practiceLoadout.bots.length = 0;
   tell();
   persistPracticeSpawns();
   refresh();
 };
-$('place-bot').onclick = () => {
-  if (isSoloMap(map) || !practiceLoadout || recorder || practiceLoadout.health <= 0 || !canShowSide(map)) return;
+// The floor under the crosshair where a target can stand, or null.
+function targetSpot() {
   const aim = gameplayPose();
   const hit = tracePracticeShot(map, aim, 28);
   const [x, y, z] = hit.to;
   const yaw = Math.atan2(x - player.x, z - player.z);
   const solids = map.nearbySolids?.(x, z, 0.7, y - 0.1, y + STAND_HEIGHT + 0.1) ?? map.solids;
-  const point = hit.impact && Math.hypot(x - player.x, z - player.z) >= 2
-    ? standingPosition({ x, y, z, yaw }, solids) : null;
+  return hit.impact && Math.hypot(x - player.x, z - player.z) >= 2 ? standingPosition({ x, y, z, yaw }, solids) : null;
+}
+$('place-bot').onclick = () => {
+  if (isSoloMap(map) || !practiceLoadout || practiceLoadout.health <= 0 || !canShowSide(map)) return;
+  const point = targetSpot();
   if (!point) tell('Aim at a clear floor at least two metres away, then pause again.');
   else if (!placePracticeBot(practiceLoadout, point)) tell('That spot is too close to another enemy.');
   else {
     void ensureDirectorPlayerModels();
-    tell('Target placed. Shoot to test killfeed or start recording.');
+    tell('Target placed.');
     persistPracticeSpawns();
   }
   refresh();
@@ -4822,6 +4825,21 @@ function refreshBotList() {
       persistPracticeSpawns();
       refresh();
     };
+    const move = document.createElement('button');
+    move.type = 'button';
+    move.textContent = 'Move';
+    move.title = 'Move to the crosshair';
+    move.onclick = () => {
+      if (!practiceLoadout?.bots[index] || practiceLoadout.health <= 0) return;
+      const point = targetSpot();
+      if (!point) tell('Aim at a clear floor at least two metres away, then pause again.');
+      else if (!movePracticeBot(practiceLoadout, index, point)) tell('That spot is too close to another enemy.');
+      else {
+        tell(`Target ${index + 1} moved.`);
+        persistPracticeSpawns();
+      }
+      refresh();
+    };
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.dataset.botRemove = '';
@@ -4834,7 +4852,7 @@ function refreshBotList() {
       persistPracticeSpawns();
       refresh();
     };
-    row.append(name, status, respawn, remove);
+    row.append(name, status, move, respawn, remove);
     return row;
   }));
 }

@@ -206,3 +206,12 @@ test('the highlight jump steps through highlights and kills in order and skips p
   assert.equal(neighbourHighlight(replay, 5, -1), 3);
   assert.equal(neighbourHighlight(replay, 1, -1), undefined);
 });
+
+test('taking a target away while recording is not a kill of the one that moves up', () => {
+  const replay = take([
+    [0, [100, 0, 100]],
+    [0, [0, 100]],
+    [0, [0, 0]],
+  ]);
+  assert.deepEqual(takeKills(replay).map(({ t, bot }) => [t, bot]), [[1, 1]]);
+});
