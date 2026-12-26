@@ -45,9 +45,9 @@ try {
 
   await setValue('video-resolution', 'custom');
   await setValue('video-fps', 'custom');
-  await row('Size', '640x362');
-  await row('Rate', '59.94');
-  await row('Save as', 'png');
+  await row('Custom resolution', '640x362');
+  await row('Custom frame rate', '59.94');
+  await row('Format', 'png');
   for (const layer of ['Clean plate', 'Player matte', 'Depth']) await row(layer, true);
   await setValue('video-blend', '4');
   await setValue('video-shutter', '0.75');
@@ -70,7 +70,7 @@ try {
   assert.equal((await fs.readdir(path.join(saveDir, folder, 'depth'))).length, timing.frames);
 
   // MP4 with the matte beside it, at a rate no list offers.
-  await row('Save as', 'mp4');
+  await row('Format', 'mp4');
   await row('Clean plate', false);
   await row('Depth', false);
   await evaluate(`document.getElementById('video').click(), true`);
@@ -110,8 +110,8 @@ try {
   results.layers = await status();
 
   // A cancel takes the folder away; a loop that is off cannot be chosen.
-  await row('Save as', 'png');
-  await range('Whole film');
+  await row('Format', 'png');
+  await range('Full video');
   const before = await fs.readdir(saveDir);
   await evaluate(`document.getElementById('video').click(), true`);
   await sleep(2500);

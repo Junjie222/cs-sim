@@ -42,7 +42,7 @@ export function createWorkspace({ $, stage, editor, host }) {
     },
     play: () => { if (!host.playing()) host.togglePlay(); }, stop: () => { if (host.playing()) host.togglePlay(); } });
   const monitor = createCameraMonitor({ stage, editor, choice: t => editor.filmView(t), draw: host.drawFilmView, source: host.canvas, aspect, redraw: host.redraw, released: host.releaseFilmView, clean: () => clean.on });
-  registry.commands.add({ id: 'pathShown', label: 'Camera path in the picture', group: 'View', keys: ['Semicolon'], menu: 'view', section: 'picture', keywords: 'show hide keys line overlay',
+  registry.commands.add({ id: 'pathShown', label: 'Show camera path', group: 'View', keys: ['Semicolon'], menu: 'view', section: 'picture', keywords: 'show hide keys line overlay',
     checked: () => pathShown, run() {
       pathShown = !pathShown;
       try { localStorage.setItem(PATH_STORE, pathShown ? 'on' : 'off'); } catch { /* storage may be unavailable */ }
@@ -50,11 +50,11 @@ export function createWorkspace({ $, stage, editor, host }) {
     } });
   let playerShown = false;
   try { playerShown = localStorage.getItem(PLAYER_STORE) === 'on'; } catch { /* storage may be unavailable */ }
-  registry.commands.add({ id: 'playerPathShown', label: 'Player’s path in the picture', group: 'View', menu: 'view', section: 'picture', keywords: 'show hide line trail route movement speed jumps kills',
+  registry.commands.add({ id: 'playerPathShown', label: 'Show player path', group: 'View', menu: 'view', section: 'picture', keywords: 'show hide line trail route movement speed jumps kills',
     checked: () => playerShown, run() {
       playerShown = !playerShown;
       try { localStorage.setItem(PLAYER_STORE, playerShown ? 'on' : 'off'); } catch { /* storage may be unavailable */ }
-      if (playerShown) editor.notify(`Shows where the player goes ${editor.film.range ? 'between the marks' : 'around the playhead'}: blue is slow, red is fast, red dots are kills.${['pov', 'path'].includes(host.mode()) ? ' You see it in the free cam.' : ''}`);
+      if (playerShown) editor.notify(`Player path on: blue is slow, red is fast, dots are kills.${['pov', 'path'].includes(host.mode()) ? ' Visible in the free cam.' : ''}`);
       host.redraw();
     } });
   const step = direction => {
@@ -63,8 +63,8 @@ export function createWorkspace({ $, stage, editor, host }) {
     editor.seek(Math.min(editor.duration, Math.max(0, videoFrameStep(editor.time, direction, { start: host.start(), fps, speed }))));
   };
   registry.commands.add(
-    { id: 'frameBack', label: 'One video frame back', group: 'Playback', keys: ['Alt+Comma'], menu: 'timeline', section: 'frames', keywords: 'step', run: () => step(-1), when: editor.enabled, repeat: true },
-    { id: 'frameForward', label: 'One video frame on', group: 'Playback', keys: ['Alt+Period'], menu: 'timeline', section: 'frames', keywords: 'step', run: () => step(1), when: editor.enabled, repeat: true },
+    { id: 'frameBack', label: 'Previous video frame', group: 'Playback', keys: ['Alt+Comma'], menu: 'timeline', section: 'frames', keywords: 'step', run: () => step(-1), when: editor.enabled, repeat: true },
+    { id: 'frameForward', label: 'Next video frame', group: 'Playback', keys: ['Alt+Period'], menu: 'timeline', section: 'frames', keywords: 'step', run: () => step(1), when: editor.enabled, repeat: true },
   );
   const path = () => pathShown && !clean.on && host.mode() === 'free' ? editor.cameraPathPreview() ?? null : null;
   const drawn = () => {

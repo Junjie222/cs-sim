@@ -49,12 +49,12 @@ test('a special effect is picked from a list, brings its own sliders and goes ag
 
 test("an older film's own effect stays until it is taken off, and one the graphics card refuses changes nothing", () => {
   editor.updateLook('Own', { shader: 'vec3 final(vec2 uv) { return scene(uv).bgr; }' });
-  assert.deepEqual([pick.value, choices().at(-1)], ['film', "This film's own"]);
+  assert.deepEqual([pick.value, choices().at(-1)], ['film', 'Custom']);
   choose('film');
   assert.match(editor.film.look.shader, /bgr/);
   choose('');
   assert.equal(editor.film.look.shader, '');
-  assert.equal(choices().includes("This film's own"), false);
+  assert.equal(choices().includes('Custom'), false);
   refused = true;
   const before = said.length;
   choose('heat');

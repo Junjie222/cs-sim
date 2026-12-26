@@ -74,7 +74,7 @@ try {
   results.weapons = await evaluate(`[...document.querySelectorAll('section[data-panel=actor-person] select')].map(list => list.options.length + ' ' + (list.selectedOptions[0]?.textContent ?? ''))`);
   const awp = await evaluate(`[...document.querySelectorAll('section[data-panel=actor-person] option')].find(option => option.textContent === 'AWP')?.value ?? null`);
   if (awp) await pick('actor-person', 'Weapon', awp);
-  await pick('actor-person', 'Looks at', 'player');
+  await pick('actor-person', 'Look at', 'player');
   await sleep(2500);
   results.finishes = await evaluate(`(() => { const list = [...document.querySelectorAll('section[data-panel=actor-person] label')].find(row => row.firstElementChild?.textContent === 'Finish'); return list && !list.hidden ? [...list.querySelectorAll('option')].slice(0, 5).map(option => [option.value, option.textContent]) : null; })()`);
   if (results.finishes?.[4]) { await pick('actor-person', 'Finish', results.finishes[4][0]); await sleep(3500); }

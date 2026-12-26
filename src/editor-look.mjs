@@ -6,33 +6,33 @@ import { lensFocus } from './look-focus.mjs';
 // Scene and grade settings for the replay editor. Every field is a plain number or hex color so a
 // look can be saved with a take, in settings, and copied between maps.
 export const LOOK_FIELDS = Object.freeze({
-  sun: { min: 0, max: 2, step: 0.01, value: 1, label: 'Sun' },
-  ambient: { min: 0, max: 2, step: 0.01, value: 1, label: 'Ambient' },
-  sky: { min: 0, max: 2, step: 0.01, value: 1, label: 'Sky' },
+  sun: { min: 0, max: 2, step: 0.01, value: 1, label: 'Sun brightness' },
+  ambient: { min: 0, max: 2, step: 0.01, value: 1, label: 'Ambient light' },
+  sky: { min: 0, max: 2, step: 0.01, value: 1, label: 'Sky brightness' },
   exposure: { min: 0.2, max: 2.5, step: 0.01, value: 1, label: 'Exposure' },
   // Where the sun sits once it is placed (sunPlace 'placed'): degrees around the vertical axis (custom-sky.mjs convention)
   // and above the horizon. While sunPlace is 'map' the map's own sun is used and these two wait.
-  sunAzimuth: { min: -180, max: 180, step: 1, value: 0, label: 'Direction', unit: '°', wrap: true },
-  sunElevation: { min: -10, max: 90, step: 0.5, value: 45, label: 'Height', unit: '°' },
+  sunAzimuth: { min: -180, max: 180, step: 1, value: 0, label: 'Sun direction', unit: '°', wrap: true },
+  sunElevation: { min: -10, max: 90, step: 0.5, value: 45, label: 'Sun height', unit: '°' },
   // Shadow-map softness; 0.25 keeps the map's own.
   sunSoftness: { min: 0, max: 1, step: 0.01, value: 0.25, label: 'Shadow softness' },
   fog: { min: 0, max: 1, step: 0.01, value: 0, label: 'Fog' },
   // Screen-space atmosphere (world-fx.mjs), drawn on the world before the viewmodel. Height fog thickens below fogHeight
   // (world metres) and thins above it at fogFalloff.
   heightFog: { min: 0, max: 1, step: 0.01, value: 0, label: 'Height fog' },
-  fogHeight: { min: -100, max: 400, step: 0.5, value: 0, label: 'Fog layer', unit: 'm' },
+  fogHeight: { min: -100, max: 400, step: 0.5, value: 0, label: 'Fog height', unit: 'm' },
   fogFalloff: { min: 0, max: 1, step: 0.01, value: 0.35, label: 'Fog falloff' },
   shafts: { min: 0, max: 1, step: 0.01, value: 0, label: 'Light shafts' },
   ao: { min: 0, max: 1, step: 0.01, value: 0, label: 'Ambient occlusion' },
   aoRadius: { min: 0.1, max: 3, step: 0.05, value: 0.8, label: 'AO radius', unit: 'm' },
   // Screen-space ray-traced reflections (ssr.mjs): glossy floors, soaked ground and standing puddles.
-  reflections: { min: 0, max: 1, step: 0.01, value: 0, label: 'Glossy floors' },
+  reflections: { min: 0, max: 1, step: 0.01, value: 0, label: 'Floor reflections' },
   wetness: { min: 0, max: 1, step: 0.01, value: 0, label: 'Wet ground' },
   puddles: { min: 0, max: 1, step: 0.01, value: 0, label: 'Puddles' },
   rain: { min: 0, max: 1, step: 0.01, value: 0, label: 'Rain' },
   snow: { min: 0, max: 1, step: 0.01, value: 0, label: 'Snow' },
   // Sunlit dust drifting around the camera, and lightning flashes (how often) on the take's clock (weather.mjs).
-  dust: { min: 0, max: 1, step: 0.01, value: 0, label: 'Dust motes' },
+  dust: { min: 0, max: 1, step: 0.01, value: 0, label: 'Dust' },
   lightning: { min: 0, max: 1, step: 0.01, value: 0, label: 'Lightning' },
   saturation: { min: 0, max: 2, step: 0.01, value: 1, label: 'Saturation' },
   contrast: { min: 0.5, max: 1.6, step: 0.01, value: 1, label: 'Contrast' },
@@ -41,18 +41,18 @@ export const LOOK_FIELDS = Object.freeze({
   vignette: { min: 0, max: 1, step: 0.01, value: 0, label: 'Vignette' },
   grain: { min: 0, max: 1, step: 0.01, value: 0, label: 'Film grain' },
   sharpen: { min: 0, max: 1, step: 0.01, value: 0, label: 'Sharpen' },
-  bloom: { min: 0, max: 1, step: 0.01, value: 0, label: 'Glow' },
-  bloomSize: { min: 0, max: 1, step: 0.01, value: 0.5, label: 'Glow size' },
+  bloom: { min: 0, max: 1, step: 0.01, value: 0, label: 'Bloom' },
+  bloomSize: { min: 0, max: 1, step: 0.01, value: 0.5, label: 'Bloom size' },
   halation: { min: 0, max: 1, step: 0.01, value: 0, label: 'Halation' },
   flare: { min: 0, max: 1, step: 0.01, value: 0, label: 'Lens flare' },
-  streak: { min: 0, max: 1, step: 0.01, value: 0, label: 'Light streak' },
-  chromatic: { min: 0, max: 1, step: 0.01, value: 0, label: 'Lens fringe' },
+  streak: { min: 0, max: 1, step: 0.01, value: 0, label: 'Anamorphic flare' },
+  chromatic: { min: 0, max: 1, step: 0.01, value: 0, label: 'Chromatic aberration' },
   distortion: { min: -1, max: 1, step: 0.01, value: 0, label: 'Lens distortion' },
   grainSize: { min: 0.5, max: 3, step: 0.05, value: 1, label: 'Grain size' },
   grainColor: { min: 0, max: 1, step: 0.01, value: 0, label: 'Grain colour' },
   dof: { min: 0, max: 1, step: 0.01, value: 0, own: true, label: 'Depth of field' },
   // Meters to the focus plane; 0 focuses on the centre of the frame. `own` fields have their control in a panel (look-tools.mjs).
-  focus: { min: 0, max: 200, step: 0.25, value: 0, own: true, label: 'Focus', unit: 'm' },
+  focus: { min: 0, max: 200, step: 0.25, value: 0, own: true, label: 'Focus distance', unit: 'm' },
   ...EXTRA_FIELDS,
 });
 export const LOOK_COLORS = Object.freeze({ fogColor: '#9ba8b5', sunColor: '#ffffff', ambientColor: '#ffffff', ...EXTRA_COLORS });

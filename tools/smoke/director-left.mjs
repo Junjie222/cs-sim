@@ -39,7 +39,7 @@ try {
     const camera = async when => { await go(when); await sleep(150); return evaluate(`(() => { const { position: p } = window.__rv.view.camera; return [p.x, p.y, p.z]; })()`); };
     const far = (a, b) => Math.hypot(...a.map((value, i) => value - b[i]));
     const jump = far(await camera(t - 0.02), await camera(t + 0.02));
-    await page('shots'); await go(t + 0.05); await row('Glide in', 1, '.inspector');
+    await page('shots'); await go(t + 0.05); await row('Blend', 1, '.inspector');
     const steps = []; for (let i = 0; i <= 8; i++) steps.push(await camera(t - 0.05 + i * 0.15));
     const most = Math.max(...steps.slice(1).map((step, i) => far(step, steps[i])));
     await go(t + 0.4); await shot('glide-page'); await kit.undoAll();
@@ -70,7 +70,7 @@ try {
   });
   await check('mp4Frames', async () => {
     await go(at); await command('timeSlam'); await look({ vignette: 0.3, contrast: 1.1 }); await page('export');
-    await row('Save as', 'mp4', '#editor-export'); await kit.setValue('video-fps', '30');
+    await row('Format', 'mp4', '#editor-export'); await kit.setValue('video-fps', '30');
     const from = Math.max(0, at - 0.3), file = await kit.render(from, at + 1.7), rows = [];
     for (const frame of [2, 20, 45]) {
       const image = path.join(outDir, `mp4-${frame}.png`);
@@ -81,5 +81,5 @@ try {
     await kit.undoAll();
     assert.ok(rows.every(both => Math.min(...both.map(({ mean }) => mean)) < 6), JSON.stringify(rows)); return rows;
   });
-  await check('muteRewind', async () => { await page('time'); return evaluate(`(() => { const select = [...document.querySelectorAll('.inspector label')].find(node => node.firstElementChild?.textContent === 'Backwards')?.querySelector('select'); if (!select) return 'no control'; const options = [...select.options].map(o => o.textContent); select.value = select.options[select.options.length - 1].value; select.dispatchEvent(new Event('change', { bubbles: true })); return [options, document.getElementById('sound-back').value]; })()`); });
+  await check('muteRewind', async () => { await page('time'); return evaluate(`(() => { const select = [...document.querySelectorAll('.inspector label')].find(node => node.firstElementChild?.textContent === 'Reverse sound')?.querySelector('select'); if (!select) return 'no control'; const options = [...select.options].map(o => o.textContent); select.value = select.options[select.options.length - 1].value; select.dispatchEvent(new Event('change', { bubbles: true })); return [options, document.getElementById('sound-back').value]; })()`); });
 } catch (error) { kit.results.error = error.stack; console.log(error.stack); await shot('zz-failure').catch(() => {}); } finally { await kit.close(); }

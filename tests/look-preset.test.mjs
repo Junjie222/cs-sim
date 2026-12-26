@@ -42,7 +42,7 @@ test('saved looks replace by name, keep valid ids and drop junk', () => {
   assert.equal(list[0].look.fog, 0.7);
   ({ list } = saveUserLook(list, 'Second', DEFAULT_LOOK));
   assert.equal(list.length, 2);
-  assert.throws(() => saveUserLook(list, '   ', DEFAULT_LOOK), /Name the preset/);
+  assert.throws(() => saveUserLook(list, '   ', DEFAULT_LOOK), /Enter a preset name/);
   assert.deepEqual(normalizeUserLooks([{ id: 'Bad Id', name: 'x', look: {} }, { id: 'ok', name: '', look: {} }, null, 'x']), []);
   assert.equal(normalizeUserLooks('nope').length, 0);
 });

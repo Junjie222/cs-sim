@@ -32,7 +32,7 @@ try {
     await row('Rewind by', 1.2, 'section[data-panel=holds]');
     await tap('KeyR', 0, { shiftKey: true });
     await page('export');
-    await row('Save as', 'png', '#editor-export');
+    await row('Format', 'png', '#editor-export');
     const folder = await kit.render(at, at + 0.9);
     const { timing } = JSON.parse(await fs.readFile(path.join(folder, 'timing.json'), 'utf8'));
     for (let index = 1; index < timing.length; index += 4) {

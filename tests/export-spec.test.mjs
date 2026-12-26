@@ -27,9 +27,9 @@ test('the range is the marks, the film, the camera path or the loop, or says why
   const film = { range: { in: 2, out: 8 }, duration: 20 };
   assert.deepEqual(exportSpan('marks', film), { start: 2, end: 8 });
   assert.deepEqual(exportSpan('film', film), { start: 0, end: 20 });
-  assert.match(exportSpan('path', film).error, /two keys/);
+  assert.match(exportSpan('path', film).error, /two keyframes/);
   assert.deepEqual(exportSpan('path', { ...film, camera: { keys: [{ t: 3 }, { t: 5 }, { t: 25 }] } }), { start: 3, end: 20 });
-  assert.match(exportSpan('loop', film).error, /loop/);
+  assert.match(exportSpan('loop', film).error, /Loop/);
   assert.deepEqual(exportSpan('loop', { ...film, loop: { on: true } }), { start: 2, end: 8 });
   assert.match(exportSpan('film', { duration: 0 }).error, /take/);
 });
@@ -43,7 +43,7 @@ test('a blocked export says why', () => {
   assert.match(exportBlocked({ ...spec, format: 'mp4', bytes: 6e7 }, { freeBytes: 5e7 }), /about 60 MB needed/);
   assert.match(exportBlocked({ ...spec, format: 'mp4', bytes: 6e7, layers: ['matte'] }, { freeBytes: 1e8 }), /about 120 MB needed/);
   assert.equal(exportBlocked({ ...spec, format: 'mp4', bytes: 6e7 }, { freeBytes: 1e8 }), null);
-  assert.match(exportBlocked({ ...spec, seconds: 0 }), /in or out mark/);
+  assert.match(exportBlocked({ ...spec, seconds: 0 }), /Mark in or Mark out/);
   assert.match(exportBlocked({ ...spec, seconds: 1000, fps: 1000 }), /Too many frames/);
   assert.match(exportBlocked({ ...spec, format: 'mp4', seconds: 1000 }), /15 minutes/);
   assert.match(exportBlocked({ ...spec, width: 9000 }, { maxSize: 8192 }), /8192/);

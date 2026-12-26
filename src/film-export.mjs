@@ -223,7 +223,7 @@ export function createFilmExport(host) {
           const level = fadeLevel(local / fps, part.clip.duration, part.fadeIn, part.fadeOut);
           return { first, part, time: { seconds: index / fps, duration, level, color } };
         },
-        tell: (pass, frame) => progress?.({ frame, frames, pass: pass + 1, passes: passes.length, layer: EXPORT_LAYERS[passes[pass]]?.label ?? 'Picture', elapsed: (performance.now() - started) / 1000 }),
+        tell: (pass, frame) => progress?.({ frame, frames, pass: pass + 1, passes: passes.length, layer: EXPORT_LAYERS[passes[pass]]?.label ?? 'Video', elapsed: (performance.now() - started) / 1000 }),
       };
       return settings.format === 'png' ? await renderFolder(run) : await renderMovie(run);
     } finally { blender?.dispose(); }
@@ -239,7 +239,7 @@ export function createFilmExport(host) {
       if (saved) error.kept = saved;
       throw error;
     }
-    return result ? { result, note } : { saved, note: passes.length > 1 ? `${note} ${passes.slice(1).map(layer => EXPORT_LAYERS[layer].label).join(', ')} beside it.` : note };
+    return result ? { result, note } : { saved, note: passes.length > 1 ? `${note} ${passes.slice(1).map(layer => EXPORT_LAYERS[layer].label).join(', ')} saved too.` : note };
 
     function compositeFor(layer, options) {
       if (layer || !(hasOverlays(settings) || settings.fadeIn > 0 || settings.fadeOut > 0 || parts.some(part => part.fadeIn || part.fadeOut))) return null;

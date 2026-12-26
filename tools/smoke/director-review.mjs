@@ -120,7 +120,7 @@ try {
   await evaluate(`document.getElementById('video-quick-save').checked || document.getElementById('video-quick-save').click(), true`);
   await evaluate(openPage('export'));
   await setValue('video-resolution', 'custom');
-  await row('Size', '640x360');
+  await row('Custom resolution', '640x360');
   await setValue('video-fps', '60');
   await setValue('video-blend', '1');
   const length = await total();
@@ -146,7 +146,7 @@ try {
   });
 
   await tap('Digit3');
-  await row('Save as', 'png');
+  await row('Format', 'png');
   await check('exportPlain', () => exportMatches('exportPlain', kill - 0.1, kill + 0.1, [0, 0.5, 1]));
   await go(kill);
   await tap('KeyB');
@@ -191,7 +191,7 @@ try {
     range.value = '${value}'; range.dispatchEvent(new Event('input', { bubbles: true }));
     range.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0 })); await wait();
     return { before, during, after: read() }; })()`);
-  await check('escFreezeSlider', async () => held(await sliderDrag('holds', 'Freeze for', 3)));
+  await check('escFreezeSlider', async () => held(await sliderDrag('holds', 'Freeze duration', 3)));
   await check('escSpeedSlider', async () => { await go(kill + 1.5); return held(await sliderDrag('speed', 'Speed', -2)); });
   await check('typedSpeed', async () => {
     const said = await evaluate(`(async () => { const range = document.querySelector('section[data-panel=speed] input[type=range]'), box = range.getBoundingClientRect();
@@ -228,7 +228,7 @@ try {
     await evaluate(openPage('camera'));
     await sleep(300);
     await shot('05-two-cameras');
-    await evaluate(`[...document.querySelectorAll('#editor-camera button')].find(button => button.title === 'Remove this camera and its shots').click(), true`);
+    await evaluate(`[...document.querySelectorAll('#editor-camera button')].find(button => button.title === 'Remove this camera and its cuts').click(), true`);
     const after = await lanes();
     await go(kill + 3.4);
     await sleep(300);
@@ -262,7 +262,7 @@ try {
 
   // A canceled MP4 leaves nothing.
   await evaluate(openPage('export'));
-  await row('Save as', 'mp4');
+  await row('Format', 'mp4');
   await setValue('video-resolution', '1080');
   await row('Range', 'film');
   await check('cancelVideo', async () => {

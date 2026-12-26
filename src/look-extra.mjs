@@ -24,53 +24,53 @@ const lightFields = Object.fromEntries(lightNumbers.flatMap(n => [
   [`light${n}Y`, { ...PLACE, label: `Light ${n} Y` }],
   [`light${n}Z`, { ...PLACE, label: `Light ${n} Z` }],
   [`light${n}Reach`, { min: 0.5, max: 60, step: 0.1, value: 8, own: true, stays: true, label: `Light ${n} reach`, text: metres }],
-  [`light${n}Cone`, { min: 5, max: 180, step: 1, value: 180, own: true, stays: true, label: `Light ${n} cone`, text: value => value >= 180 ? 'All round' : degrees(value) }],
-  [`light${n}Yaw`, { min: -180, max: 180, step: 1, value: 0, wrap: true, own: true, stays: true, label: `Light ${n} turn`, text: degrees }],
-  [`light${n}Pitch`, { min: -90, max: 90, step: 1, value: -45, own: true, stays: true, label: `Light ${n} tilt`, text: degrees }],
+  [`light${n}Cone`, { min: 5, max: 180, step: 1, value: 180, own: true, stays: true, label: `Light ${n} cone`, text: value => value >= 180 ? '360°' : degrees(value) }],
+  [`light${n}Yaw`, { min: -180, max: 180, step: 1, value: 0, wrap: true, own: true, stays: true, label: `Light ${n} yaw`, text: degrees }],
+  [`light${n}Pitch`, { min: -90, max: 90, step: 1, value: -45, own: true, stays: true, label: `Light ${n} pitch`, text: degrees }],
 ]));
 
 export const EXTRA_FIELDS = Object.freeze({
   // The finished picture.
-  brightness: { min: -1, max: 1, step: 0.01, value: 0, own: true, label: 'Brightness' },
+  brightness: { min: -1, max: 1, step: 0.01, value: 0, label: 'Brightness' },
   fade: { ...percent, label: 'Fade' },
   // Focus. The f-stop makes the blur behave like a lens; 0 keeps the simple blur looks had before.
-  fstop: { min: 0, max: 22, step: 0.1, value: 0, own: true, label: 'F-stop', text: value => value ? `f/${one(value)}` : 'Simple' },
-  focusShift: { min: -5, max: 5, step: 0.05, value: 0, own: true, stays: true, label: 'Focus shift', text: value => `${value > 0 ? '+' : ''}${metres(value)}` },
-  bokehSqueeze: { min: 1, max: 2, step: 0.01, value: 1, own: true, label: 'Oval bokeh', text: value => value > 1 ? `${Math.round(value * 100) / 100}×` : 'Round' },
-  bokehGlow: { ...percent, label: 'Bright bokeh' },
+  fstop: { min: 0, max: 22, step: 0.1, value: 0, own: true, label: 'F-stop', text: value => value ? `f/${one(value)}` : 'Off' },
+  focusShift: { min: -5, max: 5, step: 0.05, value: 0, own: true, stays: true, label: 'Focus offset', text: value => `${value > 0 ? '+' : ''}${metres(value)}` },
+  bokehSqueeze: { min: 1, max: 2, step: 0.01, value: 1, own: true, label: 'Anamorphic bokeh', text: value => value > 1 ? `${Math.round(value * 100) / 100}×` : 'Round' },
+  bokehGlow: { ...percent, label: 'Bokeh brightness' },
   // Styles.
-  keepColor: { ...percent, label: 'Keep one colour' },
-  keepRange: { ...percent, value: 0.2, label: 'Colour range' },
+  keepColor: { ...percent, label: 'Selective colour' },
+  keepRange: { ...percent, value: 0.2, label: 'Colour tolerance' },
   dream: { ...percent, label: 'Dream' },
-  vhs: { ...percent, label: 'VHS tape' },
-  cel: { ...percent, label: 'Cel shade' },
-  celSteps: { min: 2, max: 8, step: 1, value: 4, own: true, label: 'Shade steps', text: value => String(Math.round(value)) },
-  ink: { ...percent, label: 'Ink outline' },
+  vhs: { ...percent, label: 'VHS' },
+  cel: { ...percent, label: 'Cel shading' },
+  celSteps: { min: 2, max: 8, step: 1, value: 4, own: true, label: 'Cel shading steps', text: value => String(Math.round(value)) },
+  ink: { ...percent, label: 'Outlines' },
   inkSize: { min: 0.5, max: 4, step: 0.1, value: 1, own: true, label: 'Outline width', text: value => `${one(value)}×` },
   // The world around the highlighted players.
-  worldGrey: { ...percent, label: 'World grey' },
-  worldDark: { ...percent, label: 'World dark' },
-  worldFlat: { ...percent, label: 'World one colour' },
-  worldShade: { ...percent, value: 0.5, label: 'Keep shading' },
-  skyFlat: { ...percent, label: 'Sky one colour' },
+  worldGrey: { ...percent, label: 'Desaturate map' },
+  worldDark: { ...percent, label: 'Darken map' },
+  worldFlat: { ...percent, label: 'Solid map colour' },
+  worldShade: { ...percent, value: 0.5, label: 'Map shading' },
+  skyFlat: { ...percent, label: 'Solid sky colour' },
   // Rain running down the lens.
-  lensRain: { ...percent, label: 'Rain on the lens' },
-  lensDrops: { ...percent, value: 0.5, label: 'Drop size' },
+  lensRain: { ...percent, label: 'Lens rain' },
+  lensDrops: { ...percent, value: 0.5, label: 'Lens drop size' },
   // What a kill sets off.
   killFlash: { ...percent, label: 'Kill flash' },
-  killFlashTime: { min: 0.05, max: 2, step: 0.01, value: 0.35, own: true, label: 'Flash time', text: seconds },
-  killWave: { ...percent, label: 'Kill wave' },
-  waveSpeed: { min: 2, max: 60, step: 0.5, value: 18, own: true, label: 'Wave speed', text: value => `${one(value)} m/s` },
-  waveTime: { min: 0.2, max: 8, step: 0.05, value: 2.5, own: true, label: 'Wave time', text: seconds },
-  killZoom: { ...percent, stays: true, label: 'Zoom on kills' },
-  killShake: { ...percent, stays: true, label: 'Shake on kills' },
+  killFlashTime: { min: 0.05, max: 2, step: 0.01, value: 0.35, own: true, label: 'Flash length', text: seconds },
+  killWave: { ...percent, label: 'Shockwave' },
+  waveSpeed: { min: 2, max: 60, step: 0.5, value: 18, own: true, label: 'Shockwave speed', text: value => `${one(value)} m/s` },
+  waveTime: { min: 0.2, max: 8, step: 0.05, value: 2.5, own: true, label: 'Shockwave length', text: seconds },
+  killZoom: { ...percent, stays: true, label: 'Kill zoom' },
+  killShake: { ...percent, stays: true, label: 'Kill shake' },
   // The feel of the camera.
-  povShake: { ...percent, stays: true, label: 'First-person handheld' },
-  povShakePace: { min: 0.3, max: 3, step: 0.05, value: 1, own: true, stays: true, label: 'Handheld pace', text: value => `${Math.round(value * 100) / 100}×` },
-  aimSmooth: { ...percent, stays: true, label: 'Smooth the aim' },
-  strafeLean: { ...percent, stays: true, label: 'Lean with strafes' },
-  viewKick: { min: 0, max: 2, step: 0.01, value: 1, own: true, stays: true, label: 'Recoil on the view' },
-  jolt: { ...percent, stays: true, label: 'Shake from shots' },
+  povShake: { ...percent, stays: true, label: 'First person shake' },
+  povShakePace: { min: 0.3, max: 3, step: 0.05, value: 1, own: true, stays: true, label: 'First person shake speed', text: value => `${Math.round(value * 100) / 100}×` },
+  aimSmooth: { ...percent, stays: true, label: 'Aim smoothing' },
+  strafeLean: { ...percent, stays: true, label: 'Strafe roll' },
+  viewKick: { min: 0, max: 2, step: 0.01, value: 1, own: true, stays: true, label: 'View recoil' },
+  jolt: { ...percent, stays: true, label: 'Gunshot shake' },
   // Film lights.
   ...lightFields,
   lightBeams: { ...percent, stays: true, label: 'Light beams' },
@@ -85,8 +85,8 @@ export const EXTRA_COLORS = Object.freeze({
   killFlashColor: '#ffffff', waveColor: '#ffb050', ...Object.fromEntries(lightNumbers.map(n => [`light${n}Color`, LIGHT_COLORS[n - 1]])),
 });
 export const EXTRA_COLOR_LABELS = Object.freeze({
-  fadeColor: 'Fade colour', keepHue: 'Kept colour', inkColor: 'Outline colour', worldColor: 'World colour', skyColor: 'Sky colour', xrayColor: 'Through-wall colour',
-  killFlashColor: 'Flash colour', waveColor: 'Wave colour', ...Object.fromEntries(lightNumbers.map(n => [`light${n}Color`, `Light ${n} colour`])),
+  fadeColor: 'Fade colour', keepHue: 'Colour to keep', inkColor: 'Outline colour', worldColor: 'Map colour', skyColor: 'Sky colour', xrayColor: 'X-ray colour',
+  killFlashColor: 'Flash colour', waveColor: 'Shockwave colour', ...Object.fromEntries(lightNumbers.map(n => [`light${n}Color`, `Light ${n} colour`])),
 });
 
 export const SHADER_LIMIT = 24000;
@@ -105,15 +105,15 @@ const FOCUS_ON = /^(?:distance|player|weapon|bot:(?:\d|1[7-9]|[2-9]\d))$/;
  */
 const choice = (label, options, more = {}) => ({ label, options, value: options[0][0], clean: value => options.some(([id]) => id === value) ? value : undefined, ...more });
 export const LOOK_CHOICES = Object.freeze({
-  focusOn: choice('Focus on', [['distance', 'Distance'], ['player', 'The player'], ['weapon', 'The gun']], { stays: true, clean: value => FOCUS_ON.test(value ?? '') ? value : undefined }),
+  focusOn: choice('Focus on', [['distance', 'Distance'], ['player', 'Player'], ['weapon', 'Weapon']], { stays: true, clean: value => FOCUS_ON.test(value ?? '') ? value : undefined }),
   focusBone: choice('Body part', [['head', 'Head'], ['chest', 'Chest'], ['hips', 'Hips'], ['handR', 'Right hand']], { stays: true }),
   bokeh: choice('Bokeh shape', [['round', 'Round'], ['5', '5 blades'], ['6', '6 blades'], ['8', '8 blades']]),
-  cast: choice('Highlight', [['all', 'Everyone'], ['player', 'The player'], ['bots', 'The bots'], ['focus', 'Who is in focus']]),
-  xray: choice('Through walls', [['off', 'Off'], ['tint', 'In one colour'], ['full', 'As they are']]),
-  waveStyle: choice('Wave', [['colour', 'Colour comes back'], ['drain', 'Colour drains'], ['light', 'Ring of light'], ['white', 'White world']]),
-  killCue: choice('Which kills', [['all', 'All'], ['headshots', 'Headshots'], ['last', 'The last one']]),
-  lightningCue: choice('Lightning', [['free', 'At random'], ['kills', 'On kills']]),
-  ...Object.fromEntries(lightNumbers.map(n => [`light${n}On`, choice(`Light ${n} moves with`, [['world', 'Nothing'], ['camera', 'The camera'], ['player', 'The player']], { stays: true })])),
+  cast: choice('Highlight players', [['all', 'All'], ['player', 'Player'], ['bots', 'Bots'], ['focus', 'In focus']]),
+  xray: choice('X-ray', [['off', 'Off'], ['tint', 'Solid colour'], ['full', 'Normal']]),
+  waveStyle: choice('Shockwave style', [['colour', 'Restore colour'], ['drain', 'Remove colour'], ['light', 'Light ring'], ['white', 'White world']]),
+  killCue: choice('Kills', [['all', 'All'], ['headshots', 'Headshots'], ['last', 'Last kill']]),
+  lightningCue: choice('Lightning', [['free', 'Random'], ['kills', 'On kills']]),
+  ...Object.fromEntries(lightNumbers.map(n => [`light${n}On`, choice(`Light ${n} attached to`, [['world', 'None'], ['camera', 'Camera'], ['player', 'Player']], { stays: true })])),
   hide: { label: 'Hidden', value: '', stays: true, clean: cleanHide },
   shader: { label: 'Special effect', value: '', clean: value => typeof value === 'string' && value.length <= SHADER_LIMIT ? value.replace(/\r\n?/g, '\n') : undefined },
 });
@@ -149,10 +149,10 @@ export function feelIsNeutral(look) {
 
 /** Looks made of these settings, for the preset list. */
 export const EXTRA_PRESETS = Object.freeze({
-  redNoir: { name: 'Noir, one colour', saturation: 1, contrast: 1.28, vignette: 0.5, grain: 0.28, exposure: 0.95, keepColor: 1, keepHue: '#c8281e', keepRange: 0.15 },
+  redNoir: { name: 'Noir, selective colour', saturation: 1, contrast: 1.28, vignette: 0.5, grain: 0.28, exposure: 0.95, keepColor: 1, keepHue: '#c8281e', keepRange: 0.15 },
   dream: { name: 'Dream', dream: 0.7, bloom: 0.4, bloomSize: 0.8, saturation: 1.06, contrast: 0.92, temperature: 0.08, vignette: 0.15 },
-  vhs: { name: 'VHS tape', vhs: 0.75, saturation: 1.12, contrast: 1.05, grain: 0.22, vignette: 0.2 },
-  cel: { name: 'Cel shade', cel: 0.85, celSteps: 4, ink: 0.9, saturation: 1.25, contrast: 1.06 },
+  vhs: { name: 'VHS', vhs: 0.75, saturation: 1.12, contrast: 1.05, grain: 0.22, vignette: 0.2 },
+  cel: { name: 'Cel shading', cel: 0.85, celSteps: 4, ink: 0.9, saturation: 1.25, contrast: 1.06 },
   whiteWorld: { name: 'White world', worldFlat: 0.92, worldColor: '#ffffff', worldShade: 0.55, worldGrey: 1, skyFlat: 1, skyColor: '#ffffff', contrast: 1.05 },
   greyWorld: { name: 'Grey world', worldGrey: 1, worldDark: 0.25, contrast: 1.12, vignette: 0.3 },
 });

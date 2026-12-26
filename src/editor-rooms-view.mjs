@@ -1,6 +1,7 @@
 // Builds the rooms of the properties panel (editor-rooms.mjs): a page per room, its folds, and every section put where the table says.
 // Which folds are open is kept in the browser. editor-shell.mjs owns the tabs and calls this.
 import { foldFor, foldValue, placeOf, ROOMS } from './editor-rooms.mjs';
+import { FOLD_WORDS, SETTING_WORDS } from './editor-words.mjs';
 
 const el = (tag, className, props = {}) => Object.assign(document.createElement(tag), className ? { className } : {}, props);
 
@@ -16,7 +17,7 @@ export function createRoomsView({ $, stored, keep, changed }) {
     const page = $(`editor-${room.id}`);
     const foot = page.querySelector('.ed-export-foot');
     pages.set(room.id, page);
-    for (const { id, title, open = false, plain = false, mixed = false, parts } of room.folds) {
+    for (const { id, title, open = false, plain = false, parts } of room.folds) {
       const node = el(plain ? 'div' : 'details', plain ? 'ed-fold is-plain' : 'ed-fold');
       node.dataset.foldId = id;
       const body = el('div', 'ed-fold-body');
@@ -35,7 +36,7 @@ export function createRoomsView({ $, stored, keep, changed }) {
       }
       node.append(body);
       page.insertBefore(node, foot);
-      folds.set(id, { id, room: room.id, node, body, value, parts, mixed, plain, title });
+      folds.set(id, { id, room: room.id, node, body, value, parts, plain, title });
     }
   }
 
@@ -49,12 +50,12 @@ export function createRoomsView({ $, stored, keep, changed }) {
   for (const section of document.querySelectorAll('.inspector [data-panel]')) put(section);
   $('ed-sections')?.remove();
 
-  /** After a section came, went or was hidden: the first one of a fold needs no title under the fold's own, and an empty fold is away. */
+  /** After a section came, went or was hidden: a fold's own section needs no title under the fold's, and an empty fold is away. */
   function tidy() {
-    for (const { node, body, mixed } of folds.values()) {
+    for (const { node, body, parts } of folds.values()) {
       let first = true;
       for (const section of body.children) {
-        const lead = !section.hidden && first && !mixed;
+        const lead = !section.hidden && first && section.dataset.panel === parts[0];
         if (!section.hidden) first = false;
         section.classList.toggle('is-lead', lead);
       }
@@ -86,16 +87,26 @@ export function createRoomsView({ $, stored, keep, changed }) {
   return { put, tidy, values, open,
     /** Whether somebody looking at the panel sees this fold open. */
     showing: id => { const fold = folds.get(placeOf(id)?.fold); return Boolean(fold && !pages.get(fold.room).hidden && !fold.node.hidden && (fold.plain || fold.node.open)); },
-    /** Every control with a name that is there to be used, for the search: { label, group, control, fold }. */
+    /** Every tab, section and control with a name that is there to be used, for the search: { label, group, words, row, fold }. */
     controls() {
       const rows = [];
-      for (const fold of folds.values()) {
-        const group = [ROOMS.find(room => room.id === fold.room).label, fold.title].filter(Boolean).join(' › ');
-        for (const section of fold.body.children) {
-          for (const row of section.querySelectorAll('.look, .check, .ed-row')) {
-            // A setting that can have keys has its diamond before the name.
-            const label = row.matches('.check') ? row.textContent.trim() : [...row.querySelectorAll('span')].map(node => node.textContent.trim()).find(Boolean);
-            if (label && !hiddenIn(row, fold.body)) rows.push({ label, group, row, fold: fold.id });
+      for (const room of ROOMS) {
+        rows.push({ label: room.label, group: room.tab === false ? 'Page' : 'Tab', words: FOLD_WORDS[room.id] ?? '', fold: room.id });
+        for (const { id, title } of room.folds) {
+          const fold = folds.get(id);
+          if (fold.node.hidden) continue;
+          if (!fold.plain) rows.push({ label: title, group: room.label, words: FOLD_WORDS[id] ?? '', row: fold.node, fold: id });
+          const group = [room.label, !fold.plain && title].filter(Boolean).join(' › ');
+          for (const section of fold.body.children) {
+            if (section.hidden) continue;
+            const head = section.querySelector('.ed-sec-head > span')?.textContent;
+            if (head && !section.classList.contains('is-lead') && head !== title) rows.push({ label: head, group, words: FOLD_WORDS[head] ?? '', row: section, fold: id });
+            for (const row of section.querySelectorAll('.look, .check, .ed-row, .ed-buttons > button')) {
+              // A setting that can have keyframes has its diamond before the name; a small text beside a name is not part of it.
+              const label = row.matches('button') ? row.dataset.command ? '' : row.textContent.trim()
+                : row.matches('.check') ? (row.querySelector('.ed-check-text')?.firstChild ?? row).textContent.trim() : [...row.querySelectorAll('span')].map(node => node.textContent.trim()).find(Boolean);
+              if (label && !hiddenIn(row, fold.body)) rows.push({ label, group, words: SETTING_WORDS[label] ?? '', row, fold: id });
+            }
           }
         }
       }

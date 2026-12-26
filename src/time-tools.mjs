@@ -29,7 +29,7 @@ export function createTimeTools({ $, editor, shell, clips, rate, soundMode, back
   /** "Shift+B turns it off." for the key that command has now, or nothing when it has none. */
   const hint = (id, what) => { const key = keymap.keys(id).find(Boolean); return key ? ` ${keyName(key)} ${what}.` : ''; };
 
-  const wentToo = ({ dropped }) => dropped ? ` ${dropped} ${dropped === 1 ? 'key or marker' : 'keys and markers'} in the part that left went with it.` : '';
+  const wentToo = ({ dropped }) => dropped ? ` ${dropped} ${dropped === 1 ? 'keyframe or marker' : 'keyframes and markers'} removed.` : '';
   /** Applies a change of time and brings its lane on screen. `said` is told, with what went with a cut; as a function it is asked after the edit. */
   function bend(label, next, said, options) {
     const done = editor.editTime(label, next, options);
@@ -54,66 +54,66 @@ export function createTimeTools({ $, editor, shell, clips, rate, soundMode, back
   // ── Speed ──
   function recipe(id) {
     const { name } = SPEED_RECIPES[id];
-    bend(`${name} slow motion`, applySpeedRecipe(time(), id, takeNow(), editor.clock.takeSeconds), () => `${name} at ${formatTime(now())}.${hint('timeClear', 'takes it away')}`);
+    bend(`${name} slow motion`, applySpeedRecipe(time(), id, takeNow(), editor.clock.takeSeconds), () => `${name} at ${formatTime(now())}.${hint('timeClear', 'resets it')}`);
   }
   function setSpeed(v) {
     const key = speedKeyHere();
-    bend(key ? 'Speed' : 'Add speed key', putSpeedKey(time(), key?.t ?? takeNow(), v), '', { gesture: 'speed' });
+    bend(key ? 'Speed' : 'Add speed keyframe', putSpeedKey(time(), key?.t ?? takeNow(), v), '', { gesture: 'speed' });
   }
   let freezeSeconds = 1;
   const rewind = { back: 1, speed: 2, again: 1 };
   function freezeHere() {
-    if (holdHere()) { shell.openPage('holds'); return notify('The film already stops here. Set for how long under Time, Freeze and rewind.'); }
+    if (holdHere()) { shell.openPage('holds'); return notify('There is already a freeze here.'); }
     const at = formatTime(now());
-    bend('Freeze', addFreeze(time(), takeNow(), freezeSeconds), `Frozen for ${freezeSeconds.toFixed(2)} s from ${at}. Key the camera at both ends to fly around the moment.`);
+    bend('Freeze', addFreeze(time(), takeNow(), freezeSeconds), `Freeze frame at ${at}, ${freezeSeconds.toFixed(2)} s.`);
   }
   function rewindHere() {
-    if (holdHere()) { shell.openPage('holds'); return notify('The film already stops here. Pick another moment to rewind from.'); }
-    if (takeNow() < REWIND_RANGE.back[0]) return notify('There is nothing before this to rewind to.');
+    if (holdHere()) { shell.openPage('holds'); return notify('There is already a freeze or rewind here.'); }
+    if (takeNow() < REWIND_RANGE.back[0]) return notify('There is nothing to rewind here.');
     const at = formatTime(now());
-    bend('Rewind', addRewind(time(), takeNow(), rewind), `Rewinds ${rewind.back.toFixed(1)} s from ${at}, then plays it again.`);
+    bend('Rewind', addRewind(time(), takeNow(), rewind), `Rewind at ${at}, ${rewind.back.toFixed(1)} s.`);
   }
   /** The freeze or rewind under the playhead goes, else the speed keys that make the slow motion around it. */
   function clearHere() {
     const hold = holdHere();
     if (hold) return bend(`Remove ${hold.kind}`, dropHold(time(), hold.id), `Removed the ${hold.kind}.`);
     const around = slowMotionAround(time(), takeNow());
-    if (!around.length) return notify('The film runs at normal speed here.');
-    bend('Remove slow motion', dropSpeedKeys(time(), around), 'Back to normal speed here.');
+    if (!around.length) return notify('The speed is already normal here.');
+    bend('Reset speed', dropSpeedKeys(time(), around), 'Speed reset.');
   }
 
   // ── Length ──
   const marks = () => rangeSpan(editor.film.range, editor.duration);
   function keep(label, ranges, said) {
     const result = keepFilm(editor.clock, ranges);
-    if (!result) return notify('Nothing would be left of the film.');
+    if (!result) return notify('Nothing would be left of the video.');
     const before = editor.duration;
     const done = bend(label, result.time);
-    if (!done) return notify('The film already is just that.');
-    notify(`${said}${wentToo(done)} The film is ${formatTime(editor.duration)} long now, was ${formatTime(before)}. Undo puts it back.`);
+    if (!done) return notify('There is nothing to trim.');
+    notify(`${said}${wentToo(done)} Length: ${formatTime(editor.duration)}, was ${formatTime(before)}.`);
   }
-  const needMarks = what => {
+  const needMarks = () => {
     if (editor.film.range) return true;
-    notify(`Mark the part to ${what} first:${hint('markIn', 'at its start')}${hint('markOut', 'at its end')}`);
+    notify('Set Mark in and Mark out first.');
     return false;
   };
   function trimToMarks() {
     const { start, end } = marks();
-    if (needMarks('keep')) keep('Trim to the marks', [[start, end]], 'Trimmed to the marks.');
+    if (needMarks()) keep('Trim to in/out', [[start, end]], 'Trimmed.');
   }
   function cutMarks() {
     const { start, end } = marks();
-    if (needMarks('cut out')) keep('Cut out the marked part', [[0, start], [end, editor.duration]].filter(([from, to]) => to - from > TICK), 'Cut out the marked part.');
+    if (needMarks()) keep('Cut in to out', [[0, start], [end, editor.duration]].filter(([from, to]) => to - from > TICK), 'Cut.');
   }
   function onlyKills() {
     const ranges = clips('kills');
-    if (!ranges.length) return notify(clips('movement').length ? 'No kills in this film. Only the movement keeps its bhops and bugs.' : 'No kills in this film.');
-    keep('Keep only the kills', ranges, 'Kept the parts around the kills.');
+    if (!ranges.length) return notify('There are no kills in this video.');
+    keep('Keep only kills', ranges, 'Kept only kills.');
   }
   function onlyMovement() {
     const ranges = clips('movement');
-    if (!ranges.length) return notify('No bhops, jumpbugs or edgebugs in this film.');
-    keep('Keep only the movement', ranges, 'Kept the parts with bhops, jumpbugs and edgebugs.');
+    if (!ranges.length) return notify('There are no bhops, jumpbugs or edgebugs in this video.');
+    keep('Keep only movement', ranges, 'Kept only movement.');
   }
 
   // ── Loop, markers, typed times, preview speed ──
@@ -131,21 +131,21 @@ export function createTimeTools({ $, editor, shell, clips, rate, soundMode, back
   }
   function addMarker() {
     const { markers } = editor.film;
-    if (markerAt(markers, now())) return notify('There is a marker here already. Rename it under Time, Markers.');
+    if (markerAt(markers, now())) return notify('There is already a marker here.');
     const name = freeMarkerName(markers);
-    if (editor.editMarkers('Add marker', putMarker(markers, now(), name))) notify(`${name} at ${formatTime(now())}. Name it under Time, Markers.`);
+    if (editor.editMarkers('Add marker', putMarker(markers, now(), name))) notify(`${name} at ${formatTime(now())}.`);
   }
   const dropMarker = marker => editor.editMarkers('Remove marker', editor.film.markers.filter(other => other !== marker));
   function jumpMarker(direction) {
     const times = editor.film.markers.map(marker => marker.t);
     const next = direction > 0 ? times.find(t => t > now() + 1e-3) : times.findLast(t => t < now() - 1e-3);
-    if (next === undefined) return notify(times.length ? `No ${direction > 0 ? 'later' : 'earlier'} marker.` : `No markers yet.${hint('markerAdd', 'puts one at the playhead')}`);
+    if (next === undefined) return notify(times.length ? `No ${direction > 0 ? 'next' : 'previous'} marker.` : `No markers.${hint('markerAdd', 'adds one')}`);
     editor.seek(next);
   }
   function stepRate(direction) {
     const values = [...rate.options].map(option => Number(option.value)).sort((a, b) => a - b);
     const next = values[values.indexOf(Number(rate.value)) + direction];
-    if (next === undefined) return notify(`That is the ${direction > 0 ? 'fastest' : 'slowest'} preview.`);
+    if (next === undefined) return notify(`This is the ${direction > 0 ? 'fastest' : 'slowest'} preview.`);
     rate.value = String(next);
     rate.dispatchEvent(new Event('change', { bubbles: true }));
     notify(`Preview speed ${next}×.`);
@@ -153,7 +153,7 @@ export function createTimeTools({ $, editor, shell, clips, rate, soundMode, back
   /** The film second a typed time means, inside the film, or null after saying what can be typed. */
   function typed(text) {
     const t = parseTime(text, { now: now(), atTick: tick => editor.clock.filmAt(tick * TICK) });
-    if (t === null) { notify('Type a time like 1:23.5, 12.25, +1.5, -0.25 or t1234 (a tick of the take).'); return null; }
+    if (t === null) { notify('Enter a time like 1:23.5, 12.25, +1.5, -0.25 or t1234 (tick).'); return null; }
     return Math.min(editor.duration, Math.max(0, t));
   }
   /** The timecode turns into a field you type in. */
@@ -161,7 +161,7 @@ export function createTimeTools({ $, editor, shell, clips, rate, soundMode, back
     const box = $('clock');
     if (!editor.enabled() || box.querySelector('input')) return;
     const input = el('input', 'ed-tc-input', { type: 'text', value: formatTime(now(), 3), spellcheck: false, autocomplete: 'off' });
-    input.setAttribute('aria-label', 'Go to a time');
+    input.setAttribute('aria-label', 'Go to time');
     let done = false;
     const close = go => {
       if (done) return;
@@ -182,7 +182,7 @@ export function createTimeTools({ $, editor, shell, clips, rate, soundMode, back
     input.focus();
     input.select();
   }
-  $('clock').title = 'Click to type a time';
+  $('clock').title = 'Go to time';
   $('clock').addEventListener('click', event => { if (event.target.tagName !== 'INPUT') typeTime(); });
 
   const SPEED = { group: 'Time', menu: 'time', section: 'speed' };
@@ -191,29 +191,29 @@ export function createTimeTools({ $, editor, shell, clips, rate, soundMode, back
   const LOOP = { group: 'Timeline', menu: 'time', section: 'loop' };
   const MARKERS = { group: 'Timeline', menu: 'time', section: 'markers' };
   registry.commands.add(
-    { ...SPEED, id: 'timeDip', label: 'Slow motion here', keys: ['KeyB'], keywords: 'dip slowmo slow-mo ramp', run: () => recipe('dip') },
-    { ...SPEED, id: 'timeSnap', label: 'Snap slow motion', keywords: 'recipe ramp', run: () => recipe('snap') },
-    { ...SPEED, id: 'timeSlam', label: 'Slam slow motion', keywords: 'recipe ramp stop', run: () => recipe('slam') },
-    { ...SPEED, id: 'timeDrift', label: 'Drift slow motion', keywords: 'recipe ramp ease', run: () => recipe('drift') },
-    { ...SPEED, id: 'timeVelocity', label: 'Velocity ramp here', keywords: 'recipe fast slow edit', run: () => recipe('velocity') },
-    { ...SPEED, id: 'timeEnding', label: 'Slow ending from here', keywords: 'recipe ramp outro', run: () => recipe('ending') },
-    { ...HOLD, id: 'timeFreeze', label: 'Freeze here', keys: ['KeyF'], keywords: 'frozen moment pause stop hold bullet time', run: freezeHere },
-    { ...HOLD, id: 'timeRewind', label: 'Rewind from here', keys: ['Shift+KeyR'], keywords: 'reverse back replay again', run: rewindHere },
-    { ...HOLD, id: 'timeReverse', label: 'Play the film backwards', keywords: 'reverse', checked: () => Boolean(time()?.reverse),
-      run: () => bend(time()?.reverse ? 'Play forwards' : 'Play backwards', toggleReverse(time()), time()?.reverse ? 'The film plays forwards again.' : 'The film plays backwards.') },
-    { ...HOLD, id: 'timeClear', label: 'Normal speed here', keys: ['Shift+KeyB'], keywords: 'remove clear slow motion freeze', when: () => Boolean(time()), run: clearHere },
-    { ...LENGTH, id: 'trimToMarks', label: 'Trim the film to the marks', keys: ['Shift+KeyT'], keywords: 'crop shorten in out', run: trimToMarks },
-    { ...LENGTH, id: 'cutMarks', label: 'Cut out the marked part', keywords: 'remove delete ripple in out', run: cutMarks },
-    { ...LENGTH, id: 'onlyKills', label: 'Keep only the kills', keywords: 'frags montage cut', run: onlyKills },
-    { ...LENGTH, id: 'onlyMovement', label: 'Keep only the movement', keywords: 'bhop bunny hop jumpbug edgebug strafe montage cut', run: onlyMovement },
-    { ...LENGTH, id: 'wholeTake', label: 'Bring back the whole take', keywords: 'untrim restore', when: () => Boolean(time()?.parts), run: () => bend('Whole take', wholeTake(time()), 'The whole take is back.') },
+    { ...SPEED, id: 'timeDip', label: 'Slow motion', keys: ['KeyB'], keywords: 'dip slowmo slow-mo ramp', run: () => recipe('dip') },
+    { ...SPEED, id: 'timeSnap', label: 'Slow motion: snap', keywords: 'recipe ramp', run: () => recipe('snap') },
+    { ...SPEED, id: 'timeSlam', label: 'Slow motion: slam', keywords: 'recipe ramp stop', run: () => recipe('slam') },
+    { ...SPEED, id: 'timeDrift', label: 'Slow motion: drift', keywords: 'recipe ramp ease', run: () => recipe('drift') },
+    { ...SPEED, id: 'timeVelocity', label: 'Speed ramp', keywords: 'recipe fast slow edit', run: () => recipe('velocity') },
+    { ...SPEED, id: 'timeEnding', label: 'Slow motion to the end', keywords: 'recipe ramp outro', run: () => recipe('ending') },
+    { ...HOLD, id: 'timeFreeze', label: 'Freeze frame', keys: ['KeyF'], keywords: 'frozen moment pause stop hold bullet time', run: freezeHere },
+    { ...HOLD, id: 'timeRewind', label: 'Rewind', keys: ['Shift+KeyR'], keywords: 'reverse back replay again', run: rewindHere },
+    { ...HOLD, id: 'timeReverse', label: 'Reverse video', keywords: 'reverse', checked: () => Boolean(time()?.reverse),
+      run: () => bend(time()?.reverse ? 'Reverse off' : 'Reverse on', toggleReverse(time()), time()?.reverse ? 'Reverse off.' : 'Reverse on.') },
+    { ...HOLD, id: 'timeClear', label: 'Reset speed', keys: ['Shift+KeyB'], keywords: 'remove clear slow motion freeze', when: () => Boolean(time()), run: clearHere },
+    { ...LENGTH, id: 'trimToMarks', label: 'Trim to in/out', keys: ['Shift+KeyT'], keywords: 'crop shorten in out', run: trimToMarks },
+    { ...LENGTH, id: 'cutMarks', label: 'Cut in to out', keywords: 'remove delete ripple in out', run: cutMarks },
+    { ...LENGTH, id: 'onlyKills', label: 'Keep only kills', keywords: 'frags montage cut', run: onlyKills },
+    { ...LENGTH, id: 'onlyMovement', label: 'Keep only movement', keywords: 'bhop bunny hop jumpbug edgebug strafe montage cut', run: onlyMovement },
+    { ...LENGTH, id: 'wholeTake', label: 'Restore full take', keywords: 'untrim restore', when: () => Boolean(time()?.parts), run: () => bend('Full take', wholeTake(time()), 'Full take restored.') },
     { ...LOOP, id: 'loopToggle', label: 'Loop playback', keys: ['KeyL'], keywords: 'repeat', checked: () => Boolean(editor.film.loop?.on), run: toggleLoop },
-    { ...LOOP, id: 'loopIn', label: 'Loop from here', keys: ['Shift+BracketLeft'], run: () => setLoopEnd('in', now()) },
-    { ...LOOP, id: 'loopOut', label: 'Loop to here', keys: ['Shift+BracketRight'], run: () => setLoopEnd('out', now()) },
+    { ...LOOP, id: 'loopIn', label: 'Set loop start', keys: ['Shift+BracketLeft'], run: () => setLoopEnd('in', now()) },
+    { ...LOOP, id: 'loopOut', label: 'Set loop end', keys: ['Shift+BracketRight'], run: () => setLoopEnd('out', now()) },
     { ...MARKERS, id: 'markerAdd', label: 'Add marker', keys: ['Shift+KeyM'], keywords: 'flag note', run: addMarker },
     { ...MARKERS, id: 'markerPrev', label: 'Previous marker', keys: ['Ctrl+ArrowLeft'], run: () => jumpMarker(-1) },
     { ...MARKERS, id: 'markerNext', label: 'Next marker', keys: ['Ctrl+ArrowRight'], run: () => jumpMarker(1) },
-    { ...MARKERS, id: 'goToTime', label: 'Go to a time…', keys: ['KeyG'], keywords: 'timecode jump tick', run: typeTime },
+    { ...MARKERS, id: 'goToTime', label: 'Go to time…', keys: ['KeyG'], keywords: 'timecode jump tick', run: typeTime },
     { id: 'previewSlower', label: 'Slower preview', group: 'Timeline', keys: ['Shift+Comma'], keywords: 'playback speed', run: () => stepRate(-1) },
     { id: 'previewFaster', label: 'Faster preview', group: 'Timeline', keys: ['Shift+Period'], keywords: 'playback speed 8x 4x', run: () => stepRate(1) },
   );
@@ -221,7 +221,7 @@ export function createTimeTools({ $, editor, shell, clips, rate, soundMode, back
   registry.lanes.add(createTimeLane({ editor, openPage: fold => shell.openPage(fold) }));
 
   // ── The Time page ── (what depends on the playhead is only written again when it changed)
-  let speed, ease, speedNote, removeSpeed;
+  let speed, ease, removeSpeed;
   let shownSpeed = '';
   const log = Math.log2;
   function showSpeed() {
@@ -235,25 +235,22 @@ export function createTimeTools({ $, editor, shell, clips, rate, soundMode, back
     speed.set(log(v), { disabled: !on });
     ease.set(key?.ease ?? 'smooth', { disabled: !on || !key });
     removeSpeed.disabled = !on || !key;
-    speedNote.textContent = count === 1 ? 'With one key the whole film runs at its speed. Key another moment to ramp between them.'
-      : key ? 'The playhead is on a speed key.' : count ? 'Moving the slider adds a key here.' : 'A recipe slows the moment under the playhead.';
   }
-  registry.panels.add({ id: 'speed', page: 'time', title: 'Speed at the playhead', order: 10,
+  registry.panels.add({ id: 'speed', page: 'time', title: 'Speed', order: 10,
     build(host) {
-      speed = slider({ label: 'Speed', min: log(SPEED_RANGE.min), max: log(SPEED_RANGE.max), step: 0.01, value: 0, reset: 0, title: 'Keys the speed at the playhead. Double click for normal speed.',
+      speed = slider({ label: 'Speed', min: log(SPEED_RANGE.min), max: log(SPEED_RANGE.max), step: 0.01, value: 0, reset: 0, title: 'Adds a speed keyframe at the playhead. Double click for normal speed.',
         format: value => speedText(2 ** value), typed: { show: value => 2 ** value, read: log }, input: value => setSpeed(Math.abs(value) < 0.03 ? 1 : Math.round(2 ** value * 1000) / 1000) });
-      ease = select({ label: 'To the next key', options: [['smooth', 'Eased'], ['linear', 'Even ramp'], ['hold', 'Jump at the next key']], change(value) {
+      ease = select({ label: 'Easing', options: [['smooth', 'Eased'], ['linear', 'Linear'], ['hold', 'Hold']], change(value) {
         const key = speedKeyHere();
-        if (key) bend('Speed ease', easeSpeedKey(time(), key.t, value));
+        if (key) bend('Speed easing', easeSpeedKey(time(), key.t, value));
       } });
-      speedNote = note('');
       const recipes = buttons(Object.entries(SPEED_RECIPES).map(([id, { name, title }]) => ({ text: name, title, run: () => { if (editor.enabled()) recipe(id); } })), { columns: 3 });
-      const remove = buttons([{ text: 'Remove key', danger: true, title: 'Remove the speed key at the playhead', run() {
+      const remove = buttons([{ text: 'Remove keyframe', danger: true, title: 'Remove the speed keyframe at the playhead', run() {
         const key = speedKeyHere();
-        if (key) bend('Remove speed key', dropSpeedKeys(time(), [key.t]), 'Removed the speed key.');
+        if (key) bend('Remove speed keyframe', dropSpeedKeys(time(), [key.t]), 'Removed the speed keyframe.');
       } }]);
       [removeSpeed] = remove.children;
-      host.append(speed.el, ease.el, remove, recipes, buttons([{ text: 'Normal speed here', command: 'timeClear', title: 'Takes the slow motion, freeze or rewind at the playhead away' }]), speedNote);
+      host.append(speed.el, ease.el, remove, recipes, buttons([{ text: 'Reset speed', command: 'timeClear', title: 'Remove slow motion, freeze or rewind at the playhead' }]));
     },
     // The film may be the same and the slider not, after a drag that was given up.
     refresh: () => { shownSpeed = ''; showSpeed(); }, tick: showSpeed });
@@ -271,7 +268,7 @@ export function createTimeTools({ $, editor, shell, clips, rate, soundMode, back
     back.set(shown.back, { disabled: !on });
     backSpeed.set(shown.speed, { disabled: !on });
     again.set(shown.again, { disabled: !on });
-    holdNote.textContent = hold ? `The sliders change the ${hold.kind} at the playhead.` : 'During a freeze the take stands still and the camera keeps moving.';
+    holdNote.textContent = hold ? `Editing the ${hold.kind} at the playhead` : '';
   }
   function holdChange(kind, label, change) {
     const hold = holdHere();
@@ -282,20 +279,20 @@ export function createTimeTools({ $, editor, shell, clips, rate, soundMode, back
       const seconds = value => `${value.toFixed(2)} s`;
       const rewindSlider = (label, name, title, options) => slider({ label, ...options, value: rewind[name], reset: rewind[name],
         input: value => { rewind[name] = value; holdChange('rewind', title, { [name]: value }); } });
-      freeze = slider({ label: 'Freeze for', min: 0.1, max: 10, step: 0.05, value: freezeSeconds, reset: 1, format: seconds,
-        input: value => { freezeSeconds = value; holdChange('freeze', 'Freeze length', { seconds: value }); } });
-      back = rewindSlider('Rewind by', 'back', 'Rewind length', { min: 0.2, max: 8, step: 0.1, format: seconds });
+      freeze = slider({ label: 'Freeze duration', min: 0.1, max: 10, step: 0.05, value: freezeSeconds, reset: 1, format: seconds,
+        input: value => { freezeSeconds = value; holdChange('freeze', 'Freeze duration', { seconds: value }); } });
+      back = rewindSlider('Rewind length', 'back', 'Rewind length', { min: 0.2, max: 8, step: 0.1, format: seconds });
       backSpeed = rewindSlider('Rewind speed', 'speed', 'Rewind speed', { min: 0.25, max: 8, step: 0.25, format: speedText });
-      again = rewindSlider('Then play at', 'again', 'Speed after the rewind', { min: 0.1, max: 2, step: 0.05, format: speedText });
+      again = rewindSlider('Replay speed', 'again', 'Replay speed', { min: 0.1, max: 2, step: 0.05, format: speedText });
       holdNote = note('');
-      host.append(buttons([{ text: 'Freeze', command: 'timeFreeze', title: 'The take stands still, the camera keeps moving' },
-        { text: 'Rewind', command: 'timeRewind', title: 'Run back from here and show it again' }]), freeze.el, back.el, backSpeed.el, again.el,
-        buttons([{ text: 'Whole film backwards', command: 'timeReverse' }]), holdNote);
+      host.append(buttons([{ text: 'Freeze', command: 'timeFreeze', title: 'Freeze the take; the camera keeps moving' },
+        { text: 'Rewind', command: 'timeRewind', title: 'Play back in reverse, then again' }]), freeze.el, back.el, backSpeed.el, again.el,
+        buttons([{ text: 'Reverse video', command: 'timeReverse' }]), holdNote);
     },
     refresh: () => { shownHold = ''; showHold(); }, tick: showHold });
 
   let lengthNote, inField, outField, lengthField;
-  registry.panels.add({ id: 'length', page: 'time', title: 'Length', order: 30,
+  registry.panels.add({ id: 'length', page: 'time', title: 'Trim', order: 30,
     build(host) {
       const setMarks = (label, start, end) => {
         if (end - start < TICK - 1e-9) { notify('The end has to come after the start.'); return false; }
@@ -308,12 +305,12 @@ export function createTimeTools({ $, editor, shell, clips, rate, soundMode, back
       } });
       inField = mark('In', typed, t => setMarks('Mark in', t, marks().end));
       outField = mark('Out', typed, t => setMarks('Mark out', marks().start, t));
-      lengthField = mark('Marked length', text => parseTime(text), t => setMarks('Marked length', marks().start, Math.min(editor.duration, marks().start + t)));
+      lengthField = mark('In to out', text => parseTime(text), t => setMarks('In to out', marks().start, Math.min(editor.duration, marks().start + t)));
       lengthNote = note('');
-      host.append(inField.el, outField.el, lengthField.el, buttons([{ text: 'Trim to marks', command: 'trimToMarks', title: 'Shortens the film to the part between the marks' },
-        { text: 'Cut out marks', command: 'cutMarks', title: 'Takes the part between the marks out of the film' }, { text: 'Only the kills', command: 'onlyKills', title: 'Keeps the parts around the kills' },
-        { text: 'Only the movement', command: 'onlyMovement', title: 'Keeps the parts with bhops, jumpbugs and edgebugs' },
-        { text: 'Whole take', command: 'wholeTake', title: 'Brings back everything that was trimmed or cut' }], { columns: 2 }), lengthNote);
+      host.append(inField.el, outField.el, lengthField.el, buttons([{ text: 'Trim to in/out', command: 'trimToMarks', title: 'Keep only the part between Mark in and Mark out' },
+        { text: 'Cut in to out', command: 'cutMarks', title: 'Remove the part between Mark in and Mark out' }, { text: 'Only kills', command: 'onlyKills', title: 'Keep only the parts around kills' },
+        { text: 'Only movement', command: 'onlyMovement', title: 'Keep only the parts with bhops, jumpbugs and edgebugs' },
+        { text: 'Full take', command: 'wholeTake', title: 'Undo all trims' }], { columns: 2 }), lengthNote);
     },
     refresh() {
       const off = { disabled: !editor.enabled() };
@@ -323,13 +320,13 @@ export function createTimeTools({ $, editor, shell, clips, rate, soundMode, back
       lengthField.set(formatTime(end - start), off);
       const { duration, clock } = editor;
       const left = takeLeftOut(time(), clock.takeSeconds);
-      lengthNote.textContent = `The film is ${formatTime(duration)} long, from a take of ${formatTime(clock.takeSeconds)}.${left > 0.005 ? ` ${formatTime(left)} of the take is left out.` : ''}`;
+      lengthNote.textContent = `Video ${formatTime(duration)}, take ${formatTime(clock.takeSeconds)}`;
     } });
 
   let loopBox, loopIn, loopOut;
   registry.panels.add({ id: 'loop', page: 'time', title: 'Loop', order: 40,
     build(host) {
-      loopBox = check({ label: 'Loop playback', change: on => { if (on !== Boolean(editor.film.loop?.on)) toggleLoop(); }, title: 'Goes round the marks, or its own start and end' });
+      loopBox = check({ label: 'Loop playback', change: on => { if (on !== Boolean(editor.film.loop?.on)) toggleLoop(); }, title: 'Loop between Mark in and Mark out, or its own start and end' });
       const end = (label, edge) => field({ label, commit(text) {
         const t = typed(text);
         if (t === null) return false;
@@ -338,8 +335,8 @@ export function createTimeTools({ $, editor, shell, clips, rate, soundMode, back
       } });
       loopIn = end('Loop start', 'in');
       loopOut = end('Loop end', 'out');
-      host.append(loopBox.el, loopIn.el, loopOut.el, buttons([{ text: 'From here', command: 'loopIn' }, { text: 'To here', command: 'loopOut' },
-        { text: 'Use the marks', title: 'The loop goes round the in and out marks again', run: () => { if (editor.enabled()) editor.editLoop('Loop the marks', { on: true }); } }]));
+      host.append(loopBox.el, loopIn.el, loopOut.el, buttons([{ text: 'Set start', command: 'loopIn' }, { text: 'Set end', command: 'loopOut' },
+        { text: 'Use in/out', title: 'Loop between Mark in and Mark out', run: () => { if (editor.enabled()) editor.editLoop('Loop in/out', { on: true }); } }]));
     },
     refresh() {
       const off = { disabled: !editor.enabled() };
@@ -359,13 +356,13 @@ export function createTimeTools({ $, editor, shell, clips, rate, soundMode, back
     refresh() {
       markerList.replaceChildren(...editor.film.markers.map(marker => {
         const row = el('li');
-        const go = el('button', 'time-marker-go', { type: 'button', textContent: formatTime(marker.t), title: 'Go to this marker' });
+        const go = el('button', 'time-marker-go', { type: 'button', textContent: formatTime(marker.t), title: 'Go to marker' });
         go.addEventListener('click', () => editor.seek(marker.t));
         const name = el('input', '', { type: 'text', value: marker.name, maxLength: 40, spellcheck: false });
         name.setAttribute('aria-label', 'Marker name');
         name.addEventListener('change', () => editor.editMarkers('Rename marker', editor.film.markers.map(other => other === marker ? { ...other, name: name.value } : other)));
         name.addEventListener('keydown', event => { event.stopPropagation(); if (event.code === 'Enter' || event.code === 'Escape') name.blur(); });
-        const remove = el('button', 'time-marker-drop', { type: 'button', textContent: '×', title: 'Remove this marker' });
+        const remove = el('button', 'time-marker-drop', { type: 'button', textContent: '×', title: 'Remove marker' });
         remove.setAttribute('aria-label', `Remove ${marker.name || 'marker'}`);
         remove.addEventListener('click', () => dropMarker(marker));
         row.append(go, name, remove);
@@ -376,12 +373,12 @@ export function createTimeTools({ $, editor, shell, clips, rate, soundMode, back
   let sound, backwards;
   registry.panels.add({ id: 'sound', page: 'time', title: 'Sound', order: 60,
     build(host) {
-      sound = select({ label: 'In slow motion', options: [...soundMode.options].map(option => [option.value, option.textContent]), title: 'For playback and the video. While it stands still the take is silent.',
+      sound = select({ label: 'Slow motion sound', options: [...soundMode.options].map(option => [option.value, option.textContent]), title: 'Sound of the take in slow motion',
         change(value) {
           soundMode.value = value;
           soundMode.dispatchEvent(new Event('change', { bubbles: true }));
         } });
-      backwards = select({ label: 'Backwards', options: [...backMode.options].map(option => [option.value, option.textContent]), title: 'What a rewind or a film played backwards sounds like',
+      backwards = select({ label: 'Reverse sound', options: [...backMode.options].map(option => [option.value, option.textContent]), title: 'Sound of the take in reverse',
         change(value) {
           backMode.value = value;
           backMode.dispatchEvent(new Event('change', { bubbles: true }));

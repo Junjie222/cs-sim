@@ -93,7 +93,7 @@ try {
   });
   await check('splitExport', async () => {
     await page('export');
-    await row('Save as', 'png', '#editor-export');
+    await row('Format', 'png', '#editor-export');
     const folder = await kit.render(kill + 0.3, kill + 0.5);
     const timing = JSON.parse(await fs.readFile(path.join(folder, 'timing.json'), 'utf8'));
     const picked = timing.timing[3];
@@ -101,7 +101,7 @@ try {
     const { off, mean } = differ(await readPng(await grab('split-still')), await readPng(path.join(folder, 'frame_000004.png')));
     await fs.copyFile(path.join(folder, 'frame_000004.png'), path.join(outDir, 'split-frame.png'));
     assert.ok(off < 0.01 && mean < 1.5, `${off} ${mean}`);
-    await row('Save as', 'mp4', '#editor-export');
+    await row('Format', 'mp4', '#editor-export');
     return { off, mean };
   });
   await check('layers', async () => {
@@ -162,14 +162,14 @@ try {
   await check('ffmpeg', async () => {
     const made = {};
     for (const format of ['prores', 'dnxhr', 'hevc']) {
-      await row('Save as', format, '#editor-export');
+      await row('Format', format, '#editor-export');
       await sleep(1500);
-      if (format === 'prores') { await evaluate(`[...document.querySelectorAll('#editor-export label')].find(label => label.textContent.startsWith('Save as')).scrollIntoView(), true`); await shot('12-ffmpeg'); }
+      if (format === 'prores') { await evaluate(`[...document.querySelectorAll('#editor-export label')].find(label => label.textContent.startsWith('Format')).scrollIntoView(), true`); await shot('12-ffmpeg'); }
       const file = await kit.render(kill, kill + 0.5);
       await fs.copyFile(file, path.join(outDir, `ffmpeg-${format}${path.extname(file)}`));
       made[format] = [path.basename(file), (await fs.stat(file)).size, await status()];
     }
-    await row('Save as', 'mp4', '#editor-export');
+    await row('Format', 'mp4', '#editor-export');
     return made;
   });
   kit.results.length = await total();

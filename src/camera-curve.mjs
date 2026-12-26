@@ -3,11 +3,11 @@
 // path, never the path itself, and it takes the place of the key eases on both ends of that stretch.
 
 export const CURVE_PRESETS = Object.freeze({
-  linear: Object.freeze({ name: 'Steady', title: 'The same speed all the way', curve: Object.freeze([0.33, 0.33, 0.67, 0.67]) }),
-  in: Object.freeze({ name: 'Ease in', title: 'Starts from rest and arrives at speed', curve: Object.freeze([0.55, 0, 0.9, 0.35]) }),
-  out: Object.freeze({ name: 'Ease out', title: 'Leaves at speed and comes to rest', curve: Object.freeze([0.1, 0.65, 0.45, 1]) }),
-  both: Object.freeze({ name: 'Ease both', title: 'Starts and ends at rest', curve: Object.freeze([0.42, 0, 0.58, 1]) }),
-  snap: Object.freeze({ name: 'Snap', title: 'Rests, then crosses the middle fast', curve: Object.freeze([0.85, 0, 0.15, 1]) }),
+  linear: Object.freeze({ name: 'Linear', title: 'Constant speed', curve: Object.freeze([0.33, 0.33, 0.67, 0.67]) }),
+  in: Object.freeze({ name: 'Ease in', title: 'Slow start', curve: Object.freeze([0.55, 0, 0.9, 0.35]) }),
+  out: Object.freeze({ name: 'Ease out', title: 'Slow end', curve: Object.freeze([0.1, 0.65, 0.45, 1]) }),
+  both: Object.freeze({ name: 'Ease in and out', title: 'Slow start and end', curve: Object.freeze([0.42, 0, 0.58, 1]) }),
+  snap: Object.freeze({ name: 'Snap', title: 'Fast in the middle', curve: Object.freeze([0.85, 0, 0.15, 1]) }),
 });
 const ENDS = { first: [0.45, 0, 0.8, 0.7], last: [0.2, 0.3, 0.55, 1] };
 

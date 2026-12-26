@@ -8,7 +8,7 @@ export const TRACKS = Object.freeze([
   Object.freeze({ id: 'highlights', label: 'Highlights' }),
   Object.freeze({ id: 'kills', label: 'Kills' }),
   Object.freeze({ id: 'path', label: 'Camera path' }),
-  Object.freeze({ id: 'effects', label: 'Effects' }),
+  Object.freeze({ id: 'effects', label: 'Look' }),
 ]);
 export const TRACK_IDS = Object.freeze(TRACKS.map(track => track.id));
 /** Tracks of the old editor. A stored choice that names one was made there, where the camera path could be off without being asked for. */

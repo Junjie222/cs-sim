@@ -91,14 +91,14 @@ test('the frame drawn at a key is the picture that key takes', () => {
 
 test('the history list has every step, newest first, and goes to any of them', () => {
   const history = createFilmHistory({ value: 0 });
-  assert.deepEqual(historyRows(history.steps), [{ label: 'As it was opened', count: 0, state: 'now' }]);
+  assert.deepEqual(historyRows(history.steps), [{ label: 'Opened', count: 0, state: 'now' }]);
   for (const [index, label] of ['Add camera key', 'Exposure', 'Trim'].entries()) history.apply(label, { value: index + 1 });
   history.go(1);
   assert.equal(history.film.value, 1);
   assert.deepEqual(historyRows(history.steps).map(row => row.state), ['undone', 'undone', 'now', 'done']);
   history.go(3);
   assert.equal(history.film.value, 3);
-  assert.deepEqual(historyRows(history.steps).map(row => row.label), ['Trim', 'Exposure', 'Add camera key', 'As it was opened']);
+  assert.deepEqual(historyRows(history.steps).map(row => row.label), ['Trim', 'Exposure', 'Add camera key', 'Opened']);
 });
 
 test('only a short press that stays put is a click for the menu', () => {

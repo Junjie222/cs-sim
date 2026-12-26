@@ -59,7 +59,7 @@ try {
     await look(everything);
     if (!eyes) { await go(at); await command('shot-orbit'); await sleep(500); await tap('Digit3'); } else { await evaluate(`document.getElementById('cam-key-clear').click(), true`); await edit('No shots', '{ shots: undefined }'); await tap('Digit1'); }
     const end = await evaluate(`window.__rv.editor.clock.filmAt(${at + 0.6}, { last: true })`);
-    await page('export'); await row('Save as', 'png', '#editor-export');
+    await page('export'); await row('Format', 'png', '#editor-export');
     const folder = await kit.render(Math.max(0, at - 0.3), Math.min(await total(), (end ?? at) + 2.6));
     const { timing } = JSON.parse(await fs.readFile(path.join(folder, 'timing.json'), 'utf8')), rows = [];
     // Where the film runs, crawls, stands and goes back, by how the take second goes on between two frames.

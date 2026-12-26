@@ -23,7 +23,7 @@ test('the summary names what makes an export slower or larger', () => {
   const base = { format: 'mp4', width: 1920, height: 1080, fps: 60, seconds: 2, blend: { samples: 1 }, layers: [] };
   const clock = seconds => `0:0${seconds}`;
   assert.equal(exportSummary(base, clock), '1920×1080 · 60 fps · 0:02 · 120 frames');
-  assert.match(exportSummary({ ...base, format: 'png', layers: ['matte'], blend: { samples: 8 } }, clock), /8× frame blending · 1 layer · about /);
+  assert.match(exportSummary({ ...base, format: 'png', layers: ['matte'], blend: { samples: 8 } }, clock), /8× motion blur · 1 layer · about /);
   assert.match(exportSummary({ ...base, fit: { fits: false, megabytes: 10 } }, clock), /too long for 10 MB/);
 });
 

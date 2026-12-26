@@ -141,7 +141,7 @@ try {
   });
   await check('frames', async () => {
     await page('export');
-    await row('Save as', 'png', '#editor-export');
+    await row('Format', 'png', '#editor-export');
     const folder = await kit.render(moments[1] - 0.15, moments[1] + 0.15);
     const timing = JSON.parse(await fs.readFile(path.join(folder, 'timing.json'), 'utf8')), rows = [];
     for (const index of [0, 3, timing.timing.length - 1]) { await go(timing.timing[index].film); rows.push(differ(await readPng(await grab(`frame-still-${index}`)), await readPng(path.join(folder, `frame_${String(index + 1).padStart(6, '0')}.png`)))); }
@@ -149,7 +149,7 @@ try {
     return rows;
   });
   await check('mp4', async () => {
-    await row('Save as', 'mp4', '#editor-export');
+    await row('Format', 'mp4', '#editor-export');
     await setValueAll();
     const file = await kit.render(0, await total());
     await shot('13-export-page');

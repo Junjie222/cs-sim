@@ -26,11 +26,11 @@ export function createCueTools({ editor, shell, host, actors }) {
   function pick(id, { go = false } = {}) {
     picked = id;
     const cue = cueOf(id), at = cue && editor.clock.filmAt(cue.t);
-    if (go && cue) { if (at === null) notify('The film leaves this moment out.'); else editor.seek(at); }
+    if (go && cue) { if (at === null) notify('This part is trimmed out.'); else editor.seek(at); }
     refresh();
   }
   function place(kind) {
-    if ((film().cues?.length ?? 0) >= MAX_CUES) return notify(`A film has at most ${MAX_CUES} cues.`);
+    if ((film().cues?.length ?? 0) >= MAX_CUES) return notify(`A video can have at most ${MAX_CUES} effects.`);
     lastKind = kind;
     shell.openPage('cues');
     stageThings.pickPoint({ hint: `Click ${PLACES[kind]}`, done({ x, y, z, normal }) {
@@ -49,16 +49,16 @@ export function createCueTools({ editor, shell, host, actors }) {
   }
   function remove(id = picked) {
     if (!cueOf(id)) return;
-    put('Remove cue', film().cues.filter(cue => cue.id !== id));
+    put('Remove effect', film().cues.filter(cue => cue.id !== id));
     pick(null);
   }
 
   // ── The lane ──
   const clockOf = next => next === film() ? editor.clock : createFilmClock(next.time, editor.clock.takeSeconds);
   let keyHost, lane;
-  const menuOf = cue => [{ label: 'Go to it', run: () => pick(cue.id, { go: true }) }, { label: 'Change it', run: () => { pick(cue.id); shell.openPage('cues'); } }, null, { label: 'Remove', run: () => remove(cue.id) }];
+  const menuOf = cue => [{ label: 'Go to effect', run: () => pick(cue.id, { go: true }) }, { label: 'Edit', run: () => { pick(cue.id); shell.openPage('cues'); } }, null, { label: 'Remove', run: () => remove(cue.id) }];
   const near = t => (film().cues ?? []).find(cue => { const f = editor.clock.filmAt(cue.t); return f !== null && Math.abs(f - t) <= 1e-3; });
-  registry.lanes.add({ id: 'cues', label: 'Cues', order: 58, tape: '#ff8a4c', keys: cueLaneKeys(clockOf), shown: next => Boolean(next.cues), count: () => String(film().cues?.length ?? ''),
+  registry.lanes.add({ id: 'cues', label: 'Effects', order: 58, tape: '#ff8a4c', keys: cueLaneKeys(clockOf), shown: next => Boolean(next.cues), count: () => String(film().cues?.length ?? ''),
     build(box) {
       const sweep = make('div', 'time-sweep');
       keyHost = make('div', 'time-keys');
@@ -74,7 +74,7 @@ export function createCueTools({ editor, shell, host, actors }) {
       const node = make('i', `cue-key${chosen.some(t => Math.abs(t - f) <= 1e-3) ? ' is-picked' : ''}${cue.id === picked ? ' is-shown' : ''}`);
       node.style.setProperty('--tape', CUE_TAPES[cue.kind]);
       node.style.left = `${100 * f / duration}%`;
-      node.title = `${cueName(cue)} at ${formatTime(f)} (click to select, drag to move, double click to change)`;
+      node.title = `${cueName(cue)} at ${formatTime(f)} (drag to move, double click to edit)`;
       node.addEventListener('dblclick', () => { pick(cue.id); shell.openPage('cues'); });
       lane.bind(node, f);
       drawn.push(node);
@@ -105,32 +105,31 @@ export function createCueTools({ editor, shell, host, actors }) {
   }
   function colorRow() {
     const row = make('label', 'look ed-swatch'), input = make('input', '', { type: 'color' });
-    input.setAttribute('aria-label', 'Colour of the light');
-    input.addEventListener('input', () => change(picked, 'Colour of the light', { color: input.value }, { gesture: 'cue-color' }));
+    input.setAttribute('aria-label', 'Light colour');
+    input.addEventListener('input', () => change(picked, 'Light colour', { color: input.value }, { gesture: 'cue-color' }));
     row.append(make('span', '', { textContent: 'Colour' }), input);
     return { el: row, set(value, { disabled }) { input.value = value; input.disabled = disabled; } };
   }
-  registry.panels.add({ id: 'cues', page: 'actors', title: 'Things that go off', order: 60,
+  registry.panels.add({ id: 'cues', page: 'actors', title: 'Effects', order: 60,
     build(box) {
       list = make('div', 'actor-list');
       details = make('div', 'actor-clip');
       const set = (label, name, read = value => value) => value => change(picked, label, { [name]: read(value) });
       controls = {
-        when: field({ label: 'At', title: 'Second of the take', commit(text) { const value = typedSeconds(text); return value === null || value < 0 ? false : change(picked, 'Move cue', { t: Math.min(value, editor.clock.takeSeconds) }); } }),
+        when: field({ label: 'Time', title: 'Time in the take, in seconds', commit(text) { const value = typedSeconds(text); return value === null || value < 0 ? false : change(picked, 'Move effect', { t: Math.min(value, editor.clock.takeSeconds) }); } }),
         name: select({ label: 'Sound', options: CUE_SOUNDS, change: set('Change sound', 'name') }),
-        who: select({ label: 'Fired by', options: [], title: 'Somebody in the scene fires them from their own gun, where they look', change: value => change(picked, 'Change who fires', { who: value === '' ? undefined : value === 'player' ? value : Number(value) }) }),
+        who: select({ label: 'Fired by', options: [], title: 'The player who shoots', change: value => change(picked, 'Change shooter', { who: value === '' ? undefined : value === 'player' ? value : Number(value) }) }),
         weapon: select({ label: 'Gun', options: [], change: set('Change gun', 'weapon', Number) }),
         count: slider({ label: 'Shots', min: 1, max: MAX_SHOTS, step: 1, value: 1, reset: 1, input: value => change(picked, 'Shots', { count: value }, { gesture: 'cue-count' }) }),
         color: colorRow(),
-        ...Object.fromEntries([['power', 'Brightness', value => `${Math.round(value * 100)}%`, 'As bright as a film light of this strength'], ['seconds', 'Length', value => `${value.toFixed(2)} s`, 'How long it takes to go out, in seconds of the take'], ['reach', 'Reach', value => `${Math.round(value)} m`, 'How far its light goes']]
+        ...Object.fromEntries([['power', 'Brightness', value => `${Math.round(value * 100)}%`, 'Brightness of the light'], ['seconds', 'Duration', value => `${value.toFixed(2)} s`, 'Fade out time'], ['reach', 'Range', value => `${Math.round(value)} m`, 'Range of the light']]
           .map(([name, label, format, title]) => [name, slider({ label, title, min: CUE_LIGHT[name][0], max: CUE_LIGHT[name][1], step: 0.05, value: CUE_LIGHT[name][2], reset: CUE_LIGHT[name][2], format,
             input: value => change(picked, label, { [name]: value }, { gesture: `cue-${name}` }) })])),
-        silent: check({ label: 'Without sound', change: on => change(picked, 'Cue sound', { silent: on }) }),
+        silent: check({ label: 'Mute', change: on => change(picked, 'Effect sound', { silent: on }) }),
       };
-      noLight = note('All four film lights are on then, so this flash has none to use. Turn one off under Scene, Film lights.');
-      details.append(...Object.values(controls).map(({ el }) => el), noLight, buttons([{ text: 'Move it here in time', run: () => { if (editor.enabled()) change(picked, 'Move cue', { t: now() }); } }, { text: 'Remove', danger: true, run: () => { if (editor.enabled()) remove(); } }], { columns: 2 }));
-      box.append(buttons(Object.keys(CUE_KINDS).filter(kind => kind !== 'decoy').map(kind => ({ text: CUE_KINDS[kind], command: `cue-${kind}`, title: `Click ${PLACES[kind]}, at the moment the playhead is on` })), { columns: 2 }), list, details,
-        note('They go off at the playhead, drawn and heard like the ones in the game.'));
+      noLight = note('All 4 lights are in use, so this flash has no light. Turn one off under Lights.');
+      details.append(...Object.values(controls).map(({ el }) => el), noLight, buttons([{ text: 'Move to playhead', run: () => { if (editor.enabled()) change(picked, 'Move effect', { t: now() }); } }, { text: 'Remove', danger: true, run: () => { if (editor.enabled()) remove(); } }], { columns: 2 }));
+      box.append(buttons(Object.keys(CUE_KINDS).filter(kind => kind !== 'decoy').map(kind => ({ text: CUE_KINDS[kind], command: `cue-${kind}`, title: `Click ${PLACES[kind]}. It is added at the playhead.` })), { columns: 2 }), list, details);
     }, refresh: refreshSection });
   function refreshSection() {
     if (!list) return;
@@ -143,7 +142,7 @@ export function createCueTools({ editor, shell, host, actors }) {
       go.append(tape, make('span', '', { textContent: cueName(row) }), make('small', '', { textContent: at === null ? 'cut' : formatTime(at) }));
       go.addEventListener('click', () => pick(row.id === picked ? null : row.id, { go: true }));
       go.addEventListener('contextmenu', event => { event.preventDefault(); event.stopPropagation(); openContextMenu(event.clientX, event.clientY, menuOf(row)); });
-      const drop = smallButton('Remove', 'Takes it out of the scene', () => remove(row.id));
+      const drop = smallButton('Remove', 'Remove this effect', () => remove(row.id));
       drop.disabled = disabled;
       line.append(go, drop);
       return line;
@@ -160,15 +159,15 @@ export function createCueTools({ editor, shell, host, actors }) {
     if (cue.kind === 'sound') name.set(cue.name, off);
     silent.set(Boolean(cue.silent), off);
     if (!shot) return;
-    fillList(who.input, [['', 'Nobody, from a place'], ...actors.everybody().map(key => [actors.subjectOf(key) ?? 'player', actors.nameOf(key)])]);
+    fillList(who.input, [['', 'Position on the map'], ...actors.everybody().map(key => [actors.subjectOf(key) ?? 'player', actors.nameOf(key)])]);
     who.set(String(cue.who ?? ''), off);
     fillList(weapon.input, host.weapons(cue.weapon).filter(([, , melee]) => !melee));
     weapon.set(String(cue.weapon), off);
     count.set(cueShotTimes(cue, host.replay()?.mapId).length, off);
   }
 
-  registry.commands.add(...Object.entries(CUE_KINDS).map(([kind, label]) => ({ id: `cue-${kind}`, label: `${label} here`, group: 'Scene', menu: 'scene', section: 'cues', keywords: 'cue effect event grenade', when: () => editor.enabled(), run: () => place(kind) })),
-    { id: 'cueAgain', label: 'The last cue again', group: 'Scene', menu: 'scene', section: 'cues', keys: ['Shift+KeyX'], when: () => editor.enabled(), run: () => place(lastKind) });
+  registry.commands.add(...Object.entries(CUE_KINDS).map(([kind, label]) => ({ id: `cue-${kind}`, label: `Add ${label.toLowerCase()}`, group: 'Scene', menu: 'scene', section: 'cues', keywords: 'cue effect event grenade', when: () => editor.enabled(), run: () => place(kind) })),
+    { id: 'cueAgain', label: 'Repeat last effect', group: 'Scene', menu: 'scene', section: 'cues', keys: ['Shift+KeyX'], when: () => editor.enabled(), run: () => place(lastKind) });
   function refresh() { refreshLane(); refreshSection(); stageThings.refresh(); }
   editor.onFilm((next, before) => {
     if (!before) picked = null;

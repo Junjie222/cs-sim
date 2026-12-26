@@ -21,24 +21,24 @@ const tanHalf = fov => Math.tan(fov / 2 * RAD);
  * move, for makeShot's `lens: 'auto'`; without one the move brings its own or needs the game's.
  */
 export const SHOT_RECIPES = Object.freeze({
-  orbit: { name: 'Orbit', title: 'Circles around the subject', seconds: 5, lens: 24, keys: 7, at: (u, { fov, turn = 200 }) => ({ turn: turn * u, dist: 3.4, height: 1.55, fov }) },
-  push: { name: 'Push in', title: 'Moves in on the subject', seconds: 3, lens: 28, curve: 'both', at: (u, { fov }) => ({ turn: 10 * u, dist: mix(6.2, 1.9, u), height: mix(1.7, 1.5, u), fov, up: 0.2 * u }) },
-  pull: { name: 'Pull out', title: 'Starts close and moves away', seconds: 3, lens: 24, curve: 'both', at: (u, { fov }) => ({ turn: 10 * u, dist: mix(1.8, 7, u), height: mix(1.5, 2.4, u), fov, up: 0.2 * (1 - u) }) },
-  craneUp: { name: 'Crane up', title: 'Starts low and rises over the subject', seconds: 4, lens: 24, curve: 'both', keys: 4, at: (u, { fov }) => ({ turn: 25 * u, dist: mix(2.5, 4.6, u), height: mix(0.45, 6, u), fov }) },
-  craneDown: { name: 'Crane down', title: 'Comes down from above to eye level', seconds: 4, lens: 24, curve: 'both', keys: 4, at: (u, { fov }) => ({ turn: 25 * u, dist: mix(6, 2.8, u), height: 1.5 + 6 * (1 - u) ** 1.6, fov }) },
-  track: { name: 'Track beside', title: 'Runs along beside the subject', seconds: 5, lens: 35, every: 0.5, travels: true, at: (u, { fov }) => ({ turn: 0, dist: 2.9, height: 1.25, fov }) },
-  dolly: { name: 'Dolly zoom', title: 'Moves away while zooming in: the player stays the same size and the world bends', seconds: 3, keys: 9,
+  orbit: { name: 'Orbit', title: 'Orbits the player', seconds: 5, lens: 24, keys: 7, at: (u, { fov, turn = 200 }) => ({ turn: turn * u, dist: 3.4, height: 1.55, fov }) },
+  push: { name: 'Push in', title: 'Moves closer to the player', seconds: 3, lens: 28, curve: 'both', at: (u, { fov }) => ({ turn: 10 * u, dist: mix(6.2, 1.9, u), height: mix(1.7, 1.5, u), fov, up: 0.2 * u }) },
+  pull: { name: 'Pull out', title: 'Moves away from the player', seconds: 3, lens: 24, curve: 'both', at: (u, { fov }) => ({ turn: 10 * u, dist: mix(1.8, 7, u), height: mix(1.5, 2.4, u), fov, up: 0.2 * (1 - u) }) },
+  craneUp: { name: 'Crane up', title: 'Rises above the player', seconds: 4, lens: 24, curve: 'both', keys: 4, at: (u, { fov }) => ({ turn: 25 * u, dist: mix(2.5, 4.6, u), height: mix(0.45, 6, u), fov }) },
+  craneDown: { name: 'Crane down', title: 'Comes down to eye level', seconds: 4, lens: 24, curve: 'both', keys: 4, at: (u, { fov }) => ({ turn: 25 * u, dist: mix(6, 2.8, u), height: 1.5 + 6 * (1 - u) ** 1.6, fov }) },
+  track: { name: 'Track', title: 'Moves beside the player', seconds: 5, lens: 35, every: 0.5, travels: true, at: (u, { fov }) => ({ turn: 0, dist: 2.9, height: 1.25, fov }) },
+  dolly: { name: 'Dolly zoom', title: 'Moves away while zooming in', seconds: 3, keys: 9,
     at(u) { const dist = mix(2, 6.8, rest(u)); return { turn: 0, dist, height: 1.5, fov: 2 * Math.atan(6.8 * tanHalf(46) / dist) / RAD, up: 0.15 }; } },
-  rise: { name: 'Rise away', title: 'Flies up and away, for an ending', seconds: 5, curve: 'in', keys: 4, at: (u, { fov }) => ({ turn: 20 * u, dist: mix(3, 15, u), height: mix(1.8, 14, u), fov: mix(fov, Math.max(fov, 80), u), roll: -6 * u }) },
-  reveal: { name: 'Reveal', title: 'Slides out from behind cover until the subject is in sight', seconds: 3, lens: 35 },
-  whip: { name: 'Whip', title: 'Swings fast onto the subject, or from the subject to whoever was hit', seconds: 1.6, lens: 24 },
-  eyesOut: { name: 'Out of the eyes', title: 'Starts as first person and pulls out behind the player', seconds: 1.5, eyes: 'first' },
-  eyesIn: { name: 'Into the eyes', title: 'Flies into first person, arriving at the playhead', seconds: 1.5, ends: true, eyes: 'last' },
+  rise: { name: 'Fly away', title: 'Flies up and away from the player', seconds: 5, curve: 'in', keys: 4, at: (u, { fov }) => ({ turn: 20 * u, dist: mix(3, 15, u), height: mix(1.8, 14, u), fov: mix(fov, Math.max(fov, 80), u), roll: -6 * u }) },
+  reveal: { name: 'Reveal', title: 'Slides out from behind cover', seconds: 3, lens: 35 },
+  whip: { name: 'Whip', title: 'Fast pan to the player or the player hit', seconds: 1.6, lens: 24 },
+  eyesOut: { name: 'First person out', title: 'From first person to behind the player', seconds: 1.5, eyes: 'first' },
+  eyesIn: { name: 'First person in', title: 'Into first person, ends at the playhead', seconds: 1.5, ends: true, eyes: 'last' },
 });
 /** How near a recipe stays: it scales its distances. */
 export const SHOT_SIZES = Object.freeze({ close: { name: 'Close', scale: 0.65 }, medium: { name: 'Medium', scale: 1 }, wide: { name: 'Wide', scale: 1.7 } });
 /** Where the shot starts, in degrees from straight in front of him; auto takes any side that is free, a front quarter first. */
-export const SHOT_SIDES = Object.freeze({ auto: { name: 'Best clear view' }, front: { name: 'In front', turns: [25, -25, 0] }, behind: { name: 'Behind', turns: [160, -160, 180] },
+export const SHOT_SIDES = Object.freeze({ auto: { name: 'Automatic' }, front: { name: 'Front', turns: [25, -25, 0] }, behind: { name: 'Behind', turns: [160, -160, 180] },
   left: { name: 'Left', turns: [90, 70, 110] }, right: { name: 'Right', turns: [-90, -70, -110] } });
 // The moves are laid out for this field of view; another lens stands as much further back as it sees narrower, so he stays as large.
 const LAID_OUT = 75;

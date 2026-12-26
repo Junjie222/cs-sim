@@ -105,12 +105,12 @@ try {
   await pick('Go to this key');
   await onStage({ x: 40, y: 60 }, 2);
   results.stageMenu = await menuItems();
-  assert.ok(results.stageMenu.includes('Framing guides *'));
+  assert.ok(results.stageMenu.includes('Guides *'));
   await shot('03-stage-menu');
   await evaluate(`document.getElementById('ed-context-menu').hidePopover(), true`);
 
   // Guides with a gate.
-  await evaluate(`(() => { const rows = [...document.querySelectorAll('[data-panel=guides] label')]; const list = rows.find(row => row.textContent.startsWith('Gate')).querySelector('select');
+  await evaluate(`(() => { const rows = [...document.querySelectorAll('[data-panel=guides] label')]; const list = rows.find(row => row.textContent.startsWith('Aspect ratio')).querySelector('select');
     list.value = '0.5625'; list.dispatchEvent(new Event('change')); for (const name of ['Safe areas', 'Centre']) rows.find(row => row.textContent.trim() === name).querySelector('input').click();
     list.scrollIntoView(); return true; })()`);
   await sleep(300);
@@ -123,7 +123,7 @@ try {
   await sleep(400);
   results.sliderBefore = await evaluate(`(() => { const range = document.getElementById('look-exposure'); range.scrollIntoView({ block: 'center' }); range.closest('label, .look, .ed-row').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 1500, clientY: 400 })); return range.value; })()`);
   results.sliderMenu = await menuItems();
-  await pick('Type a value…');
+  await pick('Enter value…');
   await sleep(300);
   await shot('05-typed-value');
   results.typedOver = await evaluate(`(() => { const input = document.querySelector('.ed-type-value').getBoundingClientRect(), range = document.getElementById('look-exposure').getBoundingClientRect(); return [input.left - range.left, input.width - range.width, document.querySelector('.ed-pages').scrollLeft]; })()`);

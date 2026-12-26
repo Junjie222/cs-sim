@@ -30,7 +30,7 @@ export function createActorTools({ editor, shell, host }) {
   const keyOf = who => who === 'player' ? 'player' : `b${who}`;
   const whoOf = key => key === 'player' ? 'player' : key?.[0] === 'b' ? Number(key.slice(1)) : undefined;
   const actorOf = key => key?.[0] === 'a' ? actorById(film(), Number(key.slice(1))) : key ? standInOf(film(), whoOf(key)) : undefined;
-  const recordedName = who => who === 'player' ? 'The player' : host.botName(who) || `Bot ${who + 1}`;
+  const recordedName = who => who === 'player' ? 'Player' : host.botName(who) || `Bot ${who + 1}`;
   const nameOf = key => actorOf(key)?.name ?? recordedName(whoOf(key));
   /** The number a camera knows somebody by. */
   const subjectOf = key => { const who = whoOf(key); return who === undefined ? ACTOR_SUBJECT + Number(key.slice(1)) : who === 'player' ? undefined : who; };
@@ -53,7 +53,7 @@ export function createActorTools({ editor, shell, host }) {
     point = -1;
     refresh();
   }
-  const needPick = () => picked ? true : (notify('Pick somebody under Scene, People first.'), shell.openPage('people'), false);
+  const needPick = () => picked ? true : (notify('Select a player first.'), shell.openPage('people'), false);
 
   /** `make(actor)` answers the actor as he is to be. One labelled step. */
   function change(key, label, make, options) {
@@ -72,13 +72,13 @@ export function createActorTools({ editor, shell, host }) {
   }
 
   // ── Adding and removing ──
-  const room = () => (film().actors ?? []).filter(({ of }) => of === undefined).length < MAX_ACTORS || (notify(`A film has at most ${MAX_ACTORS} actors besides the recorded ones.`), false);
+  const room = () => (film().actors ?? []).filter(({ of }) => of === undefined).length < MAX_ACTORS || (notify(`A video can have at most ${MAX_ACTORS} added actors.`), false);
   /** Whether a performance of `seconds` still fits, asked before somebody plays it. Says so when it does not. */
   function roomFor(seconds) {
     if (!room()) return false;
     const kept = normalizeActorTakes(film().actorTakes, film().actors ?? []) ?? [];
     if (kept.length < MAX_TAKES && kept.reduce((sum, { packed }) => sum + packed.count / packed.rate, seconds) <= MAX_PACKED_SECONDS) return true;
-    notify('The film has no room for more clips from other takes. Remove some first.');
+    notify('No more clips from other takes can be added. Remove some first.');
     return false;
   }
   const onFloor = ({ x, y, z }) => ({ x, y: host.actors.probe.floor(x, y, z) ?? y, z });
@@ -92,18 +92,18 @@ export function createActorTools({ editor, shell, host }) {
     if (why) return notify(why);
     if (!room()) return;
     shell.openPage('people');
-    stageThings.pickPoint({ hint: 'Click where the actor stands', done(at) {
+    stageThings.pickPoint({ hint: 'Click a position for the actor', done(at) {
       const id = freeActorId(film()), spot = onFloor(at);
       const actor = tidy({ id, name: freshName(film(), 'Actor'), team: host.replay().team === 'ct' ? 't' : 'ct', ...(host.teams() && { weapon: 0 }), spot: { ...spot, yaw: facesCamera(spot) } });
-      if (!editor.edit('Add an actor', withActor(film(), actor))) return;
+      if (!editor.edit('Add actor', withActor(film(), actor))) return;
       pick(`a${id}`);
-      notify(`${actor.name} is in the scene. Drag the handles, or add a clip or a route.`);
+      notify(`${actor.name} added.`);
     } });
   }
   function duplicate() {
     if (!needPick() || !room()) return;
     const key = picked, base = standIn(key), place = placeOf(key), sample = sampleOf(key);
-    if (!place || !sample) return notify(`${nameOf(key)} is not in the scene at this moment.`);
+    if (!place || !sample) return notify(`${nameOf(key)} is not in the scene at the playhead.`);
     const id = freeActorId(film()), { of, ...rest } = base;
     const copy = { ...rest, id, name: freshName(film(), of === 'player' ? 'Player copy' : `${nameOf(key).replace(/ copy( \d+)?$/, '')} copy`), team: sample.team, ...(sample.agentCode && !base.agent && { agent: sample.agentCode }),
       ...(of !== undefined && { blocks: actorBlocks(base, editor.clock.takeSeconds) }) };
@@ -111,22 +111,22 @@ export function createActorTools({ editor, shell, host }) {
     const actor = tidy(moveActor(copy, place, { x: place.x + Math.cos(place.yaw), y: place.y, z: place.z - Math.sin(place.yaw) }));
     if (!editor.edit('Duplicate', withActor(film(), actor))) return;
     pick(`a${id}`);
-    notify(`${actor.name} does the same, a metre to the right.`);
+    notify(`${actor.name} added.`);
   }
   function remove(key = picked) {
     if (!key) return needPick();
     const actor = actorOf(key);
-    if (!actor) return notify(`${nameOf(key)} is as recorded.`);
+    if (!actor) return notify(`${nameOf(key)} is unchanged.`);
     editor.edit(actor.of === undefined ? 'Remove actor' : 'Reset', actor.of === undefined ? removeActors(film(), [actor.id], editor.subjectAt) : withoutActors(film(), [actor.id]));
-    if (actor.of === undefined) pick(null); else notify(`${recordedName(actor.of)} is as recorded again.`);
+    if (actor.of === undefined) pick(null); else notify(`${recordedName(actor.of)} reset.`);
   }
   const hide = (key = picked) => key ? change(key, standIn(key).hidden ? 'Show' : 'Hide', ({ hidden, ...actor }) => hidden ? actor : { ...actor, hidden: true }) : needPick();
   function put() {
     if (!needPick()) return;
     const key = picked;
-    stageThings.pickPoint({ hint: `Click where ${nameOf(key)} is at this moment`, done(at) {
+    stageThings.pickPoint({ hint: `Click a position for ${nameOf(key)}`, done(at) {
       const from = placeOf(key);
-      if (from) change(key, 'Place', actor => moveActor(actor, from, onFloor(at)));
+      if (from) change(key, 'Set position', actor => moveActor(actor, from, onFloor(at)));
     } });
   }
 
@@ -137,12 +137,12 @@ export function createActorTools({ editor, shell, host }) {
     // Somebody of this take does it at the moment he did it, so the two run side by side.
     const from = source.own === undefined ? 0 : Math.min(t, Math.max(0, length - 1));
     if (!(length - from > 0)) return false;
-    if (!setBlocks(picked, 'Add a clip', addBlock(standIn(picked).blocks, { t, in: from, len: length - from, ...source }))) return false;
+    if (!setBlocks(picked, 'Add clip', addBlock(standIn(picked).blocks, { t, in: from, len: length - from, ...source }))) return false;
     shell.showTrack('actor1');
     return true;
   }
   /** People of another take as actors from take second `at` on. One edit; answers { count, cut, full } or null: `full` when not all fit. */
-  function importPeople(take, whos, { label = 'Import a take', at = now(), name = 'Take', team } = {}) {
+  function importPeople(take, whos, { label = 'Import take', at = now(), name = 'Take', team } = {}) {
     let next = film(), count = 0, last = null, cut = false, full = false;
     // Takes no clip uses any more leave room for these.
     next = { ...next, actorTakes: normalizeActorTakes(next.actorTakes, next.actors ?? []) };
@@ -174,7 +174,7 @@ export function createActorTools({ editor, shell, host }) {
   const withClip = (label, edit) => () => {
     if (!needPick()) return;
     const here = clipHere(), blocks = here && edit(here);
-    if (!blocks || !setBlocks(picked, label, blocks)) notify('There is no clip to change at the playhead.');
+    if (!blocks || !setBlocks(picked, label, blocks)) notify('There is no clip at the playhead.');
   };
   function removeClip(key = picked, index = clipHere(key)?.index) {
     if (!key) return needPick();
@@ -198,13 +198,13 @@ export function createActorTools({ editor, shell, host }) {
     if (!needPick()) return;
     const key = picked, here = routeHere();
     let index = here ? here.index : -1;
-    stageThings.pickPoint({ many: true, hint: here ? 'Click to go on from the end of the route' : 'Click the way to go. Every click adds a point', done(at) {
+    stageThings.pickPoint({ many: true, hint: here ? 'Click to add points to the route' : 'Click to add route points', done(at) {
       const actor = standIn(key), own = ownPoint(actor.move, onFloor(at)), route = actor.blocks?.[index]?.route;
       if (route) return void setPoints(key, index, [...route.points, own], 'Add route point');
       const from = placeOf(key);
-      if (!from) return notify(`${nameOf(key)} is not in the scene at this moment.`);
+      if (!from) return notify(`${nameOf(key)} is not in the scene at the playhead.`);
       const points = [ownPoint(actor.move, from), own], blocks = addBlock(actor.blocks, { t: now(), in: 0, len: routeSeconds(points), route: { points } });
-      if (!setBlocks(key, 'Draw a route', blocks)) return;
+      if (!setBlocks(key, 'Draw route', blocks)) return;
       index = blocks.findIndex(block => block.route?.points === points);
       shell.openPage('people');
       shell.showTrack('actor1');
@@ -236,9 +236,9 @@ export function createActorTools({ editor, shell, host }) {
   const personMenu = key => {
     const actor = actorOf(key);
     const his = run => () => { pick(key); run(); };
-    return [{ label: actor?.hidden ? 'Show' : 'Hide', run: () => hide(key) }, { label: 'Place by clicking', run: his(put) }, { label: 'Draw a route from here', run: his(drawRoute) }, { label: 'Duplicate', run: his(duplicate) },
-      { label: 'Camera follows', run: () => { const { rig } = film().camera; editor.follow('Follow', { subject: subjectOf(key), rig: rig === 'own' ? 'orbit' : rig }); shell.openPage('follow'); } }, null,
-      { label: whoOf(key) === undefined ? 'Remove' : 'Reset to the recording', disabled: !actor, run: () => remove(key) }];
+    return [{ label: actor?.hidden ? 'Show' : 'Hide', run: () => hide(key) }, { label: 'Set position', run: his(put) }, { label: 'Draw route', run: his(drawRoute) }, { label: 'Duplicate', run: his(duplicate) },
+      { label: 'Follow with camera', run: () => { const { rig } = film().camera; editor.follow('Follow', { subject: subjectOf(key), rig: rig === 'own' ? 'orbit' : rig }); shell.openPage('follow'); } }, null,
+      { label: whoOf(key) === undefined ? 'Remove' : 'Reset', disabled: !actor, run: () => remove(key) }];
   };
   stageThings.add({ id: 'actors', shown: pageOpen, things: () => pageOpen() ? people() : [], picked: () => picked ? [picked] : [], pick,
     place(moves, { gesture, label }) {
@@ -265,31 +265,31 @@ export function createActorTools({ editor, shell, host }) {
       }
       setPoints(picked, here.index, points, label, { gesture });
     },
-    menu: key => [...Object.entries(GAITS).map(([gait, name]) => ({ label: `${name} from here`, checked: routeHere()?.block.route.points[key]?.gait === gait, run: () => changePoint(Number(key), { gait }) })), null,
-      { label: 'Remove this point', run: () => dropPoint(Number(key)) }] });
+    menu: key => [...Object.entries(GAITS).map(([gait, name]) => ({ label: name, checked: routeHere()?.block.route.points[key]?.gait === gait, run: () => changePoint(Number(key), { gait }) })), null,
+      { label: 'Remove point', run: () => dropPoint(Number(key)) }] });
   let aimPicked = false;
   stageThings.add({ id: 'aim', shown: pageOpen, picked: () => aimPicked ? ['aim'] : [], pick: () => { aimPicked = true; stageThings.refresh(); },
     things() {
       const aim = pageOpen() && actorOf(picked)?.aim;
       if (!aim || aim.x === undefined) { aimPicked = false; return []; }
-      return [{ key: 'aim', ...aim, label: `${nameOf(picked)} looks here`, tape: tapeOf(picked) }];
+      return [{ key: 'aim', ...aim, label: `${nameOf(picked)}: look at`, tape: tapeOf(picked) }];
     },
     place: ([{ key, ...to }], { gesture, label }) => change(picked, label, actor => ({ ...actor, aim: { ...actor.aim, ...to } }), { gesture }) });
 
   // ── Commands ──
   const command = (id, label, section, run, more = {}) => ({ id, label, group: 'Scene', menu: 'scene', section, run, when: () => editor.enabled(), keywords: 'actor person bot', ...more });
   registry.commands.add(
-    command('actorAdd', 'Add an actor', 'actors', addActor, { keys: ['Shift+KeyN'] }),
-    command('actorLayer', 'Play along as an actor', 'actors', () => host.record(), { keywords: 'layer yourself record overdub', keys: ['Shift+KeyL'] }),
-    command('actorImport', 'Import a take as actors', 'actors', () => { shell.openPage('people'); void page.openImports(); }, { keywords: 'ghost merge' }),
+    command('actorAdd', 'Add actor', 'actors', addActor, { keys: ['Shift+KeyN'] }),
+    command('actorLayer', 'Record actor', 'actors', () => host.record(), { keywords: 'layer yourself record overdub', keys: ['Shift+KeyL'] }),
+    command('actorImport', 'Import take as actors', 'actors', () => { shell.openPage('people'); void page.openImports(); }, { keywords: 'ghost merge' }),
     command('actorDuplicate', 'Duplicate actor', 'picked', duplicate, { keywords: 'actor copy clone' }),
-    command('actorHide', 'Hide or show actor', 'picked', () => hide()),
-    command('actorPlace', 'Place actor by clicking', 'picked', put, { keywords: 'move actor' }),
-    command('actorRoute', 'Draw a route', 'picked', drawRoute, { keywords: 'walk run path actor' }),
-    command('actorRemove', 'Remove actor, or reset to the recording', 'picked', () => remove()),
+    command('actorHide', 'Show or hide player', 'picked', () => hide()),
+    command('actorPlace', 'Set player position', 'picked', put, { keywords: 'move actor' }),
+    command('actorRoute', 'Draw route', 'picked', drawRoute, { keywords: 'walk run path actor' }),
+    command('actorRemove', 'Remove or reset player', 'picked', () => remove()),
     command('actorSplit', 'Split clip', 'clip', withClip('Split clip', ({ blocks }) => splitBlock(blocks, now()))),
-    command('actorFreeze', 'Freeze actor for a second', 'clip', withClip('Freeze actor', ({ blocks }) => freezeBlock(blocks, now(), 1))),
-    command('actorReverse', 'Play clip backwards', 'clip', withClip('Reverse clip', ({ blocks, index }) => reverseBlock(blocks, index))),
+    command('actorFreeze', 'Freeze player for 1 s', 'clip', withClip('Freeze player', ({ blocks }) => freezeBlock(blocks, now(), 1))),
+    command('actorReverse', 'Reverse clip', 'clip', withClip('Reverse clip', ({ blocks, index }) => reverseBlock(blocks, index))),
     command('actorDropClip', 'Remove clip', 'clip', () => removeClip()));
 
   /** What a clip is called. */

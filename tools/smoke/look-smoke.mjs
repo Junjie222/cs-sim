@@ -192,7 +192,7 @@ try {
     const row = (label, value) => evaluate(`(() => { const input = [...document.querySelectorAll('#editor-export label')].find(node => node.textContent.trim().startsWith(${JSON.stringify(label)})).querySelector('select, input'); input.value = ${JSON.stringify(value)}; input.dispatchEvent(new Event('change')); return true; })()`);
     await evaluate(`document.getElementById('video-quick-save').checked || document.getElementById('video-quick-save').click(), true`);
     await evaluate(openPage('export'));
-    await setValue('video-resolution', 'custom'); await row('Size', '960x540'); await setValue('video-fps', '60'); await setValue('video-blend', '1'); await row('Save as', 'png');
+    await setValue('video-resolution', 'custom'); await row('Custom resolution', '960x540'); await setValue('video-fps', '60'); await setValue('video-blend', '1'); await row('Format', 'png');
     const looks = { lit: { dof: 0.7, focusOn: 'player', fstop: 2, bokeh: '6', light1: 2, light1On: 'player', light1Cone: 90, lightBeams: 0.5, ink: 0.8, killWave: 1, killFlash: 0.6, dream: 0.4, vhs: 0.5, lensRain: 0.6, xray: 'tint' },
       feel: { aimSmooth: 0.7, strafeLean: 0.8, povShake: 0.6, viewKick: 0.3, worldGrey: 1, cel: 0.6, fade: 0.2 } };
     const rows = {};

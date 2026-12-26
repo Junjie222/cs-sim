@@ -52,7 +52,7 @@ try {
     // Changed since: the next one is one more.
     await mode('path');
     await page('camera');
-    await row('Handheld', 'action');
+    await row('Shake preset', 'action');
     await command('shot-push');
     await sleep(400);
     out.changed = await labels();
@@ -164,7 +164,7 @@ try {
     await mode('path');
     await page('camera');
     for (const style of ['subtle', 'floaty', 'action', 'bodycam']) {
-      await row('Handheld', style);
+      await row('Shake preset', style);
       const seen = [];
       for (let t = 11; t < 13; t += 1 / 16) { await kit.setValue('seek', t, 'input'); await sleep(45); seen.push(await evaluate(`(() => { const { position: p, rotation: r } = window.__rv.view.camera; return [p.x, p.y, p.z, r.x, r.y, r.z]; })()`)); }
       const reach = axis => { const list = seen.map(entry => entry[axis]); return Math.max(...list) - Math.min(...list); };
@@ -224,8 +224,8 @@ try {
     await page('export');
     for (const index of [0, 1]) { await moment(index, '▾'); await choose('Add this clip'); await sleep(400); }
     const rows = () => evaluate(`[...document.querySelectorAll('.render-list li')].map(row => row.querySelector('input').value + ' | ' + row.querySelector('small').textContent)`);
-    const out = { rows: await rows(), between: await evaluate(`[...[...document.querySelectorAll('#editor-export label')].find(label => label.textContent.trim().startsWith('Between films')).querySelectorAll('option')].map(option => option.textContent)`) };
-    await row('Between films', 'flash', '#editor-export');
+    const out = { rows: await rows(), between: await evaluate(`[...[...document.querySelectorAll('#editor-export label')].find(label => label.textContent.trim().startsWith('Transition')).querySelectorAll('option')].map(option => option.textContent)`) };
+    await row('Transition', 'flash', '#editor-export');
     await evaluate(`document.querySelector('.render-list').scrollIntoView(), true`);
     await shot('list');
     let before = new Set(await fs.readdir(kit.saveDir));

@@ -1,9 +1,10 @@
 // The export page's own controls beside the first ones in index.html: what part of the film, frames or video, typed sizes and rates,
 // layers, stills, the output folder, the reason a render cannot run, and the preview of the finished frame. The few choices every video
-// needs stand open; the rest is in folds that say what they are set to (editor-rooms.mjs).
+// needs stand open; the rest is in folds that say what they are set to (editor-rooms.mjs). What is drawn over the picture has its own tab
+// (hud-page.mjs); here is one row that says what is on.
 import { buttons, check, field, note, select, slider } from './editor-ui.mjs';
 import { videoBitrate, VIDEO_SIZE_TARGETS } from './video.mjs';
-import { HUD_PLACES, HUD_SIZES } from './clip-hud.mjs';
+import { createHudPage } from './hud-page.mjs';
 import { exportBlocked, memoryWarning, EXPORT_FORMATS, EXPORT_LAYERS, EXPORT_RANGES, ffmpegBytes, frameCount, isFfmpeg, parseFps, parseSize, sequenceBytes, sizeText, STILL_SCALES, stillPlan } from './export-spec.mjs';
 
 const el = (tag, className, props = {}) => Object.assign(document.createElement(tag), className ? { className } : {}, props);
@@ -11,17 +12,17 @@ const el = (tag, className, props = {}) => Object.assign(document.createElement(
 export function exportSummary({ format, width, height, fps, seconds, blend, fadeIn, fadeOut, layers, fit, playerHud, holds }, clock) {
   const frames = frameCount(seconds, fps);
   return [`${width}×${height}`, `${fps} fps`, clock(seconds), `${frames.toLocaleString()} frames`,
-    blend.samples > 1 && `${blend.samples}× frame blending`, (fadeIn || fadeOut) && 'fade', playerHud && 'player HUD', holds && 'hold buttons',
+    blend.samples > 1 && `${blend.samples}× motion blur`, (fadeIn || fadeOut) && 'fade', playerHud && 'full HUD', holds && 'key hints',
     layers.length && `${layers.length} ${layers.length === 1 ? 'layer' : 'layers'}`,
     format === 'png' && `about ${sizeText(sequenceBytes(width, height, frames, layers))}`,
     isFfmpeg(format) && `about ${sizeText(ffmpegBytes(format, width, height, frames))}`,
-    fit && (fit.fits ? `under ${fit.megabytes} MB` : `too long for ${fit.megabytes} MB: mark a shorter range`)].filter(Boolean).join(' · ');
+    fit && (fit.fits ? `under ${fit.megabytes} MB` : `too long for ${fit.megabytes} MB`)].filter(Boolean).join(' · ');
 }
 
 /**
  * `host`: settings() the whole export, more() and setMore(patch) this page's own part of it, span() what it covers, exporter
  * (film-export.mjs), hold(run) keeps the editor still while something draws, saveStill({...}), saveThumbnail(), clock, currentTime(),
- * changed(). hudNotes() is what the player's HUD and the hold buttons leave out of this take ({ playerHud, holds }). spanOf(range) is what another range would cover, and cameraName() whose view is rendered. Returns { refresh, blocked,
+ * changed(), openPage(id) shows another part of the panel. hudNotes() is what the player's HUD and the hold buttons leave out of this take ({ playerHud, holds }). spanOf(range) is what another range would cover, and cameraName() whose view is rendered. Returns { refresh, blocked,
  * afterSave, notes }.
  */
 export function createExportPage({ $, editor, host }) {
@@ -35,7 +36,7 @@ export function createExportPage({ $, editor, host }) {
   const sectionOf = id => document.querySelector(`[data-panel="${id}"]`);
 
   // ── What is made ──
-  const format = select({ label: 'Save as', options: Object.entries(EXPORT_FORMATS), title: 'PNG frames: a folder of numbered pictures, the sound, and timing.json with every frame’s time and camera',
+  const format = select({ label: 'Format', options: Object.entries(EXPORT_FORMATS), title: 'PNG frames: numbered images, the sound and timing.json',
     change: value => set({ format: value }) });
   // What part of the film, as four buttons that say how long each one is.
   const ranges = Object.entries(EXPORT_RANGES).map(([id, name]) => {
@@ -47,17 +48,17 @@ export function createExportPage({ $, editor, host }) {
   });
   const rangeRow = el('div', 'ed-choices');
   rangeRow.setAttribute('role', 'radiogroup');
-  rangeRow.setAttribute('aria-label', 'What part of the film');
+  rangeRow.setAttribute('aria-label', 'Range');
   rangeRow.append(...ranges.map(row => row.button));
   sectionOf('exportRange').append(rangeRow);
   const layers = Object.entries(EXPORT_LAYERS).map(([id, { label, about }]) => ({ id, ...check({ label, title: about,
     change: on => set({ layers: on ? [...host.more().layers, id] : host.more().layers.filter(other => other !== id) }) }) }));
-  const far = slider({ label: 'Depth reaches', min: 5, max: 200, step: 1, reset: 60, format: value => `${value} m`, title: 'What is this far away or further is white',
+  const far = slider({ label: 'Depth distance', min: 5, max: 200, step: 1, reset: 60, format: value => `${value} m`, title: 'Everything beyond this distance is white',
     input: value => set({ depthFar: value }) });
-  const layerNote = note('Each layer renders the clip once more.');
+  const layerNote = note('Each layer is one more render.');
   // Formats an installed ffmpeg makes. Without one they can still be chosen: that shows what is missing and where to say it is.
   const ffmpegNote = note('');
-  const ffmpegRow = buttons([{ text: 'Find ffmpeg…', title: 'Choose the ffmpeg.exe to use', run: () => findFfmpeg('choose') }, { text: 'Look again', title: 'Look in the usual places', run: () => findFfmpeg('reset') }]);
+  const ffmpegRow = buttons([{ text: 'Find ffmpeg…', title: 'Select ffmpeg.exe', run: () => findFfmpeg('choose') }, { text: 'Search again', title: 'Search for ffmpeg on this computer', run: () => findFfmpeg('reset') }]);
   // Looking starts a program, so it waits until a format asks for it.
   let asked = false;
   async function findFfmpeg(action = 'get') {
@@ -65,29 +66,26 @@ export function createExportPage({ $, editor, host }) {
     if (!studio.ffmpeg) return;
     try { can.ffmpeg = await studio.ffmpeg.info(action); refresh(); } catch (error) { editor.notify(error.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '')); }
   }
-  section('exportFormat', 'File', format.el, ffmpegNote, ffmpegRow);
-  section('exportLayers', 'Extra layers', ...layers.map(layer => layer.el), far.el, layerNote);
+  rowOf('video-preset').before(format.el, ffmpegNote, ffmpegRow);
+  section('exportLayers', 'Render layers', ...layers.map(layer => layer.el), far.el, layerNote);
 
-  // ── How the movement overlays are drawn ──
-  const jump = check({ label: 'Take-off speed and distance of a jump', title: 'A line for the last jump: the speed it began with and, on level ground, how far it went', change: on => set({ hudJump: on }) });
-  const hudPlace = select({ label: 'Overlay place', options: Object.entries(HUD_PLACES), title: 'Where the speed, the hold buttons and the jump are', change: value => set({ hudPlace: value }) });
-  const hudSize = select({ label: 'Overlay size', options: HUD_SIZES.map(size => [String(size), `${size * 100}%`]), title: 'How large they are', change: value => set({ hudSize: Number(value) }) });
-  const hudColor = check({ label: 'Colour the speed and hits', title: 'The speed is yellow from 220 and green from 280; a hold button is yellow for a moment when it worked', change: on => set({ hudPlain: !on }) });
-  $('video-speedo').closest('label').after(jump.el, hudPlace.el, hudSize.el, hudColor.el);
-  // What a take from before these were kept, or the HUD chosen, leaves out: one line under the checkbox it is about.
-  const hudNote = note(''), holdsNote = note('');
-  $('video-player-hud').closest('label').after(hudNote);
-  $('video-holds').closest('label').after(holdsNote);
-  for (const id of ['video-player-hud', 'video-holds', 'video-speedo']) $(id).addEventListener('change', () => refresh());
+  // ── What is drawn over the picture ──
+  const hud = createHudPage({ $, more: host.more, set, notes: () => host.hudNotes?.() });
+  const hudRow = el('div', 'ed-row export-hud'), hudOn = el('output', 'export-hud-on'), hudOpen = el('button', '', { type: 'button', textContent: 'Edit', title: 'Open the HUD tab' });
+  hudOpen.setAttribute('aria-label', 'Edit HUD');
+  hudOpen.addEventListener('click', () => host.openPage('hud'));
+  hudRow.append(el('span', 'ed-row-label', { textContent: 'HUD' }), hudOn, hudOpen);
+  section('exportHud', 'HUD', hudRow);
+  for (const box of sectionOf('hud').querySelectorAll('input[type="checkbox"]')) box.addEventListener('change', () => refresh());
 
   // ── Typed sizes and rates, under their lists while those say Custom ──
-  const size = field({ label: 'Size', placeholder: '1920 × 1080', title: 'Width × height in pixels, 64 to 7680', commit(text) {
+  const size = field({ label: 'Custom resolution', placeholder: '1920 × 1080', title: 'Width × height in pixels, 64 to 7680', commit(text) {
     const typed = parseSize(text);
     if (!typed) return false;
     set(typed);
     return true;
   } });
-  const rate = field({ label: 'Rate', placeholder: '60', title: 'Frames per second: 1 to 1000, also 59.94 or 60000/1001', commit(text) {
+  const rate = field({ label: 'Custom frame rate', placeholder: '60', title: 'Frames per second: 1 to 1000, also 59.94 or 60000/1001', commit(text) {
     const fps = parseFps(text);
     if (!fps) return false;
     set({ fps });
@@ -95,26 +93,26 @@ export function createExportPage({ $, editor, host }) {
   } });
   rowOf('video-aspect').after(size.el);
   rowOf('video-fps').after(rate.el);
-  const centered = check({ label: 'Blur around the frame', title: 'The shutter opens half before the frame’s time and half after it, so sound and kills line up with the middle of the blur',
+  const centered = check({ label: 'Centre shutter', title: 'Centres the blur on the frame',
     change: on => set({ centerShutter: on }) });
   rowOf('video-shutter').after(centered.el);
 
   // ── Stills ──
-  const still = select({ label: 'Size', options: STILL_SCALES.map(scale => [String(scale), scale === 1 ? 'As the export' : `${scale}× larger`]),
+  const still = select({ label: 'Resolution', options: STILL_SCALES.map(scale => [String(scale), scale === 1 ? 'Same as video' : `${scale}×`]),
     change: value => set({ stillScale: Number(value) }) });
   const stillNote = note('');
-  const stillRow = buttons([{ text: 'Clean frame', title: 'Save the frame at the playhead without overlays, straight to the output folder', command: 'frameGrab' }]);
-  const kitRow = buttons([{ text: 'Copy frame', title: 'Copy the frame without overlays', command: 'frameCopy' }, { text: 'Thumbnail layers', title: 'Saves the frame, the players cut out, the map without them, the matte and the depth', command: 'frameLayers' }]);
-  section('exportStill', 'Pictures', still.el, stillNote, stillRow, kitRow);
+  const stillRow = buttons([{ text: 'Save without HUD', title: 'Save the frame at the playhead without the HUD', command: 'frameGrab' }]);
+  const kitRow = buttons([{ text: 'Copy frame', title: 'Copy the frame without the HUD', command: 'frameCopy' }, { text: 'Thumbnail layers', title: 'Save the frame, the players, the map, the matte and the depth as separate images', command: 'frameLayers' }]);
+  section('exportStill', 'Screenshot', still.el, stillNote, stillRow, kitRow);
 
   // ── Where to ──
   const where = el('p', 'fine-print export-where');
   const saving = sectionOf('exportSaving');
   let folderName = '';
-  const fileName = field({ label: 'File name', title: 'The name of what this take saves. Empty, it says the map, the kills or the movement, and the day. A number is added when the name is taken.',
+  const fileName = field({ label: 'File name', title: 'Empty: automatic name',
     commit(text) { host.setName(text); refresh(); } });
-  const folderRow = buttons([{ text: 'Change…', title: 'Choose where renders and frames go', run: () => folder('choose') }, { text: 'Use Videos', title: 'Back to the folder in Videos', run: () => folder('reset') }]);
-  const ownFolder = check({ label: 'Make a folder for each video', title: 'Each video goes in a new folder with its name, together with its look and layers',
+  const folderRow = buttons([{ text: 'Change…', title: 'Choose the output folder', run: () => folder('choose') }, { text: 'Use Videos', title: 'Use the folder in Videos', run: () => folder('reset') }]);
+  const ownFolder = check({ label: 'New folder for each video', title: 'Save each video, its look and layers in a new folder',
     change: on => folder(on ? 'separate' : 'together') });
   if (studio.outputFolder) saving.append(fileName.el, where, folderRow, ownFolder.el); else saving.hidden = true;
   async function folder(action = 'get') {
@@ -154,7 +152,7 @@ export function createExportPage({ $, editor, host }) {
     if (lower.range) set({ range: lower.range });
     refresh();
   });
-  const previewButton = el('button', '', { type: 'button', innerHTML: '<svg class="ed-btn-glyph" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><circle cx="8" cy="8" r="2" fill="currentColor"/></svg><span class="ed-btn-label">Preview</span>', title: 'See the finished frame at the playhead: blending, overlays, look and layers as they will be saved' });
+  const previewButton = el('button', '', { type: 'button', innerHTML: '<svg class="ed-btn-glyph" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><circle cx="8" cy="8" r="2" fill="currentColor"/></svg><span class="ed-btn-label">Preview</span>', title: 'Preview the final frame at the playhead' });
   previewButton.dataset.command = 'framePreview';
   foot.querySelector('.ed-buttons').prepend(previewButton);
   let memory = null;
@@ -172,9 +170,9 @@ export function createExportPage({ $, editor, host }) {
   const dialog = createPreview({ $, editor, host });
 
   registry.commands.add(
-    { id: 'framePreview', label: 'Preview the finished frame', group: 'Export', keys: ['KeyP'], menu: 'file', section: 'export', keywords: 'final render check', run: () => dialog.open(), when: editor.enabled },
-    { id: 'frameGrab', label: 'Save a clean frame', group: 'Export', keys: ['Shift+KeyG'], menu: 'file', section: 'export', keywords: 'screenshot still png picture grab', run: () => host.saveStill({ clean: true, quick: true }), when: editor.enabled },
-    { id: 'frameCopy', label: 'Copy the frame', group: 'Export', menu: 'file', section: 'export', keywords: 'clipboard screenshot still', run: () => host.copyStill(), when: () => editor.enabled() && Boolean(studio.copyImage) },
+    { id: 'framePreview', label: 'Preview final frame', group: 'Export', keys: ['KeyP'], menu: 'file', section: 'export', keywords: 'final render check', run: () => dialog.open(), when: editor.enabled },
+    { id: 'frameGrab', label: 'Save frame without HUD', group: 'Export', keys: ['Shift+KeyG'], menu: 'file', section: 'export', keywords: 'screenshot still png picture grab', run: () => host.saveStill({ clean: true, quick: true }), when: editor.enabled },
+    { id: 'frameCopy', label: 'Copy frame', group: 'Export', menu: 'file', section: 'export', keywords: 'clipboard screenshot still', run: () => host.copyStill(), when: () => editor.enabled() && Boolean(studio.copyImage) },
     { id: 'frameLayers', label: 'Save thumbnail layers', group: 'Export', menu: 'file', section: 'export', keywords: 'cutout transparent player background matte depth youtube', run: () => host.saveThumbnail(), when: () => editor.enabled() && can.layers },
   );
 
@@ -185,10 +183,11 @@ export function createExportPage({ $, editor, host }) {
     format.set(more.format);
     for (const option of format.input.options) option.disabled = option.value === 'png' ? !can.sequence : isFfmpeg(option.value) && !studio.ffmpeg;
     ffmpegNote.hidden = ffmpegRow.hidden = !isFfmpeg(more.format);
-    if (!ffmpegNote.hidden) {
+    if (!ffmpegRow.hidden) {
       if (!asked) void findFfmpeg();
-      ffmpegNote.textContent = can.ffmpeg ? 'Made by the ffmpeg on this computer.' : can.ffmpeg === undefined ? '' : 'This format is made by ffmpeg, a free program that has to be installed on this computer.';
-      ffmpegNote.title = can.ffmpeg?.file ?? '';
+      ffmpegNote.textContent = can.ffmpeg ? '' : can.ffmpeg === undefined ? '' : 'This format needs ffmpeg.';
+      ffmpegNote.hidden = !ffmpegNote.textContent;
+      ffmpegRow.title = can.ffmpeg?.file ?? '';
     }
     for (const { id, button, length } of ranges) {
       const span = host.spanOf(id), chosen = id === more.range;
@@ -201,16 +200,8 @@ export function createExportPage({ $, editor, host }) {
     far.el.hidden = !more.layers.includes('depth');
     far.set(more.depthFar);
     layerNote.hidden = !more.layers.length;
-    // A whole video that is slowed down says so without being looked for.
-    if (settings.speed !== 1) $('video-more').open = true;
-    const { speedo, holds } = settings, lines = host.hudNotes?.() ?? {};
-    for (const [line, text] of [[hudNote, lines.playerHud], [holdsNote, lines.holds]]) { line.hidden = !text; line.textContent = text ?? ''; }
-    jump.set(more.hudJump);
-    hudPlace.el.hidden = hudSize.el.hidden = !(speedo || holds || more.hudJump);
-    hudPlace.set(more.hudPlace);
-    hudSize.set(String(more.hudSize));
-    hudColor.el.hidden = !(speedo || holds);
-    hudColor.set(!more.hudPlain);
+    hud.refresh();
+    hudOn.textContent = hudOn.title = hud.summary();
     size.el.hidden = !custom;
     size.set(`${more.width} × ${more.height}`);
     rowOf('video-aspect').hidden = custom;
@@ -230,7 +221,7 @@ export function createExportPage({ $, editor, host }) {
     memory = reason || !editor.enabled() ? null : memoryWarning(settings, host.freeMemory());
     // A free cam stands still in a render: with a path there, that is hardly ever what is meant.
     const standing = !reason && editor.enabled() && editor.mode === 'free' && more.range !== 'path' && editor.film.camera.keys.length > 1;
-    const warning = memory ?? (standing ? { text: 'This films from where your free cam stands, without moving.', label: 'Film the camera path', patch: { range: 'path' } } : null);
+    const warning = memory ?? (standing ? { text: 'The free cam does not move in the video.', label: 'Use camera path', patch: { range: 'path' } } : null);
     warnLine.hidden = !warning;
     warnText.textContent = warning?.text ?? '';
     warnFix.hidden = !warning?.label;
@@ -248,13 +239,13 @@ export function createExportPage({ $, editor, host }) {
   refresh();
   /** What the closed folds of the page are set to ({ fold id: text }). */
   function notes() {
-    const more = host.more(), { blend, fadeIn, fadeOut, speed } = host.settings();
+    const more = host.more(), { blend, fadeIn, fadeOut } = host.settings();
     const list = names => names.filter(Boolean).map((name, index) => index ? name.toLowerCase() : name).join(', ');
-    const on = (id, name) => $(id).checked && name;
     return { exportSaving: [host.name().typed, folderName].filter(Boolean).join(' · '),
-      exportMotion: [blend.samples > 1 && `Blur ${blend.samples}×`, (fadeIn || fadeOut) && 'Fades', speed !== 1 && `${speed}× speed`].filter(Boolean).join(', '),
-      exportOverlays: list([on('video-audio', 'Sound'), on('video-player-hud', 'Player HUD'), on('video-holds', 'Hold buttons'), on('video-speedo', 'Speed'), more.hudJump && 'Jumps', on('video-crosshair', 'Crosshair'), on('video-killfeed', 'Kill feed'), on('video-hide-viewmodel', 'No weapon')]) || 'No sound',
-      exportMore: [more.format !== 'mp4' && EXPORT_FORMATS[more.format], more.layers.length && `${more.layers.length} ${more.layers.length === 1 ? 'layer' : 'layers'}`].filter(Boolean).join(', ') };
+      exportMotion: blend.samples > 1 ? `${blend.samples}×` : '',
+      exportFades: list([fadeIn > 0 && `In ${fadeIn} s`, fadeOut > 0 && `Out ${fadeOut} s`]),
+      exportLayers: more.layers.length ? list(more.layers.map(id => EXPORT_LAYERS[id].label)) : '',
+      exportStill: more.stillScale > 1 ? `${more.stillScale}×` : '' };
   }
   return { refresh, blocked, notes, get warning() { return memory?.text ?? ''; }, afterSave: () => void folder(), get previewOpen() { return dialog.isOpen; } };
 }
@@ -262,22 +253,22 @@ export function createExportPage({ $, editor, host }) {
 // The finished frame in a window: drawn once when it opens and when something in it is changed, never while it stands.
 function createPreview({ $, editor, host }) {
   const dialog = el('dialog', 'ed-settings export-preview');
-  dialog.setAttribute('aria-label', 'Finished frame');
+  dialog.setAttribute('aria-label', 'Preview');
   const head = el('div', 'export-preview-head');
   const title = el('span', 'export-preview-title');
   const layer = el('select');
   layer.setAttribute('aria-label', 'Layer');
-  layer.append(new Option('Picture', ''), ...Object.entries(EXPORT_LAYERS).map(([id, { label }]) => new Option(label, id)));
+  layer.append(new Option('Video', ''), ...Object.entries(EXPORT_LAYERS).map(([id, { label }]) => new Option(label, id)));
   const button = (text, hint, run) => {
     const node = el('button', '', { type: 'button', textContent: text, title: hint });
     node.addEventListener('click', run);
     return node;
   };
-  const back = button('‹', 'One frame back (←)', () => step(-1));
-  const next = button('›', 'One frame on (→)', () => step(1));
-  const full = button('100%', 'Show every pixel', () => { full.setAttribute('aria-pressed', String(body.classList.toggle('is-full'))); });
+  const back = button('‹', 'Previous frame (←)', () => step(-1));
+  const next = button('›', 'Next frame (→)', () => step(1));
+  const full = button('100%', 'Actual size', () => { full.setAttribute('aria-pressed', String(body.classList.toggle('is-full'))); });
   full.setAttribute('aria-pressed', 'false');
-  const save = button('Save frame', 'Save exactly this picture', () => void savePicture());
+  const save = button('Save frame', 'Save this frame', () => void savePicture());
   const close = button('Close', 'Close (Esc)', () => dialog.close());
   head.append(title, layer, back, next, full, save, close);
   const body = el('div', 'export-preview-body');
@@ -289,7 +280,7 @@ function createPreview({ $, editor, host }) {
   async function draw() {
     if (drawing) { again = true; return; }
     drawing = true;
-    title.textContent = 'Drawing…';
+    title.textContent = 'Loading…';
     save.disabled = true;
     try {
       do {
@@ -305,11 +296,11 @@ function createPreview({ $, editor, host }) {
         shown.height = picture.height;
         shown.getContext('2d').drawImage(picture, 0, 0);
         title.textContent = `${picture.width}×${picture.height} at ${host.clock(seconds)}`;
-        message.textContent = (settings.fadeIn || settings.fadeOut) && !span.error && (seconds < span.start || seconds > span.end) ? 'This moment is outside the part that is exported, so it has no fade.' : '';
+        message.textContent = (settings.fadeIn || settings.fadeOut) && !span.error && (seconds < span.start || seconds > span.end) ? 'Outside the exported range: no fade here.' : '';
       } while (again);
       save.disabled = false;
     } catch (error) {
-      title.textContent = 'No picture';
+      title.textContent = 'No preview';
       message.textContent = error.message;
     } finally { drawing = false; }
   }

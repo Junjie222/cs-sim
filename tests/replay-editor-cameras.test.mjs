@@ -79,7 +79,7 @@ test('standing still in a shot takes up its camera, so its keys are the ones you
   still();
   editor.addKey();
   assert.equal(editor.cameraKeys.length, 3, 'first person has no camera of yours to key');
-  assert.match(said.at(-1), /No camera of yours/);
+  assert.match(said.at(-1), /No camera is active here/);
 });
 
 test('every cut changes the token that clears motion blur, and a blended frame stays inside its shot', () => {

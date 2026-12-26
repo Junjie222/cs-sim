@@ -58,7 +58,7 @@ export function createRenderList({ $, editor, host, store = globalThis.localStor
   let told = false;
   function keep() {
     try { if (rows.length) store?.setItem(STORE, packRows(rows, joint)); else store?.removeItem(STORE); told = false; } catch {
-      if (!told) notify('The render list is too large to keep for the next start. It works until you close the app.');
+      if (!told) notify('The render queue is too large to save. It is lost when you close the app.');
       told = true;
     }
   }
@@ -73,12 +73,12 @@ export function createRenderList({ $, editor, host, store = globalThis.localStor
   /** Puts the film, or a `clip` of it ({ name, time }), on the list. */
   function add(clip) {
     if (!editor.enabled()) return;
-    if (rows.length >= RENDER_LIST_LIMIT) return notify('The render list is full.');
+    if (rows.length >= RENDER_LIST_LIMIT) return notify('The render queue is full.');
     const row = host.capture(clip);
     if (typeof row === 'string') return notify(row);
     change([...rows, { ...row, id: nextId++ }]);
     void host.keep(row);
-    notify(clip ? `${row.name} is on the render list. Render it from Export, More.` : `${row.name} is on the render list as it is now. Later changes to the film do not reach it.`);
+    notify(clip ? `${row.name} added to the render queue.` : `${row.name} added to the render queue.`);
   }
   const busy = () => !editor.enabled();
   async function each() {
@@ -92,13 +92,13 @@ export function createRenderList({ $, editor, host, store = globalThis.localStor
     if (!rows.length || busy()) return;
     await look();
     const missing = rows.find(row => gone.has(row.id));
-    if (missing) return notify(`The take of ${missing.name} is gone. Take it off the list first.`);
+    if (missing) return notify(`The take of ${missing.name} is missing. Remove it from the queue first.`);
     void host.renderOne(rows, jointOf(joint));
   }
   async function open(row) {
     if (busy()) return;
     await look();
-    if (gone.has(row.id)) return notify(`The take of ${row.name} is gone.`);
+    if (gone.has(row.id)) return notify(`The take of ${row.name} is missing.`);
     await host.open(row);
   }
   function refresh() {
@@ -112,7 +112,7 @@ export function createRenderList({ $, editor, host, store = globalThis.localStor
     for (const button of actions.children) button.disabled = !on;
     const { fps, width, height, format } = host.settings();
     const seconds = rows.reduce((sum, row) => sum + frameCount((row.span.end - row.span.start) / host.settings().speed, fps) / fps, 0);
-    total.textContent = `As one video: ${host.clock(seconds)} at ${width}×${height}, ${fps} fps, ${EXPORT_FORMATS[format]}, as the page is set now.`;
+    total.textContent = `As one video: ${host.clock(seconds)}, ${width}×${height}, ${fps} fps, ${EXPORT_FORMATS[format]}`;
     between.set(joint);
     list.replaceChildren(...rows.map((row, index) => {
       const item = el('li');
@@ -126,28 +126,28 @@ export function createRenderList({ $, editor, host, store = globalThis.localStor
         node.addEventListener('click', run);
         return node;
       };
-      const lost = gone.has(row.id), reason = lost ? 'Its take is gone' : host.blocked(row);
-      const back = button('Open', 'Put this film on to go on with it', () => void open(row), lost);
+      const lost = gone.has(row.id), reason = lost ? 'The take is missing' : host.blocked(row);
+      const back = button('Open', 'Open this video in the editor', () => void open(row), lost);
       back.className = 'render-list-open';
-      item.append(name, el('small', reason ? 'export-blocked' : '', { textContent: reason ?? rowText(row, host.clock) }), back, button('↑', 'Earlier', () => change(moveRow(rows, index, -1)), !index), button('↓', 'Later', () => change(moveRow(rows, index, 1)), index === rows.length - 1),
-        button('×', 'Take off the list', () => change(rows.filter(other => other.id !== row.id))));
+      item.append(name, el('small', reason ? 'export-blocked' : '', { textContent: reason ?? rowText(row, host.clock) }), back, button('↑', 'Move up', () => change(moveRow(rows, index, -1)), !index), button('↓', 'Move down', () => change(moveRow(rows, index, 1)), index === rows.length - 1),
+        button('×', 'Remove from queue', () => change(rows.filter(other => other.id !== row.id))));
       return item;
     }));
   }
-  registry.panels.add({ id: 'renderList', page: 'export', title: 'Render list', order: 80,
+  registry.panels.add({ id: 'renderList', page: 'export', title: 'Render queue', order: 80,
     build(host) {
       list = el('ol', 'time-markers render-list');
-      hint = note('Collect films, also of other takes, and render them in one go or as one video. The list is still here the next time you start.');
-      actions = buttons([{ text: 'Render each', title: 'Every film on the list becomes a file of its own, with the settings it was added with', run: () => void each() },
-        { text: 'Render as one', title: 'The films play one after the other in one video, with the settings on this page', run: () => void one() }]);
-      between = select({ label: 'Between films', options: JOINT_ORDER.map(id => [id, JOINTS[id].name]), change: value => { joint = value; keep(); } });
+      hint = note('');
+      actions = buttons([{ text: 'Render all', title: 'One file each, with the settings they were added with', run: () => void each() },
+        { text: 'Render as one video', title: 'All in one video, with the settings of this page', run: () => void one() }]);
+      between = select({ label: 'Transition', options: JOINT_ORDER.map(id => [id, JOINTS[id].name]), change: value => { joint = value; keep(); } });
       total = note('');
-      host.append(list, buttons([{ text: 'Add this film', command: 'renderListAdd', title: 'Puts the film on the list as it is now, with the range and settings of this page' }]), between.el, total, actions, hint);
+      host.append(list, buttons([{ text: 'Add this video', command: 'renderListAdd', title: 'Add this video with its range and settings' }]), between.el, total, actions, hint);
     }, refresh });
   registry.commands.add(
-    { id: 'renderListAdd', label: 'Add to the render list', group: 'Export', menu: 'file', section: 'export', keywords: 'queue batch sequence montage several takes', run: () => add(), when: editor.enabled },
-    { id: 'renderListEach', label: 'Render the list', group: 'Export', menu: 'file', section: 'export', keywords: 'queue batch all', run: () => void each(), when: () => rows.length > 0 && editor.enabled() },
-    { id: 'renderListOne', label: 'Render the list as one video', group: 'Export', menu: 'file', section: 'export', keywords: 'sequence montage combine join takes', run: () => void one(), when: () => rows.length > 1 && editor.enabled() },
+    { id: 'renderListAdd', label: 'Add to render queue', group: 'Export', menu: 'file', section: 'export', keywords: 'queue batch sequence montage several takes', run: () => add(), when: editor.enabled },
+    { id: 'renderListEach', label: 'Render queue', group: 'Export', menu: 'file', section: 'export', keywords: 'queue batch all', run: () => void each(), when: () => rows.length > 0 && editor.enabled() },
+    { id: 'renderListOne', label: 'Render queue as one video', group: 'Export', menu: 'file', section: 'export', keywords: 'sequence montage combine join takes', run: () => void one(), when: () => rows.length > 1 && editor.enabled() },
   );
   return { refresh, add, get rows() { return rows; } };
 }

@@ -7,6 +7,7 @@ import { openContextMenu } from './context-menu.mjs';
 import { createRegistryView } from './editor-registry-view.mjs';
 import { placeOf } from './editor-rooms.mjs';
 import { createRoomsView } from './editor-rooms-view.mjs';
+import { createFind, markResult, showResults } from './editor-find.mjs';
 import { createSeams } from './editor-seams.mjs';
 import { fuzzySearch } from './fuzzy-search.mjs';
 import { formatTime as formatSeconds } from './timecode.mjs';
@@ -91,8 +92,8 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, foldNotes = ()
     event.preventDefault();
     const id = event.target.closest?.('.ed-lane-head[data-lane]')?.dataset.lane;
     openContextMenu(event.clientX, event.clientY, [
-      ...(id ? [{ label: soloed(id) ? 'Show every track' : 'Show only this track', key: 'Alt+click the eye', run: () => setTracks(soloTrack(hiddenTracks, id, shownIds())) },
-        { label: 'Hide this track', run: () => setTrack(id, false) }, null] : []),
+      ...(id ? [{ label: soloed(id) ? 'Show all tracks' : 'Show only this track', key: 'Alt+click eye', run: () => setTracks(soloTrack(hiddenTracks, id, shownIds())) },
+        { label: 'Hide track', run: () => setTrack(id, false) }, null] : []),
       { label: 'Show all tracks', disabled: !tracks.hidden.length, run: () => setTracks(new Set()) },
     ]);
   });
@@ -165,7 +166,7 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, foldNotes = ()
     closeDrawer();
   });
 
-  // ── Rooms: four tabs of folds, and the export page that takes their place ──
+  // ── Rooms: five tabs of folds, and the export page that takes their place ──
   const pageListeners = new Set();
   const pageChanged = () => { for (const listener of pageListeners) listener(tab); };
   const rooms = createRoomsView({ $, stored: readStore('ed-room-folds', {}), keep: state => writeStore('ed-room-folds', state), changed: () => { pageChanged(); syncSegments(); } });
@@ -208,7 +209,7 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, foldNotes = ()
     plate.style.transform = `translateX(${chosen.offsetLeft}px)`;
   }
   for (const button of tabButtons) {
-    button.addEventListener('click', () => showTab(button.dataset.tab));
+    button.addEventListener('click', () => { find.clear(); showTab(button.dataset.tab); });
     button.addEventListener('keydown', event => {
       const step = event.code === 'ArrowRight' ? 1 : event.code === 'ArrowLeft' ? -1 : 0;
       if (!step) return;
@@ -224,6 +225,7 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, foldNotes = ()
     if (!panels.properties) togglePanel('properties');
     const place = placeOf(id);
     if (!place) return;
+    find.clear();
     const found = rooms.open(id);
     showTab(place.room);
     found?.node?.scrollIntoView({ block: 'nearest' });
@@ -233,20 +235,22 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, foldNotes = ()
     // The keyboard goes to the setting, not back to where the search was opened from.
     paletteOpener = null;
     openPage(fold);
-    row.closest('.ed-more')?.setAttribute('open', '');
-    row.scrollIntoView({ block: 'center' });
+    if (!row) return;
+    // A whole section starts at the top of the page, one setting stands in the middle of it.
+    row.scrollIntoView({ block: row.matches('.ed-fold, .ed-sec') ? 'start' : 'center' });
     row.classList.remove('ed-flash');
     void row.offsetWidth;
     row.classList.add('ed-flash');
     row.addEventListener('animationend', () => row.classList.remove('ed-flash'), { once: true });
-    row.querySelector('input, select, button:not(.ed-diamond)')?.focus({ preventScroll: true });
+    (row.matches('button') ? row : row.matches('.ed-fold, .ed-sec') ? null : row.querySelector('input, select, button:not(.ed-diamond)'))?.focus({ preventScroll: true });
   }
+  const find = createFind({ $, rows: () => rooms.controls(), reveal });
   const exporting = () => panels.properties && tab === 'export';
   function syncExportButton() { $('ed-export').setAttribute('aria-pressed', String(exporting())); }
   function toggleExport() { if (exporting()) showTab(room); else openPage('export'); update(); }
   $('ed-export').onclick = toggleExport;
   $('ed-export-back').onclick = () => { showTab(room); update(); };
-  editor.registry.commands.add({ id: 'exportPage', label: 'Export: make the video', group: 'Export', keys: ['Ctrl+KeyE'], menu: 'file', section: 'export', keywords: 'render save video mp4', run: toggleExport });
+  editor.registry.commands.add({ id: 'exportPage', label: 'Export', group: 'Export', keys: ['Ctrl+KeyE'], menu: 'file', section: 'export', keywords: 'render save video mp4', run: toggleExport });
 
   // ── The folds of the left side ──
   for (const section of document.querySelectorAll('.ed-ol-section[data-fold]')) {
@@ -494,32 +498,12 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, foldNotes = ()
     });
     for (const more of searchRows) rows.push(...more());
     // The settings themselves, once something is typed: a list of all of them would bury the actions.
-    if (paletteInput.value.trim()) rows.push(...rooms.controls().map(found => ({ label: found.label, group: found.group, words: 'setting', key: '', item: { disabled: false, click: () => reveal(found) } })));
+    if (paletteInput.value.trim()) rows.push(...rooms.controls().map(found => ({ ...found, words: `setting ${found.words}`, key: '', item: { disabled: false, click: () => reveal(found) } })));
     paletteRows = fuzzySearch(paletteInput.value, rows, row => ({ label: row.label, extra: `${row.group} ${row.words}` }));
     paletteChoice = Math.min(paletteChoice, Math.max(0, paletteRows.length - 1));
-    paletteList.replaceChildren(...paletteRows.map((row, index) => {
-      const option = document.createElement('div');
-      option.className = 'ed-palette-row';
-      option.setAttribute('role', 'option');
-      option.setAttribute('aria-selected', String(index === paletteChoice));
-      option.setAttribute('aria-disabled', String(row.item.disabled));
-      option.append(Object.assign(document.createElement('span'), { className: 'ed-palette-label', textContent: row.label }),
-        Object.assign(document.createElement('span'), { className: 'ed-palette-group', textContent: row.group }));
-      if (row.key) option.append(Object.assign(document.createElement('kbd'), { textContent: row.key }));
-      option.onpointermove = () => { if (paletteChoice !== index) { paletteChoice = index; markChoice(); } };
-      option.onclick = () => runPalette(index);
-      return option;
-    }));
-    if (!paletteRows.length) {
-      paletteList.append(Object.assign(document.createElement('p'), { className: 'ed-palette-empty', textContent: 'No action matches.' }));
-    }
+    showResults(paletteList, paletteRows, { choice: paletteChoice, run: runPalette, point: index => { if (paletteChoice !== index) { paletteChoice = index; markChoice(); } } });
   }
-  function markChoice() {
-    for (const [index, option] of [...paletteList.children].entries()) {
-      option.setAttribute('aria-selected', String(index === paletteChoice));
-      if (index === paletteChoice) option.scrollIntoView({ block: 'nearest' });
-    }
-  }
+  const markChoice = () => markResult(paletteList, paletteChoice);
   function runPalette(index) {
     const row = paletteRows[index];
     if (!row || row.item.disabled) return;

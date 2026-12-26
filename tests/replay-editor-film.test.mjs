@@ -64,10 +64,10 @@ test('add, add, jump back, delete: the key under the playhead goes, not the newe
   key('Comma');
   key('Delete');
   assert.deepEqual(times(), [5]);
-  assert.match(said.at(-1), /Deleted the camera key at 00:01\.00/);
+  assert.match(said.at(-1), /Deleted the camera keyframe at 00:01\.00/);
   key('KeyZ', { ctrlKey: true });
   assert.deepEqual(times(), [1, 5]);
-  assert.equal(said.at(-1), 'Undone: Delete camera key.');
+  assert.equal(said.at(-1), 'Undone: Delete camera keyframe.');
   page.at(3);
   key('Delete');
   assert.deepEqual(times(), [1, 5], 'nowhere near a key, Delete changes nothing');
@@ -112,7 +112,7 @@ test('a sweep on the empty key lane picks keys, a click drops them and moves the
   drag(lane, 250, 700);
   key('Delete');
   assert.deepEqual(times(), [1]);
-  assert.equal(editor.undoLabel, 'Delete 2 camera keys');
+  assert.equal(editor.undoLabel, 'Delete 2 camera keyframes');
   // Jumping to a key lets go of what was picked elsewhere, so Delete means the key you landed on.
   editor.undo();
   drag(lane, 550, 700);
@@ -128,10 +128,10 @@ test('dragging a key retimes it as one step, and Esc in the middle puts it back'
   key('Escape');
   assert.deepEqual(times(), [1, 5]);
   assert.equal(marks()[1].style.left, '50%');
-  assert.equal(editor.undoLabel, 'Add camera key');
+  assert.equal(editor.undoLabel, 'Add camera keyframe');
   drag(marks()[1], 500, 700, { shiftKey: true });
   assert.deepEqual(times(), [1, 7]);
-  assert.equal(editor.undoLabel, 'Move camera key');
+  assert.equal(editor.undoLabel, 'Move camera keyframe');
 });
 
 test('an undo in the middle of a key drag ends the drag with the diamond it was on', () => {
@@ -167,7 +167,7 @@ test('a slider drag is one undo step, and Esc takes it back whole', () => {
   assert.equal(editor.look.exposure, 1.4, 'the rest of the drag is ignored');
   exposure.dispatchEvent({ type: 'pointerup' });
   assert.equal(exposure.value, '1.4', 'and the slider shows the film again');
-  assert.equal(said.at(-1), 'Left as it was: Exposure.');
+  assert.equal(said.at(-1), 'Canceled: Exposure.');
   editor.undo();
   assert.equal(editor.look.exposure, start);
   editor.redo();
@@ -193,7 +193,7 @@ test('handheld is a labelled step and shakes the picture', () => {
   const slider = element('cam-handheld');
   slider.value = '0.5';
   slider.dispatchEvent({ type: 'input' });
-  assert.equal(editor.undoLabel, 'Handheld');
+  assert.equal(editor.undoLabel, 'Shake amount');
   assert.notEqual(editor.cameraFor(1.3).override.yaw, editor.freeCamera.yaw);
   editor.undo();
   assert.equal(editor.cameraFor(1.3).override.yaw, editor.freeCamera.yaw);
@@ -226,7 +226,7 @@ test('on a rigged path the picture, the free cam, a new key and the 3D path agre
   const rig = element('cam-rig');
   rig.value = 'follow';
   rig.dispatchEvent({ type: 'change' });
-  assert.equal(editor.undoLabel, 'Track player');
+  assert.equal(editor.undoLabel, 'Follow');
   editor.setMode('path');
   at(2.5);
   const shown = editor.cameraFor(2.5).override;
@@ -276,7 +276,7 @@ test('keying an effect and changing it are named steps', () => {
   const exposure = element('look-controls').querySelectorAll('input').concat(element('world-controls').querySelectorAll('input')).find(input => input.id === 'look-exposure');
   const diamond = exposure.parentNode.querySelector('.ed-diamond');
   diamond.click();
-  assert.equal(editor.undoLabel, 'Key Exposure');
+  assert.equal(editor.undoLabel, 'Add Exposure keyframe');
   assert.equal(editor.lookTracks.exposure.length, 1);
   at(6);
   exposure.value = '1.5';

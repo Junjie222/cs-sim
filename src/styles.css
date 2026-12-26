@@ -2158,6 +2158,14 @@ body.screen-review .ed-tabs {
   box-shadow: var(--ed-recess);
 }
 body.screen-review[data-ed-density=compact] .ed-tabs, body.screen-review[data-ed-density=tight] .ed-tabs { height: 30px; }
+/* The search field between the tabs and their pages (editor-find.mjs); its results take the pages' place. */
+body.screen-review .ed-find { position: relative; flex: none; margin: 8px var(--ed-panel-pad) 0; }
+body.screen-review .ed-find > svg { position: absolute; left: 9px; top: 6px; color: var(--ed-text-faint); pointer-events: none; }
+body.screen-review .inspector .ed-find input { width: 100%; height: var(--ed-control); padding: 0 26px 0 28px; }
+body.screen-review .inspector .ed-find button { position: absolute; right: 2px; top: 2px; width: 20px; height: 20px; padding: 0; }
+body.screen-review .inspector .ed-find button[hidden] { display: none; }
+body.screen-review .ed-find-list { flex: 1; min-height: 0; overflow: hidden auto; padding: 8px var(--ed-panel-pad); scrollbar-width: thin; scrollbar-color: var(--ed-line) transparent; }
+body.screen-review .ed-find-list[hidden], body.screen-review .ed-pages[hidden] { display: none; }
 body.screen-review .ed-pages { flex: 1; min-height: 0; overflow: hidden auto; padding: 8px var(--ed-panel-pad) 0; }
 body.screen-review .ed-page { padding-bottom: 14px; }
 body.screen-review .ed-page.ed-page-in { animation: ed-page-in .15s ease-out; }
@@ -2233,6 +2241,7 @@ body.screen-review .inspector .check {
 body.screen-review .ed-buttons { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; margin: 0 0 var(--ed-gap); }
 body.screen-review .ed-buttons > button { min-width: 0; padding: 0 8px; overflow: hidden; }
 body.screen-review .inspector .fine-print { margin: 0 0 8px; color: var(--ed-text-dim); font-size: var(--ed-fs-cap); line-height: 1.45; }
+body.screen-review .inspector .fine-print:empty { display: none; }
 body.screen-review .inspector .fine-print b { color: var(--ed-text); font-weight: 400; }
 body.screen-review .ed-swatch input[type=color] {
   justify-self: start;
@@ -2886,10 +2895,6 @@ body.screen-review .ge-arm { stroke-width: 1; opacity: .8; pointer-events: none;
 body.screen-review .ge-handle { stroke: var(--ed-panel-bottom); stroke-width: 1.5; cursor: pointer; }
 body.screen-review .ed-graph-toggle { display: inline-flex; align-items: center; gap: 6px; min-height: 24px; padding: 2px 10px; }
 body.screen-review .ed-graph-toggle[aria-pressed=true] { background: var(--ed-accent); color: var(--ed-accent-ink); }
-body.screen-review .ed-more { margin-top: 6px; }
-body.screen-review .ed-more > summary { padding: 4px 0; color: var(--ed-text-faint); font-size: var(--ed-fs-cap); cursor: pointer; }
-body.screen-review .ed-more > summary:hover { color: var(--ed-text-dim); }
-body.screen-review .ed-more[open] > summary { margin-bottom: 6px; }
 
 /* Take menu: every saved and recent take as a card, the same in the lobby, the pause menu and the editor. In the editor it
    takes the editor's greys, elsewhere the menu's; the accent is the editor's everywhere. */
@@ -3399,6 +3404,12 @@ body.screen-review .ed-ol-section.moments[open] { flex: 1 1 0; min-height: min(1
 body.screen-review .ed-ol-section:not([open]) { flex: none; }
 body.screen-review .ed-ol-foot { flex: none; margin-top: auto; padding: 8px 10px 10px; box-shadow: 0 -1px 0 var(--ed-line); }
 body.screen-review .ed-ol-foot button { width: 100%; height: 30px; }
+
+/* The HUD tab and its row on the Export page (hud-page.mjs). */
+body.screen-review .inspector .check small { margin-left: 6px; color: var(--ed-text-faint); font-size: var(--ed-fs-cap); }
+body.screen-review .inspector #editor-export .export-hud { grid-template-columns: 42% minmax(0, 1fr) auto; }
+body.screen-review .export-hud-on { min-width: 0; overflow: hidden; color: var(--ed-text-dim); text-overflow: ellipsis; white-space: nowrap; }
+body.screen-review .inspector .export-hud > button { margin-left: 8px; padding: 0 10px; }
 
 /* ── Export (export-page.mjs): one button in the top bar, a short form, and the rest folded ── */
 body.screen-review .ed-export-button { padding: 0 14px; background: var(--ed-accent); color: var(--ed-accent-ink); }

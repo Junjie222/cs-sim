@@ -186,6 +186,6 @@ test('pasting near the end leaves out the keys that would lie past it', () => {
   page.at(8);
   key('KeyV', { ctrlKey: true });
   assert.deepEqual(times(), [1, 4, 8]);
-  assert.equal(said.at(-1), 'Pasted 1 key at the playhead. 1 key would lie past the end of the film.');
-  assert.equal(editor.undoLabel, 'Paste 1 key');
+  assert.equal(said.at(-1), 'Pasted 1 keyframe at the playhead. 1 keyframe did not fit.');
+  assert.equal(editor.undoLabel, 'Paste 1 keyframe');
 });

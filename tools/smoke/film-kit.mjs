@@ -122,7 +122,7 @@ export async function openKit(takePath, outDir, options) {
 export async function smallExport({ page, row, setValue }, { size = '640x360', fps = '30' } = {}) {
   await page('export');
   await setValue('video-resolution', 'custom');
-  await row('Size', size, '#editor-export');
+  await row('Custom resolution', size, '#editor-export');
   await setValue('video-fps', fps);
   await setValue('video-blend', '1');
 }

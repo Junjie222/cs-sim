@@ -15,12 +15,12 @@ const PALETTE = ['#f2b24b', '#5fb3f5', '#7fd36b', '#ee6f9f', '#b891f2', '#4fd1c4
 const MARGIN = { left: 68, top: 24, right: 16, bottom: 10 };
 const STRIP = 20;
 const TOOLS = [
-  ['easy', 'Easy Ease', 'Easy Ease (F9): ease in and out of the key'],
+  ['easy', 'Easy Ease', 'Easy Ease (F9): ease in and out'],
   ['easyIn', 'Ease In', 'Easy Ease In (Shift+F9)'],
   ['easyOut', 'Ease Out', 'Easy Ease Out (Ctrl+Shift+F9)'],
-  ['auto', 'Auto Bezier', 'Auto Bezier: smooth through the neighbouring keys'],
-  ['linear', 'Linear', 'Linear: a steady rate through the key'],
-  ['hold', 'Hold', 'Hold: keep the value until the next key, then cut'],
+  ['auto', 'Auto Bezier', 'Auto Bezier: smooth through the keyframes'],
+  ['linear', 'Linear', 'Linear: constant rate'],
+  ['hold', 'Hold', 'Hold: keep the value until the next keyframe'],
 ];
 const el = (tag, attrs = {}, ...children) => {
   const node = document.createElementNS(NS, tag);
@@ -65,7 +65,7 @@ function niceStep(span, count) {
  * @param tabs      what is over the list
  * @param edit      (nextTracks, { commit }) => void; `commit` is true on the first change of a gesture, when undo is saved
  */
-export function createGraphEditor({ host, labelFor, tracks, edit, time, duration, seek, enabled, format = formatTime, tabs = 'Graph Editor' }) {
+export function createGraphEditor({ host, labelFor, tracks, edit, time, duration, seek, enabled, format = formatTime, tabs = 'Graph editor' }) {
   let shown = new Set();      // settings whose curves are drawn
   let known = new Set();      // settings the list has already seen (so one you hid stays hidden)
   let sel = [];               // selected keys: { prop, t }
@@ -76,14 +76,14 @@ export function createGraphEditor({ host, labelFor, tracks, edit, time, duration
 
   const side = html('div', { className: 'ge-side' });
   const list = html('ul', { className: 'ge-props' });
-  const empty = html('p', { className: 'ge-empty', textContent: 'Click the ◆ beside an effect to key it. Its curve appears here.' });
+  const empty = html('p', { className: 'ge-empty', textContent: 'No look keyframes. Click ◆ beside a setting to add one.' });
   side.append(html('div', { className: 'ge-side-head' }, tabs), list, empty);
   const toolButtons = new Map(TOOLS.map(([preset, label, title]) => [preset, html('button', { type: 'button', textContent: label, title })]));
-  const fitButton = html('button', { type: 'button', textContent: 'Fit', title: 'Fit the value axis to the keys on show' });
-  const deleteButton = html('button', { type: 'button', className: 'ed-remove', textContent: 'Delete', title: 'Delete the selected keys (Delete)' });
+  const fitButton = html('button', { type: 'button', textContent: 'Fit', title: 'Fit to the keyframes' });
+  const deleteButton = html('button', { type: 'button', className: 'ed-remove', textContent: 'Delete', title: 'Delete selected keyframes (Delete)' });
   const readout = html('output', { className: 'ge-readout' });
   const toolbar = html('div', { className: 'ge-toolbar' }, ...toolButtons.values(), html('i', { className: 'ge-sep' }), fitButton, deleteButton, readout);
-  const svg = el('svg', { class: 'ge-plot', role: 'img', 'aria-label': 'Effect keyframe graph' });
+  const svg = el('svg', { class: 'ge-plot', role: 'img', 'aria-label': 'Look keyframe graph' });
   const wrap = html('div', { className: 'ge-plot-wrap' }, svg);
   host.tabIndex = 0;
   host.replaceChildren(side, html('div', { className: 'ge-main' }, toolbar, wrap));
@@ -136,7 +136,7 @@ export function createGraphEditor({ host, labelFor, tracks, edit, time, duration
       const row = html('button', { type: 'button', className: shown.has(prop) ? 'ge-prop is-on' : 'ge-prop' },
         html('i', { className: 'ge-swatch' }), html('span', { textContent: labelFor(prop) }), html('output', { textContent: String(keysOf(prop).length) }));
       row.firstChild.style.background = colourOf(prop);
-      row.title = 'Show only this setting (Shift-click adds or removes it)';
+      row.title = 'Show only this setting (Shift-click to add or remove)';
       row.onclick = event => {
         if (event.shiftKey || event.ctrlKey || event.metaKey) { if (shown.has(prop)) shown.delete(prop); else shown.add(prop); }
         else shown = new Set([prop]);

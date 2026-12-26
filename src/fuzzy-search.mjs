@@ -45,6 +45,8 @@ export function fuzzySearch(query, rows, read) {
       if (best === null) { score = null; break; }
       score += best;
     }
+    // Several words in a row, as they stand there, are what somebody read or remembers: before rows that only have the letters.
+    if (score !== null && words.length > 1 && [name, other].some(text => text.includes(words.join(' ')))) score += 10 * words.length;
     if (score !== null) found.push({ row, score, index });
   }
   return found.sort((a, b) => b.score - a.score || a.index - b.index).map(entry => entry.row);

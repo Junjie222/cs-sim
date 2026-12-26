@@ -687,7 +687,7 @@ $('video-crosshair').checked = stored.videoCrosshair === true;
 $('video-killfeed').checked = stored.videoKillFeed === true;
 $('video-quick-save').checked = stored.videoQuickSave === true;
 $('video-audio').checked = stored.videoAudio !== false;
-$('video-hide-viewmodel').checked = stored.videoHideViewmodel === true;
+$('video-weapon').checked = stored.videoHideViewmodel !== true;
 let editorLook = normalizeLook(stored.editorLook ?? DEFAULT_LOOK);
 // Looks saved by name in the editor (look-preset.mjs).
 let userLooks = normalizeUserLooks(stored.userLooks);
@@ -1279,7 +1279,7 @@ function settingsSnapshot() {
     videoKillFeed: $('video-killfeed').checked,
     videoQuickSave: $('video-quick-save').checked,
     videoAudio: $('video-audio').checked,
-    videoHideViewmodel: $('video-hide-viewmodel').checked,
+    videoHideViewmodel: !$('video-weapon').checked,
     exportMore,
     editorLook,
     userLooks,
@@ -2881,7 +2881,7 @@ function showRenderRange() {
   $('trim-cut-out').style.left = `${cutOut}%`;
   $('trim-cut-out').style.width = `${Math.max(0, 100 - cutOut)}%`;
   const elsewhere = band && exportMore.range !== 'marks';
-  const trimLabel = elsewhere ? `Renders ${EXPORT_RANGES[exportMore.range].toLowerCase()}: ${clock(band.start)} → ${clock(band.end)}` : hasTake ? `In ${clock(trimIn)} → Out ${clock(trimOut)}` : 'Record or open a take to scrub and export it.';
+  const trimLabel = elsewhere ? `Renders ${EXPORT_RANGES[exportMore.range].toLowerCase()}: ${clock(band.start)} → ${clock(band.end)}` : hasTake ? `In ${clock(trimIn)} → Out ${clock(trimOut)}` : 'Open a take first.';
   const trimSelected = hasTake ? ` (${lengthClock(Math.max(0, elsewhere ? band.end - band.start : trimOut - trimIn))}${elsewhere ? '' : ' selected'})` : '';
   if ($('trim-label').textContent !== trimLabel + trimSelected) {
     $('trim-label').replaceChildren(trimLabel, ...(trimSelected
@@ -3252,7 +3252,7 @@ function refresh() {
   elements.record.textContent = recorder ? 'Recording…' : 'Record (F9)';
   $('discard-rec').hidden = !recorder || reviewing || atMenu;
   $('discard-rec').disabled = busy;
-  $('return-menu').textContent = layer ? 'Finish and go back to the film' : recorder ? 'End game (save rec)' : 'End game';
+  $('return-menu').textContent = layer ? 'Finish and return to the editor' : recorder ? 'End game (save rec)' : 'End game';
   for (const id of ['seek', 'play', 'camera', 'rate', 'mark-in', 'mark-out', 'live', 'video-still',
     'ed-to-in', 'ed-to-out', 'ed-step-back', 'ed-step-fwd',
     'video', 'review-save', 'take-discard', 'review-motion-blur', 'review-bot-esp', 'take-shading']) $(id).disabled = !available;
@@ -3863,7 +3863,7 @@ function finishLayer(keep = true) {
   void ensureDirectorPlayerModels(replay);
   refresh();
   updateTimeline();
-  editorToast(added?.count ? 'What you played is in the film as an actor.' : 'Nothing was added.');
+  editorToast(added?.count ? 'Added as an actor.' : 'Nothing was added.');
 }
 
 function record() {
@@ -4936,7 +4936,7 @@ if ($('msl-bind')) {
 }
 $('left-hand').onchange = () => { needsDraw = true; saveSettings(); refresh(); };
 for (const id of ['video-fps', 'rate', 'video-resolution', 'video-aspect', 'video-quality',
-  'video-speed', 'video-player-hud', 'video-holds', 'video-speedo', 'video-crosshair', 'video-killfeed', 'video-quick-save', 'video-hide-viewmodel', 'video-audio', 'video-blend', 'video-shutter',
+  'video-speed', 'video-player-hud', 'video-holds', 'video-speedo', 'video-crosshair', 'video-killfeed', 'video-quick-save', 'video-weapon', 'video-audio', 'video-blend', 'video-shutter',
   'video-fade-in', 'video-fade-out', 'video-supersample']) {
   $(id).onchange = () => { needsDraw = true; saveSettings(); refreshVideoSummary(); };
 }
@@ -6042,10 +6042,10 @@ function jumpToEvent(direction) {
     const times = (editorShell?.highlights ?? []).map(row => row.t);
     const next = direction > 0 ? times.find(t => t > time + 1e-3) : times.findLast(t => t < time - 1e-3);
     if (next !== undefined) return seekReview(next);
-    return tell(direction > 0 ? 'No later highlight in this film.' : 'No earlier highlight in this film.');
+    return tell(direction > 0 ? 'No next highlight.' : 'No previous highlight.');
   }
   const target = neighbourHighlight(replay, Math.round(time * replay.tickRate), direction);
-  if (target === undefined) tell(direction > 0 ? 'No later highlight in this take.' : 'No earlier highlight in this take.');
+  if (target === undefined) tell(direction > 0 ? 'No next highlight.' : 'No previous highlight.');
   else seekReview(target / replay.tickRate);
 }
 
@@ -6152,7 +6152,7 @@ editorShell = createEditorShell({ $, editor: replayEditor, seek: seekReview, fol
 // Play Cine plays the camera path from the first camera key.
 function playCine() {
   if (!replay || !replayEditor || busy || videoJob) return;
-  if (!replayEditor.cineReady) return tell('Key the camera at two moments (K) to make a path.');
+  if (!replayEditor.cineReady) return tell('Add two camera keyframes (K) first.');
   replayEditor.setMode('path');
   // The cine starts at its first camera key (inside the marks), not at the in mark: before that key there is no shot.
   seekReview(Math.min(trimOut, Math.max(trimIn, replayEditor.cineSpan.start)));
@@ -6161,7 +6161,7 @@ function playCine() {
 // Shift+Space: Play Cine right from the playhead to the last key.
 function playCineFromPlayhead() {
   if (!replay || !replayEditor || busy || videoJob) return;
-  if (!replayEditor.cineReady) return tell('Key the camera at two moments (K) to make a path.');
+  if (!replayEditor.cineReady) return tell('Add two camera keyframes (K) first.');
   const { start: firstKey, end: lastKey } = replayEditor.cineSpan;
   replayEditor.setMode('path');
   if (time >= lastKey - 1e-3) seekReview(firstKey);
@@ -6172,7 +6172,7 @@ function playCineFromPlayhead() {
 function previewSegment() {
   if (!replay || !replayEditor || busy || videoJob) return;
   const span = replayEditor.previewRange();
-  if (!span) return tell('Key the camera at two moments (K) to preview a segment.');
+  if (!span) return tell('Add two camera keyframes (K) first.');
   replayEditor.setMode('path');
   seekReview(span.start);
   reviewStop.set(span.end);
@@ -6301,31 +6301,31 @@ $('trim-kills').onclick = () => {
   if (moves) {
     replayEditor.editRange('Mark the movement', { in: moves.start, out: moves.end });
     seekReview(trimIn);
-    return tell(`Marked ${clock(trimIn)} to ${clock(trimOut)} around the movement. Space plays it.`);
+    return tell(`Mark in and out: ${clock(trimIn)} to ${clock(trimOut)}.`);
   }
   const span = killWindow(replayEditor.clock.identity ? kills : shown, filmSeconds());
-  if (!span) return tell(kills.length ? 'The film leaves out every kill of this take.' : 'No kills in this take.');
+  if (!span) return tell(kills.length ? 'The kills of this take are trimmed out.' : 'No kills in this take.');
   replayEditor.editRange('Mark the kills', { in: span.start, out: span.end });
   seekReview(trimIn);
-  tell(`Marked ${clock(trimIn)} to ${clock(trimOut)} around ${kills.length} ${kills.length === 1 ? 'kill' : 'kills'}. Space plays it.`);
+  tell(`Mark in and out: ${clock(trimIn)} to ${clock(trimOut)}, ${kills.length} ${kills.length === 1 ? 'kill' : 'kills'}.`);
 };
 // The marks wrap the camera path (first to last key), so Render video covers just the keyed shot.
 $('trim-cine').onclick = () => {
   if (!replay) return;
   const keys = replayEditor?.cameraKeys ?? [];
-  if (!keys.length) return tell('No camera keys yet. Key the free cam with K first.');
+  if (!keys.length) return tell('No camera keyframes. Press K in Free cam.');
   const duration = filmSeconds();
   const times = keys.map(key => key.t).filter(Number.isFinite);
   const first = Math.max(0, Math.min(duration, ...times));
   const last = Math.min(duration, Math.max(0, ...times));
-  if (last - first < 1 / replay.tickRate) return tell('Add a second camera key to mark a camera path.');
-  replayEditor.editRange('Mark the camera keys', { in: first, out: last });
+  if (last - first < 1 / replay.tickRate) return tell('Add a second camera keyframe first.');
+  replayEditor.editRange('Set in/out to camera path', { in: first, out: last });
   seekReview(trimIn);
-  tell(`Marked the camera path, ${clock(trimIn)} to ${clock(trimOut)}. Render video renders just this.`);
+  tell(`Mark in and out: ${clock(trimIn)} to ${clock(trimOut)}.`);
 };
 $('trim-reset').onclick = () => {
   if (!replay) return;
-  replayEditor.editRange('Reset the marks', null);
+  replayEditor.editRange('Reset in/out', null);
   updateTimeline();
 };
 function bindTrimHandle(handle, edge) {
@@ -6622,16 +6622,16 @@ function clipHudState(pose, { playerHud: ownHud, playerHudLook: look = hudLook(h
   };
 }
 
-// The lines under the two checkboxes on the export page: what this take or this HUD cannot show.
+// The lines under two checkboxes of the HUD tab: what this take or this HUD cannot show.
 function takeHudNotes() {
   if (!replay) return {};
   const old = !hasHudLog(replay), notes = {};
-  if (old && $('video-holds').checked) notes.holds = 'This take was recorded before the hold buttons were kept, so they are not shown.';
+  if (old && $('video-holds').checked) notes.holds = 'This older take has no key hints.';
   if (!$('video-player-hud').checked) return notes;
-  if (!takeHudStyle()) notes.playerHud = 'The match HUD is not drawn in videos. Only the crosshair is.';
-  else if (takeHudStyle() === 'csgo') { if (old) notes.playerHud = 'This take was recorded before ammo, armour, money and score were kept, so they are left out.'; }
-  else if (old && (takeHudStyle() === 'indicators' || isCounterStrikeMap(map))) notes.playerHud = 'This take was recorded before the take-off speed and the hold buttons were kept, so they are left out.';
-  else if (takeHudStyle() === 'clean' && !isCounterStrikeMap(map)) notes.playerHud = 'The Clean HUD is only the crosshair on this map.';
+  if (!takeHudStyle()) notes.playerHud = 'The match HUD is not shown in videos, only the crosshair.';
+  else if (takeHudStyle() === 'csgo') { if (old) notes.playerHud = 'This older take has no ammo, armour, money and score.'; }
+  else if (old && (takeHudStyle() === 'indicators' || isCounterStrikeMap(map))) notes.playerHud = 'This older take has no jump stats or key hints.';
+  else if (takeHudStyle() === 'clean' && !isCounterStrikeMap(map)) notes.playerHud = 'On this map the Clean HUD is only the crosshair.';
   return notes;
 }
 
@@ -6794,7 +6794,7 @@ async function saveStill({ clean = false, quick = $('video-quick-save').checked,
   else await holdEditor(async () => save(await draw())).catch(error => tell(error.message));
 }
 exportPage = createExportPage({ $, editor: replayEditor, host: {
-  settings: exportSettings, hudNotes: takeHudNotes, more: () => exportMore, span: () => currentExportSpan(), spanOf: currentExportSpan,
+  settings: exportSettings, hudNotes: takeHudNotes, openPage: id => editorShell.openPage(id), more: () => exportMore, span: () => currentExportSpan(), spanOf: currentExportSpan,
   setMore: patch => { if (patch.range) rangeGaveWay = null; exportMore = normalizeExportMore({ ...exportMore, ...patch }); saveSettings(); },
   changed: () => { needsDraw = true; updateTimeline(); editorShell.refreshLayout(); renderList?.refresh(); },
   // The finished frame is the one Render video would draw.
@@ -6812,7 +6812,7 @@ exportPage = createExportPage({ $, editor: replayEditor, host: {
     replayEditor.notify(`Copied the frame (${still.width}×${still.height}).`);
   }).catch(error => tell(error.message)),
   saveThumbnail: () => runRenderJob(async signal => {
-    tell('Drawing the thumbnail layers…');
+    tell('Rendering the thumbnail layers…');
     const saved = await filmExport.renderThumbnail(exportSettings(), time, { name: takeName('layers'), quick: $('video-quick-save').checked, signal });
     showRevealButton();
     replayEditor.notify(`Saved the folder ${saved}: frame, players, background, matte and depth.`);
@@ -6898,7 +6898,7 @@ const renderList = createRenderList({ $, editor: replayEditor, host: {
       // On the take that is open it is one more edit, so what was there is one undo away.
       if (take === replay) {
         const { versions: _versions, ...edit } = filmFromEdit(row.edit, { look: editorLook });
-        replayEditor.edit('Open a film from the list', edit);
+        replayEditor.edit('Open from render queue', edit);
         listCamera(row);
       } else {
         await showFilm(take, row.edit);
@@ -6906,14 +6906,14 @@ const renderList = createRenderList({ $, editor: replayEditor, host: {
         busy = false;
       }
       seekReview(Math.min(filmSeconds(), row.span.start));
-      replayEditor.notify(`${row.name} is open. Add it again to put your changes on the list.`);
+      replayEditor.notify(`${row.name} opened. Add it again to update the queue.`);
     } catch (error) { busy = false; tell(plainError(error)); } finally { listTake = null; needsDraw = true; refresh(); }
   },
   blocked: ({ span, settings }) => exportPage.blocked({ settings, span }),
   async renderEach(rows) {
     let result = null;
     await runRenderJob(async signal => {
-      tell(`Rendering ${rows.length} ${rows.length === 1 ? 'film' : 'films'}…`);
+      tell(`Rendering ${rows.length} ${rows.length === 1 ? 'video' : 'videos'}…`);
       result = await borrowEditor(show => renderEach(rows, { signal, progress: showProgress, async render(row, { progress }) {
         const reason = exportPage.blocked(row);
         if (reason) throw new Error(reason);
@@ -6932,7 +6932,7 @@ const renderList = createRenderList({ $, editor: replayEditor, host: {
   async renderOne(rows, joint) {
     const settings = exportSettings();
     await runRenderJob(signal => borrowEditor(async show => {
-      tell(`Rendering ${rows.length} films into one…`);
+      tell(`Rendering ${rows.length} videos into one…`);
       const made = await filmExport.renderParts(settings, rows.map(row => ({ ...row.span, open: async () => { await show({ take: await takeOfRow(row), edit: row.edit }); listCamera(row); } })), { name: takeName('film'), quick: $('video-quick-save').checked, signal, progress: showProgress, joint });
       listTake = null;
       if (made.result) await saveFile(made.result.extension, made.result.bytes, 'film');
@@ -8411,7 +8411,7 @@ const frameEls = {
   reducedDistance: $('reduced-distance'),
   frameGuide: $('frame-guide'),
   reviewHud: $('review-hud'),
-  videoHideViewmodel: $('video-hide-viewmodel'),
+  videoWeapon: $('video-weapon'),
   renderScale: $('render-scale'),
   saveFpsLog: $('save-fps-log'),
   fpsReadout: $('fps-readout'),
@@ -8476,7 +8476,7 @@ function frameSettings(motionBlur = motionBlurControl.valueAsNumber) {
   frameChoices.botEsp = prefs.botEsp;
   frameChoices.reviewBotEsp = reviewBotEspControl.checked;
   frameChoices.reducedDistance = frameEls.reducedDistance.checked;
-  frameChoices.hideViewmodel = frameEls.videoHideViewmodel.checked;
+  frameChoices.hideViewmodel = !frameEls.videoWeapon.checked;
   frameChoices.motionBlur = motionBlur;
   frameChoices.routePreview = !benchmarkRunner && !recorder && !calculatedRun ? routeDraft.preview : null;
   frameChoices.cameraPathPreview = reviewing && !busy ? workspace?.drawn() ?? null : null;

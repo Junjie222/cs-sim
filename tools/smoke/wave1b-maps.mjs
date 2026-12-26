@@ -35,14 +35,14 @@ async function overTake(name, file) {
     // The last second of the film, in frames, against stills of the same moments.
     await tap('Digit1');
     await page('export');
-    await row('Save as', 'png', '#editor-export');
+    await row('Format', 'png', '#editor-export');
     const folder = await kit.render(end - 1, end - 0.05), rows = [];
     const { timing } = JSON.parse(await fs.readFile(path.join(folder, 'timing.json'), 'utf8'));
     for (const index of [6, 20]) {
       await go(timing[index].film);
       rows.push(differ(await readPng(await grab(`${name}-end-${index}`)), await readPng(path.join(folder, `frame_${String(index + 1).padStart(6, '0')}.png`))));
     }
-    await row('Save as', 'mp4', '#editor-export');
+    await row('Format', 'mp4', '#editor-export');
     await undoAll();
     for (const { mean, off } of rows) assert.ok(off < 0.01 && mean < 1.5, JSON.stringify(rows));
     return rows;
@@ -72,7 +72,7 @@ try {
   if (others.length) await kit.check('oneVideo', async () => {
     const before = new Set(await fs.readdir(kit.saveDir)), at = await kit.seekAt(), map = await evaluate(`document.querySelector('.ed-map-name, #editor-map')?.textContent ?? ''`);
     await page('export');
-    await button('Render as one');
+    await button('Render as one video');
     await sleep(1500);
     await shot('one-rendering');
     await kit.idle(500_000, 'the render list');

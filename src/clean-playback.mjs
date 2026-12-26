@@ -34,7 +34,7 @@ export function createCleanPlayback({ editor, body = document.body, play, stop, 
     back = null;
     changed(false);
   }
-  editor.registry.commands.add({ id: 'cleanPlayback', label: 'Clean playback', group: 'Playback', keys: ['F11'], menu: 'view', section: 'picture',
+  editor.registry.commands.add({ id: 'cleanPlayback', label: 'Full screen playback', group: 'Playback', keys: ['F11'], menu: 'view', section: 'picture',
     keywords: 'full screen fullscreen watch cinema present', run: () => on ? leave() : enter(), checked: () => on, when: () => on || editor.enabled() });
   // Another take opened under it.
   editor.onFilm((film, before) => { if (!before) leave(); });

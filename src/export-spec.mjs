@@ -7,12 +7,12 @@ export const EXPORT_FORMATS = Object.freeze({ mp4: 'MP4 video', png: 'PNG frames
 /** Formats an installed ffmpeg makes (ffmpeg-export.cjs), and about how many bits each takes per pixel. */
 export const FFMPEG_FORMATS = Object.freeze({ prores: 3.5, dnxhr: 3.5, hevc: 0.35 });
 export const isFfmpeg = format => Object.hasOwn(FFMPEG_FORMATS, format);
-export const EXPORT_RANGES = Object.freeze({ marks: 'In to out', film: 'Whole film', path: 'Camera path', loop: 'Loop' });
+export const EXPORT_RANGES = Object.freeze({ marks: 'In to out', film: 'Full video', path: 'Camera path', loop: 'Loop' });
 export const EXPORT_LAYERS = Object.freeze({
-  plate: { label: 'Clean plate', about: 'The map without players or weapons' },
-  matte: { label: 'Player matte', about: 'Players and their weapons white, the rest black' },
+  plate: { label: 'Clean plate', about: 'Only the map' },
+  matte: { label: 'Player matte', about: 'Players and weapons white, the rest black' },
   depth: { label: 'Depth', about: 'Near is black, far is white' },
-  normal: { label: 'Normals', about: 'Which way every surface faces, for relighting: red right, green up, blue towards the camera' },
+  normal: { label: 'Normals', about: 'Surface directions for relighting' },
 });
 export const STILL_SCALES = Object.freeze([1, 2, 3, 4]);
 export const FPS_LIMITS = Object.freeze([1, 1000]);
@@ -84,12 +84,12 @@ export function exportSpan(choice, { range, loop, camera, duration }) {
   if (choice === 'film') return { start: 0, end: duration };
   if (choice === 'path') {
     const keys = camera?.keys ?? [];
-    if (keys.length < 2) return { start: 0, end: 0, error: 'The camera path needs two keys.' };
+    if (keys.length < 2) return { start: 0, end: 0, error: 'The camera path needs two keyframes.' };
     return { start: Math.max(0, keys[0].t), end: Math.min(duration, keys.at(-1).t) };
   }
   if (choice === 'loop') {
     const span = loopSpan(loop, range, duration);
-    return span ?? { start: 0, end: 0, error: 'Turn the loop on first.' };
+    return span ?? { start: 0, end: 0, error: 'Turn on Loop playback first.' };
   }
   return rangeSpan(range, duration);
 }
@@ -128,13 +128,13 @@ export function sizeText(bytes) {
  */
 export function exportBlocked(spec, can = {}) {
   if (spec.error) return spec.error;
-  if (!(spec.seconds > 0)) return 'Nothing to render: move the in or out mark.';
+  if (!(spec.seconds > 0)) return 'Nothing to render: change Mark in or Mark out.';
   if (can.maxSize && Math.max(spec.width, spec.height) > can.maxSize) return `This graphics card draws at most ${can.maxSize} pixels a side.`;
   const frames = frameCount(spec.seconds, spec.fps);
   const full = bytes => Number.isFinite(can.freeBytes) && bytes > can.freeBytes ? `Not enough disk space: about ${sizeText(bytes)} needed, ${sizeText(can.freeBytes)} free.` : null;
   if (spec.format === 'png') {
     if (can.sequence === false) return 'This build saves MP4 only.';
-    if (frames > MAX_FRAMES) return `Too many frames (${frames.toLocaleString('en-US')}). Mark a shorter range.`;
+    if (frames > MAX_FRAMES) return `Too many frames (${frames.toLocaleString('en-US')}). Choose a shorter range.`;
     const short = full(sequenceBytes(spec.width, spec.height, frames, spec.layers));
     if (short) return short;
   } else if (isFfmpeg(spec.format)) {
@@ -142,8 +142,8 @@ export function exportBlocked(spec, can = {}) {
     if (!can.ffmpeg) return `${EXPORT_FORMATS[spec.format]} needs ffmpeg, which was not found on this computer.`;
     if (!can.ffmpeg.formats.includes(spec.format)) return `This ffmpeg cannot save ${EXPORT_FORMATS[spec.format]}.`;
     if (spec.format === 'dnxhr' && (spec.width < 256 || spec.height < 120)) return 'DNxHR starts at 256×120 pixels.';
-    if (frames > MAX_FRAMES) return `Too many frames (${frames.toLocaleString('en-US')}). Mark a shorter range.`;
-  } else if (spec.seconds > MAX_VIDEO_SECONDS) return 'A video can be 15 minutes at most. Mark a shorter range.';
+    if (frames > MAX_FRAMES) return `Too many frames (${frames.toLocaleString('en-US')}). Choose a shorter range.`;
+  } else if (spec.seconds > MAX_VIDEO_SECONDS) return 'A video can be 15 minutes at most. Choose a shorter range.';
   if (spec.layers?.length && can.layers === false) return 'This build cannot save layers.';
   // Every layer of a video is a video of its own.
   return spec.format === 'png' ? null : full((spec.bytes ?? 0) * (1 + (spec.layers?.length ?? 0)));
@@ -165,7 +165,7 @@ export function memoryWarning(spec, free) {
     const k = spec.height > 1440 && spec.width > 1440 ? 1440 : 1080, by = k / Math.min(spec.width, spec.height);
     return { text, label: `Use ${k}p`, patch: { size: { lines: k, width: even(spec.width * by), height: even(spec.height * by) } } };
   }
-  if (spec.layers?.length) return { text, label: 'Leave the layers out', patch: { layers: [] } };
+  if (spec.layers?.length) return { text, label: 'Turn off render layers', patch: { layers: [] } };
   return { text: `${text} Close other programs first.` };
 }
 
@@ -243,6 +243,6 @@ export function progressText({ frame, frames, pass = 1, passes = 1, layer = '', 
   const done = (pass - 1) * frames + frame;
   const all = passes * frames;
   const rate = elapsed > 0.5 ? done / elapsed : 0;
-  return [clips > 1 && `Film ${clip} of ${clips}`, passes > 1 && `${layer} (${pass} of ${passes})`, `Frame ${frame} of ${frames}`, `${Math.round(100 * done / all)}%`,
+  return [clips > 1 && `Video ${clip} of ${clips}`, passes > 1 && `${layer} (${pass} of ${passes})`, `Frame ${frame} of ${frames}`, `${Math.round(100 * done / all)}%`,
     rate && `${rate.toFixed(rate < 10 ? 1 : 0)} fps`, rate && `${clock((all - done) / rate)} left`].filter(Boolean).join(' · ');
 }

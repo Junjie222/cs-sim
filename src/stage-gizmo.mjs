@@ -351,7 +351,7 @@ export function createStageGizmo({ stage, editor, camera, cast, visible = () => 
         yaw = (drag.x - event.clientX) * TURN_PER_PIXEL * fine;
         pitch = (drag.y - event.clientY) * TURN_PER_PIXEL * fine;
       }
-      label = 'Turn';
+      label = 'Rotate';
       const cos = Math.cos(yaw), sin = Math.sin(yaw);
       moves = moving.map(thing => {
         // Several turn together around the one whose ring is held.
@@ -392,7 +392,7 @@ export function createStageGizmo({ stage, editor, camera, cast, visible = () => 
       event.stopImmediatePropagation();
       if (event.detail > 1 && picker.many) return things.stopPicking();
       const point = mapPoint(event);
-      if (!point) return editor.notify('Click on the map.');
+      if (!point) return editor.notify('Click a position on the map.');
       if (!picker.many) things.stopPicking();
       picker.done(point);
       return;
@@ -441,7 +441,7 @@ export function createStageGizmo({ stage, editor, camera, cast, visible = () => 
 
   let release = null;
   things.onChange(() => {
-    if (things.picker && !release) release = editor.holdDrag(() => { const { many } = things.picker; things.stopPicking(); if (!many) editor.notify('Left as it was.'); });
+    if (things.picker && !release) release = editor.holdDrag(() => { const { many } = things.picker; things.stopPicking(); if (!many) editor.notify('Canceled.'); });
     else if (!things.picker && release) {
       release();
       release = null;

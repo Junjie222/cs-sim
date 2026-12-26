@@ -36,13 +36,13 @@ export function hueSaturation(hex) {
  * refused, as are colours too close to the greys or too dark to see on them.
  */
 export function checkAccent(value) {
-  if (!HEX.test(value)) return { ok: false, note: 'Type a colour as #RRGGBB.' };
+  if (!HEX.test(value)) return { ok: false, note: 'Enter a colour as #RRGGBB.' };
   const hex = value.toLowerCase();
   const { hue, saturation } = hueSaturation(hex);
-  if (luminance(hex) < 0.12) return { ok: false, note: 'Too dark to read on the editor’s greys.' };
-  if (saturation < 0.3) return { ok: false, note: 'Too close to the greys.' };
-  if (hue >= 350 || hue <= 12) return { ok: false, note: 'Too close to the red of record and remove.' };
-  if (hue >= 95 && hue <= 160) return { ok: false, note: 'Too close to the green of go.' };
+  if (luminance(hex) < 0.12) return { ok: false, note: 'Too dark.' };
+  if (saturation < 0.3) return { ok: false, note: 'Too close to grey.' };
+  if (hue >= 350 || hue <= 12) return { ok: false, note: 'Too close to the red used for recording.' };
+  if (hue >= 95 && hue <= 160) return { ok: false, note: 'Too close to the green used for Go.' };
   return { ok: true, note: '' };
 }
 
@@ -153,8 +153,8 @@ export function createEditorSettings({ $, keymap, registry, zoom = factor => win
 
   // ── Keys ──
   const keyList = $('ed-set-keys');
-  const keyFind = Object.assign(document.createElement('input'), { type: 'search', className: 'ed-set-keys-find', placeholder: 'Find an action or a key', spellcheck: false });
-  keyFind.setAttribute('aria-label', 'Find an action or a key');
+  const keyFind = Object.assign(document.createElement('input'), { type: 'search', className: 'ed-set-keys-find', placeholder: 'Search shortcuts', spellcheck: false });
+  keyFind.setAttribute('aria-label', 'Search shortcuts');
   const keyNote = Object.assign(document.createElement('p'), { className: 'fine-print ed-set-keys-note' });
   keyNote.setAttribute('role', 'status');
   keyList.before(keyFind, keyNote);
@@ -164,7 +164,7 @@ export function createEditorSettings({ $, keymap, registry, zoom = factor => win
     const label = action => keymap.actions.find(row => row.id === action)?.label ?? '';
     const before = spec && keymap.owner(spec);
     keyNote.textContent = '';
-    if (!keymap.set(id, slot, spec)) keyNote.textContent = spec && RESERVED.has(spec) ? `${keyName(spec)} belongs to the editor and cannot be changed.` : '';
+    if (!keymap.set(id, slot, spec)) keyNote.textContent = spec && RESERVED.has(spec) ? `${keyName(spec)} cannot be changed.` : '';
     else if (before && before !== id) keyNote.textContent = `${keyName(spec)} was "${label(before)}", which ${keymap.keys(before).some(Boolean) ? 'keeps its other key' : 'has no key now'}.`;
     renderKeys();
   }
@@ -199,23 +199,23 @@ export function createEditorSettings({ $, keymap, registry, zoom = factor => win
           cell.append(key);
           if (spec) {
             const clear = Object.assign(document.createElement('button'), { type: 'button', className: 'ed-set-key-clear', textContent: '×' });
-            clear.title = 'Take this key away';
+            clear.title = 'Remove key';
             clear.setAttribute('aria-label', `Remove ${keyName(spec)} from ${action.label}`);
             clear.onclick = () => { capturing = null; keymap.set(action.id, slot, null); };
             cell.append(clear);
           }
           slots.append(cell);
         }
-        const reset = Object.assign(document.createElement('button'), { type: 'button', className: 'ed-set-key-reset', textContent: 'Reset', title: 'Back to its own keys' });
+        const reset = Object.assign(document.createElement('button'), { type: 'button', className: 'ed-set-key-reset', textContent: 'Reset', title: 'Reset to default' });
         reset.style.visibility = keymap.isChanged(action.id) ? '' : 'hidden';
-        reset.setAttribute('aria-label', `Reset the keys of ${action.label}`);
+        reset.setAttribute('aria-label', `Reset ${action.label}`);
         reset.onclick = () => { capturing = null; keyNote.textContent = ''; keymap.reset(action.id); };
         slots.append(reset);
         row.append(slots);
         rows.push(row);
       }
     }
-    if (!rows.length) rows.push(Object.assign(document.createElement('p'), { className: 'fine-print', textContent: 'No action or key like that.' }));
+    if (!rows.length) rows.push(Object.assign(document.createElement('p'), { className: 'fine-print', textContent: 'No results.' }));
     keyList.replaceChildren(...rows);
   }
   // A key pressed while a slot waits becomes its binding. This runs first on the window, before anything else can use the key.
@@ -298,9 +298,9 @@ export function createEditorSettings({ $, keymap, registry, zoom = factor => win
       });
       rows.push(term, Object.assign(document.createElement('dd'), { textContent: action.label }));
     }
-    for (const [chord, text] of [['Ctrl+Z', 'Undo (Ctrl+Shift+Z redoes)'], ['Ctrl+S', 'Save the take with its edit'], ['Ctrl+K', 'Search actions'],
-      ['Ctrl+Space', 'Preview the selected camera keys'],
-      ['F1', 'This list'], ['Shift / Alt', 'Fly fast / slow'], ['Space / Ctrl', 'Fly up / down']]) {
+    for (const [chord, text] of [['Ctrl+Z', 'Undo (Ctrl+Shift+Z redoes)'], ['Ctrl+S', 'Save take'], ['Ctrl+K', 'Search'],
+      ['Ctrl+Space', 'Play selected camera keyframes'],
+      ['F1', 'Keyboard shortcuts'], ['Shift / Alt', 'Fly fast / slow'], ['Space / Ctrl', 'Fly up / down']]) {
       rows.push(Object.assign(document.createElement('dt'), { innerHTML: `<kbd>${chord}</kbd>` }), Object.assign(document.createElement('dd'), { textContent: text }));
     }
     list.replaceChildren(...rows);

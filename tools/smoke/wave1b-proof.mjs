@@ -98,7 +98,7 @@ try {
       await row('Rewind by', back, 'section[data-panel=holds]');
       await tap('KeyR', 0, { shiftKey: true });
       await page('export');
-      await row('Save as', 'png', '#editor-export');
+      await row('Format', 'png', '#editor-export');
       const folder = await kit.render(at, at + 0.9);
       const timing = JSON.parse(await fs.readFile(path.join(folder, 'timing.json'), 'utf8'));
       await fs.cp(folder, path.join(outDir, `rewind-${name}`), { recursive: true });
@@ -111,7 +111,7 @@ try {
         await go(takes[index]);
         rows.push([name, index, takes[index], ...Object.values(differ(await readPng(await grab(`rewind-${name}-${index}`)), await readPng(path.join(folder2, `frame_${String(index + 1).padStart(6, '0')}.png`))))]);
       }
-      await row('Save as', 'mp4', '#editor-export');
+      await row('Format', 'mp4', '#editor-export');
       await undoAll();
       await tap('Digit4');
     }
@@ -121,7 +121,7 @@ try {
   await check('previewIsExport', async () => {
     const rows = [];
     await page('export');
-    await row('Save as', 'png', '#editor-export');
+    await row('Format', 'png', '#editor-export');
     const at = of('death')[1];
     for (const [name, mode, blend, blur] of [['blend', 'Digit1', '8', 0], ['blend-wide', 'Digit4', '16', 0], ['blur', 'Digit1', '1', 1]]) {
       await tap(mode);
@@ -147,7 +147,7 @@ try {
     }
     await kit.setValue('video-blend', '1');
     await kit.setValue('review-motion-blur', 0, 'input');
-    await row('Save as', 'mp4', '#editor-export');
+    await row('Format', 'mp4', '#editor-export');
     for (const [, , mean, off] of rows) assert.ok(off < 0.01 && mean < 1.5, JSON.stringify(rows));
     return rows;
   });
@@ -208,12 +208,12 @@ try {
     await go(await kit.seekAt());
     await grab('spot-made');
     await undoAll();
-    await row('Put it', 'map', 'section[data-panel=moves]');
+    await row('Place at', 'map', 'section[data-panel=moves]');
     await go(30);
     await evaluate(`[...document.querySelectorAll('section[data-panel=moves] .cam-move')].find(button => button.textContent === 'Proof spot').click(), true`);
     const said = await status();
     await grab('spot-used');
-    await row('Put it', 'player', 'section[data-panel=moves]');
+    await row('Place at', 'player', 'section[data-panel=moves]');
     await undoAll();
     return said;
   });

@@ -90,10 +90,10 @@ export function createActorLanes(tools) {
       const who = key(), { blocks } = actor(), block = blocks[index], t = takeAt(event.clientX);
       tools.pick(who);
       const edit = (label, next) => ({ label, disabled: !next, run: () => tools.setBlocks(who, label, next) });
-      openContextMenu(event.clientX, event.clientY, [edit('Split here', splitBlock(blocks, t)), edit('Freeze here for a second', freezeBlock(blocks, t, 1)),
-        { ...edit('Backwards', reverseBlock(blocks, index)), checked: Boolean(block.reverse) }, null,
+      openContextMenu(event.clientX, event.clientY, [edit('Split', splitBlock(blocks, t)), edit('Freeze 1 s', freezeBlock(blocks, t, 1)),
+        { ...edit('Reverse', reverseBlock(blocks, index)), checked: Boolean(block.reverse) }, null,
         ...(block.hold ? [] : SPEEDS.map(speed => ({ ...edit(`${speed}×`, speedBlock(blocks, index, speed)), checked: Math.abs((block.speed ?? 1) - speed) < 1e-3 }))), null,
-        { label: 'Remove this clip', run: () => tools.removeClip(who, index) }]);
+        { label: 'Remove clip', run: () => tools.removeClip(who, index) }]);
     }
     function refresh() {
       const person = actor();
@@ -113,7 +113,7 @@ export function createActorLanes(tools) {
           node.style.setProperty('--tape', tools.tapeOf(who));
           node.style.left = `${100 * start / total()}%`;
           node.style.width = `${100 * (end - start) / total()}%`;
-          node.title = `${clip}, ${formatTime(block.t)} to ${formatTime(blockEnd(block))} of the take. Drag to move, drag an end to trim, Alt and an end to stretch. Right click for more.`;
+          node.title = `${clip}, ${formatTime(block.t)} to ${formatTime(blockEnd(block))} (drag to move, drag an end to trim, Alt+drag to stretch, right click for options)`;
           node.append(make('span', '', { textContent: `${block.hold ? 'Frozen' : clip}${block.reverse ? ' ◂' : ''}${block.speed ? ` ${Number(block.speed.toFixed(2))}×` : ''}` }));
           node.addEventListener('pointerdown', event => {
             const rect = node.getBoundingClientRect(), edge = Math.min(EDGE_PIXELS, rect.width / 4);

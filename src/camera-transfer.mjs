@@ -16,10 +16,10 @@ export const MOTION_FRAME_LIMIT = 60_000;
 export const MOTION_RATES = Object.freeze([24, 25, 30, 50, 60, 120, 240]);
 /** What can be written, by the file's extension. */
 export const MOTION_FORMATS = Object.freeze({
-  py: { name: 'Blender', title: 'A script: open it in Blender’s Text Editor and press Run' },
-  jsx: { name: 'After Effects', title: 'A script: File > Scripts > Run Script File' },
+  py: { name: 'Blender', title: 'Script for Blender: open it in the Text Editor and press Run' },
+  jsx: { name: 'After Effects', title: 'Script for After Effects: File > Scripts > Run Script File' },
   csv: { name: 'Table', title: 'One row for every frame' },
-  json: { name: 'Strafe camera', title: 'Comes back into any take' },
+  json: { name: 'cs-sim camera', title: 'Can be imported into any take' },
 });
 
 const cut = (value, digits) => Number(value.toFixed(digits));
@@ -160,7 +160,7 @@ export function motionFile(extension, motion, { name = 'Strafe camera', map, cam
   if (extension === 'py') return blenderScript(motion, name);
   if (extension === 'jsx') return afterEffectsScript(motion, name);
   if (extension === 'csv') return `${COLUMNS.join(',')}\n${motion.rows.map(row => row.join(',')).join('\n')}\n`;
-  if (extension !== 'json') throw new Error('That is not a camera motion format.');
+  if (extension !== 'json') throw new Error('Unknown camera format.');
   const { fps, width, height, rows, cuts } = motion;
   return `${JSON.stringify({ format: FORMAT, version: 1, name, ...(map && { map }), start: cut(start, 6), fps, width, height, columns: COLUMNS, ...(cuts.length && { cuts }), ...(camera && { camera }) }).slice(0, -1)},"rows":${list(rows)}}\n`;
 }
@@ -169,8 +169,8 @@ export function motionFile(extension, motion, { name = 'Strafe camera', map, cam
 const samplesOf = rows => rows.map(([t, x, y, z, yaw, pitch, roll, fov]) => ({ t, x, y, z, yaw: yaw * RAD, pitch: pitch * RAD, roll: roll * RAD, fov }));
 function checked(rows) {
   const good = rows.filter(row => row.every(Number.isFinite)).sort((a, b) => a[0] - b[0]);
-  if (good.length < 2 || good.length < rows.length * 0.9) throw new Error('That file has no camera motion in it.');
-  if (good.length > MOTION_FRAME_LIMIT) throw new Error('That file is too long.');
+  if (good.length < 2 || good.length < rows.length * 0.9) throw new Error('This file has no camera.');
+  if (good.length > MOTION_FRAME_LIMIT) throw new Error('This file is too long.');
   return good;
 }
 function readCsv(source) {
@@ -179,7 +179,7 @@ function readCsv(source) {
   const names = (lines[0] ?? '').toLowerCase().split(mark).map(name => name.replace(/"/g, '').trim());
   const find = (...options) => options.map(option => names.indexOf(option)).find(index => index >= 0) ?? -1;
   const places = [find('time', 't', 'seconds'), find('x'), find('y'), find('z'), find('yaw'), find('pitch'), find('roll'), find('fov')];
-  if (places.slice(0, 6).some(index => index < 0)) throw new Error('The table needs the columns time, x, y, z, yaw and pitch (and may have roll and fov).');
+  if (places.slice(0, 6).some(index => index < 0)) throw new Error('The table needs the columns time, x, y, z, yaw and pitch.');
   return checked(lines.slice(1).map(line => { const cells = line.split(mark); return places.map((index, i) => index < 0 ? (i === 7 ? 75 : 0) : Number(cells[index].replace(/"/g, '') || Number.NaN)); }));
 }
 /**
@@ -200,8 +200,8 @@ export function readMotion(source, filename = '') {
     return { name: base, start, camera: fitted(rows, start), exact: false };
   }
   let file;
-  try { file = JSON.parse(plain); } catch { throw new Error('That file cannot be read.'); }
-  if (file?.format !== FORMAT || !Array.isArray(file.rows)) throw new Error('That is not a camera from cs-sim.');
+  try { file = JSON.parse(plain); } catch { throw new Error('This file cannot be read.'); }
+  if (file?.format !== FORMAT || !Array.isArray(file.rows)) throw new Error('This is not a cs-sim camera.');
   const start = Number.isFinite(file.start) ? Math.max(0, file.start) : 0;
   const name = typeof file.name === 'string' && file.name.trim() ? file.name.trim().slice(0, 32) : base;
   const own = file.camera && normalizeCamera(file.camera);

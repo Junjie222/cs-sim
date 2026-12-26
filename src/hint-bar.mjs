@@ -4,17 +4,17 @@ import { keyName } from './editor-keys.mjs';
 
 /** What the line says by state, the first that is true. `[id]` stands for the action's key; a part whose key was taken away is left out. */
 export const HINTS = Object.freeze([
-  ['rendering', 'Rendering. The editor is back when it is done · Cancel stops it'],
-  ['picking', 'Click a place in the picture · Esc cancels'],
-  ['dragging', 'Shift moves it freely, without sticking · Esc puts it back'],
-  ['looking', '[flyForward] [flyLeft] [flyBack] [flyRight] fly · [flyUp] / [flyDown] up and down · [rollLeft] / [rollRight] roll · Shift is faster'],
-  ['recording', '[recordFlight] ends the recording · the film plays while you fly'],
-  ['picked', 'Drag moves them · [nudgeBack] / [nudgeForward] one tick · [duplicateKeys] copies them to the playhead · [deleteKey] deletes'],
-  ['noShots', 'Pick a ready-made move, or [cutHere] cuts to this camera here · [recordFlight] records a flight'],
-  ['freeEmpty', 'Hold the right button and fly with [flyForward] [flyLeft] [flyBack] [flyRight] · [addKey] keys this view'],
-  ['free', '[addKey] keys this view · [keyPrev] / [keyNext] go from key to key · [filmCamera] shows the film’s camera'],
-  ['path', '[play] plays · [filmCamera] flies your own camera from here · [graph] opens the graph · [keyPrev] / [keyNext] go from key to key'],
-  ['game', '[play] plays · [cameraFree] flies · [addKey] keys the camera · [markIn] / [markOut] mark · [search] searches'],
+  ['rendering', 'Rendering · Cancel stops it'],
+  ['picking', 'Click a position in the viewport · Esc cancels'],
+  ['dragging', 'Shift moves without snapping · Esc cancels'],
+  ['looking', '[flyForward] [flyLeft] [flyBack] [flyRight] fly · [flyUp] / [flyDown] up and down · [rollLeft] / [rollRight] roll · Shift faster'],
+  ['recording', '[recordFlight] stops the recording'],
+  ['picked', 'Drag to move · [nudgeBack] / [nudgeForward] one tick · [duplicateKeys] duplicate · [deleteKey] delete'],
+  ['noShots', '[cutHere] cut to this camera · [recordFlight] record camera'],
+  ['freeEmpty', 'Hold right mouse and fly with [flyForward] [flyLeft] [flyBack] [flyRight] · [addKey] add keyframe'],
+  ['free', '[addKey] add keyframe · [keyPrev] / [keyNext] previous / next keyframe · [filmCamera] camera path'],
+  ['path', '[play] play · [filmCamera] free cam · [graph] graph editor · [keyPrev] / [keyNext] previous / next keyframe'],
+  ['game', '[play] play · [cameraFree] free cam · [addKey] add keyframe · [markIn] / [markOut] mark in / out · [search] search'],
 ]);
 /** The text for a state ({ rendering: true, ... }). `keyOf(id)` is the short name of an action's key, or ''. */
 export function hintFor(state, keyOf) {

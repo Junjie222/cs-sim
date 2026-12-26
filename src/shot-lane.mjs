@@ -43,7 +43,7 @@ export function createShotLane({ editor, openPage = () => {} }) {
       if (!i) continue;
       const cut = make('i', `shot-cut${picked.some(t => Math.abs(t - shot.t) <= 1e-3) ? ' is-picked' : ''}`);
       cut.style.left = percent(shot.t);
-      cut.title = `${shot.blend ? `Glides ${shot.blend.toFixed(2)} s` : 'Cuts'} to ${name} at ${formatTime(shot.t)} (click to select, drag to move, right click for more)`;
+      cut.title = `${shot.blend ? `Blend ${shot.blend.toFixed(2)} s` : 'Cut'} to ${name} at ${formatTime(shot.t)} (drag to move, right click for options)`;
       cut.addEventListener('dblclick', openPage);
       lane.bind(cut, shot.t);
       cuts.push(cut);
@@ -52,7 +52,7 @@ export function createShotLane({ editor, openPage = () => {} }) {
     keyHost.replaceChildren(...cuts);
   }
   return {
-    id: 'shots', label: 'Shots', order: 5, tape: 'var(--ed-accent)', keys: shotLaneKeys(),
+    id: 'shots', label: 'Cuts', order: 5, tape: 'var(--ed-accent)', keys: shotLaneKeys(),
     shown: film => Boolean(film.shots),
     count: () => String(editor.film.shots?.length ?? ''),
     build(host) {
@@ -69,9 +69,9 @@ export function createShotLane({ editor, openPage = () => {} }) {
       if (!shot) return [];
       const change = (label, patch) => editor.edit(label, { shots: changeShot(shots, shot.t, patch) });
       return [{ label: 'Cut', checked: !shot.blend, run: () => change('Cut', { blend: 0 }) },
-        ...[0.3, 0.8, 1.5].map(blend => ({ label: `Glide over ${blend} s`, checked: shot.blend === blend, run: () => change('Glide', { blend }) })), null,
-        ...shotChoices(editor.film).map(([value, name]) => ({ label: name, checked: shotCamera(value) === shot.camera, run: () => change('Change shot', { camera: shotCamera(value) }) })), null,
-        { label: 'Remove this cut', run: () => editor.edit('Remove cut', { shots: dropShot(shots, shot.t) }) }];
+        ...[0.3, 0.8, 1.5].map(blend => ({ label: `Blend ${blend} s`, checked: shot.blend === blend, run: () => change('Blend', { blend }) })), null,
+        ...shotChoices(editor.film).map(([value, name]) => ({ label: name, checked: shotCamera(value) === shot.camera, run: () => change('Change cut', { camera: shotCamera(value) }) })), null,
+        { label: 'Remove cut', run: () => editor.edit('Remove cut', { shots: dropShot(shots, shot.t) }) }];
     },
   };
 }

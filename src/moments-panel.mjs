@@ -20,14 +20,14 @@ export function createMomentsPanel({ $, editor, replay, weaponName, victimName, 
   const count = $('ed-moment-count');
   const chips = el('div', 'moments-chips');
   chips.setAttribute('role', 'group');
-  chips.setAttribute('aria-label', 'Which kills to list');
+  chips.setAttribute('aria-label', 'Filter kills');
   const tabs = el('div', 'moments-chips moments-tabs');
   tabs.setAttribute('role', 'group');
   tabs.setAttribute('aria-label', 'Kills or movement');
   // A clip slows down on its last kill, or on the hardest trick of a run; its ▾ menu switches that off.
   const slow = { checked: true };
   const list = el('ol', 'ed-ol-list moments-list');
-  const empty = el('p', 'ed-ol-empty', { textContent: 'None in this take' });
+  const empty = el('p', 'ed-ol-empty', { textContent: 'None' });
   $('ed-moments-section').append(tabs, chips, list, empty);
   let filter = 'all';
   // Kills or movement; a take with only one of them shows that one.
@@ -37,7 +37,7 @@ export function createMomentsPanel({ $, editor, replay, weaponName, victimName, 
   /** A moment is { moments: [{ t }], at, name, kind }: what the clip covers, where it slows down, and what it is called. */
   function go({ moments, kind }) {
     const at = placeOf(moments[0].t);
-    if (at === null) return editor.notify(`The film leaves this ${kind} out. Clip shows it, Whole take brings everything back.`);
+    if (at === null) return editor.notify(`This ${kind} is trimmed out. Use Full take to get it back.`);
     // Through a freeze or slow motion the lead is measured in the film: that is what you watch.
     editor.seek(Math.max(0, at - LEAD_SECONDS));
   }
@@ -45,25 +45,25 @@ export function createMomentsPanel({ $, editor, replay, weaponName, victimName, 
     const [from, to] = clipSpan(moments, editor.clock.takeSeconds);
     const place = t => editor.clock.place({ t }, { near: true });
     const ends = [place(from), place(to)].sort((a, b) => a - b);
-    if (placeOf(moments[0].t) === null || ends[1] - ends[0] < 1 / 64) return editor.notify(`The film leaves this ${kind} out.`);
+    if (placeOf(moments[0].t) === null || ends[1] - ends[0] < 1 / 64) return editor.notify(`This ${kind} is trimmed out.`);
     editor.editRange(`Mark the ${kind}`, { in: ends[0], out: ends[1] });
     editor.seek(ends[0]);
-    editor.notify(`Marked ${formatTime(ends[0])} to ${formatTime(ends[1])}.`);
+    editor.notify(`Mark in and out: ${formatTime(ends[0])} to ${formatTime(ends[1])}.`);
   }
   function clip({ moments, at, name }) {
     const { takeSeconds } = editor.clock;
     const time = clipTime(editor.film.time, moments, takeSeconds, { slow: slow.checked, at });
-    if (!editor.editTime('Make a clip', time)) return editor.notify('The film already is this clip.');
+    if (!editor.editTime('Make clip', time)) return editor.notify('The video is already this clip.');
     showTime();
     editor.seek(0);
-    editor.notify(`The film is now this clip: ${name}, ${formatTime(editor.duration)}. Undo or Whole take brings the rest back.`);
+    editor.notify(`Clip made: ${name}, ${formatTime(editor.duration)}.`);
   }
   /** What else a clip can be: with a camera on it, or as a row of the list to render. */
   function more(moment, event) {
     const box = event.currentTarget.getBoundingClientRect();
     const shots = Object.entries(MOMENT_SHOTS).filter(([id]) => id !== 'whip' || moment.kind === 'kill')
       .map(([id, { label }]) => ({ label, disabled: id === 'whip' && !moment.next, run: () => shoot(id, moment, { slow: slow.checked }) }));
-    openContextMenu(box.left, box.bottom + 2, [...shoot ? shots : [], null, addToList && { label: 'Add this clip to the render list', run: () => addToList(moment, slow.checked) },
+    openContextMenu(box.left, box.bottom + 2, [...shoot ? shots : [], null, addToList && { label: 'Add clip to render queue', run: () => addToList(moment, slow.checked) },
       null, { label: 'Slow motion in clips', checked: slow.checked, run: () => { slow.checked = !slow.checked; } }].filter(item => item !== undefined));
   }
   const button = (text, title, run) => {
@@ -74,15 +74,15 @@ export function createMomentsPanel({ $, editor, replay, weaponName, victimName, 
   function row({ moment, detail, said = detail, className = '' }) {
     const { moments, name } = moment, at = placeOf(moments[0].t);
     const item = el('li', `moments-row${className}${at === null ? ' is-out' : ''}`);
-    const main = el('button', 'moments-go', { type: 'button', title: `Go to ${LEAD_SECONDS} s before it` });
+    const main = el('button', 'moments-go', { type: 'button', title: `Go to ${LEAD_SECONDS} s before` });
     main.append(el('span', 'moments-name', { textContent: name, title: name }), el('span', 'ed-ol-time', { textContent: at === null ? 'cut' : formatTime(at) }));
     main.append(el('span', 'moments-tags', { textContent: detail, title: said }));
     main.addEventListener('click', () => { if (editor.enabled()) go(moment); });
     const acts = el('span', 'moments-acts');
-    const other = button('▾', 'Clip with a camera on it, and more', event => more(moment, event));
+    const other = button('▾', 'Options', event => more(moment, event));
     other.classList.add('moments-more');
-    other.setAttribute('aria-label', 'More ways to clip it');
-    acts.append(button('Mark', 'Put the in and out marks around it', () => mark(moment)), button('Clip', 'Make the film just this', () => clip(moment)), other);
+    other.setAttribute('aria-label', 'Options');
+    acts.append(button('Mark', 'Set Mark in and Mark out around it', () => mark(moment)), button('Clip', 'Trim the video to this', () => clip(moment)), other);
     item.append(main, acts);
     return item;
   }

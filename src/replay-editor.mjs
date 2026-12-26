@@ -44,7 +44,7 @@ export { normalizeTakeEdit };
 const CAMERA_ACTIONS = { cameraPov: 'pov', cameraFollow: 'follow', cameraWide: 'wide', cameraFree: 'free', cameraPath: 'path' };
 const LOOK_SENSITIVITY = 0.0032;
 const LOOK_GROUPS = {
-  sun: 'Light', ambient: 'Light', sky: 'Light', exposure: 'Light', sunAzimuth: 'Sun', sunElevation: 'Sun', sunSoftness: 'Sun',
+  sun: 'Sun', ambient: 'Light', sky: 'Light', exposure: 'Colour', brightness: 'Colour', sunAzimuth: 'Sun', sunElevation: 'Sun', sunSoftness: 'Sun',
   fog: 'Weather', heightFog: 'Atmosphere', fogHeight: 'Atmosphere', fogFalloff: 'Atmosphere', shafts: 'Atmosphere',
   ao: 'Atmosphere', aoRadius: 'Atmosphere', reflections: 'Reflections', wetness: 'Reflections', puddles: 'Reflections',
   rain: 'Weather', snow: 'Weather', dust: 'Weather', lightning: 'Weather',
@@ -52,9 +52,10 @@ const LOOK_GROUPS = {
   grainSize: 'Grain', grainColor: 'Grain', sharpen: 'Lens', bloom: 'Glow', bloomSize: 'Glow', halation: 'Glow', flare: 'Glow',
   streak: 'Glow', chromatic: 'Lens', distortion: 'Lens', dof: 'Focus', focus: 'Focus',
 };
+const LOOK_TITLES = { Light: 'Ambient light', Glow: 'Bloom and flares', Focus: 'Depth of field', Grain: 'Film grain', Atmosphere: 'Fog and shadows' };
 // Light and weather belong to the Scene tab; the rest of the sliders to Look.
 const WORLD_GROUPS = new Set(['Light', 'Sun', 'Weather', 'Atmosphere', 'Reflections']);
-const EXTRA_LABELS = { fogColor: 'Fog colour', sunColor: 'Sun colour', ambientColor: 'Ambient colour', letterbox: 'Letterbox', skybox: 'Sky', ...EXTRA_COLOR_LABELS };
+const EXTRA_LABELS = { fogColor: 'Fog colour', sunColor: 'Sun colour', ambientColor: 'Ambient light colour', letterbox: 'Letterbox', skybox: 'Sky', ...EXTRA_COLOR_LABELS };
 const labelFor = prop => LOOK_FIELDS[prop]?.label ?? EXTRA_LABELS[prop] ?? LOOK_CHOICES[prop]?.label ?? prop;
 
 const keyTimes = keys => keys.map(key => key.t);
@@ -110,9 +111,9 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   // Where the game's own Follow and Wide stand at film second `t`.
   const chaseAt = takeChaseAt && ((view, t) => takeChaseAt(view, clock().takeAt(t)));
   /** What to add to a message when `subject` lies dead at film second `t`, so a picture of the ground is no surprise. */
-  const bodyNote = (subject, t = currentTime(), what = 'the picture') => {
+  const bodyNote = (subject, t = currentTime(), what = 'the camera') => {
     const name = takeDownAt?.(clock().takeAt(t), subject);
-    return name ? ` ${name} is dead here, so ${what} follows the body on the ground.` : '';
+    return name ? ` ${name} is dead here: ${what} follows the body.` : '';
   };
   /** The same for what `camera` follows, which can be a place or a grenade. */
   const followNote = (camera, t) => camera.rig === 'own' || camera.point || camera.grenade !== undefined ? '' : bodyNote(camera.subject, t);
@@ -228,7 +229,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     const before = film();
     if (!history.go(count)) return;
     showFilm(before);
-    notify(history.undoLabel ? `Back to: ${history.undoLabel}.` : 'Back to the start.');
+    notify(history.undoLabel ? `Undone to: ${history.undoLabel}.` : 'Undone to the start.');
   }
 
   // One press of the pointer is one gesture, so a slider drag is one undo step however long it takes.
@@ -257,7 +258,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     const label = history.abandon();
     if (!label) return;
     showFilm(before);
-    notify(`Left as it was: ${label}.`);
+    notify(`Canceled: ${label}.`);
   }
 
   // ── Which camera ──
@@ -496,7 +497,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     ensureFree();
     adjustFreeCameraSpeed(free, direction);
     refreshCameraControls();
-    notify(`Fly speed ${free.speed.toFixed(free.speed < 2 ? 2 : 1)} m/s`);
+    notify(`Free cam speed ${free.speed.toFixed(free.speed < 2 ? 2 : 1)} m/s`);
   }
   function levelCamera() {
     free.roll = 0;
@@ -525,7 +526,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   function toggleFilmCamera() {
     if (filmCamera()) return setMode('free', { fromPath: true });
     if (cineReady()) return setMode('path');
-    notify('Key the camera with K at two moments to make a path.');
+    notify('Add two camera keyframes (K) to make a path.');
   }
   // Play Cine needs a camera path of two keys, or shots.
   function cineReady() {
@@ -545,7 +546,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   const targetTimes = () => targetKeyTimes(cameraPicks(), filmCam().keys, currentTime());
   function addKey() {
     const t = currentTime();
-    if (mode() === 'path' && cutting() && shotCamera(t) === null) return notify('No camera of yours is on here. Pick one in the Cameras list, or fly with V.');
+    if (mode() === 'path' && cutting() && shotCamera(t) === null) return notify('No camera is active here. Select one under Cameras.');
     catchUp();
     // Keying from first person, follow or wide keys what is on screen: the free cam starts from the view first.
     if (!usesEditorCamera()) {
@@ -561,9 +562,9 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     // The playhead is on the new key, so Delete and Key ease already mean it. Picking it too would leave it picked when you move
     // on, and they would then change this key instead of the one you are looking at.
     selection = {};
-    editCamera(updates ? 'Update camera key' : 'Add camera key',
+    editCamera(updates ? 'Update camera keyframe' : 'Add camera keyframe',
       { ...putCameraKey(filmCam(), anchorCameraPose({ ...normalizeCameraPose(pose), t }, subjectAt?.(t))), ...keyedTracks(pose, t) });
-    notify(`${updates ? 'Updated' : 'Added'} camera key ${filmCam().keys.indexOf(keyNear(filmCam().keys, t)) + 1} at ${formatSeconds(t)}${followNote(filmCam(), t) && `.${followNote(filmCam(), t)}`}`);
+    notify(`${updates ? 'Updated' : 'Added'} camera keyframe ${filmCam().keys.indexOf(keyNear(filmCam().keys, t)) + 1} at ${formatSeconds(t)}${followNote(filmCam(), t) && `.${followNote(filmCam(), t)}`}`);
   }
   /** With a lens or roll track the keyed view's own value goes on it, where it differs from what the track has there. */
   function keyedTracks(pose, t) {
@@ -581,40 +582,40 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     // Keys picked on other lanes go too, all in one step.
     const count = pickCount(selection);
     if (!times && count > cameraPicks().times.length) {
-      edit(count === 1 ? 'Delete key' : `Delete ${count} keys`, dropPicked(film(), selection, laneKeys));
-      return notify(`Deleted ${count === 1 ? 'the key' : `${count} keys`}. Ctrl+Z brings ${count === 1 ? 'it' : 'them'} back.`);
+      edit(count === 1 ? 'Delete keyframe' : `Delete ${count} keyframes`, dropPicked(film(), selection, laneKeys));
+      return notify(`Deleted ${count === 1 ? 'the keyframe' : `${count} keyframes`}.`);
     }
     deleteCameraKeys(times ?? targetTimes());
   }
   function deleteCameraKeys(times) {
     const patch = dropCameraKeys(filmCam(), times);
-    if (!patch) return notify('Move the playhead onto a key to delete it.');
+    if (!patch) return notify('Move the playhead to a keyframe first.');
     const count = filmCam().keys.length - patch.keys.length;
-    editCamera(count === 1 ? 'Delete camera key' : `Delete ${count} camera keys`, patch);
-    notify(count === 1 ? `Deleted the camera key at ${formatSeconds(times[0])}. Ctrl+Z brings it back.`
-      : `Deleted ${count} camera keys. Ctrl+Z brings them back.`);
+    editCamera(count === 1 ? 'Delete camera keyframe' : `Delete ${count} camera keyframes`, patch);
+    notify(count === 1 ? `Deleted the camera keyframe at ${formatSeconds(times[0])}.`
+      : `Deleted ${count} camera keyframes.`);
   }
   function setKeyEase(ease) {
     if (!CAMERA_KEY_EASES.includes(ease)) return;
     const times = targetTimes();
     if (!times.length) {
       refreshKeyEase();
-      return notify('Select a camera key or move the playhead onto one.');
+      return notify('Select a camera keyframe first.');
     }
     const original = filmCam().math !== CAMERA_MATH;
-    if (!editCamera('Key ease', easeCameraKeys(filmCam(), times, ease))) return;
-    notify(`Set ${times.length === 1 ? 'key' : `${times.length} keys`} to ${ease}.${original ? ' This film now uses the new camera motion; Ctrl+Z goes back.' : ''}`);
+    if (!editCamera('Keyframe easing', easeCameraKeys(filmCam(), times, ease))) return;
+    notify(`Easing set to ${ease}.${original ? ' This video now uses the new interpolation.' : ''}`);
   }
   function retimeKeys() {
     const { keys } = filmCam();
-    if (keys.length < 2) return notify('Add at least two camera keys to space them evenly.');
+    if (keys.length < 2) return notify('Add at least two camera keyframes first.');
     const step = Number($('cam-seg-seconds')?.value);
-    if (!Number.isFinite(step) || step <= 0) return notify('Enter a positive step duration in seconds.');
+    if (!Number.isFinite(step) || step <= 0) return notify('Enter a spacing in seconds.');
     const next = retimeCameraKeys(keys, step, duration());
     const times = keyTimes(next.filter((_, index) => keys[index] && isKeyPicked(cameraPicks(), keys[index].t)));
     nextSelection = times.length ? { camera: { times, anchor: times[0] } } : {};
-    editCamera('Space camera keys evenly', { keys: next });
-    notify(`Spaced ${next.length} camera keys evenly across ${(next.at(-1).t - next[0].t).toFixed(2)} s.`);
+    editCamera('Space camera keyframes evenly', { keys: next });
+    notify(`${next.length} camera keyframes spaced evenly over ${(next.at(-1).t - next[0].t).toFixed(2)} s.`);
   }
   const previewRange = () => previewSpan(cameraPicks(), keyTimes(filmCam().keys), currentTime());
   function jumpKey(direction) {
@@ -665,7 +666,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     const result = movePicked(film(), selection, laneKeys, delta);
     if (result.film === film()) { refreshLanes(); return false; }
     nextSelection = result.picks;
-    return edit(label ?? (count === 1 ? 'Move key' : `Move ${count} keys`), result.film);
+    return edit(label ?? (count === 1 ? 'Move keyframe' : `Move ${count} keyframes`), result.film);
   }
   /**
    * A lane of keys that shares the selection, the snapping and the guide line: createKeyLane (key-lane.mjs) with those filled in.
@@ -692,42 +693,42 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   function copyKeys() {
     if (!pickCount(selection)) {
       const times = targetTimes();
-      if (!times.length) { notify('Select keys to copy: click one, or drag across a lane.'); return false; }
+      if (!times.length) { notify('Select keyframes first.'); return false; }
       setSelection({ camera: { times, anchor: times[0] } });
     }
     copied = copyPicked(film(), selection, laneKeys);
     return Boolean(copied);
   }
-  const some = count => count === 1 ? '1 key' : `${count} keys`;
+  const some = count => count === 1 ? '1 keyframe' : `${count} keyframes`;
   function pasteKeys(label = 'Paste') {
-    if (!copied) return notify('Nothing copied yet. Select keys and press Ctrl+C.');
+    if (!copied) return notify('Nothing copied.');
     const { film: next, picks, count } = pasteCopied(film(), copied, laneKeys, currentTime(), duration());
     nextSelection = picks;
     const left = copied.count - count;
-    if (edit(`${label} ${some(count)}`, next)) notify(`${label === 'Paste' ? 'Pasted' : 'Duplicated'} ${some(count)} at the playhead.${left > 0 ? ` ${some(left)} would lie past the end of the film.` : ''}`);
+    if (edit(`${label} ${some(count)}`, next)) notify(`${label === 'Paste' ? 'Pasted' : 'Duplicated'} ${some(count)} at the playhead.${left > 0 ? ` ${some(left)} did not fit.` : ''}`);
     else nextSelection = null;
   }
   function nudgeKeys(direction) {
     if (!pickCount(selection)) {
       const times = targetTimes();
-      if (!times.length) return notify('Select keys to nudge, or move the playhead onto one.');
+      if (!times.length) return notify('Select a keyframe first.');
       selection = { camera: { times, anchor: times[0] } };
     }
     const { min, max } = moveRange(selection, duration());
     const delta = Math.max(min, Math.min(max, direction / 128));
-    if (delta) moveSelection(delta, `Nudge ${some(pickCount(selection))}`);
+    if (delta) moveSelection(delta, `Move ${some(pickCount(selection))}`);
   }
 
   registry.commands.add(
-    { id: 'selectAll', label: 'Select all keys', group: 'Edit', menu: 'edit', keys: ['Ctrl+KeyA'], run: () => {
+    { id: 'selectAll', label: 'Select all keyframes', group: 'Edit', menu: 'edit', keys: ['Ctrl+KeyA'], run: () => {
       setSelection(pickAll(laneKeys, film()));
-      notify(pickCount(selection) ? `Selected ${some(pickCount(selection))}.` : 'No keys to select yet.');
+      notify(pickCount(selection) ? `Selected ${some(pickCount(selection))}.` : 'No keyframes.');
     } },
-    { id: 'copyKeys', label: 'Copy keys', group: 'Edit', menu: 'edit', keys: ['Ctrl+KeyC'], run: () => { if (copyKeys()) notify(`Copied ${some(copied.count)}. Ctrl+V puts ${copied.count === 1 ? 'it' : 'them'} in at the playhead.`); } },
-    { id: 'pasteKeys', label: 'Paste keys at the playhead', group: 'Edit', menu: 'edit', keys: ['Ctrl+KeyV'], run: () => pasteKeys() },
-    { id: 'duplicateKeys', label: 'Duplicate keys at the playhead', group: 'Edit', menu: 'edit', keys: ['Ctrl+KeyD'], run: () => { if (copyKeys()) pasteKeys('Duplicate'); } },
-    { id: 'nudgeBack', label: 'Nudge keys back one tick', group: 'Edit', menu: 'edit', keys: ['Alt+ArrowLeft'], repeat: true, run: () => nudgeKeys(-1) },
-    { id: 'nudgeForward', label: 'Nudge keys forward one tick', group: 'Edit', menu: 'edit', keys: ['Alt+ArrowRight'], repeat: true, run: () => nudgeKeys(1) },
+    { id: 'copyKeys', label: 'Copy keyframes', group: 'Edit', menu: 'edit', keys: ['Ctrl+KeyC'], run: () => { if (copyKeys()) notify(`Copied ${some(copied.count)}.`); } },
+    { id: 'pasteKeys', label: 'Paste keyframes', group: 'Edit', menu: 'edit', keys: ['Ctrl+KeyV'], run: () => pasteKeys() },
+    { id: 'duplicateKeys', label: 'Duplicate keyframes', group: 'Edit', menu: 'edit', keys: ['Ctrl+KeyD'], run: () => { if (copyKeys()) pasteKeys('Duplicate'); } },
+    { id: 'nudgeBack', label: 'Move keyframes back one tick', group: 'Edit', menu: 'edit', keys: ['Alt+ArrowLeft'], repeat: true, run: () => nudgeKeys(-1) },
+    { id: 'nudgeForward', label: 'Move keyframes forward one tick', group: 'Edit', menu: 'edit', keys: ['Alt+ArrowRight'], repeat: true, run: () => nudgeKeys(1) },
   );
 
   $('cam-key-add').onclick = addKey;
@@ -735,7 +736,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   $('cam-key-clear').onclick = () => {
     if (!filmCam().keys.length) return;
     editCamera('Clear camera path', { keys: [] });
-    notify('Cleared the camera path. Ctrl+Z brings it back.');
+    notify('Camera path cleared.');
   };
   $('cam-key-ease').onchange = () => setKeyEase($('cam-key-ease').value);
   $('cam-retime').onclick = retimeKeys;
@@ -773,15 +774,15 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   $('cam-rig').onchange = () => {
     const rig = normalizeCameraRig($('cam-rig').value);
     if (rig === filmCam().rig) return;
-    follow('Track player', { rig });
-    notify({ own: 'Camera follows its own path.', watch: 'Camera turns to watch the player.', follow: 'Camera rides with the player.', orbit: 'Camera goes round the player between its keys.',
-      eyes: 'Camera looks out of the eyes. Fly and key it to look somewhere else.', mount: 'Camera sits on the body. Fly and key it to move it.' }[rig] + followNote(filmCam()));
+    follow('Follow', { rig });
+    notify({ own: 'Follow: Off.', watch: 'Follow: Look at player.', follow: 'Follow: Follow player.', orbit: 'Follow: Orbit player.',
+      eyes: 'Follow: Player\'s eyes.', mount: 'Follow: Attached to body.' }[rig] + followNote(filmCam()));
   };
   $('cam-motion-upgrade').onclick = () => {
-    if (editCamera('New camera motion', { math: CAMERA_MATH })) notify('This film now uses the new camera motion. Ctrl+Z goes back.');
+    if (editCamera('New interpolation', { math: CAMERA_MATH })) notify('This video now uses the new interpolation.');
   };
-  $('cam-handheld').oninput = () => editCamera('Handheld', { handheld: $('cam-handheld').valueAsNumber }, { gesture: 'handheld' });
-  $('cam-handheld-pace').oninput = () => editCamera('Handheld pace', { handheldPace: $('cam-handheld-pace').valueAsNumber }, { gesture: 'handheld-pace' });
+  $('cam-handheld').oninput = () => editCamera('Shake amount', { handheld: $('cam-handheld').valueAsNumber }, { gesture: 'handheld' });
+  $('cam-handheld-pace').oninput = () => editCamera('Shake speed', { handheldPace: $('cam-handheld-pace').valueAsNumber }, { gesture: 'handheld-pace' });
   $('cam-fov').oninput = () => {
     // Switching out of a path refreshes the controls. Keep the actual slider input across that refresh.
     const fov = $('cam-fov').valueAsNumber;
@@ -838,9 +839,9 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
 
   /** What the path mode shows: the film with its cuts, one camera of several, or the camera there is. */
   function pathLabel() {
-    if (cutting()) return 'Film with shots';
+    if (cutting()) return 'All cuts';
     const several = Boolean(film().others || film().shots);
-    return several ? `${cameraName(filmCam())}${film().shots ? ' alone' : ''}` : cineReady() ? 'Camera path' : 'Camera path (add keys)';
+    return several ? `${cameraName(filmCam())}${''}` : cineReady() ? 'Camera path' : 'Camera path (no keyframes)';
   }
 
   // Camera keys on the timeline: click to pick (Ctrl toggles, Shift extends) and go there, sweep the empty lane to pick several,
@@ -851,11 +852,11 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     host: $('cam-key-markers'), sweepArea: $('cam-key-lane'), markerClass: 'cam-key-marker',
     move(times, delta, { snapped, at }) {
       nextSelection = { camera: { times: times.map(t => t + delta), anchor: at } };
-      editCamera(times.length === 1 ? 'Move camera key' : `Move ${times.length} camera keys`, moveCameraKeys(filmCam(), times, delta));
+      editCamera(times.length === 1 ? 'Move camera keyframe' : `Move ${times.length} camera keyframes`, moveCameraKeys(filmCam(), times, delta));
       seek(at);
       const note = snapped ? ' (snapped)' : '';
-      notify(times.length > 1 ? `Moved ${times.length} keys${note}. Ctrl+Z puts them back.`
-        : `Moved the key to ${formatSeconds(at)}${note}. Ctrl+Z puts it back.`);
+      notify(times.length > 1 ? `Moved ${times.length} keyframes${note}.`
+        : `Moved the keyframe to ${formatSeconds(at)}${note}.`);
     },
   });
   // Twice on the empty lane keys the camera there. The two clicks have put the playhead on the spot already.
@@ -867,7 +868,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   });
   function refreshKeys() {
     const { keys } = filmCam();
-    $('cam-key-count').textContent = `${keys.length} ${keys.length === 1 ? 'key' : 'keys'}`;
+    $('cam-key-count').textContent = `${keys.length} ${keys.length === 1 ? 'keyframe' : 'keyframes'}`;
     const flash = justKeyed;
     justKeyed = null;
     const fresh = key => flash !== null && Math.abs(key.t - flash) <= KEY_SNAP_SECONDS;
@@ -892,7 +893,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
         children.push(Object.assign(document.createElement('span'), { className: 'cam-key-ease-tag', textContent: key.ease }));
       }
       const remove = Object.assign(document.createElement('button'), { type: 'button', className: 'icon', textContent: '×',
-        title: 'Delete this key' });
+        title: 'Delete keyframe' });
       remove.onclick = () => deleteKey([key.t]);
       children.push(remove);
       item.append(...children);
@@ -909,7 +910,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
       mark.className = classes.join(' ');
       mark.style.left = `${100 * Math.min(1, key.t / total)}%`;
       const easeNote = key.ease ? ` · ${key.ease}` : '';
-      mark.title = `Camera key ${formatSeconds(key.t)}${easeNote} (click to select, Ctrl/Shift multi-select, drag to move)`;
+      mark.title = `Camera keyframe ${formatSeconds(key.t)}${easeNote} (drag to move, Ctrl/Shift to select more)`;
       cameraLane.bind(mark, key.t);
       return mark;
     }) : []));
@@ -977,7 +978,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   };
   $('vm-take-own').addEventListener('change', event => {
     setViewmodel(event.target.checked ? playerViewmodel() : undefined);
-    notify(film().viewmodel ? 'This take keeps its own viewmodel.' : 'This take shows your viewmodel settings.');
+    notify(film().viewmodel ? 'Custom viewmodel for this take.' : 'Your viewmodel settings.');
   });
   for (const [id, , write] of VIEWMODEL_SLIDERS) {
     $(id).addEventListener('input', event => {
@@ -994,12 +995,12 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   for (const button of document.querySelectorAll('[data-vm-take-preset]')) {
     button.addEventListener('click', () => {
       setViewmodel(applyTakeViewmodelPreset(editableViewmodel(), button.dataset.vmTakePreset));
-      notify(`Viewmodel: ${button.textContent} framing for this take.`);
+      notify(`Viewmodel: ${button.textContent}.`);
     });
   }
   $('vm-take-mine').addEventListener('click', () => {
     setViewmodel(playerViewmodel());
-    notify('Copied your viewmodel settings into this take.');
+    notify('Viewmodel settings copied into this take.');
   });
   // ── Take skins ──
   // `takeWeapons()` (the app) lists the take's weapons as { slot, name, finishes: [{ id, name }] | null while loading },
@@ -1014,8 +1015,8 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     if (signature === finishListSignature) return;
     finishListSignature = signature;
     $('skin-take-note').textContent = weapons === null
-      ? 'Weapon finishes come with CS2 maps.'
-      : 'Give each weapon in this take its own finish for playback, stills and videos.';
+      ? 'Skins are only available on CS2 maps.'
+      : 'Skins for this take only.';
     $('skin-take-list').replaceChildren(...(weapons ?? []).map(({ slot, name, finishes: options }) => {
       const label = Object.assign(document.createElement('label'), { className: 'look' });
       const select = Object.assign(document.createElement('select'), { disabled: !on || !options });
@@ -1037,7 +1038,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     }));
   }
   $('skin-take-reset').addEventListener('click', () => {
-    if (edit('Reset weapon finishes', { finishes: undefined })) notify('This take shows your own skins.');
+    if (edit('Reset weapon finishes', { finishes: undefined })) notify('Skins reset.');
   });
   // ── Take ragdoll ──
   const RAGDOLL_SLIDERS = [['rd-force', 'force'], ['rd-gravity', 'gravity'], ['rd-friction', 'friction'], ['rd-speed', 'speed']];
@@ -1070,11 +1071,11 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   }
   $('rd-reset').addEventListener('click', () => {
     setRagdoll(undefined);
-    notify('This take uses the stock ragdoll.');
+    notify('Ragdolls reset.');
   });
   $('vm-take-reset').addEventListener('click', () => {
     setViewmodel(undefined);
-    notify('This take shows your viewmodel settings.');
+    notify('Your viewmodel settings.');
   });
 
   // ── Look ──
@@ -1098,7 +1099,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   const sliders = new Map();
   function addDiamond(prop, row) {
     const button = Object.assign(document.createElement('button'), { type: 'button', className: 'ed-diamond', disabled: true });
-    button.setAttribute('aria-label', `Key ${labelFor(prop)}`);
+    button.setAttribute('aria-label', `${labelFor(prop)} keyframe`);
     button.onclick = event => { event.preventDefault(); event.stopPropagation(); toggleKey(prop); };
     row.classList.add('has-key');
     row.prepend(button);
@@ -1151,7 +1152,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   timeRow.append(...Object.entries(SUN_TIMES).map(([time, entry]) => sunButton(entry.label,
     `${entry.label} light: the sun ${entry.elevation}° high, ahead and to the left of the camera`,
     () => updateLook(`${entry.label} light`, { ...sunTimeLook(time, cameraAngles().yaw), preset: 'custom' }))),
-  sunButton('Reset sun', 'Back to the map\'s own sun', () => updateLook('Reset sun', { sunPlace: 'map', preset: 'custom' })));
+  sunButton('Reset sun', 'Reset to the sun of the map', () => updateLook('Reset sun', { sunPlace: 'map', preset: 'custom' })));
   sunTools.append(sunCanvas, sunReadout, sideRow, timeRow);
   let sunPadTime = 0;
   /** Redraws the pad for the camera as it is now (it turns with the view). */
@@ -1164,8 +1165,8 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     const sun = shownSun();
     const { yaw } = cameraAngles();
     sunPad.update({ ...sun, yaw, disabled: !on });
-    sunReadout.textContent = !info.available ? 'This map has no sun to move.'
-      : `${sun.placed ? 'Placed sun' : 'Map sun'} · ${describeSun(sun.azimuth, sun.elevation, yaw)}`;
+    sunReadout.textContent = !info.available ? 'This map has no sun.'
+      : `${sun.placed ? 'Custom sun' : 'Map sun'} · ${describeSun(sun.azimuth, sun.elevation, yaw)}`;
     for (const button of sunTools.querySelectorAll('button')) button.disabled = !on;
   }
 
@@ -1182,9 +1183,9 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   };
   const fogLayer = () => film().look.fogHeight === LOOK_FIELDS.fogHeight.value ? { fogHeight: cameraHeight() } : {};
   const FOG_PRESETS = [
-    ['Haze', 'A light haze in the distance', { heightFog: 0.15, fogFalloff: 0.2 }],
-    ['Mist', 'Mist hanging over the ground', { heightFog: 0.4, fogFalloff: 0.45 }],
-    ['Heavy', 'A thick fog bank', { heightFog: 0.8, fogFalloff: 0.3 }],
+    ['Haze', 'Light haze', { heightFog: 0.15, fogFalloff: 0.2 }],
+    ['Mist', 'Ground mist', { heightFog: 0.4, fogFalloff: 0.45 }],
+    ['Heavy', 'Thick fog', { heightFog: 0.8, fogFalloff: 0.3 }],
     ['Clear', 'No height fog', { heightFog: 0 }],
   ];
   const atmosphereTools = Object.assign(document.createElement('div'), { className: 'atmosphere-tools' });
@@ -1192,16 +1193,16 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   fogRow.append(...FOG_PRESETS.map(([text, title, values]) => sunButton(text, title,
     () => updateLook(`${text} fog`, { ...(values.heightFog > 0 ? fogLayer() : {}), ...values, preset: 'custom' }))));
   const layerRow = Object.assign(document.createElement('div'), { className: 'row ed-buttons sun-buttons' });
-  layerRow.append(sunButton('Layer at camera', 'Move the fog layer to the camera\'s height', () => updateLook('Fog layer', { fogHeight: cameraHeight(), preset: 'custom' })),
-    sunButton('Sunbeams', 'Light shafts through the air toward the sun, with a little haze', () => updateLook('Sunbeams', { shafts: 0.6, ...(film().look.heightFog > 0 ? {} : { ...fogLayer(), heightFog: 0.12, fogFalloff: 0.2 }), preset: 'custom' })));
+  layerRow.append(sunButton('Fog at camera height', 'Move the height fog to the camera', () => updateLook('Fog height', { fogHeight: cameraHeight(), preset: 'custom' })),
+    sunButton('Sunbeams', 'Light shafts with a little haze', () => updateLook('Sunbeams', { shafts: 0.6, ...(film().look.heightFog > 0 ? {} : { ...fogLayer(), heightFog: 0.12, fogFalloff: 0.2 }), preset: 'custom' })));
   atmosphereTools.append(fogRow, layerRow);
 
   // ── Reflections (World page) ──
   // Ray-traced screen-space reflections: quick looks from a dry polished floor to a storm.
   const REFLECTION_PRESETS = [
-    ['Polished', 'Glossy floors that mirror the map at low angles', { reflections: 0.6, wetness: 0, puddles: 0 }],
-    ['After rain', 'Soaked ground with a few puddles', { reflections: 0, wetness: 0.7, puddles: 0.35 }],
-    ['Storm', 'Rain and lightning over flooded ground', { reflections: 0, wetness: 1, puddles: 0.7, rain: 0.7, lightning: 0.35 }],
+    ['Polished', 'Glossy floor', { reflections: 0.6, wetness: 0, puddles: 0 }],
+    ['After rain', 'Wet ground with puddles', { reflections: 0, wetness: 0.7, puddles: 0.35 }],
+    ['Storm', 'Rain, lightning and puddles', { reflections: 0, wetness: 1, puddles: 0.7, rain: 0.7, lightning: 0.35 }],
     ['Dry', 'No reflections', { reflections: 0, wetness: 0, puddles: 0 }],
   ];
   const reflectionTools = Object.assign(document.createElement('div'), { className: 'atmosphere-tools' });
@@ -1213,11 +1214,9 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   const lookRows = [];
   const worldRows = [];
   let lookGroup = '', groupRows = null;
-  // Each group's sliders stay together, in the order the groups first appear.
-  const groupOrder = [...new Set(Object.keys(LOOK_FIELDS).filter(name => !LOOK_FIELDS[name].own).map(name => LOOK_GROUPS[name] ?? 'More'))];
-  const groupedFields = Object.entries(LOOK_FIELDS).filter(([, field]) => !field.own)
-    .map((entry, index) => [entry, groupOrder.indexOf(LOOK_GROUPS[entry[0]] ?? 'More') * 1000 + index])
-    .sort((a, b) => a[1] - b[1]).map(([entry]) => entry);
+  // Each group's sliders stay together, groups and sliders in the order of LOOK_GROUPS.
+  const slid = Object.keys(LOOK_GROUPS), groupOrder = [...new Set(Object.values(LOOK_GROUPS))];
+  const groupedFields = slid.map((name, index) => [name, groupOrder.indexOf(LOOK_GROUPS[name]) * 1000 + index]).sort((a, b) => a[1] - b[1]).map(([name]) => [name, LOOK_FIELDS[name]]);
   for (const [name, field] of groupedFields) {
     const label = Object.assign(document.createElement('label'), { className: 'look', htmlFor: `look-${name}` });
     const input = Object.assign(document.createElement('input'), { type: 'range', id: `look-${name}`,
@@ -1230,12 +1229,12 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     input.ondblclick = () => updateLook(`Reset ${field.label.toLowerCase()}`, SUN_ANGLES.has(name) ? sunPlacement(name) : { [name]: field.value, preset: 'custom' });
     sliders.set(name, { input, output, field });
     addDiamond(name, label);
-    const group = LOOK_GROUPS[name] ?? 'More';
+    const group = LOOK_GROUPS[name];
     const rows = WORLD_GROUPS.has(group) ? worldRows : lookRows;
     if (group !== lookGroup) {
       lookGroup = group;
       const header = Object.assign(document.createElement('div'), { className: 'ed-sec-head' });
-      header.append(Object.assign(document.createElement('span'), { textContent: group }));
+      header.append(Object.assign(document.createElement('span'), { textContent: LOOK_TITLES[group] ?? group }));
       groupRows = Object.assign(document.createElement('section'), { className: 'ed-sec' });
       groupRows.dataset.panel = `look-${group.toLowerCase()}`;
       groupRows.append(header);
@@ -1259,7 +1258,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
       fillPresets();
       edit('Save look preset', { look: normalizeLook({ ...film().look, preset: `user:${id}` }) });
       $('look-preset-name').value = '';
-      notify(`Saved the look as "${name.trim()}". It is under Saved in the preset list.`);
+      notify(`Saved the look "${name.trim()}".`);
     } catch (error) { notify(error.message); }
   };
   $('look-preset-name').onkeydown = event => { if (event.key === 'Enter') { event.preventDefault(); $('look-preset-save').click(); } };
@@ -1272,12 +1271,12 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     // Not an edit of the film: the look is the same, only the name it was saved under is gone.
     history.sync({ ...film(), look: normalizeLook({ ...look, preset: 'custom' }) });
     showLook();
-    notify(`Deleted the saved look "${saved.name}". The settings stay on screen.`);
+    notify(`Deleted the look "${saved.name}".`);
   };
   /** The preset file for the current edit; `clip` ({ start, end }) records where an export sat in the take. */
   function presetFile(clip) {
     const { look, lookTracks } = film();
-    const name = userLookFor(look.preset)?.name ?? LOOK_PRESETS[look.preset]?.name ?? 'Strafe look';
+    const name = userLookFor(look.preset)?.name ?? LOOK_PRESETS[look.preset]?.name ?? 'cs-sim look';
     return lookPresetFile({ name, map: mapName?.(), look: clip && trackCount(lookTracks) ? lookAt(clip.start) : look, lookTracks,
       clipStart: clip?.start, clipEnd: clip?.end });
   }
@@ -1288,11 +1287,11 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     $('look-preset-file').value = '';
     if (!file) return;
     try {
-      if (file.size > 8 * 1024 ** 2) throw new Error('That file is too large to be a look preset.');
+      if (file.size > 8 * 1024 ** 2) throw new Error('This file is too large.');
       const parsed = parseLookPreset(await file.text());
       const animated = trackCount(parsed.lookTracks);
       edit('Import look', { look: normalizeLook(parsed.look), lookTracks: parsed.lookTracks });
-      notify(`Imported "${parsed.name}"${animated ? ` with ${animated} animated effects` : ''}. Ctrl+Z puts your look back.`);
+      notify(`Imported "${parsed.name}"${animated ? ` with ${animated} animated settings` : ''}.`);
     } catch (error) { notify(error.message); }
   };
   // Reset puts every setting back to the map's look and drops the keyframes.
@@ -1332,9 +1331,9 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   const effectLane = keyLane('effects', {
     host: $('look-key-markers'), sweepArea: $('look-key-lane'), markerClass: 'look-key-marker',
     move(times, delta, { at }) {
-      if (!moveSelection(delta, times.length === 1 ? 'Move effect key' : `Move ${times.length} effect keys`)) return;
+      if (!moveSelection(delta, times.length === 1 ? 'Move look keyframe' : `Move ${times.length} look keyframes`)) return;
       seek(at);
-      notify(times.length === 1 ? `Moved the key to ${formatSeconds(at)}. Ctrl+Z puts it back.` : `Moved ${times.length} keys. Ctrl+Z puts them back.`);
+      notify(times.length === 1 ? `Moved the keyframe to ${formatSeconds(at)}.` : `Moved ${times.length} keyframes.`);
     },
   });
   /** The look to draw at `time`. `sync` also shows it on the sliders (the playhead's frame, not an export frame). */
@@ -1384,21 +1383,20 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     const t = currentTime();
     const { look, lookTracks } = film();
     if (trackKeyAt(lookTracks[prop], t, KEY_SNAP_SECONDS)) {
-      edit(`Remove ${labelFor(prop)} key`, { lookTracks: removeTrackKey(lookTracks, prop, t, KEY_SNAP_SECONDS) });
-      notify(`Removed the ${labelFor(prop)} key at ${formatSeconds(t)}.`);
+      edit(`Remove ${labelFor(prop)} keyframe`, { lookTracks: removeTrackKey(lookTracks, prop, t, KEY_SNAP_SECONDS) });
+      notify(`Removed the ${labelFor(prop)} keyframe at ${formatSeconds(t)}.`);
       return;
     }
     // Keying a sun angle while the map's sun is in use places the sun where the map has it, then keys that.
     const placing = sunPlacement(prop);
     const placed = placing.sunPlace ? normalizeLook({ ...look, ...placing, preset: 'custom' }) : look;
     justLookKeyed = t;
-    edit(`Key ${labelFor(prop)}`, { look: placed, lookTracks: setTrackKey(lookTracks, prop, t, placed[prop], undefined, KEY_SNAP_SECONDS) });
+    edit(`Add ${labelFor(prop)} keyframe`, { look: placed, lookTracks: setTrackKey(lookTracks, prop, t, placed[prop], undefined, KEY_SNAP_SECONDS) });
     for (const graph of graphs) {
       graph.show?.(prop, t);
       graph.refresh();
     }
-    const graphKey = keymap.keys('graph').find(Boolean);
-    notify(`Keyed ${labelFor(prop)} at ${formatSeconds(t)}. Move the playhead and change it to key it again.${graphKey ? ` ${keyName(graphKey)} opens the Graph Editor.` : ''}`);
+    notify(`Added a ${labelFor(prop)} keyframe at ${formatSeconds(t)}.`);
   }
   function refreshDiamonds(time = currentTime(), force = false) {
     if (!force && Math.abs(time - diamondTime) < 1e-4) return;
@@ -1410,15 +1408,15 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
       button.classList.toggle('is-animated', Boolean(keys));
       button.classList.toggle('is-keyed', on);
       button.setAttribute('aria-pressed', String(on));
-      button.title = on ? `Remove the ${labelFor(prop)} key at the playhead`
-        : keys ? `Key ${labelFor(prop)} at the playhead` : `Animate ${labelFor(prop)}: key it at the playhead`;
+      button.title = on ? `Remove ${labelFor(prop)} keyframe`
+        : keys ? `Add ${labelFor(prop)} keyframe` : `Animate ${labelFor(prop)}`;
     }
   }
   // `commit` marks the first change of a drag on the graph; the ones after it belong to the same step.
   let graphGesture = 0;
   const graphEdit = (lookTracks, { commit }) => {
     if (commit) graphGesture++;
-    edit('Edit effect curve', { lookTracks }, { gesture: `graph-${graphGesture}` });
+    edit('Edit look curve', { lookTracks }, { gesture: `graph-${graphGesture}` });
   };
   // The Graph Editor replaces the timeline lanes while it is open (the Graph button, or its key). It has two sides: the effects and
   // the camera.
@@ -1428,7 +1426,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     row.className = 'ge-tabs';
     row.setAttribute('role', 'group');
     row.setAttribute('aria-label', 'Graph');
-    row.append(...[['effects', 'Effects'], ['camera', 'Camera']].map(([id, textContent]) => {
+    row.append(...[['effects', 'Look'], ['camera', 'Camera']].map(([id, textContent]) => {
       const button = Object.assign(document.createElement('button'), { type: 'button', textContent });
       button.dataset.graph = id;
       button.onclick = () => { graphSide = id; setGraphOpen(true); };
@@ -1463,7 +1461,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
       const mark = document.createElement('i');
       mark.className = `look-key-marker${fresh(row) ? ' is-new' : ''}${isKeyPicked(picksOf(selection, 'effects'), row.t) ? ' is-picked' : ''}`;
       mark.style.left = `${100 * Math.min(1, row.t / total)}%`;
-      mark.title = `${formatSeconds(row.t)}: ${row.props.map(labelFor).join(', ')} (click to select, drag to move)`;
+      mark.title = `${formatSeconds(row.t)}: ${row.props.map(labelFor).join(', ')} (drag to move)`;
       effectLane.bind(mark, row.t);
       return mark;
     }) : []));

@@ -48,7 +48,7 @@ export function speedColor(units) {
   return units >= 280 ? '#7dff8a' : units >= 220 ? '#ffe27a' : '#ffffff';
 }
 
-export const HUD_PLACES = Object.freeze({ middle: 'Under the middle', lower: 'Bottom', corner: 'Lower left corner' });
+export const HUD_PLACES = Object.freeze({ middle: 'Below crosshair', lower: 'Bottom', corner: 'Bottom left' });
 export const HUD_SIZES = Object.freeze([0.75, 1, 1.25, 1.5, 2]);
 // Of the frame's height: the two lines of text, and how far to each side of the middle they may reach.
 const SPEED_SIZE = 0.042, JUMP_SIZE = 0.022, WIDEST = 0.109;

@@ -138,7 +138,7 @@ try {
   await step('summary', () => evaluate(`document.querySelector('.inspector.is-export')?.innerText.split('\\n').filter(line => /HUD|hold|Hold/.test(line))`));
   for (const format of ['video', 'png']) {
     await step(`film-${format}`, async () => {
-      await evaluate(`(() => { const row = [...document.querySelectorAll('#editor-export label')].find(label => label.textContent.trim().startsWith('Save as') && label.offsetParent), select = row.querySelector('select');
+      await evaluate(`(() => { const row = [...document.querySelectorAll('#editor-export label')].find(label => label.textContent.trim().startsWith('Format') && label.offsetParent), select = row.querySelector('select');
         select.value = ${format === 'png' ? `'png'` : `[...select.options][0].value`}; select.dispatchEvent(new Event('change', { bubbles: true })); return select.value; })()`);
       await setValue('video-resolution', '720');
       await setValue('video-fps', '30');
@@ -153,11 +153,11 @@ try {
   // A film that waits on the render list keeps the HUD it was added with.
   await step('queued', async () => {
     const press = text => evaluate(`(() => { const node = [...document.querySelectorAll('button')].find(node => node.textContent.trim() === '${text}'); if (!node) throw new Error('no button ${text}'); node.click(); return true; })()`);
-    await press('Add this film');
+    await press('Add this video');
     await sleep(500);
     await setValue('hud-style', 'indicators');
     const before = new Set(await fs.readdir(saveDir));
-    await press('Render each');
+    await press('Render all');
     await sleep(1500);
     await waitFor(`document.getElementById('progress-box').hidden && !document.getElementById('play').disabled`, 240_000, 'the list');
     await setValue('hud-style', 'csgo');

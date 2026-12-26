@@ -71,10 +71,10 @@ export function describeSun(azimuth, elevation, yaw) {
 // Camera-relative placements. Left, Front and Right keep the sun at least 15° up; Aim puts it where the camera looks.
 export const SUN_SIDES = Object.freeze({
   left: { label: 'Left', relative: -70, title: 'Sun from your left' },
-  front: { label: 'Front', relative: 0, title: 'Sun ahead of the camera (backlight)' },
+  front: { label: 'Front', relative: 0, title: 'Sun in front of the camera (backlight)' },
   right: { label: 'Right', relative: 70, title: 'Sun from your right' },
   behind: { label: 'Behind', relative: 180, title: 'Sun behind the camera (front light)' },
-  aim: { label: 'Aim', relative: 0, title: 'Put the sun exactly where the camera looks' },
+  aim: { label: 'Aim', relative: 0, title: 'Sun where the camera points' },
 });
 
 /** The look values for a side button, from the camera's `yaw` and `pitch` (radians) and the current sun height. */
@@ -173,7 +173,7 @@ export function createSunPad(canvas, { place, label = 'Sun position in the sky' 
   canvas.tabIndex = 0;
   canvas.setAttribute('role', 'slider');
   canvas.setAttribute('aria-label', label);
-  canvas.title = 'Drag to place the sun around your current view; up is higher. Arrow keys move 5°, Shift 1°.';
+  canvas.title = 'Drag to move the sun. Arrow keys move 5°, Shift 1°.';
 
   function pointAngles(event) {
     const box = canvas.getBoundingClientRect();

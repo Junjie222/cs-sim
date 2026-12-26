@@ -182,5 +182,5 @@ test('an export with only one of the two has overlays and says so', () => {
   const caption = { text: '' };
   assert.equal(hasOverlays({ playerHud: true, caption }), true);
   assert.equal(hasOverlays({ holds: true, caption }), true);
-  assert.match(exportSummary({ format: 'mp4', width: 1920, height: 1080, fps: 60, seconds: 2, blend: { samples: 1 }, layers: [], playerHud: true, holds: true }, () => '0:02'), /120 frames · player HUD · hold buttons$/);
+  assert.match(exportSummary({ format: 'mp4', width: 1920, height: 1080, fps: 60, seconds: 2, blend: { samples: 1 }, layers: [], playerHud: true, holds: true }, () => '0:02'), /120 frames · full HUD · key hints$/);
 });

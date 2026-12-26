@@ -108,7 +108,7 @@ export function createTimeRuler({ $, editor, openPage, dropMarker, minLoop }) {
       const lane = key.closest('.ed-lane-host')?.dataset.lane ?? (key.classList.contains('look-key-marker') ? 'effects' : 'camera');
       // A right click on a key outside the selection means that key.
       if (!key.classList.contains('is-picked')) editor.setSelection({ [lane]: { times: [t], anchor: t } });
-      openContextMenu(event.clientX, event.clientY, [{ label: 'Go to this key', run: () => editor.seek(t) }, null, command('copyKeys'), command('duplicateKeys'),
+      openContextMenu(event.clientX, event.clientY, [{ label: 'Go to keyframe', run: () => editor.seek(t) }, null, command('copyKeys'), command('duplicateKeys'),
         { label: 'Delete', key: 'Delete', run: () => editor.deleteKeys() }, null, command('nudgeBack'), command('nudgeForward'), null, ...(registry.lanes.get(lane)?.menu?.(t) ?? [])]);
       return;
     }
@@ -116,7 +116,7 @@ export function createTimeRuler({ $, editor, openPage, dropMarker, minLoop }) {
     const here = item => ({ ...item, run() { editor.seek(at); item.run(); } });
     const press = (label, id, button) => here({ label, key: keyName(keymap.keys(id).find(Boolean)), run: () => $(button).click() });
     openContextMenu(event.clientX, event.clientY, [{ label: `Go to ${formatTime(at)}`, run: () => editor.seek(at) },
-      here({ label: 'Key the camera here', key: keyName(keymap.keys('addKey').find(Boolean)), run: () => editor.keyboard.run('addKey') }), null,
+      here({ label: 'Add camera keyframe', key: keyName(keymap.keys('addKey').find(Boolean)), run: () => editor.keyboard.run('addKey') }), null,
       here(command('timeDip')), here(command('timeFreeze')), here(command('timeRewind')), null, here(command('markerAdd')), ...(registry.commands.get('cutHere') ? [here(command('cutHere')), here(command('cutPov'))] : []), here(command('loopIn')), here(command('loopOut')), null,
       press('Mark in', 'markIn', 'mark-in'), press('Mark out', 'markOut', 'mark-out'), command('trimToMarks'), null, here(command('pasteKeys')), command('selectAll')]);
   });

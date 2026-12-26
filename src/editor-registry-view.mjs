@@ -64,7 +64,7 @@ export function createRegistryView({ $, editor, rooms, lanesChanged, trackHidden
     const tape = el('i', 'ed-tape');
     tape.style.setProperty('--tape', lane.tape ?? 'var(--ed-text-faint)');
     const count = el('output', 'ed-lane-count');
-    const eye = el('button', 'ed-lane-eye', { type: 'button', title: 'Hide this track', innerHTML: EYE });
+    const eye = el('button', 'ed-lane-eye', { type: 'button', title: 'Hide track', innerHTML: EYE });
     eye.dataset.track = lane.id;
     eye.setAttribute('aria-label', `Hide the ${lane.label} track`);
     head.append(tape, el('span', '', { textContent: lane.label }), count, eye);

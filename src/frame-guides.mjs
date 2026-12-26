@@ -89,9 +89,9 @@ export function createFrameGuides({ stage, editor, aspect }) {
     layer.replaceChildren(...nodes);
   }
 
-  registry.commands.add({ id: 'guides', label: 'Framing guides', group: 'View', keys: ['Quote'], menu: 'view', section: 'picture',
+  registry.commands.add({ id: 'guides', label: 'Guides', group: 'View', keys: ['Quote'], menu: 'view', section: 'picture',
     keywords: 'thirds grid safe composition overlay gate crop aspect', run: () => set({ on: !guides.on }), checked: () => guides.on });
-  registry.panels.add({ id: 'guides', page: 'camera', title: 'Framing guides', order: 95, build(host) {
+  registry.panels.add({ id: 'guides', page: 'camera', title: 'Guides', order: 95, build(host) {
     const on = check({ label: 'Show guides', change: value => set({ on: value }) });
     rows.push(() => on.set(guides.on));
     host.append(on.el);
@@ -100,8 +100,8 @@ export function createFrameGuides({ stage, editor, aspect }) {
       rows.push(() => { row.set(guides[id]); row.el.hidden = !guides.on; });
       host.append(row.el);
     }
-    const gate = select({ label: 'Gate', options: GATES, title: 'How the picture would be cut to another shape', change: value => set({ gate: value }) });
-    const about = note('Only in the editor. Renders stay clean.');
+    const gate = select({ label: 'Aspect ratio', options: GATES, title: 'Show the edges of another aspect ratio', change: value => set({ gate: value }) });
+    const about = note('Not in the exported video.');
     rows.push(() => { gate.set(guides.gate); gate.el.hidden = about.hidden = !guides.on; });
     host.append(gate.el, about);
     for (const sync of rows) sync();

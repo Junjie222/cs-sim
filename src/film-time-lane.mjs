@@ -143,7 +143,7 @@ export function createTimeLane({ editor, openPage = () => {} }) {
       handle.removeEventListener('pointermove', move);
       handle.removeEventListener('pointerup', finish);
       handle.removeEventListener('pointercancel', stop);
-      if (!commit || !editor.editTime('Freeze length', last)) refresh();
+      if (!commit || !editor.editTime('Freeze duration', last)) refresh();
     };
     const finish = done(true), stop = done(false);
     const letGo = editor.holdDrag(stop);
@@ -174,7 +174,7 @@ export function createTimeLane({ editor, openPage = () => {} }) {
         const points = speedCurvePoints(next).map(([x, y]) => [clock.place(next.locate(x * next.duration), { near: true }) / duration, y]);
         curve.setAttribute('d', points.length ? `M${points.map(([x, y]) => `${(1000 * x).toFixed(2)} ${(100 - 100 * y).toFixed(2)}`).join('L')}` : '');
       },
-      done() { if (time === clock.time || !editor.editTime(moving.length > 1 ? 'Speed of the keys' : 'Speed', time)) editor.refreshLanes(); },
+      done() { if (time === clock.time || !editor.editTime(moving.length > 1 ? 'Speed' : 'Speed', time)) editor.refreshLanes(); },
       undo() {},
     };
   }
@@ -191,7 +191,7 @@ export function createTimeLane({ editor, openPage = () => {} }) {
     const spans = clock.spans;
     for (const [index, span] of spans.entries()) {
       if (index && span.part !== spans[index - 1].part) {
-        const cut = Object.assign(document.createElement('i'), { className: 'time-cut', title: `Cut: ${formatTime(Math.abs(span.from - spans[index - 1].to))} of the take is left out here` });
+        const cut = Object.assign(document.createElement('i'), { className: 'time-cut', title: `Trimmed out: ${formatTime(Math.abs(span.from - spans[index - 1].to))}` });
         cut.style.left = `${100 * span.f0 / duration}%`;
         blocks.push(cut);
       }
@@ -201,9 +201,9 @@ export function createTimeLane({ editor, openPage = () => {} }) {
       block.style.left = `${100 * span.f0 / duration}%`;
       block.style.width = `${100 * (span.f1 - span.f0) / duration}%`;
       block.append(Object.assign(document.createElement('span'), { textContent: span.kind === 'freeze' ? `Freeze ${hold.seconds.toFixed(2)} s` : `Rewind ${hold.back.toFixed(1)} s` }));
-      block.title = `${span.kind === 'freeze' ? 'The take stands still' : 'The take runs back and shows it again'} for ${(span.f1 - span.f0).toFixed(2)} s (drag to move it, double click for its settings)`;
+      block.title = `${span.kind === 'freeze' ? 'Freeze frame' : 'Rewind'}, ${(span.f1 - span.f0).toFixed(2)} s (drag to move, double click to edit)`;
       if (span.kind === 'freeze') {
-        const grip = Object.assign(document.createElement('i'), { className: 'time-grip', title: 'Drag to change how long it lasts' });
+        const grip = Object.assign(document.createElement('i'), { className: 'time-grip', title: 'Drag to change the duration' });
         grip.addEventListener('pointerdown', event => resizeHold(block, hold, event));
         block.append(grip);
       }
@@ -216,7 +216,7 @@ export function createTimeLane({ editor, openPage = () => {} }) {
       const mark = Object.assign(document.createElement('i'), { className: `time-key time-key-marker${near(picked, f) ? ' is-picked' : ''}${key.ease ? ` is-${key.ease}` : ''}` });
       mark.style.left = `${100 * f / duration}%`;
       mark.style.top = `${100 - 100 * speedHeight(key.v)}%`;
-      mark.title = `${speedText(key.v)} at ${formatTime(f)} (click to select, drag sideways to move it, up or down for its speed, double click for its settings)`;
+      mark.title = `${speedText(key.v)} at ${formatTime(f)} (drag to change, double click to edit)`;
       mark.dataset.take = String(key.t);
       mark.addEventListener('dblclick', () => openPage('speed'));
       lane.bind(mark, f, { lift: times => liftKeys(mark, key, times) });

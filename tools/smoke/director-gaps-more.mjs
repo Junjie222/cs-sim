@@ -61,13 +61,13 @@ try {
     await sleep(400);
     const out = { rows: await evaluate(`[...document.querySelectorAll('.inspector label')].filter(node => node.offsetParent && /^Handheld/.test(node.textContent.trim())).map(node => { const text = node.querySelector('span'); return [text.textContent, text.scrollWidth > text.clientWidth]; })`) };
     for (const style of ['subtle', 'floaty', 'action', 'bodycam', 'off']) {
-      await row('Handheld', style);
+      await row('Shake preset', style);
       await sleep(150);
       const { handheld, handheldPace } = await film('camera');
       out[style] = [handheld, handheldPace];
     }
     out.steps = await labels();
-    await row('Handheld', 'bodycam');
+    await row('Shake preset', 'bodycam');
     await evaluate(`document.getElementById('cam-handheld').scrollIntoView({ block: 'center' }), true`);
     await shot('held');
     await undoAll();
@@ -126,7 +126,7 @@ try {
     await fly({ x: p.x - 4, y: p.y + 3, z: p.z + 2, yaw: -Math.PI / 4, pitch: -0.3, roll: 0, fov: 90 });
     await tap('KeyK');
     await sleep(200);
-    await stageMenu(0.5, 0.7, 'Keep aimed here');
+    await stageMenu(0.5, 0.7, 'Look at this place');
     await sleep(400);
     const kept = { said: await status(), camera: await film('camera') };
     await page('camera');
@@ -220,7 +220,7 @@ try {
     for (const id of ['video-speedo']) await evaluate(`document.getElementById('${id}').checked || document.getElementById('${id}').click(), true`);
     const at = 3.9, out = {};
     for (const [name, place, size] of [['under', null, null], ['bottom', 'bottom', '1.5'], ['corner', 'corner', '1']]) {
-      if (place) { await row('Take-off', true, '#editor-export'); await row('Overlay place', place, '#editor-export'); await row('Overlay size', size, '#editor-export'); }
+      if (place) { await page('hud'); await row('Jump stats', true, '#editor-hud'); await row('Position', place, '#editor-hud'); await row('Size', size, '#editor-hud'); await page('export'); }
       await go(at);
       await command('framePreview');
       await sleep(1500);
@@ -257,7 +257,7 @@ try {
   await part('warning', async () => {
     await page('export');
     await kit.setValue('video-resolution', '2160').catch(() => {});
-    await row('Size', '7680x4320', '#editor-export').catch(() => {});
+    await row('Custom resolution', '7680x4320', '#editor-export').catch(() => {});
     await kit.setValue('video-supersample', '2');
     await sleep(1200);
     const line = () => evaluate(`(() => { const node = document.querySelector('.export-warning'); return [node.hidden, node.innerText]; })()`);

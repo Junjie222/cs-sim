@@ -67,7 +67,7 @@ try {
   assert.deepEqual(results.afterOrbit.shots, ['First person', 'Orbit', 'First person']);
   await go(kill + 3.4);
   await run('shot-push');
-  await pick('cuts', 'Glide in', 0.8);
+  await pick('cuts', 'Blend', 0.8);
   await go(kill + 3.7);
   await sleep(600);
   await shot('02-glide');
@@ -96,7 +96,7 @@ try {
   await shot('04-key-numbers');
   await run('pathEven');
   results.even = await status();
-  await evaluate(`[...document.querySelectorAll('section[data-panel=timing] button')].find(button => button.textContent === 'Ease both').click(), true`);
+  await evaluate(`[...document.querySelectorAll('section[data-panel=timing] button')].find(button => button.textContent === 'Ease in and out').click(), true`);
   await go(kill - 1.7);
   await sleep(400);
   await shot('04-path-curve');

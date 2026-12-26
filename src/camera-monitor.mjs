@@ -52,14 +52,14 @@ export function createCameraMonitor({ stage, editor, choice, draw, source, aspec
   function build() {
     box = make('div', 'ed-monitor');
     box.style.width = `${state.width}px`;
-    canvas = make('canvas', '', { title: 'What the film shows. Click to look through it.' });
+    canvas = make('canvas', '', { title: 'Camera view. Click to switch to it.' });
     canvas.setAttribute('role', 'img');
-    canvas.setAttribute('aria-label', 'What the film shows');
+    canvas.setAttribute('aria-label', 'Camera view');
     context = canvas.getContext('2d', { alpha: false });
     const corner = make('i', 'ed-monitor-corner', { title: 'Drag to resize' });
-    const close = make('button', 'ed-monitor-close', { type: 'button', textContent: '×', title: 'Close the camera monitor' });
-    close.setAttribute('aria-label', 'Close the camera monitor');
-    box.append(canvas, make('span', 'ed-monitor-label', { textContent: 'Film' }), corner, close);
+    const close = make('button', 'ed-monitor-close', { type: 'button', textContent: '×', title: 'Close camera monitor' });
+    close.setAttribute('aria-label', 'Close camera monitor');
+    box.append(canvas, make('span', 'ed-monitor-label', { textContent: 'Video' }), corner, close);
     close.addEventListener('click', () => set({ on: false }));
     canvas.addEventListener('click', () => editor.setMode('path'));
     // The picture underneath must not take these presses for its own.
@@ -80,7 +80,7 @@ export function createCameraMonitor({ stage, editor, choice, draw, source, aspec
     keywords: 'picture in picture preview second camera', checked: () => state.on, when: editor.enabled,
     run() {
       set({ on: !state.on });
-      if (state.on && !choice(editor.time)) editor.notify('Key the camera (K) and the monitor shows what the film sees while you fly.');
+      if (state.on && !choice(editor.time)) editor.notify('Camera monitor on. Add a camera keyframe (K) to see the path.');
     } });
 
   return {

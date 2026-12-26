@@ -5,7 +5,7 @@
 export function historyRows(steps) {
   const done = steps.filter(step => step.done).length;
   const rows = steps.map(({ label }, index) => ({ label, count: index + 1, state: index + 1 === done ? 'now' : index < done ? 'done' : 'undone' }));
-  return [...rows.reverse(), { label: 'As it was opened', count: 0, state: done === 0 ? 'now' : 'done' }];
+  return [...rows.reverse(), { label: 'Opened', count: 0, state: done === 0 ? 'now' : 'done' }];
 }
 
 export function createHistoryList({ $, editor }) {

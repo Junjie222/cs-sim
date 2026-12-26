@@ -151,7 +151,7 @@ try {
     await sleep(1500);
     const rows = await list();
     await evaluate(`document.querySelector('.render-list').scrollIntoView(), true`);
-    await evaluate(`(() => { const row = [...document.querySelectorAll('#editor-export label')].find(label => label.textContent.trim().startsWith('Between films')); const input = row.querySelector('select'); input.value = 'flash'; input.dispatchEvent(new Event('change')); return true; })()`);
+    await evaluate(`(() => { const row = [...document.querySelectorAll('#editor-export label')].find(label => label.textContent.trim().startsWith('Transition')); const input = row.querySelector('select'); input.value = 'flash'; input.dispatchEvent(new Event('change')); return true; })()`);
     await shot('list-back');
     const before = new Set(await fs.readdir(kit.saveDir));
     await command('renderListOne');

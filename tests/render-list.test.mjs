@@ -26,7 +26,7 @@ test('one film that fails does not stop the others; a cancel does', async () => 
   } });
   assert.deepEqual([result.saved, result.failed.map(({ row, error }) => [row.name, error.message]), result.canceled], [['a.mp4', 'c.mp4'], [['b', 'No room.']], false]);
   assert.deepEqual(result.done, [rows[0], rows[2]]);
-  assert.match(progressText(told[1], String), /^Film 2 of 3 · Frame 1 of 2/);
+  assert.match(progressText(told[1], String), /^Video 2 of 3 · Frame 1 of 2/);
   const stopped = await renderEach(rows, { signal, async render({ name }) { if (name === 'b') { signal.aborted = true; throw new Error('stop'); } return { saved: name }; } });
   assert.deepEqual([stopped.saved, stopped.canceled], [['a'], true]);
 });

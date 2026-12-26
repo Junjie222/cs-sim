@@ -23,9 +23,9 @@ export function createStageMenu({ stage, editor, handles, mode, point = () => nu
     if (handles.menu(event)) return;
     const spot = aim && point(event), keys = editor.selection.camera?.times.length ?? 0;
     openContextMenu(event.clientX, event.clientY, [
-      { label: 'Key the camera here', key: keyOf('addKey'), run: () => keyboard.run('addKey') },
+      { label: 'Add camera keyframe', key: keyOf('addKey'), run: () => keyboard.run('addKey') },
       // Over the sky there is no place to look at.
-      ...(spot ? [{ label: keys > 1 ? `Aim the ${keys} picked keys here` : keys ? 'Aim the picked key here' : 'Aim here', run: () => aim.aimHere(spot) }, { label: 'Keep aimed here', run: () => aim.keepAimed(spot) }] : []), null,
+      ...(spot ? [{ label: keys > 1 ? `Aim ${keys} selected keyframes here` : keys ? 'Aim selected keyframe here' : 'Aim here', run: () => aim.aimHere(spot) }, { label: 'Look at this place', run: () => aim.keepAimed(spot) }] : []), null,
       ...CAMERAS.map(([id, label, action]) => ({ label, key: keyOf(action), checked: mode() === id, disabled: id === 'path' && !editor.cineReady, run: () => keyboard.run(action) })), null,
       command('monitor'), command('pathShown'), command('guides'), command('cleanPlayback'), null,
       command('framePreview'), command('frameGrab'), command('frameCopy'),
@@ -100,9 +100,9 @@ export function createSliderMenu({ panel, editor }) {
     event.preventDefault();
     const diamond = row.querySelector('.ed-diamond');
     openContextMenu(event.clientX, event.clientY, [
-      { label: 'Type a value…', run: () => type(range) },
+      { label: 'Enter value…', run: () => type(range) },
       ...(range.dataset.resets === undefined ? [] : [{ label: 'Reset', key: 'Double click', run: () => range.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) }]),
-      ...(diamond && !diamond.disabled ? [null, { label: diamond.getAttribute('aria-pressed') === 'true' ? 'Remove its key here' : 'Key it here', run: () => diamond.click() }] : []),
+      ...(diamond && !diamond.disabled ? [null, { label: diamond.getAttribute('aria-pressed') === 'true' ? 'Remove keyframe' : 'Add keyframe', run: () => diamond.click() }] : []),
     ]);
   });
 }

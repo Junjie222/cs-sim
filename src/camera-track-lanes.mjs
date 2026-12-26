@@ -4,7 +4,7 @@ import { CAMERA_TRACKS, changeTrackKeys, dropTrackKeys, putTrackKey, TRACK_EASES
 import { fovOfLens, lensOfFov, lensText } from './lens.mjs';
 import { formatTime } from './timecode.mjs';
 
-const EASE_NAMES = { smooth: 'Smooth', linear: 'Straight', hold: 'Hold, then jump' };
+const EASE_NAMES = { smooth: 'Smooth', linear: 'Linear', hold: 'Hold' };
 const NS = 'http://www.w3.org/2000/svg';
 const near = (times, t) => times.some(other => Math.abs(other - t) <= 1e-3);
 /** How each track is shown: `up` is what makes the line go up (a longer lens, a turn to the left), `least` the smallest range the lane covers. */
@@ -74,7 +74,7 @@ export function createCameraTrackLane({ editor, id, openPage = () => {} }) {
       const mark = Object.assign(document.createElement('i'), { className: `time-key time-key-marker track-key${near(picked, key.t) ? ' is-picked' : ''}${key.ease ? ` is-${key.ease}` : ''}` });
       mark.style.left = `${100 * Math.min(1, key.t / duration)}%`;
       mark.style.top = `${100 - 100 * (up(key.v) - range[0]) / (range[1] - range[0])}%`;
-      mark.title = `${trackText(id, key.v)} at ${formatTime(key.t)} (drag sideways to move it, up or down to change it, right click for more)`;
+      mark.title = `${trackText(id, key.v)} at ${formatTime(key.t)} (drag to change, right click for options)`;
       mark.addEventListener('dblclick', openPage);
       lane.bind(mark, key.t, { lift: times => lift(mark, key, times) });
       return mark;
@@ -102,7 +102,7 @@ export function createCameraTrackLane({ editor, id, openPage = () => {} }) {
       const key = keysNow().find(row => Math.abs(row.t - t) <= 1e-3);
       if (!key) return [];
       return [...TRACK_EASES.map(ease => ({ label: EASE_NAMES[ease], checked: (key.ease ?? 'smooth') === ease, run: () => editor.editCamera(`${name} ease`, { tracks: changeTrackKeys(camera, id, [key.t], () => ({ ease })) }) })), null,
-        { label: 'Remove this key', run: () => editor.editCamera(`Remove ${name.toLowerCase()} key`, { tracks: dropTrackKeys(camera, id, [key.t]) }) },
+        { label: 'Remove keyframe', run: () => editor.editCamera(`Remove ${name.toLowerCase()} keyframe`, { tracks: dropTrackKeys(camera, id, [key.t]) }) },
         { label: `Remove the ${name.toLowerCase()} track`, run: () => dropTrack(editor, id) }];
     },
   };
@@ -117,5 +117,5 @@ export function dropTrack(editor, id) {
 export function setOnTrack(editor, id, v, { start = false } = {}) {
   const { camera } = editor.film;
   if (editor.mode !== 'path' || !camera.keys.length || (!start && !camera.tracks?.[id])) return false;
-  return editor.editCamera(start && !camera.tracks?.[id] ? `Key the ${CAMERA_TRACKS[id].name.toLowerCase()}` : CAMERA_TRACKS[id].name, { tracks: putTrackKey(camera, id, editor.time, v) }, { gesture: `track-${id}` }) || true;
+  return editor.editCamera(start && !camera.tracks?.[id] ? `Add ${CAMERA_TRACKS[id].name.toLowerCase()} keyframe` : CAMERA_TRACKS[id].name, { tracks: putTrackKey(camera, id, editor.time, v) }, { gesture: `track-${id}` }) || true;
 }

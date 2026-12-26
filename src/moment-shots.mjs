@@ -25,8 +25,8 @@ export function clipTime(time, moments, takeSeconds, { slow = false, at = moment
 
 export const MOMENT_SHOTS = Object.freeze({
   eyes: { label: 'Clip in first person', step: 'Clip in first person', said: 'in first person' },
-  orbit: { label: 'Clip with frozen orbit', step: 'Clip with frozen orbit', said: 'that stops and goes round the moment' },
-  whip: { label: 'Clip with whip to the next kill', step: 'Clip with whip', said: 'with a whip to the next kill' },
+  orbit: { label: 'Clip with frozen orbit', step: 'Clip with frozen orbit', said: 'with a freeze and an orbit' },
+  whip: { label: 'Clip with whip pan to next kill', step: 'Clip with whip pan', said: 'with a whip to the next kill' },
   follow: { label: 'Clip following the player', step: 'Clip following the player', said: 'with a camera that runs along' },
 });
 
@@ -56,10 +56,10 @@ export function momentShot(kind, film, { moments, at, next, takeSeconds, slow = 
     end = Math.min(duration, start + seconds);
     shot = makeShot('whip', { ...context, start, end, targetAt: t => subjectAt(clock.takeAt(t), { subject: next.bot, rig: 'orbit' }) });
   } else shot = makeShot('track', { ...context, start, end });
-  if (!shot) return { problem: 'No camera fits here. Clip in first person works everywhere.' };
+  if (!shot) return { problem: 'No space for a camera here. Use Clip in first person.' };
   const { clear: free, ...camera } = shot;
   const added = addCamera(clip, { ...createFilmCamera(), ...camera, name: freeCameraName(clip, kind === 'orbit' ? 'Frozen orbit' : camera.name) }, { replaceEmpty: true });
-  if (!added) return { problem: 'This film has as many cameras as it can hold.' };
+  if (!added) return { problem: 'This video already has the most cameras it can have.' };
   const id = cameraId(added.camera);
   return { change: { ...clip, ...added, shots: placeShot(undefined, start, end, id, { base: 'pov', duration }) }, camera: id, start, tight: !free };
 }

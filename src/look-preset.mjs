@@ -12,7 +12,7 @@ const cleanName = name => typeof name === 'string' ? name.replace(/[\u0000-\u001
 
 /** The file written beside an export: the look, its effect keyframes and where the clip sat in the take. */
 export function lookPresetFile({ name, map, look, lookTracks, clipStart, clipEnd } = {}) {
-  const file = { format: LOOK_PRESET_FORMAT, version: 1, name: cleanName(name) || 'Strafe look', look: normalizeLook(look) };
+  const file = { format: LOOK_PRESET_FORMAT, version: 1, name: cleanName(name) || 'cs-sim look', look: normalizeLook(look) };
   if (typeof map === 'string' && map) file.map = map.slice(0, 80);
   const tracks = normalizeLookTracks(lookTracks);
   if (trackCount(tracks)) file.lookTracks = tracks;
@@ -26,10 +26,10 @@ export function lookPresetFile({ name, map, look, lookTracks, clipStart, clipEnd
  */
 export function parseLookPreset(text) {
   let data;
-  try { data = typeof text === 'string' ? JSON.parse(text) : text; } catch { throw new Error('That file is not a look preset.'); }
-  if (!data || typeof data !== 'object') throw new Error('That file is not a look preset.');
+  try { data = typeof text === 'string' ? JSON.parse(text) : text; } catch { throw new Error('This file is not a look preset.'); }
+  if (!data || typeof data !== 'object') throw new Error('This file is not a look preset.');
   const source = data.format === LOOK_PRESET_FORMAT ? data : data.edit && typeof data.edit === 'object' ? data.edit : null;
-  if (!source?.look || typeof source.look !== 'object') throw new Error('That file has no look in it.');
+  if (!source?.look || typeof source.look !== 'object') throw new Error('This file has no look.');
   // Keys keep their timing relative to the clip they came from. Files from before effects had their own keyframes carry
   // whole-look keys, which become tracks.
   const offset = Number.isFinite(data.clipStart) ? data.clipStart : 0;
@@ -61,7 +61,7 @@ export function normalizeUserLooks(list) {
 /** Adds or replaces (same name) a saved preset. Returns the new list and the entry's id. */
 export function saveUserLook(list, name, look) {
   const clean = cleanName(name);
-  if (!clean) throw new Error('Name the preset first.');
+  if (!clean) throw new Error('Enter a preset name.');
   const current = normalizeUserLooks(list);
   const existing = current.find(entry => entry.name.toLowerCase() === clean.toLowerCase());
   const id = existing?.id ?? (clean.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 28) || 'look') +

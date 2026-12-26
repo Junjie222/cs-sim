@@ -19,8 +19,8 @@ export const CAMERA_CHANNELS = Object.freeze({
   x: { name: 'X', color: '#f26b5e', read: pose => pose.x, write: x => ({ x }), text: metres, least: 0.5 },
   y: { name: 'Y (height)', color: '#7fd36b', read: pose => pose.y, write: y => ({ y }), text: metres, least: 0.5 },
   z: { name: 'Z', color: '#5fb3f5', read: pose => pose.z, write: z => ({ z }), text: metres, least: 0.5 },
-  yaw: angle('yaw', { name: 'Turn', color: '#f2b24b' }),
-  pitch: angle('pitch', { name: 'Tilt', color: '#b891f2', write: value => ({ pitch: value / DEG }), turns: false }),
+  yaw: angle('yaw', { name: 'Yaw', color: '#f2b24b' }),
+  pitch: angle('pitch', { name: 'Pitch', color: '#b891f2', write: value => ({ pitch: value / DEG }), turns: false }),
   roll: angle('roll', { name: 'Roll', color: '#4fd1c4', track: 'roll' }),
   fov: { name: 'Lens', color: '#ee6f9f', track: 'lens', read: pose => pose.fov, write: value => ({ fov: Math.min(FREE_CAMERA_FOV.max, Math.max(FREE_CAMERA_FOV.min, value)) }), text: degrees, least: 4 },
 });
@@ -97,13 +97,13 @@ const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 export function createCameraGraph({ host, tabs, camera, subjectAt, edit, time, duration, seek, enabled, format }) {
   let hidden = new Set(), drag = null, geometry = null, path = null, made = null, gesture = 0, picked = null;
   const list = html('ul', { className: 'ge-props' });
-  const empty = html('p', { className: 'ge-empty', textContent: 'This camera has no keys yet. Key it (K) and its path is drawn here.' });
+  const empty = html('p', { className: 'ge-empty', textContent: 'This camera has no keyframes.' });
   const readout = html('output', { className: 'ge-readout' });
-  const all = html('button', { type: 'button', textContent: 'Show all', title: 'Every line again' });
+  const all = html('button', { type: 'button', textContent: 'Show all', title: 'Show all lines' });
   const svg = el('svg', { class: 'ge-plot', role: 'img', 'aria-label': 'Camera graph' });
   const wrapper = html('div', { className: 'ge-plot-wrap' }, svg);
   host.replaceChildren(html('div', { className: 'ge-side' }, html('div', { className: 'ge-side-head' }, tabs), list, empty),
-    html('div', { className: 'ge-main' }, html('div', { className: 'ge-toolbar' }, all, html('span', { className: 'ge-hint', textContent: 'Drag a key up and down for its value, sideways for its time' }), readout), wrapper));
+    html('div', { className: 'ge-main' }, html('div', { className: 'ge-toolbar' }, all, html('span', { className: 'ge-hint', textContent: 'Drag a keyframe to change its value or time' }), readout), wrapper));
   all.onclick = () => { hidden = new Set(); draw(); };
 
   const total = () => Math.max(duration(), 1e-3);
@@ -153,7 +153,7 @@ export function createCameraGraph({ host, tabs, camera, subjectAt, edit, time, d
     list.replaceChildren(...[...IDS, 'speed'].map(id => {
       const { name, color } = id === 'speed' ? { name: 'Speed', color: 'var(--ed-text-dim)' } : CAMERA_CHANNELS[id];
       const value = html('output'), swatch = html('i', { className: 'ge-swatch' });
-      const row = html('button', { type: 'button', className: hidden.has(id) ? 'ge-prop' : 'ge-prop is-on', title: 'Show only this line. Click its colour, or Shift-click, to hide or show it' }, swatch, html('span', { textContent: name }), value);
+      const row = html('button', { type: 'button', className: hidden.has(id) ? 'ge-prop' : 'ge-prop is-on', title: 'Show only this line. Shift-click to hide or show it' }, swatch, html('span', { textContent: name }), value);
       row.setAttribute('aria-pressed', String(!hidden.has(id)));
       swatch.style.background = color;
       row.onclick = event => {
@@ -265,7 +265,7 @@ export function createCameraGraph({ host, tabs, camera, subjectAt, edit, time, d
       patch = own ? { tracks: { ...start.tracks, [track]: own.map(key => Math.abs(key.t - t) < 1e-3 ? { ...key, t: later } : key) } } : moveCameraKeys(start, [t], later - t);
       picked = { id, t: patch ? later : t };
     }
-    if (patch) edit(drag.way === 'value' ? `Change ${CAMERA_CHANNELS[id].name.toLowerCase()} of a camera key` : 'Move camera key', patch, drag.gesture);
+    if (patch) edit(drag.way === 'value' ? `Change ${CAMERA_CHANNELS[id].name.toLowerCase()} of a camera keyframe` : 'Move camera keyframe', patch, drag.gesture);
     draw();
   };
   svg.onpointerup = svg.onpointercancel = drop;

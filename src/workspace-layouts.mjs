@@ -8,11 +8,11 @@ const SIZES = { left: [160, 900], right: [200, 900], timeline: [100, 1200] };
 
 const all = { outliner: true, properties: true, timeline: true };
 export const READY_LAYOUTS = Object.freeze([
-  { name: 'Standard', title: 'Every panel at its own size, every track shown', panels: all, sizes: {}, hidden: [] },
-  { name: 'Camera', title: 'A large picture with the camera page and a low timeline', panels: { ...all, outliner: false }, sizes: { timeline: 180 }, page: 'camera' },
-  { name: 'Timing', title: 'A tall timeline with the time page', panels: { ...all, outliner: false }, sizes: { timeline: 420 }, page: 'time' },
-  { name: 'Look', title: 'The picture and the look page alone', panels: { outliner: false, properties: true, timeline: false }, sizes: {}, page: 'look' },
-  { name: 'Picture only', title: 'Every panel closed', panels: { outliner: false, properties: false, timeline: false }, sizes: {} },
+  { name: 'Standard', title: 'All panels and tracks', panels: all, sizes: {}, hidden: [] },
+  { name: 'Camera', title: 'Large viewport, Camera tab', panels: { ...all, outliner: false }, sizes: { timeline: 180 }, page: 'camera' },
+  { name: 'Timing', title: 'Tall timeline, Time tab', panels: { ...all, outliner: false }, sizes: { timeline: 420 }, page: 'time' },
+  { name: 'Look', title: 'Viewport and Look tab', panels: { outliner: false, properties: true, timeline: false }, sizes: {}, page: 'look' },
+  { name: 'Viewport only', title: 'All panels closed', panels: { outliner: false, properties: false, timeline: false }, sizes: {} },
 ].map(Object.freeze));
 
 export const cleanLayoutName = text => typeof text === 'string' ? text.replace(/\s+/g, ' ').trim().slice(0, NAME_LENGTH) : '';
@@ -66,18 +66,18 @@ export function createWorkspaceLayouts({ editor, shell, store = globalThis.local
     };
     const form = make('form', 'ed-layout-save');
     const name = make('input', '', { type: 'text', maxLength: NAME_LENGTH, placeholder: 'Name', spellcheck: false });
-    name.setAttribute('aria-label', 'Name of this layout');
+    name.setAttribute('aria-label', 'Layout name');
     name.addEventListener('keydown', event => { if (event.code !== 'Escape') event.stopPropagation(); });
-    form.append(name, make('button', '', { type: 'submit', textContent: 'Save layout', title: 'Keeps the panels, their sizes, the page and the tracks as they are now' }));
+    form.append(name, make('button', '', { type: 'submit', textContent: 'Save layout', title: 'Save panels, sizes, tab and tracks' }));
     form.addEventListener('submit', event => {
       event.preventDefault();
       const row = normalizeLayout({ ...shell.arrangement, name: name.value });
       if (!row) return name.focus();
       const next = keepLayout(rows, row);
-      if (!next) return notify('Remove a layout first: there are as many as can be kept.');
+      if (!next) return notify('Remove a layout first.');
       write(next);
       draw();
-      notify(`Saved the layout ${row.name}.`);
+      notify(`Layout ${row.name} saved.`);
     });
     menu.replaceChildren(...READY_LAYOUTS.map(row => item(row, false)), make('hr', ''), ...rows.map(row => item(row, true)), form);
   }
