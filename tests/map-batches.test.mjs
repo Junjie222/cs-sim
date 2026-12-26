@@ -8,7 +8,7 @@ function partOf(geometry, { key = 'a', matrix = new THREE.Matrix4(), castShadow 
     uv: attributeView(geometry.getAttribute('uv')), index: geometry.index?.array, indices: geometry.index ? geometry.index.count : geometry.getAttribute('position').count, ...rest }
 }
 function build(batch) {
-  const scratch = createScratch(4096), indices = new Uint32Array(batch.indices).fill(0xffffffff), n = batch.vertices
+  const scratch = createScratch(Math.max(...batch.parts.map(part => part.position.count))), indices = new Uint32Array(batch.indices).fill(0xffffffff), n = batch.vertices
   const stage = { position: new Float32Array(n * 3), normal: new Int8Array(n * 4), uv: new Float32Array(n * 2), worldId: new Uint16Array(n * 2), worldLight: new Float32Array(n * 2), worldPaint: new Uint8Array(n * 4), worldColor: new Uint8Array(n * 4) }
   let first = 0
   for (const part of batch.parts) { writeVertices(part, writeIndices(part, batch, first, scratch, indices), 0, part.used, stage, first); first += part.used }
@@ -36,6 +36,25 @@ test('every triangle lands in the range of its cell, once, in world space', () =
     for (let i = range.start; i < range.start + range.count; i += 1) corner(stage, indices[i]).forEach((value, axis) => assert.ok(value >= range.box[axis] - 0.01 && value <= range.box[axis + 3] + 0.01))
   }
   assert.equal(next, batch.indices)
+})
+
+test('wide open ground with few triangles is cut into few ranges', () => {
+  const flat = new THREE.Matrix4().makeRotationX(-Math.PI / 2), ground = new THREE.PlaneGeometry(1600, 1600, 250, 250), floor = new THREE.PlaneGeometry(96, 96, 300, 300)
+  const [batch] = planWorldBatches([partOf(ground, { matrix: flat })])
+  assert.ok(batch.ranges.length <= 600, `${batch.ranges.length} ranges for ${batch.indices / 3} triangles`)
+  assert.ok(batch.ranges.length > 100, 'most of it is still left out when it is not in sight')
+  const { indices, stage } = build(batch)
+  assert.deepEqual(triangles(indices.length, i => corner(stage, indices[i])), sourceTriangles(ground, flat))
+  let next = 0
+  for (const range of batch.ranges) {
+    assert.equal(range.start, next); next += range.count
+    for (let i = range.start; i < range.start + range.count; i += 1) corner(stage, indices[i]).forEach((value, axis) => assert.ok(value >= range.box[axis] - 0.01 && value <= range.box[axis + 3] + 0.01))
+  }
+  assert.equal(next, batch.indices)
+  // A piece that is full of triangles keeps its cell, also next to thin ground.
+  const mixed = planWorldBatches([partOf(floor, { matrix: flat }), partOf(ground, { matrix: flat })])[0]
+  const full = mixed.ranges.filter(range => range.count > 512 * 3)
+  assert.ok(full.length >= 25 && full.every(({ box }) => box[3] - box[0] < 34 && box[5] - box[2] < 34))
 })
 
 test('shadow casters are one run at the front, and unused vertices are dropped', () => {

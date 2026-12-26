@@ -9,6 +9,11 @@ export const WORLD_CELL = Object.freeze([12, 6, 12])
 /** Maps with very many ranges take larger cells: more overdraw, fewer box tests and draws. */
 export const WORLD_WIDE_CELL = Object.freeze([20, 8, 20])
 const WIDE_CELL_RANGES = 2200
+/** A batch with more ranges than this gets its emptiest cells joined: thin ground far around a map would cost a test and a draw for every few triangles. */
+const BATCH_RANGES = 400
+/** Cells are joined up to this many triangles and into blocks of this many cells a side. */
+const JOINED_TRIANGLES = 512
+const WIDEST_JOIN = 32
 const STAGING_VERTICES = 65536
 const UPLOAD_BYTES = 4 * 1024 ** 2
 
@@ -37,6 +42,8 @@ export function attributeView(attribute) {
 }
 
 const cellKey = (x, y, z) => ((x + 2048) * 4096 + (y + 2048)) * 4096 + (z + 2048)
+/** The key of the block of `step` cells a side that a cell lies in. */
+const blockKey = (key, step) => (Math.floor(key / 4096 ** 2 / step) * 4096 + Math.floor(key / 4096 % 4096 / step)) * 4096 + Math.floor(key % 4096 / step)
 
 /**
  * Sort one mesh's triangles into map cells. `part` is { position (attributeView), index (typed array or undefined),
@@ -85,6 +92,34 @@ export function createScratch(vertices) {
 }
 
 /**
+ * The pieces of a batch, [[{ key, cell }] with shadow, the same without]: its cells, and where there are too many, blocks of neighbouring cells
+ * that hold few triangles together. Joined cells share one entry in `cells`, so a triangle still finds its place by its own cell.
+ */
+function joinCells(cells) {
+  let groups = cells.map(group => [...group].map(([key, cell]) => ({ key, cell, keys: [key] })))
+  for (let step = 2; step <= WIDEST_JOIN && groups[0].length + groups[1].length > BATCH_RANGES; step *= 2) {
+    groups = groups.map((pieces, which) => {
+      const blocks = new Map()
+      for (const piece of pieces) {
+        const key = blockKey(piece.key, step), block = blocks.get(key)
+        if (block) { block.pieces.push(piece); block.triangles += piece.cell.triangles }
+        else blocks.set(key, { pieces: [piece], triangles: piece.cell.triangles })
+      }
+      return [...blocks.values()].flatMap(({ pieces, triangles }) => {
+        if (pieces.length < 2 || triangles > JOINED_TRIANGLES) return pieces
+        const box = pieces[0].cell.box.slice(), keys = pieces.flatMap(piece => piece.keys), cell = { triangles, box }
+        for (const { cell: { box: other } } of pieces) {
+          for (let axis = 0; axis < 3; axis += 1) { box[axis] = Math.min(box[axis], other[axis]); box[axis + 3] = Math.max(box[axis + 3], other[axis + 3]) }
+        }
+        for (const key of keys) cells[which].set(key, cell)
+        return [{ key: pieces.reduce((least, piece) => Math.min(least, piece.key), Infinity), cell, keys }]
+      })
+    })
+  }
+  return groups
+}
+
+/**
  * Group parts by batch key and shadow, and lay their triangles out cell after cell. Shadow casters come first, so all
  * of them are one run of indices. Returns [{ id, parts, vertices, indices, casters, ranges: [{ start, count, box, castShadow }] }].
  */
@@ -106,12 +141,12 @@ export function planWorldBatches(parts, { cell = WORLD_CELL } = {}) {
   if (cell === WORLD_CELL && ranges > WIDE_CELL_RANGES) batches = plan(WORLD_WIDE_CELL)
   for (const batch of batches.values()) {
     let start = 0
-    for (const [group, cells] of batch.cells.entries()) {
+    for (const [group, pieces] of joinCells(batch.cells).entries()) {
       // Neighbouring cells side by side: what is seen together merges into one draw.
-      for (const [, entry] of [...cells].sort(([a], [b]) => a - b)) {
-        entry.start = start
-        batch.ranges.push({ start, count: entry.triangles * 3, box: entry.box, castShadow: group === 0 })
-        start += entry.triangles * 3
+      for (const { cell } of pieces.sort((a, b) => a.key - b.key)) {
+        cell.start = start
+        batch.ranges.push({ start, count: cell.triangles * 3, box: cell.box, castShadow: group === 0 })
+        start += cell.triangles * 3
       }
       if (group === 0) batch.casters = start
     }
