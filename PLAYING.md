@@ -122,7 +122,7 @@ In Practice the path of the grenade in your hand is shown while the pin is pulle
 
 ## Screen, crosshair and viewmodel
 
-**Esc → Crosshair and HUD** chooses the HUD (CS:GO, Indicators or Clean; **H** steps through them), the radar, the hold indicators, speed and jump readouts, and the crosshair. Paste a CS2 or `CSGO-` share code, or copy yours in either format; the console command `crosshair <code>` does the same. **Enemies on radar** is When spotted (CS2), When spotted but always in Practice (the default), or Always. The money you start Practice with is the **Money** value on this page. To have this HUD in a video, tick **Player HUD in first person** on the editor's Export page.
+**Esc → Crosshair and HUD** chooses the HUD (CS:GO, Indicators or Clean; **H** steps through them), the radar, the hold indicators, speed and jump readouts, and the crosshair. Paste a CS2 or `CSGO-` share code, or copy yours in either format; the console command `crosshair <code>` does the same. **Enemies on radar** is When spotted (CS2), When spotted but always in Practice (the default), or Always. The money you start Practice with is the **Money** value on this page. To have this HUD in a video, tick **Full HUD** in the editor's HUD tab.
 
 **Esc → Viewmodel** has the field of view, the position along X, Y and Z, lateral and vertical bob, bob cycle length, lowering while running and look sway (0 to 4; 1 is about CS:GO's viewmodel lag, and the gun trails behind the turn). Choose **Save custom** to keep your setup and **Load custom** to recall it after trying another preset. **AWP model** can also load your own GLB.
 

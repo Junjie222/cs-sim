@@ -21,9 +21,9 @@ If something breaks, [open an issue](https://github.com/Junjie222/cs-sim/issues/
 - Rifles, pistols, the AWP, knives and grenades from CS2
 - Free camera, camera paths, cuts and split screen
 - Slow motion, freezes and rewinds
-- Move the people in a recording, or add new ones
-- Motion blur, focus, colour, weather, sun and fog
-- Your own HUD in first person videos, if you want it
+- Move the players in a recording, or add new ones
+- Motion blur, depth of field, colour, weather, sun and fog
+- Your HUD, kill feed, crosshair, speed and key hints in the video, if you want them
 - MP4 up to 4K and PNG frames, or ProRes and DNxHR if ffmpeg is installed
 
 ## Clips
@@ -95,7 +95,7 @@ You can play a map as soon as it is ready. If you close cs-sim before that, the 
 1. Pick a map, a mode and a movement type, and press **Play**.
 2. `F9` starts a recording. `F10` saves the last 15 seconds instead.
 3. **End game** in the pause menu (`Esc`) opens the recording in the editor.
-4. Fly with `WASD` and the right mouse button, and press `K` to set a camera key. Move along the timeline, fly on and press `K` again: two keys make a path. `F3` plays it.
+4. Fly with `WASD` and the right mouse button, and press `K` to add a camera keyframe. Move along the timeline, fly on and press `K` again: two keyframes make a path. `F3` plays it.
 5. **Export** at the top right makes the video.
 
 [PLAYING.md](PLAYING.md) has the controls, weapons, movement and settings. [GUIDE.md](GUIDE.md) goes through the editor.
