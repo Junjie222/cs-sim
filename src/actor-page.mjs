@@ -139,7 +139,7 @@ export function createActorPage(tools) {
     named.set(nameOf(picked), off());
     team.el.hidden = !cs;
     agent.el.hidden = cs;
-    if (cs) fillList(team.input, [...(own ? [['', 'Recorded']] : []), ['t', 'Terrorist'], ['ct', 'Counter-Terrorist']]);
+    if (cs) fillList(team.input, [...(own ? [['', 'Recorded']] : []), ['t', 'T'], ['ct', 'CT']]);
     else fillList(agent.input, [['', own ? 'Recorded' : 'Automatic'], ...host.agents()]);
     team.set(actor.team ?? (own ? '' : 't'), off());
     agent.set(actor.agent ?? '', off());

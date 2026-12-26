@@ -96,7 +96,7 @@ try {
   await shot('04-key-numbers');
   await run('pathEven');
   results.even = await status();
-  await evaluate(`[...document.querySelectorAll('section[data-panel=timing] button')].find(button => button.textContent === 'Ease in and out').click(), true`);
+  await evaluate(`[...document.querySelectorAll('section[data-panel=timing] button')].find(button => button.textContent === 'Ease in-out').click(), true`);
   await go(kill - 1.7);
   await sleep(400);
   await shot('04-path-curve');

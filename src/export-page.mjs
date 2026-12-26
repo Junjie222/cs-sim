@@ -121,8 +121,8 @@ export function createExportPage({ $, editor, host }) {
     try {
       const found = await studio.outputFolder(action);
       can.freeBytes = found.freeBytes;
-      // The folder in Videos may still have an earlier name of the app; it goes by what it is.
-      const shown = found.custom ? found.folder : 'The cs-sim folder in Videos';
+      // The folder in Videos can have an earlier name of the app.
+      const shown = found.custom ? found.folder : `The ${found.folder.split(/[\\/]/).filter(Boolean).at(-1)} folder in Videos`;
       where.textContent = `${shown}${found.freeBytes ? ` · ${sizeText(found.freeBytes)} free` : ''}`;
       where.title = shown;
       folderName = found.custom ? found.folder.split(/[\\/]/).filter(Boolean).at(-1) ?? '' : 'Videos';

@@ -212,7 +212,7 @@ While you fly, Shift and Alt only change the speed, so Shift+K still adds a came
 
 ### Camera path
 
-- **Interpolation** is Smooth, eased, Smooth, Linear, or Stop at keyframes.
+- **Interpolation** is Smooth, eased, Smooth, Linear, or Stop at keys.
 - **Duration** sets how long the path takes. **Fit to in/out** stretches it from in to out.
 - **Even speed** makes the camera fly at one speed. **Reverse** flies it the other way.
 - **Ease ends** starts and stops softly. **Ease all** does so at each keyframe. **No easing** removes it.

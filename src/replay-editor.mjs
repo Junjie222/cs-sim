@@ -1404,7 +1404,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
       graph.show?.(prop, t);
       graph.refresh();
     }
-    notify(`Added a ${labelFor(prop)} keyframe at ${formatSeconds(t)}.`);
+    notify(`${labelFor(prop)} keyframe added at ${formatSeconds(t)}.`);
   }
   function refreshDiamonds(time = currentTime(), force = false) {
     if (!force && Math.abs(time - diamondTime) < 1e-4) return;

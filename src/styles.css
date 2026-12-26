@@ -3389,7 +3389,7 @@ body.screen-review .ed-fold-body { padding: 2px 0 8px; }
 body.screen-review .ed-fold-body > .ed-sec.is-lead { padding-top: 0; border-top: 0; }
 body.screen-review .ed-fold-body > .ed-sec:first-child { border-top: 0; padding-top: 2px; }
 body.screen-review .ed-sec.is-lead > .ed-sec-head > span { visibility: hidden; }
-body.screen-review .ed-sec.is-lead > .ed-sec-head:not(:has(> :is(button:not(:disabled), output:not(:empty)))), body.screen-review .ed-page[data-page=hud] .ed-fold.is-plain .ed-sec-head, body.screen-review [data-panel=exportHud] > .ed-sec-head { display: none; }
+body.screen-review .ed-sec.is-lead > .ed-sec-head:not(:has(> :is(button, output:not(:empty)))), body.screen-review .ed-page[data-page=hud] .ed-fold.is-plain .ed-sec-head, body.screen-review [data-panel=exportHud] > .ed-sec-head { display: none; }
 body.screen-review [data-panel=keyList] > .ed-sec-head > output { display: none; }
 body.screen-review :is([data-panel=length], [data-panel=loop]) .ed-buttons kbd { display: none; }
 body.screen-review :is([data-panel=length], [data-panel=loop]) .ed-buttons > button { padding: 0 4px; }
@@ -3494,7 +3494,7 @@ body.screen-review:not([data-ed-left=on]) .ed-seam.is-left, body.screen-review[d
 body.screen-review[data-ed-timeline=off] .ed-seam.is-timeline { display: none; }
 
 /* The chosen option sits in the middle of its field, on one line that ends before the arrow. */
-body.screen-review .inspector .look > select { display: block; padding: 0 23px 0 9px; overflow: clip; overflow-clip-margin: content-box; white-space: nowrap; }
+body.screen-review .inspector .look > select { display: block; padding: 0 20px 0 8px; overflow: clip; overflow-clip-margin: content-box; white-space: nowrap; }
 
 /* Cameras, shots and the numbers of a key (camera-tools.mjs, shot-tools.mjs, shot-lane.mjs) */
 body.screen-review .cam-rows { display: grid; gap: 2px; margin-bottom: var(--ed-gap); }

@@ -310,6 +310,8 @@ export function createActorTools({ editor, shell, host }) {
     if (!before) { picked = null; point = -1; page.closeImports(); }
     // Not for every other edit: a camera drag must not build the lists again.
     else if (next.actors === before.actors && next.actorTakes === before.actorTakes && next.time === before.time) return;
+    // An undone or removed actor is not selected any more.
+    if (picked?.[0] === 'a' && !actorById(next, Number(picked.slice(1)))) { picked = null; point = -1; }
     refresh();
   });
   shell.onPage(refresh);

@@ -222,7 +222,7 @@ export function createCameraTools({ $, editor, shell, actors, clear, throws = ()
     if (key) { editor.editCamera(`Delete ${name.toLowerCase()} keyframe`, { tracks: dropTrackKeys(camera(), id, [key.t]) }); return; }
     const pose = editor.mode === 'free' ? editor.poseNow() : editor.filmPose(now());
     if (!pose || !editor.editCamera(`Add ${name.toLowerCase()} keyframe`, { tracks: putTrackKey(camera(), id, now(), id === 'lens' ? pose.fov : trackAt(id) ?? pose.roll / RAD) })) return;
-    notify(`Added a ${name.toLowerCase()} keyframe at ${formatTime(now())}.`);
+    notify(`${name} keyframe added at ${formatTime(now())}.`);
   }
   const trackAt = id => { const keys = camera().tracks?.[id]; return keys && editor.mode !== 'free' ? trackValue(id, keys, now()) : undefined; };
   const trackButtons = new Map();
@@ -376,7 +376,7 @@ export function createCameraTools({ $, editor, shell, actors, clear, throws = ()
   }
   registry.panels.add({ id: 'path', page: 'camera', title: 'Camera path', order: 20, shown: film => film.camera.keys.length > 1,
     build(host) {
-      between = select({ label: 'Interpolation', options: [['smooth', 'Smooth, eased'], ['spline', 'Smooth'], ['linear', 'Linear'], ['ease', 'Stop at keyframes']],
+      between = select({ label: 'Interpolation', options: [['smooth', 'Smooth, eased'], ['spline', 'Smooth'], ['linear', 'Linear'], ['ease', 'Stop at keys']],
         title: 'Path shape between keyframes', change: value => editor.editCamera('Interpolation', { interpolation: value, ...current }) });
       pathLength = field({ label: 'Duration', title: 'Path duration in seconds', commit(text) {
         const seconds = parseTime(text), { keys } = camera();
@@ -388,7 +388,7 @@ export function createCameraTools({ $, editor, shell, actors, clear, throws = ()
         { text: 'Even speed', command: 'pathEven', title: 'Constant speed along the path' },
         { text: 'Fit to in/out', command: 'pathFit', title: 'Stretch the path from Mark in to Mark out' },
         { text: 'Ease ends', command: 'pathEaseEnds', title: 'Ease in at the start, ease out at the end' },
-        { text: 'Ease all', command: 'pathEaseAll', title: 'Ease in and out at every keyframe' },
+        { text: 'Ease all', command: 'pathEaseAll', title: 'Ease in-out at every keyframe' },
         { text: 'Reverse', command: 'pathReverse', title: 'Reverse path' },
         { text: 'No easing', command: 'pathPlain', title: 'Remove all easing' }], { columns: 2 }), pathNote);
     },
