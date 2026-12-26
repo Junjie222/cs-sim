@@ -12,6 +12,8 @@ This is a fan project. It is not affiliated with Valve, and no game files are in
 
 If something breaks, [open an issue](https://github.com/Junjie222/cs-sim/issues/new/choose). If you want to help, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
+[Download the newest version](https://github.com/Junjie222/cs-sim/releases/latest) and follow [Start it](#start-it).
+
 ## Features
 
 - Practice on CS2 and CS:GO maps, or play 1v5 against bots
@@ -21,6 +23,7 @@ If something breaks, [open an issue](https://github.com/Junjie222/cs-sim/issues/
 - Slow motion, freezes and rewinds
 - Move the people in a recording, or add new ones
 - Motion blur, focus, colour, weather, sun and fog
+- Your own HUD in first person videos, if you want it
 - MP4 up to 4K and PNG frames, or ProRes and DNxHR if ffmpeg is installed
 
 ## Clips
@@ -33,14 +36,25 @@ All of these were played, recorded and exported in cs-sim.
     <td width="50%"><img src="assets/readme/shot-lake.webp" alt="Low, tilted camera behind a player on Lake"><br>Free camera, Lake</td>
   </tr>
   <tr>
-    <td width="50%"><img src="assets/readme/mirage.webp" alt="A jump past the door on Mirage and a shot on landing"><br>First person, Mirage</td>
+    <td width="50%"><img src="assets/readme/mirage-boxes.webp" alt="From box to box over the A site of Mirage, with the AWP out on landing"><br>First person, Mirage</td>
     <td width="50%"><img src="assets/readme/train.webp" alt="Turning in the air between the trains on Train"><br>First person, Train</td>
   </tr>
 </table>
 
 ## Start it
 
-There is no download yet, so it has to be run from source. You need 64-bit Windows 10 or 11, [Git](https://git-scm.com/downloads/win) and [Node.js 24](https://nodejs.org). Open a Command Prompt in the folder where you want to keep it:
+You need 64-bit Windows 10 or 11 and about 5 GB of free disk space for the first map. Nothing else has to be installed.
+
+1. Get `cs-sim-<version>-Windows-x64.exe` from the [releases page](https://github.com/Junjie222/cs-sim/releases/latest) and put it in any folder. It is one file and needs no installation.
+2. Double-click it. The first start can take a moment, because it unpacks itself.
+3. Windows may say it protected your PC, because the file is not signed. Choose "More info", then "Run anyway". Smart App Control has no such button and blocks every unsigned program.
+
+For a newer version, download it and delete the old file. Your maps, recordings and settings stay.
+
+<details>
+<summary>Run it from source</summary>
+
+You need [Git](https://git-scm.com/downloads/win) and [Node.js 24](https://nodejs.org). Open a Command Prompt in the folder where you want to keep it:
 
 ```bat
 git clone https://github.com/Junjie222/cs-sim
@@ -51,6 +65,8 @@ npm start
 ```
 
 After that, `launch.bat` starts it with a double click. To update, run `git pull` and then the last three commands again.
+
+</details>
 
 ## Set up maps
 
@@ -112,12 +128,12 @@ You can play a map as soon as it is ready. If you close cs-sim before that, the 
 | Videos | `Videos\cs-sim` |
 | Settings | `%APPDATA%\cs-sim` |
 
-To remove everything, delete those folders and the folder you cloned. Move the recordings and videos you want to keep first. To get about 0.5 GB back and keep the maps, delete only `Documents\cs-sim\setup\tools`. The tools are downloaded again when they are needed.
+To remove everything, delete those folders and the exe, or the folder you cloned. Move the recordings and videos you want to keep first. To get about 0.5 GB back and keep the maps, delete only `Documents\cs-sim\setup\tools`. The tools are downloaded again when they are needed.
 
 ## Known limits
 
 - Only Mirage and Dust II can be set up inside the app. Other maps, like the ones in the clips, are made on the command line: see [tools/README.md](tools/README.md).
-- Making a whole map from the Steam download alone has not been tested from start to finish yet. With CS2 installed it works.
+- It has been tested on one PC so far: Windows 11, 16 GB of memory and an RTX 5060.
 - The set-up makes weapons in their stock look, without finishes or glove skins.
 - It is made for mouse and keyboard. Controllers do not work.
 - Making Dust II takes up to 3 GB of memory.
@@ -125,7 +141,7 @@ To remove everything, delete those folders and the folder you cloned. Move the r
 
 ## Build and test
 
-`npm test` runs the tests. Those that need game files are skipped when there are none. `npm run package:win` makes a portable exe in `release`. It is not signed, so Windows will warn about it. [DEVELOPING.md](DEVELOPING.md) lists the longer checks, and [tools/README.md](tools/README.md) says how maps and weapons are made.
+`npm test` runs the tests. Those that need game files are skipped when there are none. `npm run package:win` makes a portable exe in `release`. [DEVELOPING.md](DEVELOPING.md) lists the longer checks, and [tools/README.md](tools/README.md) says how maps and weapons are made.
 
 ## Credits
 

@@ -46,6 +46,15 @@ body:
         - Once so far
     validations:
       required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How do you run cs-sim
+      options:
+        - Download from the releases page
+        - From source
+    validations:
+      required: true
   - type: input
     id: version
     attributes:
