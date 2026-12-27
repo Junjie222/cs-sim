@@ -26,6 +26,8 @@ If something breaks, [open an issue](https://github.com/Junjie222/cs-sim/issues/
 - Your HUD, kill feed, crosshair, speed and key hints in the video, if you want them
 - MP4 up to 4K and PNG frames, or ProRes and DNxHR if ffmpeg is installed
 
+![Nuke replay in Director with the Camera tab open and Highlights collapsed](assets/readme/director-nuke-camera.png)
+
 ## Edgebug, jumpbug and pixel surf
 
 Each has its own key, and the small `eb`, `jb` or `px` above your speed turns yellow when it works. You can change the keys in the settings.
