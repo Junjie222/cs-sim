@@ -1074,40 +1074,40 @@ button.setup-link:hover:not(:disabled) { background-color: transparent; color: v
 .rec-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; background: var(--accent); margin-right: 5px; vertical-align: 1px; }
 .take-popup {
   position: absolute; top: 14px; right: 16px; z-index: 12; pointer-events: none;
-  display: flex; flex-direction: column; gap: 7px;
-  min-width: 224px; padding: 9px 12px;
-  background: rgba(15, 22, 30, 0.92);
-  border: 1px solid rgba(236, 232, 225, 0.16);
-  border-left: 3px solid var(--teal);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.48);
-  color: #f4f1ea;
+  display: flex; flex-direction: column; gap: 11px;
+  min-width: 248px; padding: 12px; border-radius: 7px;
+  background: linear-gradient(var(--ed-panel-top), var(--ed-panel-bottom));
+  box-shadow: 0 0 0 1px var(--ed-seam), inset 0 1px rgb(255 255 255 / .09), 0 6px 18px rgb(0 0 0 / .35);
+  font: 500 14px/18px var(--ed-font); color: var(--ed-text);
 }
-.take-popup[hidden] { display: none; }
 .take-popup.interactive { pointer-events: auto; }
-.take-popup-head {
-  display: flex; align-items: center; gap: 7px;
-  font: 700 11px var(--font-hud-ui); letter-spacing: 0.08em; text-transform: uppercase;
-}
-.take-popup-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--teal); flex: none; }
-.take-popup-title { color: #fff; }
+.take-popup-head { display: flex; align-items: center; gap: 8px; }
+.take-popup-head svg { width: 16px; fill: var(--ed-accent); }
 .take-popup-duration {
-  margin-left: auto;
-  font: 700 11px var(--font-mono); color: var(--teal); font-variant-numeric: tabular-nums;
+  margin-left: auto; padding: 1px 6px; border-radius: 4px;
+  background: var(--ed-inset); box-shadow: var(--ed-recess); color: var(--ed-accent);
+  font-size: 13px; font-variant-numeric: tabular-nums;
 }
-.take-popup-actions { display: flex; gap: 6px; }
+.take-popup-actions { display: flex; gap: 8px; }
 .take-popup-btn {
-  white-space: nowrap; flex: 1 0 auto; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
-  min-height: 24px; padding: 3px 8px;
-  background: rgba(255, 255, 255, 0.07); border: 1px solid rgba(255, 255, 255, 0.14);
-  color: rgba(244, 241, 234, 0.92); font: 600 11px var(--font-hud-ui); letter-spacing: 0.03em;
+  flex: 1 0 auto; display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  height: 28px; min-height: 0; padding: 0 10px; border: 0; border-radius: 5px;
+  background: linear-gradient(var(--face-top), var(--face-bottom)); box-shadow: var(--ed-raise);
+  color: var(--ed-text); font: 400 14px/1 var(--ed-font); white-space: nowrap;
 }
-.take-popup-btn.primary {
-  background: rgba(45, 232, 202, 0.16); border-color: rgba(45, 232, 202, 0.45); color: #fff;
-}
+.take-popup-btn.primary { background: var(--ed-accent); color: var(--ed-accent-ink); }
+.take-popup-btn:hover:not(:disabled) { filter: brightness(1.12); }
 .take-popup-btn kbd {
-  padding: 1px 4px; border-radius: 2px;
-  background: rgba(0, 0, 0, 0.45); border: 1px solid rgba(255, 255, 255, 0.22);
-  font: 700 9.5px var(--font-mono); color: #fff;
+  padding: 2px 4px; border-radius: 3px; color: inherit;
+  background: rgb(0 0 0 / .09); box-shadow: inset 0 0 0 1px rgb(0 0 0 / .32);
+  font: 500 11px/1 var(--ed-font);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .take-popup:not([hidden]) { animation: take-popup-in 320ms cubic-bezier(.22, 1, .36, 1); }
+  @keyframes take-popup-in {
+    from { opacity: 0; transform: translateY(-12px) scale(.97); }
+    to { opacity: 1; transform: none; }
+  }
 }
 .toast-msg {
   position: absolute; left: 50%; bottom: 108px; transform: translateX(-50%); z-index: 4; pointer-events: none;
@@ -1314,12 +1314,12 @@ button.setup-link:hover:not(:disabled) { background-color: transparent; color: v
 }
 .review-hud { position: absolute; top: 0; left: 50%; height: 100%; transform: translateX(-50%); pointer-events: none; z-index: 4; }
 /* The editor is a director's desk: neutral grey surfaces stacked by height, one amber accent for "where you
-   are", red only for removing, and raised or recessed faces instead of outlines. Everything here is scoped to
-   the review screen; the menu and the sandbox keep their own look. */
+   are", red only for removing, and raised or recessed faces instead of outlines. The saved take prompt
+   shares the editor palette and control finishes. */
 @property --face-top { syntax: '<color>'; inherits: false; initial-value: #434343; }
 @property --face-bottom { syntax: '<color>'; inherits: false; initial-value: #323232; }
 
-body.screen-review {
+body.screen-review, .take-popup {
   /* Surfaces, lowest first */
   --ed-seam: #050505;
   --ed-well: #111111;
@@ -1383,7 +1383,9 @@ body.screen-review {
   --ed-raise: 0 0 0 1px var(--ed-seam), inset 0 1px 0 color-mix(in srgb, var(--face-top) 83%, white), 0 1px 3px rgb(0 0 0 / .35);
   --ed-recess: 0 0 0 1px var(--ed-seam), 0 1px 0 1px rgb(255 255 255 / .06);
   --ed-glass: rgb(10 10 10 / .75);
+}
 
+body.screen-review {
   height: 100vh;
   overflow: hidden;
   display: grid;
