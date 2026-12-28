@@ -81,6 +81,8 @@ The maps are Valve's, so they are not included. cs-sim makes them on your own co
 3. Wait until Mirage is ready, then press **Play Mirage**.
 4. Press **Add maps** and select a map. Use **More maps** to see the full list and pick several at once.
 
+![Setting up Mirage from Steam until Play Mirage is available (sped up)](assets/readme/setup-mirage.gif)
+
 Mirage is a download of 1.5 GB, needs 5 GB of free space and takes about 10 minutes to make. The others take 5 to 20 minutes each.
 
 <details>
