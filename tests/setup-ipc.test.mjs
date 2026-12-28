@@ -26,7 +26,7 @@ async function setup(t, { load, quiet = false, picked = null, packaged = false, 
     createSetupJob(options) {
       made.push(options);
       job.tell = next => { job.state = { ...job.state, ...next }; options.onState(job.state); };
-      return { state: () => job.state, tidy: async () => { job.tidied = true; }, discard: async () => { calls.push(['discard']); }, hold: on => { calls.push(['hold', on]); }, add: async slots => { calls.push(['add', slots]); return !job.late; },
+      return { state: () => job.state, tidy: async () => { job.tidied = true; }, discard: async () => { calls.push(['discard']); }, hold: on => { calls.push(['hold', on]); }, add: async (slots, maps = []) => { calls.push(['add', slots, ...maps.length ? [maps] : []]); return !job.late; },
         outlook: async (maps, guns = []) => ({ shared: guns.length === 0, kept: false, seconds: maps.length * 42 + guns.length * 25, fetched: null, ...job.ahead }), cancel: async () => { calls.push(['cancel']); job.tell({ phase: 'cancelled' }); job.end?.(); },
         start: details => { calls.push(['start', details]); if (job.fails) return Promise.reject(new Error(job.fails)); job.tell({ phase: 'tools', log: 'C:\\x.log' }); return new Promise(resolve => { job.end = resolve; }); } };
     }, ...parts };
@@ -114,9 +114,8 @@ test('only a folder found here, and known maps, can be started', onWindows, asyn
   assert.equal(sent.at(-1)[1].phase, 'tools');
   assert.equal(awake.at(-1), true);
   // A second press starts nothing.
-  const before = calls.length;
   assert.deepEqual(await ask('setup-start', { maps: ['de_mirage'] }), { ok: true });
-  assert.equal(calls.length, before);
+  assert.equal(calls.filter(([name]) => name === 'start').length, 1);
   // A moving bar is sent a few times a second, a new step at once.
   sent.length = 0;
   for (let i = 1; i <= 50; i++) job.tell({ progress: i / 100 });
@@ -206,6 +205,23 @@ test('free space is known for a folder that is not there yet', async t => {
 const GUNS = [{ slot: 53, name: 'Galil AR', kind: 'gun', download: 55, size: 78 }, { slot: 75, name: 'Flip Knife', kind: 'knife', download: 7, size: 14 }, { slot: 46, name: 'Five-SeveN', kind: 'gun', download: 52, size: 75 }];
 const withGuns = (more = {}) => ({ LATER_WEAPONS: GUNS, takesWeapons: () => true, laterInstalled: () => [46], madeBySetup: () => true, setupFreeBytes: (maps, { weapons = [] }) => maps.length * 10 + weapons.length * 3,
   steamBytes: (maps, { weapons = [] }) => ({ download: maps.length * 1000 + weapons.length * 50 }), setupKeptBytes: (maps, { weapons = [] }) => maps.length * 7 + weapons.length * 2, ...more });
+
+test('several maps are counted one after the other, those that waited are begun, and more can join a job that runs', onWindows, async t => {
+  const { ask, calls, job, documents } = await setup(t, { parts: { mapCosts: code => ({ download: 5, size: 6, seconds: code === 'de_dust2' ? 70 : 30 }) } });
+  assert.deepEqual((await ask('setup-info')).maps.map(({ download, size, seconds }) => [download, size, seconds]), [[5, 6, 30], [5, 6, 70]]);
+  job.ahead = { kept: true, rest: ['de_dust2'] };
+  assert.equal((await ask('setup-info', ['de_mirage', 'de_dust2'])).steam.bytes, 1000, 'the files of the first are here');
+  job.ahead = {};
+  await mkdir(path.join(documents, 'cs-sim', 'setup'), { recursive: true });
+  await writeFile(path.join(documents, 'cs-sim', 'setup', 'done.json'), JSON.stringify({ maps: { de_mirage: 'done' }, waiting: ['de_mirage', 'de_dust2'] }));
+  assert.deepEqual((await ask('setup-info')).maps.map(row => row.unfinished), [false, true]);
+  await ask('setup-start', { steam: true, maps: ['de_mirage'] });
+  const { seconds, steam } = await ask('setup-info', ['de_dust2']);
+  assert.deepEqual([seconds, steam.shared], [70, false], 'the running job makes what all maps share');
+  await ask('setup-start', { maps: ['de_dust2'] });
+  assert.deepEqual(calls.at(-1), ['add', [], ['de_dust2']]);
+  await ask('setup-cancel');
+});
 
 test('the weapons that can be added are listed, with what the ticked ones take', onWindows, async t => {
   const { ask, documents } = await setup(t, { parts: withGuns() });

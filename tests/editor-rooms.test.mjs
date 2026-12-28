@@ -11,6 +11,17 @@ const source = new URL('../src/', import.meta.url);
 const code = readdirSync(source).filter(name => name.endsWith('.mjs')).map(name => readFileSync(new URL(name, source), 'utf8')).join('\n');
 const folds = ROOMS.flatMap(room => room.folds), parts = folds.flatMap(fold => fold.parts);
 
+test('Camera keeps the shot controls visible and the extra tools folded by default', () => {
+  const [main, ...tools] = ROOMS.find(room => room.id === 'camera').folds;
+  assert.equal(main.plain, true);
+  assert.deepEqual(main.parts, ['cameraTitle', 'lensView', 'cameraRoll', 'flySpeed', 'keyEase', 'rig', 'follow', 'handheld']);
+  assert.ok(tools.every(tool => !tool.open && !tool.plain));
+  for (const id of ['cam-key-ease', 'cam-rig']) {
+    assert.ok(page.includes('data-seg-for="' + id + '"'));
+    assert.ok(page.includes('id="' + id + '"'));
+  }
+});
+
 test('there are five tabs, and every section has exactly one place', () => {
   assert.deepEqual(ROOMS.filter(room => room.tab !== false).map(room => room.label), ['Camera', 'Scene', 'HUD', 'Look', 'Time']);
   assert.equal(new Set(parts).size, parts.length);

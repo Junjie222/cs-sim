@@ -6,7 +6,7 @@ Everything about the game side of cs-sim: maps, controls, weapons, movement and 
 
 ## Choose a map
 
-The first time, the lobby has no maps. **Set up maps** makes Mirage on your computer, from an installed CS2 or from files it downloads from Steam. [README.md](README.md#set-up-maps) says how much it downloads and how long it takes. When Mirage is ready, **Add maps** above the pictures adds Dust II. You can play one map while cs-sim makes the next.
+The first time, the lobby has no maps. **Set up maps** makes Mirage on your computer, from an installed CS2 or from files it downloads from Steam. [README.md](README.md#set-up-maps) says how much it downloads and how long it takes. When Mirage is ready, **Add maps** above the pictures shows the others. Click one to add it, or press **More maps** there to pick several. You can play one map while cs-sim makes the next.
 
 The lobby shows every map with its picture. Click one to pick it and press **Play**, or double-click it. The star on a picture keeps a map at the top. You can also type part of a name (`dust`, `mirage`) and press Enter. Escape clears the search. While a map loads, the screen shows the current step and how much has been read. If a map cannot start, the lobby says why and offers **Try again**, **Open maps folder** or **Check again** where they help.
 

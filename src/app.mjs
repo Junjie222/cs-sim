@@ -67,7 +67,7 @@ import { scaleformEquipmentIconId, weaponBuyPrice, weaponKillReward } from './sc
 import { createSettingsModel } from './settings-model.mjs';
 import { migrateShading, NEUTRAL_SHADING, SHADING_SETTINGS, settingsFromShading, shadingFromSettings, WARM_SHADING, withShading } from './shading.mjs';
 import { HUD_STYLES, hudLook, savedHudStyle } from './hud-style.mjs';
-import { hasPlayers, hasValorantMaps, hudStyleFor, movementFor, offeredHudStyles, offerValorant } from './game-choices.mjs';
+import { hasPlayers, lobbyMaps, hasValorantMaps, hudStyleFor, movementFor, offeredHudStyles, offerValorant } from './game-choices.mjs';
 import { createHudEconomy, earn, setMoney, settleRound, spend, startEconomy } from './hud-economy.mjs';
 import { createDevConsole } from './dev-console.mjs';
 import { crosshairSpread, crosshairStyle, crosshairVisible, styleCrosshair } from './crosshair.mjs';
@@ -164,7 +164,8 @@ const HAVEN_ID = haven.id;
 // A weapon slot as the Valorant maps know it, whatever map is open.
 const valorantWeapon = slot => weaponFor(haven, slot);
 const availableMapIds = new Set();
-const { standardMaps } = prepared;
+const standardMaps = lobbyMaps(prepared.standardMaps);
+const lobbyMapIds = new Set(standardMaps.map(row => row.id));
 let localLibrary;
 const maps = new Map();
 const localWeapons = new Map();
@@ -2410,7 +2411,7 @@ window.addEventListener('studio-window-focused', () => {
   });
 });
 
-const valorantInstalled = () => hasValorantMaps(prepared.maps, availableMapIds);
+const valorantInstalled = () => hasValorantMaps(standardMaps, availableMapIds);
 // Which of the menus' choices there are follows the maps on this computer. Run again whenever maps were found.
 function syncGameChoices() {
   const valorant = valorantInstalled();
@@ -3214,7 +3215,7 @@ function refresh() {
   syncEquippedWeaponFinish();
   const available = reviewing && Boolean(replay) && !busy;
   const settingsOpen = !atMenu && !reviewing && overlay === 'settings';
-  if (!settingsOpen && binding) {
+  if (!settingsOpen && !$('lobby-settings').open && binding) {
     binding = null;
     $('binding-status').textContent = 'Select a binding to change it.';
   }
@@ -5515,6 +5516,23 @@ $('run-benchmark').onclick = () => {
   startBenchmark();
 };
 
+// Share the actual binding buttons and their capture handlers with the pause menu.
+const lobbySettings = $('lobby-settings');
+const gameKeys = $('game-keybinds');
+const keysHome = document.createComment('In-game keybinds');
+gameKeys.before(keysHome);
+$('lobby-settings-open').onclick = () => {
+  $('lobby-bindings').append(gameKeys);
+  lobbySettings.showModal();
+};
+$('lobby-settings-close').onclick = () => lobbySettings.close();
+lobbySettings.onclose = () => {
+  keysHome.after(gameKeys);
+  binding = null;
+  $('binding-status').textContent = 'Select a binding to change it.';
+  refresh();
+};
+
 for (const action of Object.keys(bindings)) {
   const primaryBtn = $(`${action}-bind`);
   const pair = document.createElement('div');
@@ -5705,6 +5723,7 @@ document.addEventListener('mousedown', event => {
   const code = mouseButtonInput(event.button);
   if (!code) return;
   capturedMouseButtons.delete(code);
+  if (binding && event.target === $('lobby-settings-close')) return;
   if (binding) {
     consumeInput(event);
     capturedMouseButtons.add(code);
@@ -7062,7 +7081,7 @@ const readOtherMaps = async () => await window.studio?.listOtherMaps?.().catch((
 async function refreshMenuMapChoices(asked = false) {
   if (restoringLibrary || !atMenu || busy) return;
   const [listed, others] = await Promise.all([window.studio.listDirectorMaps().catch(() => []), readOtherMaps()]);
-  const installed = listed.filter(id => !setupPanel.making(id));
+  const installed = listed.filter(id => lobbyMapIds.has(id) && !setupPanel.making(id));
   if (!atMenu) return;
   otherMapFolders = others;
   const added = installed.filter(id => !availableMapIds.has(id));
@@ -7082,7 +7101,7 @@ window.addEventListener('focus', () => void refreshMenuMapChoices());
 // again: in the lobby, and only while nothing else is going on.
 let reloadDue = false;
 function reloadForNewMap() {
-  if (!reloadDue || !atMenu || busy || restoringLibrary || document.querySelector('dialog[open]')) return;
+  if (!reloadDue || !atMenu || busy || restoringLibrary || setupPanel.picking || document.querySelector('dialog[open]')) return;
   reloadDue = false;
   saveSettings();
   window.studio?.reload?.();
@@ -8006,9 +8025,9 @@ async function bootstrapAssets() {
   otherMapFolders = others;
   localLibrary = library;
   const cachedMaps = await library?.listScenes().catch(() => []);
-  for (const id of installed) if (!setupPanel.making(id)) availableMapIds.add(id);
+  for (const id of installed) if (lobbyMapIds.has(id) && !setupPanel.making(id)) availableMapIds.add(id);
   for (const entry of cachedMaps ?? []) {
-    availableMapIds.add(entry.id);
+    if (lobbyMapIds.has(entry.id)) availableMapIds.add(entry.id);
     if (entry.sceneSha256) cachedSceneHashes.set(entry.id, entry.sceneSha256);
   }
   setMapChoices(preferredMapId);

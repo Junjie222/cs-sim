@@ -110,7 +110,7 @@ The programs below turn the game's files into packs. They are not part of this r
 | [texture2ddecoder](https://pypi.org/project/texture2ddecoder/1.0.6/) | 1.0.6 | Unpacks textures | MIT |
 | [Source 2 Viewer](https://github.com/ValveResourceFormat/ValveResourceFormat/releases/tag/21.2) | 21.2 | Reads the files of Counter-Strike 2 | MIT |
 | [SourceIO](https://github.com/REDxEYE/SourceIO/releases/tag/6.1.0) | 6.1.0 | Reads models and animations | MIT |
-| [FFmpeg](https://pypi.org/project/imageio-ffmpeg/0.6.0/) | 7.1 | Converts sounds | GPL-3.0-or-later |
+| [FFmpeg](https://pypi.org/project/imageio-ffmpeg/0.6.0/) | 7.1 | Converts sounds, saves ProRes, DNxHR and H.265 videos | GPL-3.0-or-later |
 
 FFmpeg comes in the Python package imageio-ffmpeg. Its source code is at https://ffmpeg.org/download.html. The packages for Python also hold libraries of their own, with their licences in the same files.
 

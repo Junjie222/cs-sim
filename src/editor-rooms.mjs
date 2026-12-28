@@ -10,15 +10,16 @@ import { DEFAULT_LOOK, LOOK_FIELDS } from './editor-look.mjs';
  */
 export const ROOMS = Object.freeze([
   { id: 'camera', label: 'Camera', folds: [
-    { id: 'view', title: 'View', open: true, parts: ['view', 'follow', 'guides'] },
-    { id: 'cameras', title: 'Cameras', open: true, parts: ['cameras'] },
-    { id: 'lens', title: 'Lens', open: true, parts: ['lensView', 'lens'] },
-    { id: 'keys', title: 'Keyframes', open: true, parts: ['keys', 'keyList', 'keyNumbers', 'timing'] },
+    { id: 'cameraMain', plain: true, parts: ['cameraTitle', 'lensView', 'cameraRoll', 'flySpeed', 'keyEase', 'rig', 'follow', 'handheld'] },
+    { id: 'view', title: 'View', parts: ['view', 'guides'] },
+    { id: 'cameras', title: 'Cameras', parts: ['cameras'] },
+    { id: 'lens', title: 'Focal length', parts: ['lens'] },
+    { id: 'keys', title: 'Keyframes', parts: ['keys', 'keyList', 'keyNumbers', 'timing'] },
     { id: 'path', title: 'Camera path', parts: ['path', 'motion'] },
     { id: 'moves', title: 'Camera moves', parts: ['recipes', 'moves'] },
     { id: 'cuts', title: 'Cuts', parts: ['cuts'] },
-    { id: 'hand', title: 'Camera shake', parts: ['handheld', 'feel'] },
-    { id: 'fly', title: 'Free cam', parts: ['flySpeed', 'flying', 'flight', 'places'] },
+    { id: 'hand', title: 'Camera shake', parts: ['feel'] },
+    { id: 'fly', title: 'Free cam', parts: ['flying', 'flight', 'places'] },
   ] },
   { id: 'scene', label: 'Scene', folds: [
     { id: 'people', title: 'Players', open: true, parts: ['actor-people', 'actor-imports', 'actor-person', 'actor-clips', 'actor-route'] },

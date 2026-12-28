@@ -24,39 +24,26 @@ If something breaks, [open an issue](https://github.com/Junjie222/cs-sim/issues/
 - Move the players in a recording, or add new ones
 - Motion blur, depth of field, colour, weather, sun and fog
 - Your HUD, kill feed, crosshair, speed and key hints in the video, if you want them
-- MP4 up to 4K and PNG frames, or ProRes and DNxHR if ffmpeg is installed
+- MP4 up to 4K, PNG frames, ProRes, DNxHR and 10-bit H.265
 
 ![Nuke replay in Director with the Camera tab open and Highlights collapsed](assets/readme/director-nuke-camera.png)
 
 ## Edgebug, jumpbug and pixel surf
 
-Each has its own key, and the small `eb`, `jb` or `px` above your speed turns yellow when it works. You can change the keys in the settings.
+The movement indicator turns yellow when you land a move. You can change the default bindings in Settings.
 
-<table>
-  <tr>
-    <td width="50%"><img src="assets/readme/edgebug.webp" alt="A long fall onto the edge of a low wall in Mirage's middle, keeping the speed, then sliding along the next wall"><br>Edgebug, <code>Mouse 5</code></td>
-    <td width="50%"><img src="assets/readme/jumpbugs.webp" alt="A drop into Bombsite A on Mirage and three jumpbugs in a row across it, each one lighting up jb"><br>Jumpbug, middle mouse</td>
-  </tr>
-  <tr>
-    <td width="50%"><img src="assets/readme/pixel-surf.webp" alt="Sliding along a wall high above Palace Alley on Mirage without falling"><br>Pixel surf, <code>Mouse 4</code></td>
-    <td width="50%"><img src="assets/readme/in-a-row.webp" alt="A pixel surf, an edgebug, two jumpbugs and another edgebug in four seconds"><br>All of them in a row</td>
-  </tr>
-</table>
+| Edgebug | Jumpbug | Pixel surf |
+| --- | --- | --- |
+| Mouse 5 | Middle mouse | Mouse 4 |
 
-## Clips
+<details>
+<summary>Watch the three moves on Mirage</summary>
 
-All clips here were played, recorded and exported in cs-sim.
+| Edgebug | Jumpbug | Pixel surf |
+| --- | --- | --- |
+| ![Landing on a wall edge](assets/readme/edgebug.webp) | ![Three jumpbugs across A site](assets/readme/jumpbugs.webp) | ![Sliding along the wall above Palace Alley](assets/readme/pixel-surf.webp) |
 
-<table>
-  <tr>
-    <td width="50%"><img src="assets/readme/shot-nuke.webp" alt="A jump shot from the silo on Nuke, seen from the ground"><br>Free camera, Nuke</td>
-    <td width="50%"><img src="assets/readme/shot-lake.webp" alt="Low, tilted camera behind a player on Lake"><br>Free camera, Lake</td>
-  </tr>
-  <tr>
-    <td width="50%"><img src="assets/readme/mirage-boxes.webp" alt="From box to box over the A site of Mirage, with the AWP out on landing"><br>First person, Mirage</td>
-    <td width="50%"><img src="assets/readme/train.webp" alt="Turning in the air between the trains on Train"><br>First person, Train</td>
-  </tr>
-</table>
+</details>
 
 ## Start it
 
@@ -87,25 +74,50 @@ After that, `launch.bat` starts it with a double click. To update, run `git pull
 
 ## Set up maps
 
-The maps, weapons and sounds are Valve's, so they are not included. cs-sim makes them on your own computer. The first time, the lobby says "No maps yet". Press **Set up maps**. It starts with Mirage:
+The maps are Valve's, so they are not included. cs-sim makes them on your own computer. You don't need CS2 or a Steam account for that.
 
-- If CS2 is installed, cs-sim finds it, or you choose its folder. It only reads that folder and changes nothing in it.
-- If not, it offers to download the files it needs from Steam. They come from Valve's servers, and you don't need a Steam account.
+1. Open cs-sim and press **Set up maps**. It starts with Mirage.
+2. Press **Download from Steam**. If you have CS2, the button says **Set up Mirage** and nothing of the game is downloaded.
+3. Wait until Mirage is ready, then press **Play Mirage**.
+4. Press **Add maps** and select a map. Use **More maps** to see the full list and pick several at once.
 
-Before anything starts, it shows what it downloads, how much space it needs and about how long it takes:
+Mirage is a download of 1.5 GB, needs 5 GB of free space and takes about 10 minutes to make. The others take 5 to 20 minutes each.
 
-| | Download | Free space needed | Kept afterwards | Time |
+<details>
+<summary>Size and time of each map</summary>
+
+| | Download without CS2 | Free space needed | Kept afterwards | Time to make it |
 |---|---|---|---|---|
-| Mirage, with CS2 installed | 184 MB | 3.4 GB | 1.5 GB | about 10 minutes |
-| Mirage, from Steam | 1.5 GB | 4.9 GB | 1.5 GB | about 10 minutes after the download |
-| Then Dust II, with CS2 installed | nothing | 3.1 GB | 450 MB | about 9 minutes |
-| Then Dust II, from Steam | 825 MB | 3.8 GB | 450 MB | about 9 minutes after the download |
+| Mirage, with the weapons, players and sounds for all maps | 1.5 GB | 4.9 GB | 1.5 GB | 10 minutes |
+| Dust II | 825 MB | 3.8 GB | 450 MB | 9 minutes |
+| Inferno | 1.7 GB | 6.5 GB | 480 MB | 15 minutes |
+| Nuke | 688 MB | 3.9 GB | 370 MB | 7 minutes |
+| Ancient | 1.2 GB | 5.3 GB | 405 MB | 12 minutes |
+| Anubis | 705 MB | 3.8 GB | 430 MB | 7 minutes |
+| Overpass | 1.8 GB | 6.7 GB | 500 MB | 16 minutes |
+| Train | 2.2 GB | 7.8 GB | 450 MB | 18 minutes |
+| Vertigo | 504 MB | 3.5 GB | 245 MB | 6 minutes |
+| Cache | 2.4 GB | 8.6 GB | 435 MB | 20 minutes |
+| Cobblestone | 2.1 GB | 7.5 GB | 300 MB | 16 minutes |
+| Office | 427 MB | 3.1 GB | 170 MB | 5 minutes |
+| Italy | 1.5 GB | 5.9 GB | 475 MB | 14 minutes |
+| Ancient Night | 1.1 GB | 5.3 GB | 405 MB | 12 minutes |
+| Shoots | 997 MB | 4.8 GB | 400 MB | 11 minutes |
+| Shoots Night | 1.0 GB | 4.8 GB | 400 MB | 11 minutes |
+| Baggage | 1.1 GB | 5.1 GB | 415 MB | 11 minutes |
+| Pool Day | 652 MB | 4.0 GB | 375 MB | 7 minutes |
 
-It takes longer on a slower computer. 184 MB of the first download are free tools that make the maps, such as Python, FFmpeg and Source 2 Viewer. They go into cs-sim's own folder, and nothing is installed in Windows. The files from Steam are deleted when the map is made.
+With CS2 installed, only 184 MB of free tools are downloaded, once, and a map needs less free space. cs-sim finds the game by itself, or you choose its folder. It only reads that folder and changes nothing in it.
 
-You can play a map as soon as it is ready. If you close cs-sim before that, the work stops and you can go on later.
+The tools make the maps, for example Python, FFmpeg and Source 2 Viewer. They go into cs-sim's own folder, and nothing is installed in Windows. The files from Steam come from Valve's servers and are deleted when the map is made. A slower computer takes longer.
 
-**Add maps** in the lobby adds Dust II. **More weapons** in the buy menu (`B`) adds 20 more knives and the decoy grenade, one by one if you like. It shows the size of each.
+If you pick several maps, they are made one after the other. You can play a map as soon as it is ready. If you close cs-sim before that, the work stops and you can go on later.
+
+</details>
+
+CS:GO maps are not in there yet and are only for people who want to convert them themselves, see [tools/README.md](tools/README.md#csgo-maps).
+
+**More weapons** in the buy menu (`B`) adds 20 more knives and the decoy grenade, one by one if you like. It shows the size of each.
 
 ## Record and edit
 
@@ -151,7 +163,6 @@ To remove everything, delete those folders and the exe, or the folder you cloned
 
 ## Known limits
 
-- Only Mirage and Dust II can be set up inside the app. Other maps, like the ones in the clips, are made on the command line: see [tools/README.md](tools/README.md).
 - It has been tested on one PC so far: Windows 11, 16 GB of memory and an RTX 5060.
 - The set-up makes weapons in their stock look, without finishes or glove skins.
 - It is made for mouse and keyboard. Controllers do not work.

@@ -27,9 +27,9 @@ async function freeDisk(folder) {
 
 /**
  * What the job remembers (setup-job.cjs). Of the maps, 'building' was begun and its pack is not whole, of 'extras' only shared pictures and sounds are
- * missing. The weapons are those that were begun.
+ * missing. The weapons are those that were begun, and `waiting` the maps that were picked and had not had their turn when the work stopped.
  */
-const remembered = async library => { const { maps, weapons } = await readFile(path.join(library, 'setup', 'done.json'), 'utf8').then(JSON.parse).catch(() => null) ?? {}; return { maps: maps ?? {}, weapons: weapons ?? [] }; };
+const remembered = async library => { const { maps, weapons, waiting } = await readFile(path.join(library, 'setup', 'done.json'), 'utf8').then(JSON.parse).catch(() => null) ?? {}; return { maps: maps ?? {}, weapons: weapons ?? [], waiting: waiting ?? [] }; };
 
 /**
  * Registers the handlers of window.studio.setup. `scripts` is the folder with the tools, `quiet` an automated check (nothing opens on the
@@ -108,12 +108,12 @@ function registerSetup({ app, ipcMain, dialog, shell, fromStudio, windowOf, scri
     const folder = await library(), work = await getJob();
     // What an earlier run could not delete any more.
     void work.tidy().catch(() => {});
-    const { maps: saved, weapons: begun } = await remembered(folder);
+    const { maps: saved, weapons: begun, waiting } = await remembered(folder);
     const maps = await Promise.all(parts.SETUP_MAPS.map(async ({ code, id, name }) => {
       const there = Boolean(await parts.mapInstalled(folder, code));
       // A whole map the player put there in the meantime is no half-made one.
-      const own = there && parts.madeBySetup?.(folder, code) === false, unfinished = saved[code] === 'building' && !own;
-      return { code, id, name, unfinished, installed: there && !unfinished, extras: saved[code] === 'extras' && there && !own,
+      const own = there && parts.madeBySetup?.(folder, code) === false, unfinished = saved[code] === 'building' && !own || waiting.includes(code) && !there;
+      return { code, id, name, ...parts.mapCosts?.(code), unfinished, installed: there && !unfinished, extras: saved[code] === 'extras' && there && !own,
         // Weapons are only added to maps the set-up made.
         takes: there && Boolean(parts.madeBySetup?.(folder, code)) };
     }));
@@ -126,13 +126,14 @@ function registerSetup({ app, ipcMain, dialog, shell, fromStudio, windowOf, scri
     const bytes = await parts.toolsSize(path.join(setup, 'tools'));
     const costs = { available: true, maps, weapons, wanted, guns, bytes, diskFree: await freeDisk(folder) };
     if (!wanted.length && !guns.length) return { ...costs, freeBytes: 0, seconds: null, steam: null };
-    const ahead = await work.outlook(wanted, guns), { shared, kept, fetched, own = true } = ahead;
+    // What a running job has yet to make for all maps does not count for those that come after it.
+    const live = running(state()), ahead = await work.outlook(wanted, guns), shared = ahead.shared && !(live && wanted.length), { kept, rest = [], fetched, own = true } = ahead;
     const [scratch, raw] = await Promise.all(['work', 'steam'].map(name => parts.folderSize(path.join(setup, name))));
     const need = async more => Math.max(0, await parts.setupFreeBytes(wanted, { shared, weapons: guns, ...more }) + bytes * 4 - scratch);
-    return { ...costs, freeBytes: await need(), seconds: ahead.seconds,
+    return { ...costs, freeBytes: await need(), seconds: live && wanted.length && parts.mapCosts ? wanted.reduce((sum, code) => sum + parts.mapCosts(code).seconds, 0) : ahead.seconds,
       // The same with the files of the game from Steam. Measured sizes: the exact ones are only known when the first files are here.
       // `other`: what lies there was fetched for something else.
-      steam: { bytes: kept ? 0 : parts.steamBytes(wanted, { shared, weapons: guns }).download, have: kept ? 0 : fetched?.done ?? 0, raw: raw > 0, other: raw > 0 && !own, shared,
+      steam: { bytes: kept ? parts.steamBytes(rest, { shared: false, weapons: rest.length ? guns : [] }).download : parts.steamBytes(wanted, { shared, weapons: guns }).download, have: kept ? 0 : fetched?.done ?? 0, raw: raw > 0, other: raw > 0 && !own, shared,
         freeBytes: Math.max(0, await need({ steam: true, kept }) - (kept || !own ? 0 : raw)), keptBytes: parts.setupKeptBytes(wanted, { shared, weapons: guns }) + bytes * UNPACKED } };
   });
   /** `absent`: the maps this version of the game does not have, so nobody is offered them. */
@@ -159,8 +160,8 @@ function registerSetup({ app, ipcMain, dialog, shell, fromStudio, windowOf, scri
     if (guns.length && !needed().takesWeapons(await library())) throw new Error('Weapons can be added when cs-sim has made a map. Set up a map first.');
     if (typeof folder === 'string' && !offered.some(known => sameFolder(known, folder))) throw new Error('Choose the Counter-Strike 2 folder again.');
     if (starting) return { ok: true };
-    // More weapons can be picked while something is made: they come after it, from the same files.
-    if (running(state()) && (!guns.length || await job.add(guns))) return { ok: true };
+    // More can be picked while something is made: it comes after that, from the same game.
+    if (running(state()) && await job.add(guns, wanted)) return { ok: true };
     starting = true;
     try {
       const from = steam === true ? { steam: true } : typeof folder === 'string' ? { folder } : last;

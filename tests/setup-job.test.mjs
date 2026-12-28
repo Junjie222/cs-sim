@@ -68,7 +68,7 @@ const ALL = ['weapons', ...BOTH.flatMap(code => ['export', 'light', 'install'].m
 
 test('the steps run in order, and the state tells how far it is', async t => {
   const pc = await computer(t), tools = programs(), setup = job(pc, tools);
-  assert.deepEqual(setup.state(), { phase: 'idle', map: null, label: '', progress: 0, secondsLeft: null, message: '', reason: '', log: '', steam: false, bytes: null, raw: false, held: false, maps: {}, weapons: {} });
+  assert.deepEqual(setup.state(), { phase: 'idle', map: null, label: '', progress: 0, secondsLeft: null, message: '', reason: '', log: '', steam: false, bytes: null, raw: false, held: false, extras: false, maps: {}, weapons: {} });
   const last = await setup.start({ game: pc.game, buildId: '1', maps: BOTH });
   assert.equal(last.phase, 'done');
   assert.equal(last.progress, 1);
@@ -116,7 +116,7 @@ test('programs start without a shell or a window, in the work folder, with a cle
 test('after a failure the next start goes on with the step that failed', async t => {
   const pc = await computer(t);
   const first = job(pc, programs({ 'de_mirage-light': () => 1 }));
-  const failed = await first.start({ game: pc.game, buildId: '1', maps: BOTH });
+  const failed = await first.start({ game: pc.game, buildId: '1', maps: ONE });
   assert.equal(failed.phase, 'failed');
   assert.match(failed.message, /^"Mirage: lighting" did not work\./);
   const tools = programs();
@@ -125,7 +125,7 @@ test('after a failure the next start goes on with the step that failed', async t
   await mkdir(moved);
   await writeFile(path.join(moved, 'pack.py'), 'one');
   const steps = folders => pc.steps(folders).map(step => ({ ...step, commands: [{ ...step.commands[0], args: [...step.commands[0].args, path.join(folders.scripts, 'pack.py')] }] }));
-  await job(pc, programs({ 'de_mirage-light': () => 1 }), { steps }).start({ game: pc.game, buildId: '1', maps: BOTH });
+  await job(pc, programs({ 'de_mirage-light': () => 1 }), { steps }).start({ game: pc.game, buildId: '1', maps: ONE });
   assert.equal((await job(pc, tools, { scripts: moved, steps }).start({ game: pc.game, buildId: '1', maps: BOTH })).phase, 'done');
   assert.deepEqual(tools.ids(), ALL.slice(2));
   // Everything is there: nothing runs, not even the tools are asked for.
@@ -163,7 +163,7 @@ test('a finished map does not make the shared steps run again for the next one',
   await job(pc, programs({ 'de_dust2-light': () => 1 }), { steps }).start({ game: pc.game, buildId: '1', maps: BOTH });
   const tools = programs();
   assert.equal((await job(pc, tools, { steps, onState: state => marks.push(state) }).start({ game: pc.game, buildId: '1', maps: BOTH })).phase, 'done');
-  assert.deepEqual(tools.ids(), ['check', ...ALL.slice(5)]);
+  assert.deepEqual(tools.ids(), ALL.slice(5));
   assert.deepEqual(marks.at(-1).maps, { de_mirage: 'done', de_dust2: 'done' });
 });
 
@@ -446,7 +446,7 @@ test('without an installed game its files come from Steam, and go when the map i
 
   // The next map, after an update of the game: what all maps share stays, and only the files of that map come.
   from.build = '2';
-  assert.deepEqual(await setup.outlook(['de_dust2']), { shared: false, kept: false, seconds: 30, fetched: null, own: false });
+  assert.deepEqual(await setup.outlook(['de_dust2']), { shared: false, kept: false, rest: [], seconds: 30, fetched: null, own: false });
   const more = programs(), second = steamJob(pc, more, from);
   assert.equal((await second.start({ maps: ['de_dust2'] })).phase, 'done');
   assert.deepEqual(from.fetches.at(-1), { id: 'de_dust2', files: SECOND, maps: ['de_dust2'] });
@@ -664,6 +664,111 @@ test('a map Steam does not have any more is said by name, and nothing is kept of
   assert.deepEqual([last.phase, last.reason, last.raw], ['failed', 'no-map', false]);
   assert.match(last.message, /does not have Dust II\./);
   assert.deepEqual([tools.ids(), (await notes(pc)).maps], [[], {}]);
+});
+
+/** Four maps, with what all of them share, in the order they are asked for. */
+const FOUR = ['de_mirage', 'de_dust2', 'de_inferno', 'de_nuke'];
+async function fourMaps(t) {
+  const pc = await computer(t);
+  for (const code of FOUR) await writeFile(path.join(pc.game, 'game', 'csgo', 'maps', `${code}.vpk`), code);
+  pc.steps = ({ library: to, work, maps, weapons = [] }) => {
+    const step = (id, of, file, more = {}) => ({ id, label: id, map: of, weight: 10, freeBytes: 0, heavy: false, commands: [{ program: 'python', args: [id, file] }], outputs: [file], ...more });
+    return maps.length ? [step('weapons', null, path.join(to, 'shared', 'weapons.glb'), { once: true }), ...maps.flatMap((code, index) => [step(`${code}-export`, code, path.join(work, code, 'world.glb')),
+      step(`${code}-install`, code, path.join(to, 'maps', code, 'scene.glb'), { cleanup: [path.join(work, code)] }), ...index ? [] : [step('icons', null, path.join(work, 'icons.txt'), { once: true, any: code })]])] : weapons.length ? arming(pc)({ library: to, work, maps, weapons }) : [];
+  };
+  return pc;
+}
+const made = (...codes) => codes.flatMap(code => [`${code}-export`, `${code}-install`]);
+
+test('several maps from Steam are fetched and made one after the other, and nothing fetched stays', async t => {
+  const pc = await fourMaps(t), from = steam(), tools = programs(), needs = [];
+  const setup = job(pc, tools, { source: from.source, needs: from.needs, steamBytes: maps => ({ download: maps.length * 100, folder: 20 }), freeBytes: (maps, { shared, steam: fetched }) => { needs.push([maps, shared, fetched]); return 0; } });
+  const left = [];
+  from.act = async ({ folder }) => { left.push(existsSync(path.join(folder, 'game'))); };
+  const last = await setup.start({ maps: FOUR });
+  assert.deepEqual([last.phase, last.message, last.raw, last.maps], ['done', 'The maps are ready.', false, Object.fromEntries(FOUR.map(code => [code, 'done']))]);
+  assert.deepEqual(from.fetches.map(group => group.maps), FOUR.map(code => [code]));
+  assert.deepEqual(left, [false, false, false, false], 'the files of one map are gone before the next come');
+  assert.deepEqual(tools.ids(), ['weapons', ...made('de_mirage'), 'icons', ...made('de_dust2', 'de_inferno', 'de_nuke')]);
+  assert.deepEqual(needs[0], [FOUR, true, true], 'the room is looked at for all of them, before anything is made');
+  assert.ok(setup.states.every((state, index) => state.progress >= (setup.states[index - 1]?.progress ?? 0) && state.progress <= 1));
+  const second = setup.states.find(state => state.map === 'de_dust2');
+  assert.ok(second.progress > 0.2 && second.progress < 0.6, `the bar is that of all maps: ${second.progress}`);
+  assert.deepEqual([...new Set(setup.states.filter(state => state.extras).map(state => state.label))], ['icons'], 'the page is told when what all maps share has changed');
+  assert.deepEqual((await notes(pc)).waiting, []);
+});
+
+test('a map that does not work out is left out, and the others are made', async t => {
+  const pc = await fourMaps(t), tools = programs({ 'de_mirage-install': ({ child }) => { child.stderr.write('MemoryError'); return 1; }, 'de_inferno-export': () => 1 });
+  const setup = job(pc, tools), last = await setup.start({ game: pc.game, buildId: '1', maps: FOUR });
+  assert.deepEqual([last.phase, last.maps], ['failed', { de_mirage: 'failed', de_dust2: 'done', de_inferno: 'failed', de_nuke: 'done' }]);
+  assert.equal(last.message, 'Mirage and Inferno could not be made. The log says why.');
+  assert.deepEqual(tools.ids(), ['weapons', ...made('de_mirage', 'de_dust2'), 'icons', 'de_inferno-export', ...made('de_nuke')], 'the shared pictures come with the first map that is there');
+  assert.ok(!existsSync(path.join(pc.library, 'setup', 'work', 'de_mirage')), 'what is left of it makes room for the others');
+  assert.match(await readFile(path.join(pc.library, 'setup', 'setup.log'), 'utf8'), /de_inferno: left out/);
+  const again = programs(), next = await job(pc, again).start({ game: pc.game, buildId: '1', maps: Object.keys(last.maps) });
+  assert.deepEqual([next.phase, again.ids()], ['done', made('de_mirage', 'de_inferno')], 'only those are made at the next try');
+
+  // The same with one that Steam does not have, and alone it says why.
+  const other = await fourMaps(t), from = steam();
+  from.act = ({ folder }) => { from.missing = from.fetches.at(-1).maps[0] === 'de_dust2' ? ['maps/de_dust2.vpk'] : []; return mkdir(folder, { recursive: true }); };
+  const online = await job(other, programs(), { source: from.source, needs: from.needs }).start({ maps: FOUR });
+  assert.deepEqual([online.phase, online.raw, online.maps.de_dust2, online.maps.de_nuke], ['failed', false, 'failed', 'done']);
+  assert.match(online.message, /^This version of Counter-Strike 2 does not have Dust II\./);
+
+  // What is the trouble of all of them stops it, and the others keep waiting.
+  const all = await fourMaps(t), stopped = await job(all, programs({ 'de_dust2-export': ({ child }) => { child.stderr.write('pak01_044.vpk is missing'); return 1; } })).start({ game: all.game, buildId: '1', maps: FOUR });
+  assert.deepEqual(stopped.maps, { de_mirage: 'done', de_dust2: 'building', de_inferno: 'waiting', de_nuke: 'waiting' });
+});
+
+test('maps that waited are remembered for the next start of the app, until other ones are begun', async t => {
+  const pc = await fourMaps(t);
+  let setup;
+  const tools = programs({ 'de_dust2-export': async () => { void setup.cancel(); return 1; } });
+  setup = job(pc, tools);
+  assert.equal((await setup.start({ game: pc.game, buildId: '1', maps: FOUR })).phase, 'cancelled');
+  assert.deepEqual([(await notes(pc)).waiting, (await notes(pc)).maps], [FOUR.slice(1), { de_mirage: 'done', de_dust2: 'building' }]);
+  const later = job(pc, programs());
+  await later.start({ game: pc.game, buildId: '1', maps: ['de_nuke'] });
+  assert.deepEqual((await notes(pc)).waiting, []);
+});
+
+test('a map added while saved progress loads stays behind the initial selection', async t => {
+  const pc = await fourMaps(t), tools = programs(), setup = job(pc, tools);
+  const running = setup.start({ game: pc.game, buildId: '1', maps: ONE });
+  assert.equal(await setup.add([], ['de_nuke']), true);
+  const last = await running;
+  assert.deepEqual(last.maps, { de_mirage: 'done', de_nuke: 'done' });
+  assert.deepEqual(tools.ids(), ['weapons', ...made('de_mirage'), 'icons', ...made('de_nuke')]);
+});
+
+test('maps picked while something is made come after it', async t => {
+  const pc = await fourMaps(t);
+  let setup, added = null;
+  const tools = programs({ 'de_mirage-export': () => { added ??= setup.add([], ['de_mirage', 'de_nuke', 'de_inferno']); } });
+  setup = job(pc, tools);
+  assert.equal(await setup.add([], ['de_nuke']), false);
+  const last = await setup.start({ game: pc.game, buildId: '1', maps: ONE });
+  assert.equal(await added, true);
+  assert.deepEqual([last.phase, last.message, last.maps], ['done', 'The maps are ready.', { de_mirage: 'done', de_nuke: 'done', de_inferno: 'done' }]);
+  assert.deepEqual(tools.ids(), ['weapons', ...made('de_mirage'), 'icons', ...made('de_nuke', 'de_inferno')]);
+});
+
+test('of several maps the one that was half fetched goes on first, and only the others count for the download', async t => {
+  const pc = await fourMaps(t), from = steam(), files = { source: from.source, needs: from.needs };
+  await job(pc, programs({ 'de_inferno-install': () => 1 }), files).start({ maps: ['de_inferno'] });
+  const later = job(pc, programs(), files), ahead = await later.outlook(FOUR);
+  assert.deepEqual([ahead.kept, ahead.own, ahead.rest, ahead.shared], [true, true, ['de_mirage', 'de_dust2', 'de_nuke'], true]);
+  assert.equal((await later.start({ maps: FOUR })).phase, 'done');
+  assert.deepEqual(from.fetches.map(group => group.maps[0]), ['de_inferno', 'de_mirage', 'de_dust2', 'de_nuke'], 'not twice');
+});
+
+test('a game that is updated between two maps stops the job', async t => {
+  const pc = await fourMaps(t);
+  const tools = programs({ icons: async () => { await writeFile(path.join(pc.game, 'game', 'csgo', 'pak01_dir.vpk'), 'a newer one'); } });
+  const last = await job(pc, tools).start({ game: pc.game, buildId: '1', maps: FOUR.slice(0, 2) });
+  assert.deepEqual([last.phase, last.maps], ['failed', { de_mirage: 'done', de_dust2: 'waiting' }]);
+  assert.match(last.message, /was updated in the meantime/);
 });
 
 /** The same with weapons that are added one by one, after the maps. */

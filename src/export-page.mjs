@@ -189,7 +189,7 @@ export function createExportPage({ $, editor, host }) {
       ffmpegNote.textContent = can.ffmpeg ? '' : can.ffmpeg === undefined ? '' : 'This format needs ffmpeg.';
       ffmpegNote.hidden = !ffmpegNote.textContent;
       ffmpegRow.title = can.ffmpeg?.file ?? '';
-    }
+    } else if (can.ffmpeg === null) asked = false; // set-up may have brought one by the next time
     for (const { id, button, length } of ranges) {
       const span = host.spanOf(id), chosen = id === more.range;
       button.setAttribute('aria-checked', String(chosen));

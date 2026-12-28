@@ -136,6 +136,9 @@ export function createCameraTools({ $, editor, shell, actors, clear, throws = ()
     outliner.refresh();
     outliner.el.hidden = list.length < 2 && !film().shots;
     nameField.set(cameraName(camera()), { disabled: !on });
+    const count = camera().keys.length;
+    $('cam-title').style.setProperty('--camera-tape', cameraTape(cameraId(camera())));
+    $('cam-key-caption').textContent = count === 1 ? '1 key' : count + ' keys';
     removeButton.disabled = !on || list.length < 2;
   }
   registry.panels.add({ id: 'cameras', page: 'camera', title: 'Cameras', order: 1,
@@ -150,7 +153,8 @@ export function createCameraTools({ $, editor, shell, actors, clear, throws = ()
       const row = buttons([{ text: 'New', command: 'cameraNew', title: 'Add a camera' }, { text: 'Duplicate', command: 'cameraDuplicate', title: 'Duplicate this camera' },
         { text: 'Remove', danger: true, title: 'Remove this camera and its cuts', run: () => { if (editor.enabled()) removeCamera(cameraId(camera())); } }]);
       removeButton = row.children[2];
-      host.append(rows.el, nameField.el, row);
+      $('cam-title').prepend(nameField.el);
+      host.append(rows.el, row);
     },
     refresh: showCameras });
   editor.onView(showCameras);
@@ -271,7 +275,7 @@ export function createCameraTools({ $, editor, shell, actors, clear, throws = ()
     // On a track the roll counts on past a full turn; the slider shows where that ends up.
     roll.set(pose ? pose.roll / RAD : 0, { disabled: !on });
   }
-  registry.panels.add({ id: 'lens', page: 'camera', title: 'Focal length and roll', order: 3,
+  registry.panels.add({ id: 'cameraRoll', page: 'camera', title: 'Roll', order: 3,
     build(host) {
       lensRow = buttons(LENSES.map(mm => ({ text: String(mm), title: `${mm} mm lens`, run: () => { if (editor.enabled()) nudgeView({ fov: fovOfLens(mm) }); } })), { columns: LENSES.length });
       lensRow.classList.add('cam-lenses');
@@ -284,7 +288,26 @@ export function createCameraTools({ $, editor, shell, actors, clear, throws = ()
         input: value => nudgeView({ roll: value * RAD }) });
       addTrackButton('lens', lensField.el);
       addTrackButton('roll', roll.el);
-      host.append(lensRow, lensField.el, roll.el);
+      $('cam-focal-length').append(lensRow, lensField.el);
+      host.append(roll.el);
+      $('cam-reset-lens').onclick = () => {
+        if (!editor.enabled()) return;
+        const fov = Number($('cam-fov').defaultValue);
+        const tracks = editor.mode === 'path' && camera().tracks;
+        if (!tracks?.lens && !tracks?.roll) nudgeView({ fov, roll: 0 });
+        else {
+          // Apply tracked values before a free adjustment leaves the path.
+          if (tracks.roll) nudgeView({ roll: 0 });
+          nudgeView({ fov });
+          if (!tracks.roll) nudgeView({ roll: 0 });
+        }
+      };
+      $('cam-reset-speed').onclick = () => {
+        const speed = $('cam-speed');
+        if (speed.disabled) return;
+        speed.value = speed.defaultValue;
+        speed.dispatchEvent(new Event('input', { bubbles: true }));
+      };
     },
     refresh: showLens, tick: showLens });
 
@@ -532,7 +555,7 @@ export function createCameraTools({ $, editor, shell, actors, clear, throws = ()
     { ...PATH, id: 'keyRoll', label: 'Add roll keyframe', keywords: 'tilt dutch angle track keyframe', when: () => camera().keys.length > 0, run: () => toggleTrackKey('roll') },
   );
 
-  registry.lanes.add(...['lens', 'roll'].map(id => createCameraTrackLane({ editor, id, openPage: () => shell?.openPage?.('lens') })));
+  registry.lanes.add(...['lens', 'roll'].map(id => createCameraTrackLane({ editor, id, openPage: () => shell?.openPage?.(id === 'roll' ? 'cameraRoll' : 'lens') })));
 
   // The ways of holding the camera, over the two sliders they set.
   const slide = $('cam-handheld')?.closest?.('label');

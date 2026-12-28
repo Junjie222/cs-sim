@@ -5,7 +5,8 @@ import { buyNote, createSetupPanel, createSpeaker, durationText, setupLine, setu
 import { createPage } from './fake-dom.mjs';
 
 const GB = 1024 ** 3;
-const MAPS = [{ code: 'de_mirage', id: 'local-mirage', name: 'Mirage', installed: false }, { code: 'de_dust2', id: 'local-dust2', name: 'Dust II', installed: false }];
+const MAPS = [{ code: 'de_mirage', id: 'local-mirage', name: 'Mirage', download: 489 * 1024 ** 2, size: 220 * 1024 ** 2, seconds: 193, installed: false },
+  { code: 'de_dust2', id: 'local-dust2', name: 'Dust II', download: 825 * 1024 ** 2, size: 450 * 1024 ** 2, seconds: 512, installed: false }];
 const INFO = { available: true, maps: MAPS, bytes: 190 * 1024 ** 2, freeBytes: 5 * GB, diskFree: 20 * GB, seconds: 1400, wanted: ['de_mirage'],
   steam: { bytes: 1.3 * GB, have: 0, raw: false, shared: true, freeBytes: 6 * GB, keptBytes: 1.5 * GB } };
 const FOUND = { ok: true, folder: 'D:\\Games\\Counter-Strike Global Offensive', buildId: '7' };
@@ -31,15 +32,15 @@ test('sizes and times are short and round', () => {
 
 test('the offer tells what it takes, for the ticked maps only', () => {
   const view = setupView({ mode: 'offer', info: INFO, found: FOUND, chosen: new Set(['de_mirage', 'de_dust2']), unfolded: true });
-  assert.equal(view.text, `CS2 was found in ${FOUND.folder}. Nothing of the game has to be downloaded. cs-sim only reads the folder and changes nothing in it.`);
+  assert.equal(view.text, `CS2 was found in ${FOUND.folder}. Nothing of the game has to be downloaded. cs-sim only reads the folder and changes nothing in it. Beside each map is the room it takes and about how long it takes to make.`);
   assert.deepEqual(view.facts.map(fact => [fact.label, fact.value]), [['Maps', 'Mirage and Dust II, the common guns, one player for each side, sounds'], ['Download', '190 MB of free tools that make the maps'],
     ['Disk space', '5.0 GB needed, 20 GB free'], ['Time', 'About 25 minutes, longer on a slower computer']]);
-  assert.deepEqual(view.picks.map(row => [row.name, row.on]), [['Mirage', true], ['Dust II', true]]);
+  assert.deepEqual(rowsOf(view).map(row => [row.name, row.on, row.note]), [['Mirage', true, '220 MB, 4 min'], ['Dust II', true, '450 MB, 9 min']]);
   assert.deepEqual(view.actions.map(action => action.label), ['Set up maps', 'Choose another folder', 'Cancel']);
 
   const none = setupView({ mode: 'offer', info: INFO, found: FOUND, chosen: new Set() });
   assert.equal(none.actions[0].disabled, true);
-  assert.deepEqual(none.facts.map(fact => [fact.value, fact.action.id]), [['None chosen', 'more']], 'the list can still be opened');
+  assert.deepEqual(none.facts.map(fact => [fact.value, linksOf(fact)]), [['None chosen', ['more']]], 'the list can still be opened');
 
   const short = setupView({ mode: 'offer', info: { ...INFO, diskFree: 3 * GB }, found: FOUND, chosen: new Set(['de_mirage']) });
   assert.equal(short.facts.find(fact => fact.label === 'Disk space').warn, true);
@@ -49,7 +50,7 @@ test('the offer tells what it takes, for the ticked maps only', () => {
   assert.deepEqual(ready.facts.map(fact => fact.value), ['Dust II', '5.0 GB needed']);
   assert.match(ready.text, /\. Nothing has to be downloaded\./);
   assert.deepEqual([ready.title, ready.actions[0].label], ['Add Dust II', 'Add Dust II']);
-  assert.deepEqual([ready.picks, ready.facts[0].action], [[], undefined], 'what is installed is not offered again');
+  assert.deepEqual([ready.groups, linksOf(ready.facts[0])], [undefined, []], 'what is installed is not offered again');
 });
 
 test('without the game its files are offered from Steam, with what that takes', () => {
@@ -71,7 +72,7 @@ test('without the game its files are offered from Steam, with what that takes', 
 
   const begun = offer(NONE, { have: 300 * 1024 ** 2, raw: true });
   assert.equal(facts(begun).Download, 'About 1.3 GB from Steam, 300 MB of it is here already. Also 190 MB of free tools');
-  assert.deepEqual([begun.facts[1].action.id, begun.actions[0].label], ['discard', 'Continue']);
+  assert.deepEqual([linksOf(begun.facts[1]), begun.actions[0].label], [['discard'], 'Continue']);
   const whole = offer(NONE, { bytes: 0, raw: true }, { bytes: 0 });
   assert.equal(facts(whole).Download, 'Nothing from Steam, the files are here already');
   const second = offer(NONE, { bytes: 825 * 1024 ** 2, shared: false }, { bytes: 0, code: 'de_dust2', maps: [{ ...MAPS[0], installed: true }, MAPS[1]] });
@@ -138,6 +139,9 @@ test('a screen reader hears each step once, seldom, and a finished map for sure'
   now = 5000; due.run();
   assert.deepEqual(said, ['one', 'ready']);
 });
+
+const rowsOf = view => (view.groups ?? []).flatMap(group => group.rows);
+const linksOf = fact => (fact.links ?? []).map(link => link.id);
 
 /** The panel on a stand-in page, with a main process that answers what the test says. */
 function lobby(t, { info = INFO, find = FOUND, state = job('idle', { maps: {} }) } = {}) {
@@ -211,7 +215,7 @@ test('a missing game is fetched from Steam or looked for by hand, and Escape goe
   page.update();
   await page.panel.show();
   assert.equal(page.title(), 'Set up Mirage');
-  assert.deepEqual(page.calls.at(-1), ['info', ['de_mirage']], 'one map at a time');
+  assert.deepEqual(page.calls.at(-1), ['info', ['de_mirage']], 'a small set to begin with');
   assert.equal(page.calls.some(([name]) => name === 'start'), false, 'nothing begins by itself');
   page.button('folder').click();
   await settle();
@@ -287,9 +291,9 @@ test('after the second map no other one is pushed, but one can be picked from th
 
 test('maps this version of the game does not have are not offered, and a picked one is named', async t => {
   const offer = chosen => setupView({ mode: 'offer', info: many('m0'), found: { ...FOUND, absent: ['m4', 'm5'] }, chosen: new Set(chosen), unfolded: true });
-  assert.deepEqual(offer(['m1']).picks.map(row => [row.name, row.on]), [['Dust II', true], ['Nuke', false], ['Office', false]]);
+  assert.deepEqual(rowsOf(offer(['m1'])).map(row => [row.name, row.on, row.disabled, row.note]), [['Mirage', true, true, 'Installed'], ['Dust II', true, false, ''], ['Nuke', false, false, ''], ['Office', false, false, '']]);
   const lost = offer(['m5']);
-  assert.match(lost.text, /but this version of it does not have Cache\.$/);
+  assert.match(lost.text, /but this version of it does not have Cache\. Beside/);
   assert.deepEqual([lost.actions[0].disabled, lost.facts.map(fact => fact.value)], [true, ['None chosen']]);
   const page = lobby(t, { info: many('m0'), find: { ...FOUND, absent: ['m5'] } });
   await page.panel.begin();
@@ -319,9 +323,79 @@ test('from Steam another map is picked from the list, and what came for one is n
   page.update(true);
   await page.panel.show('m2');
   assert.deepEqual([page.title(), page.button('steam').textContent, page.button('discard').textContent], ['Add Nuke', 'Download from Steam', 'Delete it now']);
-  assert.equal(page.root.querySelectorAll('input').length, 0, 'one map at a time');
-  page.button('list').click();
-  assert.deepEqual([page.lists.length, page.panel.open], [1, false]);
+  assert.equal(page.root.querySelectorAll('input').length, 0, 'the list is folded');
+  page.button('more').click();
+  assert.deepEqual(page.root.querySelectorAll('input').map(box => [box.dataset.setupMap, box.checked, box.disabled]), [['m0', true, true], ['m1', false, false], ['m2', true, false], ['m3', false, false], ['m4', false, false], ['m5', false, false]]);
+  for (const [code, on] of [['m3', true], ['m2', false], ['m5', true]]) { page.box(code).checked = on; page.box(code).onchange(); }
+  await settle();
+  page.button('steam').click();
+  await settle();
+  assert.deepEqual(page.calls.findLast(([name]) => name === 'start'), ['start', { steam: true, maps: ['m3', 'm5'] }]);
+});
+
+test('all maps are a list with what each takes, and the ticked ones are summed', async t => {
+  const info = { ...INFO, maps: [{ ...MAPS[0], installed: true }, MAPS[1], { code: 'ar_shoots', id: 'local-shoots', name: 'Shoots', download: GB, size: 400 * 1024 ** 2, seconds: 606, installed: false }], bytes: 0, steam: { ...INFO.steam, shared: false } };
+  const view = setupView({ mode: 'steam', info, found: NONE, chosen: new Set(['de_dust2', 'ar_shoots']), unfolded: true });
+  assert.deepEqual(view.groups.map(group => [group.label, group.rows.map(row => [row.name, row.note, row.on, row.disabled])]), [['Maps', [['Mirage', 'Installed', true, true], ['Dust II', '825 MB, 9 min', true, false]]], ['Arms race', [['Shoots', '1.0 GB, 11 min', true, false]]]]);
+  assert.match(view.text, /Beside each map is its download/);
+  assert.deepEqual(view.facts.map(fact => fact.value), ['Dust II and Shoots. The guns, players and sounds are here already', 'About 1.3 GB from Steam', '6.0 GB while it works, 1.5 GB afterwards, 20 GB free', 'About 25 minutes to make the maps, and the downloads on top, longer on a slower computer']);
+  assert.match(view.after, /^You can play a map as soon as it is ready\./);
+
+  const page = lobby(t, { info, find: NONE });
+  await page.panel.begin();
+  page.update(true);
+  await page.panel.show('de_dust2');
+  assert.equal(page.panel.picking, true);
+  page.button('more').click();
+  assert.equal(page.button('all').textContent, 'Pick all');
+  page.button('all').click();
+  await settle();
+  assert.deepEqual([page.button('all').textContent, document.activeElement, page.calls.at(-1)], ['Pick none', page.button('all'), ['info', ['de_dust2', 'ar_shoots']]]);
+  page.button('all').click();
+  await settle();
+  assert.deepEqual([page.button('steam').disabled, page.root.querySelectorAll('input').filter(box => box.checked).map(box => box.dataset.setupMap)], [true, ['de_mirage']]);
+  // The first tick brings the sums back. The keyboard stays on its box.
+  page.box('ar_shoots').focus();
+  page.box('ar_shoots').checked = true;
+  page.box('ar_shoots').onchange();
+  assert.equal(document.activeElement, page.box('ar_shoots'));
+  assert.equal(page.title(), 'Add Shoots');
+});
+
+test('while maps are made another one can be added to them', async t => {
+  const running = (maps, more) => job('building', { steam: true, label: 'Dust II: textures', progress: 0.3, maps, ...more });
+  const page = lobby(t, { info: many('m0'), state: running({ m0: 'done', m1: 'building', m2: 'waiting' }) });
+  await page.panel.begin();
+  page.update(true);
+  await page.panel.show('m2');
+  assert.equal(page.title(), 'Setting up maps', 'it is among them already');
+  await page.panel.show('m4');
+  assert.deepEqual([page.title(), page.root.querySelectorAll('button').map(node => node.textContent)], ['Add Train', ['More maps', 'Add it too', 'Back to the maps']]);
+  page.button('queue').click();
+  await settle();
+  assert.deepEqual(page.calls.findLast(([name]) => name === 'start'), ['start', { maps: ['m4'] }]);
+  page.tell(running({ m0: 'done', m1: 'building', m2: 'waiting', m4: 'waiting' }));
+  await page.panel.show('m4');
+  page.button('maps').click();
+  await settle();
+  assert.deepEqual(page.root.querySelectorAll('input').map(box => [box.dataset.setupMap, box.checked, box.disabled]), [['m0', true, true], ['m1', true, true], ['m2', true, true], ['m3', false, false], ['m4', true, true], ['m5', false, false]]);
+  // The work ends while they are still being picked: then it is a new one.
+  page.box('m5').checked = true;
+  page.box('m5').onchange();
+  page.tell(job('failed', { progress: 0.9, message: 'x', maps: { m0: 'done', m1: 'failed', m2: 'done', m4: 'done' } }));
+  await settle();
+  assert.deepEqual([page.title(), page.box('m5').checked, page.button('start').disabled], ['Add Cache', true, false]);
+});
+
+test('a map that was left out is named, and only what did not work out is tried again', () => {
+  const view = setupView({ mode: 'job', info: many('m0'), state: job('failed', { progress: 0.9, message: 'x', maps: { m0: 'done', m1: 'failed', m2: 'done' } }), canClose: true });
+  assert.deepEqual([view.maps.map(row => row.note), view.actions[0].label, view.after], [['Ready to play', 'Not made', 'Ready to play'], 'Try again', '']);
+  const waiting = setupView({ mode: 'job', info: many('m0'), state: job('cancelled', { progress: 0.9, maps: { m0: 'done', m1: 'failed', m2: 'waiting' } }) });
+  assert.deepEqual([waiting.actions[0].label, waiting.maps.at(-1).note], ['Continue', 'Not finished']);
+  const line = info => setupLine({ info, state: job('idle', { maps: {} }) }).text;
+  const open = (...codes) => ({ ...many('m0'), maps: many('m0').maps.map(row => ({ ...row, unfinished: codes.includes(row.code) })) });
+  assert.deepEqual([line(open('m1', 'm2')), line(open('m1', 'm2', 'm3', 'm4'))], ['Dust II and Nuke are not finished yet.', '4 maps are not finished yet.']);
+  assert.equal(setupLine({ info: many(), state: job('done', { maps: Object.fromEntries(MANY.map(row => [row.code, 'done'])) }) }).text, '6 maps are ready to play.');
 });
 
 test('pictures and sounds that come after the first map are told once', async t => {
@@ -329,12 +403,12 @@ test('pictures and sounds that come after the first map are told once', async t 
   await page.panel.begin();
   page.update(true);
   const maps = (de_mirage, de_dust2) => ({ de_mirage, de_dust2 });
-  const step = (map, states) => page.tell(job('building', { map, maps: states }));
+  const step = (map, states, extras = false) => page.tell(job('building', { map, maps: states, extras }));
   step(null, maps('waiting', 'waiting'));
   step('de_mirage', maps('building', 'waiting'));
   assert.equal(page.shown.files, 0, 'the first map brings everything');
-  step(null, maps('done', 'waiting'));
-  step(null, maps('done', 'waiting'));
+  step(null, maps('done', 'waiting'), true);
+  step(null, maps('done', 'waiting'), true);
   assert.equal(page.shown.files, 0);
   step('de_dust2', maps('done', 'building'));
   assert.equal(page.shown.files, 1);
@@ -398,6 +472,11 @@ test('a map left half made in an earlier run is not listed, and can be gone on w
   other.update(false);
   await other.panel.show();
   assert.deepEqual([other.title(), other.calls.at(-1)], ['Set up Nuke', ['info', ['m2']]]);
+  const several = lobby(t, { find: NONE, info: { ...many(), maps: many().maps.map(row => ({ ...row, unfinished: ['m2', 'm4'].includes(row.code) })) } });
+  await several.panel.begin();
+  several.update(false);
+  await several.panel.show();
+  assert.deepEqual(several.calls.at(-1), ['info', ['m2', 'm4']], 'with all that were begun');
 });
 
 test('without the set-up nothing is offered', async t => {
@@ -450,7 +529,7 @@ test('the weapons that are not there are a list, each with what it takes', () =>
   assert.deepEqual([facts(early), early.actions[0].disabled, early.after], [{ Weapons: 'Galil AR' }, true, '']);
   assert.deepEqual([facts(next)['Disk space'] !== undefined, next.actions[0].disabled, list({ info: { ...HAVE, guns: [60, 53] }, guns: new Set([53, 60]) }).actions[0].disabled], [true, true, false]);
   const begun = list({ info: { ...HAVE, steam: { ...HAVE.steam, have: 20 * MB, raw: true } }, guns: new Set([53]) });
-  assert.deepEqual([begun.actions[0].label, begun.facts[1].action.id, facts(begun).Download], ['Continue', 'discard', 'About 114 MB from Steam, 20 MB of it is here already']);
+  assert.deepEqual([begun.actions[0].label, begun.facts[1].links[0].id, facts(begun).Download], ['Continue', 'discard', 'About 114 MB from Steam, 20 MB of it is here already']);
 });
 
 test('while something is made more weapons can be ticked, and those that wait are shown as such', () => {

@@ -37,18 +37,36 @@ test('a relative folder on the search path is never looked into', async () => {
   assert.ok(path.isAbsolute(found[0]));
 });
 
+test('the ffmpeg set-up downloaded is taken when there is no other, the newest one first', async t => {
+  const tools = await mkdtemp(path.join(tmpdir(), 'strafe-tools-')), own = path.resolve('tools');
+  t.after(() => rm(tools, { recursive: true, force: true }));
+  for (const name of ['ffmpeg-7.1', 'ffmpeg-10.0', 'python-3.12', 'downloads']) await mkdir(path.join(tools, name));
+  const found = [];
+  for await (const file of places({ PATH: own }, tools)) found.push(file);
+  assert.deepEqual(found.map(path.dirname), [own, path.join(tools, 'ffmpeg-10.0'), path.join(tools, 'ffmpeg-7.1')]);
+  for await (const file of places({}, path.join(tools, 'not-there'))) assert.fail(file);
+});
+test('an ffmpeg that came with set-up is found without a restart', async t => {
+  const app = await setup(t, undefined, {});
+  let asked = 0;
+  app.tools = () => { asked++; return path.join(app.root, 'tools'); };
+  assert.equal(await app.call('ffmpeg-info', 'get'), null);
+  assert.equal(await app.call('ffmpeg-info', 'get'), null);
+  assert.equal(asked, 2, 'nothing found is looked for again');
+});
+
 let real = null;
 for await (const file of places()) if (await access(file).then(() => true, () => false)) { real = file; break; }
-async function setup(t, destination) {
+async function setup(t, destination, env) {
   const root = await mkdtemp(path.join(tmpdir(), 'strafe-ffmpeg-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const calls = new Map(), open = new Set();
   let last = null;
-  const event = { sender: { id: 1 }, ok: true };
-  const made = registerFfmpegExport({ app: { getPath: () => root }, ipcMain: { handle: (name, run) => calls.set(name, run) }, dialog: {}, windowOf: () => null, fromStudio: event => event.ok,
+  const event = { sender: { id: 1 }, ok: true }, app = { root, open, event, tools: () => null, last: () => last, call: (name, ...args) => calls.get(name)(event, ...args) };
+  app.made = registerFfmpegExport({ env, tools: () => app.tools(), app: { getPath: () => root }, ipcMain: { handle: (name, run) => calls.set(name, run) }, dialog: {}, windowOf: () => null, fromStudio: event => event.ok,
     destination: destination ?? (async (_event, { name, extension, beside }) => ({ filePath: path.join(root, `${name}.${extension}`), layer: beside !== undefined })),
     opened(file, on) { open[on ? 'add' : 'delete'](file); }, saved: file => { last = file; }, sidecar: async () => {} });
-  return { root, open, event, made, last: () => last, call: (name, ...args) => calls.get(name)(event, ...args) };
+  return app;
 }
 const details = { name: 'clip', format: 'prores', width: 320, height: 180, rate: [30, 1], quick: true };
 const frameOf = shade => new Uint8Array(320 * 180 * 4).fill(shade);

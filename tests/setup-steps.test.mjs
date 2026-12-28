@@ -7,16 +7,18 @@ import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { sizeText } from '../src/setup-panel.mjs'
 import { python, pythonMissing } from './python.mjs'
 
-const { LATER_WEAPONS, NODE_SCRIPTS, OFFERED_MAPS, OFFERED_WEAPONS, SETUP_MAPS, laterInstalled, madeBySetup, mapInTheWay, mapInstalled, setupFreeBytes, setupKeptBytes, setupSteps, steamBytes, takesWeapons } = createRequire(import.meta.url)('../src/setup-steps.cjs')
+const { LATER_WEAPONS, NODE_SCRIPTS, OFFERED_MAPS, OFFERED_WEAPONS, SETUP_MAPS, laterInstalled, madeBySetup, mapCosts, mapInTheWay, mapInstalled, setupFreeBytes, setupKeptBytes, setupSteps, steamBytes, takesWeapons } = createRequire(import.meta.url)('../src/setup-steps.cjs')
 const { standardMaps } = createRequire(import.meta.url)('../src/prepared-catalog.cjs')
 const scripts = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'tools')
 const NEEDS_PYTHON = { skip: pythonMissing() }
 const codes = SETUP_MAPS.map(map => map.code)
 
 test('the app offers only maps and weapons that were made for real', () => {
-  assert.deepEqual(OFFERED_MAPS.map(map => map.code), ['de_mirage', 'de_dust2'])
+  assert.equal(OFFERED_MAPS[0].code, 'de_mirage', 'a new player begins with it')
+  assert.equal(new Set(OFFERED_MAPS).size, OFFERED_MAPS.length)
   assert.deepEqual(new Set(OFFERED_WEAPONS.map(row => row.kind)), new Set(['knife', 'grenade']))
   assert.ok(OFFERED_MAPS.every(map => SETUP_MAPS.includes(map)) && OFFERED_WEAPONS.every(row => LATER_WEAPONS.includes(row)))
 })
@@ -49,6 +51,34 @@ test('each map says what it takes itself, and a large one more than Mirage', () 
   }
   assert.equal(new Set(sizes.map(([steam]) => steam.download)).size, codes.length, 'none has the size of another')
   assert.ok(setupFreeBytes(['de_cache'], alone) > setupFreeBytes(['de_mirage'], alone))
+})
+
+test('one map says the same in the list as in the sum', () => {
+  for (const code of codes) {
+    const { download, size, seconds } = mapCosts(code)
+    assert.deepEqual([download, size], [steamBytes([code], { shared: false }).download, setupKeptBytes([code], { shared: false })], code)
+    assert.equal(seconds, setupSteps({ game: 'g', library: 'l', work: 'w', scripts, maps: [code], tools: {} }).filter(step => step.map || step.id === 'check').reduce((sum, step) => sum + step.weight, 0), code)
+  }
+})
+
+test('the README says the same about each map', () => {
+  const text = readFileSync(new URL('../README.md', import.meta.url), 'utf8')
+  // Mirage is there as the first map, with what all maps share.
+  for (const { code, name } of OFFERED_MAPS.slice(1)) {
+    const { download, size, seconds } = mapCosts(code)
+    const row = `| ${[name, sizeText(download), sizeText(setupFreeBytes([code], { shared: false, steam: true })), sizeText(size), `${Math.ceil(seconds / 60)} minutes`].join(' | ')} |`
+    assert.ok(text.includes(row), `README.md needs this row: ${row}`)
+  }
+  for (const { code, name } of SETUP_MAPS) if (!OFFERED_MAPS.some(map => map.code === code)) assert.ok(!text.includes(`| ${name} |`), `${name} is not offered`)
+})
+
+test('several maps from Steam need the room of the largest one while they are made, not that of all files', () => {
+  const alone = { shared: false, steam: true }, all = setupFreeBytes(codes, alone)
+  assert.ok(all >= Math.max(...codes.map(code => setupFreeBytes([code], alone))))
+  assert.ok(all < setupKeptBytes(codes, alone) + Math.max(...codes.map(code => setupFreeBytes([code], alone))))
+  assert.ok(all < steamBytes(codes, alone).pieces / 1.5)
+  // What is here of the first one saves nothing for the second.
+  assert.ok(setupFreeBytes(['de_mirage', 'de_cache'], { ...alone, kept: true }) > setupFreeBytes(['de_cache'], alone))
 })
 
 test('Mirage comes first, on weapons and players all maps share', t => {

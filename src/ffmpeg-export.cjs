@@ -1,5 +1,5 @@
-// Videos in the codecs editing programs like best (ProRes, DNxHR, H.265), made by an ffmpeg that is already on the computer. The app
-// brings none and needs none: without one these formats say so. The page sends finished frames and picks a format by its name;
+// Videos in the codecs editing programs like best (ProRes, DNxHR, H.265), made by an ffmpeg that is already on the computer, or else by
+// the one set-up downloaded to convert the sounds. Without either these formats say so. The page sends finished frames and picks a format by its name;
 // every argument, the program and the file's place are decided here, and no shell is involved.
 const { execFile, spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
@@ -33,25 +33,27 @@ const formatsOf = listing => Object.keys(FORMATS).filter(id => new RegExp(`^\\s*
 
 const there = file => access(file).then(() => true, () => false);
 const program = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
-/** Where an ffmpeg may be: the search path first, then where winget and the usual guides put it. */
-async function* places(env = process.env) {
+/** Where an ffmpeg may be: the search path first, then where winget and the usual guides put it, last the folder of set-up's tools. */
+async function* places(env = process.env, tools = null) {
+  const list = folder => readdir(folder).catch(() => []);
   // Only full paths: a relative one would mean whatever folder the app was started in.
   for (const folder of (env.PATH ?? env.Path ?? '').split(path.delimiter)) if (path.isAbsolute(folder)) yield path.join(folder, program);
   if (env.LOCALAPPDATA) {
     const packages = path.join(env.LOCALAPPDATA, 'Microsoft', 'WinGet', 'Packages');
-    const list = folder => readdir(folder).catch(() => []);
     for (const name of await list(packages)) if (/ffmpeg/i.test(name)) for (const build of await list(path.join(packages, name))) yield path.join(packages, name, build, 'bin', program);
   }
   for (const root of [env.ProgramFiles, env.SystemDrive && `${env.SystemDrive}\\`]) if (root && path.isAbsolute(root)) yield path.join(root, 'ffmpeg', 'bin', program);
+  if (tools) for (const name of (await list(tools)).filter(name => /^ffmpeg-\d/.test(name)).sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))) yield path.join(tools, name, program);
 }
 const encodersOf = file => new Promise(resolve => execFile(file, ['-hide_banner', '-encoders'], { windowsHide: true, timeout: LOOK_MS, maxBuffer: 4 * 1024 ** 2 },
   (error, out) => resolve(error ? null : formatsOf(out))));
 
 /**
+ * `tools()` answers the folder set-up keeps its tools in, `env` is where else to look,
  * `destination(event, { name, extension, label, quick, beside })` answers { filePath, layer, folder } or null when the user cancels, `opened(temporary, on)`
  * keeps the list of unfinished files, `saved(file)` hears what Show in folder should show, `sidecar(file, text)` writes the look beside it.
  */
-function registerFfmpegExport({ app, ipcMain, dialog, windowOf, fromStudio, destination, opened, saved, sidecar }) {
+function registerFfmpegExport({ app, ipcMain, dialog, windowOf, fromStudio, destination, opened, saved, sidecar, tools = () => null, env = process.env }) {
   const choiceFile = () => path.join(app.getPath('userData'), 'ffmpeg.json');
   const renders = new Map();
   let looking = null;
@@ -59,14 +61,15 @@ function registerFfmpegExport({ app, ipcMain, dialog, windowOf, fromStudio, dest
   async function look() {
     const own = await chosen();
     if (own && await there(own)) { const formats = await encodersOf(own); if (formats?.length) return { file: own, formats, custom: true }; }
-    for await (const file of places()) {
+    for await (const file of places(env, await tools())) {
       if (!await there(file)) continue;
       const formats = await encodersOf(file);
       if (formats?.length) return { file, formats, custom: false };
     }
     return null;
   }
-  const found = () => looking ??= look();
+  // Set-up may bring one while the app is open, so only what was found is kept.
+  const found = async () => { const now = looking ??= look(), file = await now; if (!file && looking === now) looking = null; return file; };
   const check = event => { if (!fromStudio(event)) throw new Error('Export is unavailable.'); };
   const renderFor = (event, token) => {
     check(event);

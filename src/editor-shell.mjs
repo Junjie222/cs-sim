@@ -26,6 +26,8 @@ const writeStore = (name, value) => {
 const SEGMENT_LABELS = {
   rate: { 0.1: '0.1×', 0.25: '0.25×', 0.5: '0.5×', 1: '1×', 2: '2×', 4: '4×', 8: '8×' },
   'look-letterbox': { 0: 'Off', 1.85: '1.85', 2: '2', 2.39: '2.39' },
+  'cam-key-ease': { smooth: 'Smooth', ease: 'Ease', 'ease-in': 'In', 'ease-out': 'Out', linear: 'Linear', hold: 'Hold' },
+  'cam-rig': { own: 'Off', watch: 'Watch', follow: 'Follow', orbit: 'Orbit', eyes: 'Eyes', mount: 'Mount' },
   'cam-view': { pov: 'First', free: 'Free', follow: 'Third', wide: 'Wide' },
 };
 const CAMERA_NAMES = { pov: 'First person', follow: 'Third person', wide: 'Wide', free: 'Free cam', path: 'Camera path' };

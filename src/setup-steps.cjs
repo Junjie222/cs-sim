@@ -47,8 +47,11 @@ const LATER_STEAM = [12, 12];
 // and the largest model as the game's files give it. Reading a gun from the game takes more than 600 MB of memory.
 const LATER_SECONDS = { gun: 45, knife: 25, grenade: 25 }, laterWork = kind => (kind === 'gun' ? 350 : 120) * 1024 ** 2;
 // What the app offers: only what has been made for real from start to finish and looked at in the game. The tools on the command line make all of them.
-// A map or a gun is added here once it has passed.
-const OFFERED_MAPS = SETUP_MAPS.filter(map => ['de_mirage', 'de_dust2'].includes(map.code));
+// These maps, in this order: the most played ones first. One that does not pass is taken out by deleting its name here.
+const OFFERED = `de_mirage de_dust2 de_inferno de_nuke de_ancient de_anubis de_overpass de_train de_vertigo de_cache de_cbble cs_office cs_italy
+  de_ancient_night ar_shoots ar_shoots_night ar_baggage ar_pool_day`;
+const OFFERED_MAPS = OFFERED.split(/\s+/).filter(Boolean).map(code => SETUP_MAPS.find(map => map.code === code));
+// A gun is added here once it has passed.
 const OFFERED_WEAPONS = LATER_WEAPONS.filter(row => row.kind !== 'gun');
 const GLOVES = 'agents/models/shared/arms/glove_hardknuckle/glove_hardknuckle';
 const M4 = { 51: 'M4A4', 52: 'M4A1-S' };
@@ -135,26 +138,29 @@ const steamBytes = (maps, { shared = true, weapons = [] } = {}) => [...(shared ?
 /** What the maps and weapons take in the library when they are ready. */
 const setupKeptBytes = (maps, { shared = true, weapons = [] } = {}) => maps.reduce((sum, code) => sum + mapBytes(code).installed, shared ? SHARED_BYTES : 0) + weapons.reduce((sum, slot) => sum + LATER[slot][2] * MB, 0);
 
+/** What one map takes by itself: { download, size } in bytes and { seconds }, how long it takes to make. For the list a player picks from. */
+const mapCosts = code => ({ download: SIZES[code][0] * MB, size: mapBytes(code).installed, seconds: SECONDS.check + Object.values(mapSeconds(code)).reduce((sum, seconds) => sum + seconds, 0) });
+
 /**
- * The most disk space the maps and weapons need while they are made, over what the tools take. With `steam` the files of the game are fetched first and stay
- * until the end, with `kept` they are there already.
+ * The most disk space the maps and weapons need while they are made, over what the tools take. One map is made after the other. With `steam` the files of
+ * the game are fetched for each and deleted when it is ready, with `kept` those of the first are there already. The weapons come with the last one.
  */
 function setupFreeBytes(maps, { shared = true, steam = false, kept = false, weapons = [] } = {}) {
-  let installed = shared ? SHARED_BYTES : 0, most = shared ? SHARED_WORK : 0;
-  for (const code of maps) {
-    const { installed: size, work } = mapBytes(code);
-    most = Math.max(most, installed + work);
-    installed += size;
+  let there = 0, need = 0;
+  const turns = maps.length ? maps.map((code, index) => ({ code, own: shared && !index, slots: index === maps.length - 1 ? weapons : [] })) : [{ own: shared, slots: weapons }];
+  for (const [index, { code, own, slots }] of turns.entries()) {
+    const before = there;
+    let most = own ? there + SHARED_WORK : 0;
+    if (own) there += SHARED_BYTES;
+    const add = (size, work) => { most = Math.max(most, there + work); there += size; };
+    if (code) add(mapBytes(code).installed, mapBytes(code).work);
+    for (const slot of slots) add(LATER[slot][2] * MB, LATER[slot][2] * MB + laterWork(LATER_WEAPONS.find(row => row.slot === slot).kind));
+    const making = Math.max(most, there) + 500 * MB;
+    if (!steam || kept && !index) { need = Math.max(need, making); continue; }
+    const { pieces, folder } = steamBytes(code ? [code] : [], { shared: own, weapons: slots });
+    need = Math.max(need, before + pieces + folder + 64 * MB, folder + making);
   }
-  for (const slot of weapons) {
-    const size = LATER[slot][2] * MB;
-    most = Math.max(most, installed + size + laterWork(LATER_WEAPONS.find(row => row.slot === slot).kind));
-    installed += size;
-  }
-  const making = Math.max(most, installed) + 500 * MB;
-  if (!steam || kept) return making;
-  const { pieces, folder } = steamBytes(maps, { shared, weapons });
-  return Math.max(pieces + folder + 64 * MB, folder + making);
+  return need;
 }
 
 /**
@@ -320,4 +326,4 @@ function setupSteps({ game, library, work, scripts, tools, maps, weapons = [] })
   }
 }
 
-module.exports = { LATER_WEAPONS, NODE_SCRIPTS, OFFERED_MAPS, OFFERED_WEAPONS, SETUP_MAPS, laterInstalled, madeBySetup, mapInTheWay, mapInstalled, setupFreeBytes, setupKeptBytes, setupSteps, steamBytes, takesWeapons };
+module.exports = { LATER_WEAPONS, NODE_SCRIPTS, OFFERED_MAPS, OFFERED_WEAPONS, SETUP_MAPS, laterInstalled, madeBySetup, mapCosts, mapInTheWay, mapInstalled, setupFreeBytes, setupKeptBytes, setupSteps, steamBytes, takesWeapons };

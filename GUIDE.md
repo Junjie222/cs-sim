@@ -406,7 +406,7 @@ Its **Camera** tab shows where the camera is, how it turns, its lens and how fas
    | --- | --- |
    | MP4 video | Sharing. At most 15 minutes |
    | PNG frames | Editing elsewhere: a folder of numbered pictures, the sound, and `timing.json` with the time and camera of every frame |
-   | ProRes 422 HQ, DNxHR HQ, H.265 10-bit | Editing programs. These need ffmpeg on this computer; **Find ffmpeg…** points to it |
+   | ProRes 422 HQ, DNxHR HQ, H.265 10-bit | Editing programs. Made with your own ffmpeg, or else with the one set-up downloaded; **Find ffmpeg…** picks another |
 
 4. **Playback speed** plays the whole video slower or faster, from 0.1x to 2x. Slow motion for one part is in the Time tab. **Supersampling** draws larger and scales down for cleaner edges, and takes longer. **Game sound** puts the sound in.
 5. **HUD** says which parts of the HUD are in the video. **Edit** opens the HUD tab.

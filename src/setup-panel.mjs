@@ -41,12 +41,15 @@ const stepDetail = state => state.bytes ? `${stepText(state)}, ${sizeText(state.
 const isMissing = (row, state) => !row.installed && state?.maps?.[row.code] !== 'done';
 /** The second map of the list is offered as soon as the first is ready. After that the player picks one from the list. */
 const nextMap = (info, state) => state?.maps?.[info?.maps[0]?.code] === 'done' && info.maps[1] && isMissing(info.maps[1], state) ? info.maps[1] : undefined;
+const minutesText = seconds => seconds > 0 ? `${Math.ceil(seconds / 60)} min` : '';
 const nameOf = (info, code) => info?.maps.find(row => row.code === code)?.name ?? code;
 const readyNames = (info, state) => Object.keys(state?.maps ?? {}).filter(code => state.maps[code] === 'done').map(code => nameOf(info, code));
 // Maps that were waited for and are there now. One that was there from the start is no news.
 const newlyReady = (before, after) => Object.keys(after?.maps ?? {}).filter(code => after.maps[code] === 'done' && (before?.maps?.[code] ?? 'done') !== 'done');
 const newGuns = (before, after) => gunsOf(after, 'done').filter(slot => (before?.weapons?.[slot] ?? 'done') !== 'done');
-const MAP_WORDS = { waiting: 'Waiting', building: 'In progress', done: 'Ready to play' };
+/** "Mirage and Nuke", and "5 maps" when the names would fill a line. */
+const mapText = names => names.length > 3 ? `${names.length} maps` : listText(names);
+const MAP_WORDS = { waiting: 'Waiting', building: 'In progress', done: 'Ready to play', failed: 'Not made' };
 const GUN_WORDS = { waiting: 'Waiting', building: 'In progress', done: 'Ready', failed: 'Not made' };
 
 const gunsOf = (state, ...steps) => Object.keys(state?.weapons ?? {}).filter(slot => steps.includes(state.weapons[slot])).map(Number);
@@ -61,94 +64,48 @@ const doing = state => forGuns(state) ? 'Adding weapons' : 'Setting up maps';
 const NO_ROOM = 'There may not be enough room on this drive. Free up some space first.';
 const LATER = 'If you close cs-sim, the work stops, and you can go on later.';
 const STEAM_HERE = 'Nothing from Steam, the files are here already';
+const AS_READY = 'You can play a map as soon as it is ready.';
+/** The parts of the list, as the lobby names them. */
+const MAP_KINDS = [{ label: 'Maps', has: code => !code.startsWith('ar_') }, { label: 'Arms race', has: code => code.startsWith('ar_') }];
 
 /**
  * What the open panel says.
- *   mode      'looking' (for the game), 'offer' (it was found), 'steam' (it was not: its files can be downloaded), 'weapons' (a list to pick from,
- *             from the game or from Steam), 'job' (running, stopped or done)
+ *   mode      'looking' (for the game), 'offer' (it was found), 'steam' (it was not: its files can be downloaded), 'add' (more maps for the running
+ *             job), 'weapons' (a list to pick from, from the game or from Steam), 'job' (running, stopped or done)
  *   info      what window.studio.setup.info() answered for the chosen maps
  *   found     the finder's last answer: { ok, folder } or { ok: false, reason, message }
  *   chosen    Set of the ticked map codes
- *   unfolded  the other maps are listed too, to tick several (only from an installed game: from Steam it is one map at a time)
+ *   unfolded  all maps are listed, to tick others or several. A new player sees only the first one
  *   state     the job's state
  *   waiting   'start' or 'cancel' while the main process has not answered yet
  *   canClose  the maps behind the panel are worth going back to
  *   guns      Set of the ticked weapons, by their slots
  *   inBuy     the panel is in the buy menu, so a map is open
  *   kinds     how the weapons are grouped: [{ label, has(slot) }]
- * Returns { key, title, text, facts: [{ label, value, action, warn }], picks: [{ code, name, on }], groups: [{ label, rows }], maps: [{ code, name, note }],
- * bar, after, actions }. `picks` belong below the first fact, `groups` (their rows are picks with a note) above all facts.
+ * Returns { key, title, text, facts: [{ label, value, links, warn }], groups: [{ label, rows: [{ slot or code, name, note, on, disabled }] }],
+ * maps: [{ code, name, note }], bar, after, actions }. `groups` are lists to tick, above all facts.
  * `key` changes when the panel has other parts, not only other words.
  */
 export function setupView({ mode, info, found, chosen = new Set(), unfolded = false, state, waiting = '', canClose = false, guns = new Set(), inBuy = false, kinds }) {
   const back = inBuy ? 'Back to your weapons' : 'Back to the maps';
   if (mode === 'weapons') return weaponsView({ info, found, state, waiting, guns, inBuy, kinds });
   if (mode === 'looking') return { key: 'looking', title: 'Looking for Counter-Strike 2', text: 'This takes a moment.', actions: [{ id: 'close', label: 'Cancel' }] };
-  const adding = info?.maps.some(row => row.installed), only = chosen.size === 1 && nameOf(info, [...chosen][0]);
-  const offerTitle = `${adding ? 'Add' : 'Set up'} ${only || 'maps'}`;
-  const others = info?.maps.some(row => !row.installed && !chosen.has(row.code));
-  const wantsExtras = only && info.maps.some(row => chosen.has(row.code) && row.extras);
-  const withShared = names => `${names}, the common guns, one player for each side, sounds`;
-  const room = Number.isFinite(info?.diskFree) ? `, ${sizeText(info.diskFree)} free` : '';
-  // The way to the weapons is here too, for a library that can take them.
-  const toGuns = missingGuns(info, state).length ? [{ id: 'weapons', label: 'Add weapons instead' }] : [];
-  if (mode === 'steam') {
-    const { bytes = 0, have = 0, raw = false, other = false, shared = true, freeBytes, keptBytes } = info.steam ?? {}, more = have > 0 || !bytes;
-    const short = Number.isFinite(info.diskFree) && freeBytes > info.diskFree;
-    const why = ['no-steam', 'no-cs2'].includes(found?.reason) || !found?.message ? 'CS2 was not found on this computer.' : found.message;
-    const from = bytes > 0 ? `About ${sizeText(bytes)} from Steam${have > 0 ? `, ${sizeText(have)} of it is here already` : ''}` : STEAM_HERE;
-    const tools = info.bytes > 0 ? `${more ? '. Also' : ', and'} ${sizeText(info.bytes)} of free tools` : '';
-    const facts = [
-      { label: 'Files', value: wantsExtras ? 'The pictures and sounds that are still missing' : shared ? withShared(only) : `Only ${only}. The guns, players and sounds are here already`,
-        ...(others && { action: { id: 'list', label: 'Choose another map' } }) },
-      { label: 'Download', value: `${from}${tools}${other ? '. What came for something else goes when this one is ready' : ''}`, ...(raw && { action: { id: 'discard', label: other ? 'Delete it now' : 'Delete what is here' } }) },
-      { label: 'Disk space', value: freeBytes >= 0 ? `${sizeText(freeBytes)} while it works, ${sizeText(keptBytes)} afterwards${room}` : '', warn: short },
-      { label: 'Time', value: info.seconds > 0 ? `${durationText(info.seconds)} to make the map${bytes > 0 ? ' after the download' : ''}, longer on a slower computer` : '' },
-    ].filter(fact => fact.value);
-    // Steam may have it ready soon, or its drive only has to be connected.
-    const again = ['updating', 'missing-files', 'away'].includes(found?.reason);
-    return { key: `steam ${facts.map(fact => fact.label)} ${raw} ${other} ${others} ${again} ${toGuns.length}`, title: offerTitle,
-      text: `${why} ${again ? 'Or ' : ''}cs-sim can download the files it needs from Steam, without an account. They come from Valve's servers and stay on this PC.`, facts,
-      after: short ? NO_ROOM : LATER, warn: short,
-      actions: [{ id: 'steam', label: waiting === 'start' ? 'Starting' : raw && !other ? 'Continue' : 'Download from Steam', primary: true, disabled: !chosen.size || waiting === 'start' },
-        { id: 'folder', label: 'I have CS2, choose its folder' }, ...(again ? [{ id: 'look', label: 'Look again' }] : []), { id: 'close', label: 'Cancel' }, ...toGuns] };
-  }
-  if (mode === 'offer') {
-    // What the game does not have is not offered. One that was picked in the list is named.
-    const absent = found.absent ?? [], wanted = [...chosen].filter(code => !absent.includes(code)), lost = [...chosen].filter(code => absent.includes(code));
-    const free = info.maps.filter(row => (!row.installed || row.extras) && !absent.includes(row.code)), foldable = free.some(row => !chosen.has(row.code)) || free.length > 1;
-    const picks = unfolded ? free.map(({ code, name }) => ({ code, name, on: chosen.has(code) })) : [];
-    const none = !wanted.length, names = wanted.length > 3 ? `${wanted.length} maps` : listText(wanted.map(code => nameOf(info, code)));
-    const short = !none && Number.isFinite(info.diskFree) && info.freeBytes > info.diskFree;
-    const facts = [
-      { label: 'Maps', value: none ? 'None chosen' : wantsExtras ? 'The pictures and sounds that are still missing' : info.steam?.shared ? withShared(names) : names,
-        ...(foldable && { action: { id: 'more', label: unfolded ? 'Hide the list' : 'More maps' } }) },
-      ...none ? [] : [{ label: 'Download', value: info.bytes > 0 ? `${sizeText(info.bytes)} of free tools that make the maps` : '' },
-      { label: 'Disk space', value: `${sizeText(info.freeBytes)} needed${room}`, warn: short },
-      { label: 'Time', value: info.seconds > 0 ? `${durationText(info.seconds)}, longer on a slower computer` : '' }],
-    ].filter(fact => fact.value);
-    return { key: `offer ${facts.map(fact => fact.label)} ${foldable} ${unfolded} ${picks.map(row => row.code)} ${toGuns.length}`, title: offerTitle,
-      text: lost.length ? `CS2 was found in ${found.folder}, but this version of it does not have ${listText(lost.map(code => nameOf(info, code)))}.`
-        : `CS2 was found in ${found.folder}. ${info.bytes > 0 ? 'Nothing of the game' : 'Nothing'} has to be downloaded. cs-sim only reads the folder and changes nothing in it.`,
-      facts, picks,
-      after: short ? NO_ROOM : none ? '' : `You can play a map as soon as it is ready. ${LATER}`, warn: short,
-      actions: [{ id: 'start', label: waiting === 'start' ? 'Starting' : offerTitle, primary: true, disabled: none || waiting === 'start' },
-        { id: 'folder', label: 'Choose another folder' }, { id: 'close', label: 'Cancel' }, ...toGuns] };
-  }
+  if (mode !== 'job') return mapsView({ mode, info, found, chosen, unfolded, state, waiting });
   const maps = [...Object.entries(state.maps ?? {}).map(([code, step]) => ({ code, name: nameOf(info, code),
-    note: step === 'done' ? MAP_WORDS.done : isRunning(state) ? MAP_WORDS[step] ?? '' : 'Not finished' })),
+    note: ['done', 'failed'].includes(step) || isRunning(state) ? MAP_WORDS[step] ?? '' : 'Not finished' })),
   ...Object.entries(state.weapons ?? {}).map(([slot, step]) => ({ code: `weapon-${slot}`, name: gunNames(info, [Number(slot)])[0],
     note: ['done', 'failed'].includes(step) || isRunning(state) ? GUN_WORDS[step] ?? '' : 'Not finished' }))];
   const close = canClose || inBuy ? [{ id: 'close', label: back }] : [], arms = forGuns(state);
   const pick = Object.keys(state.weapons ?? {}).length && missingGuns(info, state).some(row => !['waiting', 'building'].includes(state.weapons[row.slot])) ? [{ id: 'weapons', label: 'More weapons' }] : [];
   if (isRunning(state)) {
+    if (!arms && !inBuy && info?.maps.some(row => isMissing(row, state) && !['waiting', 'building'].includes(state.maps[row.code]))) pick.unshift({ id: 'maps', label: 'More maps' });
     // Nobody waits for a bar that does not move.
     const label = state.held ? 'Waiting until you are back in the lobby' : stepDetail(state);
-    return { key: `job ${maps.map(row => row.code)} ${canClose} ${pick.length} ${inBuy}`, title: doing(state), maps,
+    return { key: `job ${maps.map(row => row.code)} ${canClose} ${pick.map(action => action.id)} ${inBuy}`, title: doing(state), maps,
       text: state.message || (arms && inBuy ? `${state.phase === 'fetching' ? 'The download goes on while you play. ' : ''}${WHEN}` : ''),
       // While it downloads, the MB are those of the download and the bar is that of the whole work.
       bar: { value: fraction(state), label, side: progressText(`${Math.floor(fraction(state) * 100)}${state.phase === 'fetching' ? '% in all' : '%'}`, timeLeftText(state.secondsLeft)) },
-      after: arms ? `${inBuy ? '' : `${WAITS} `}${LATER}` : `You can play a map as soon as it is ready. ${LATER}`,
+      after: arms ? `${inBuy ? '' : `${WAITS} `}${LATER}` : `${AS_READY} ${LATER}`,
       actions: [...close, ...pick, { id: 'cancel', label: waiting === 'cancel' ? 'Stopping' : 'Cancel', disabled: waiting === 'cancel' }] };
   }
   if (isStopped(state)) {
@@ -159,8 +116,8 @@ export function setupView({ mode, info, found, chosen = new Set(), unfolded = fa
     const refused = failed && state.reason === 'steam-refused';
     // This version of the game does not have the map, so trying again is no use.
     const again = failed && state.reason === 'no-map' ? { id: 'list', label: 'Choose another map', primary: true } : { id: 'continue', label: waiting === 'start' ? 'Starting' : begun && !refused ? 'Continue' : 'Try again', primary: !refused, disabled: waiting === 'start' };
-    // Weapons that did not work out are not finished by going on.
-    const left = !arms || gunsOf(state, 'waiting', 'building').length > 0;
+    // What did not work out is not finished by going on.
+    const steps = Object.values(arms ? state.weapons : state.maps ?? {}), left = steps.some(step => ['waiting', 'building'].includes(step)) || !steps.includes('failed');
     if (!left && again.id === 'continue') again.label = waiting === 'start' ? 'Starting' : 'Try again';
     return { key: `stopped ${maps.map(row => row.code)} ${again.id} ${Boolean(state.log)} ${canClose} ${refused} ${Boolean(state.raw)} ${inBuy}`, title: failed ? `${doing(state)} did not finish` : `${doing(state)} was stopped`,
       text: (failed && state.message) || '', maps, after: begun && left && again.id === 'continue' ? 'What is finished is kept. Continue goes on from there.' : '',
@@ -168,12 +125,59 @@ export function setupView({ mode, info, found, chosen = new Set(), unfolded = fa
         ...(state.log ? [{ id: 'log', label: 'Open log' }] : []), ...(state.raw ? [{ id: 'discard', label: 'Delete the downloaded files' }] : []), { id: 'close', label: canClose || inBuy ? back : 'Close' }] };
   }
   const ready = readyNames(info, state), arrived = gunsOf(state, 'done');
-  return { key: `done ${inBuy}`, title: ready.length ? 'The maps are ready' : 'The weapons are ready', text: [listText([...ready, ...gunNames(info, arrived)]), gunsOf(state, 'failed').length && state.message].filter(Boolean).join('. '),
+  return { key: `done ${inBuy}`, title: ready.length ? 'The maps are ready' : 'The weapons are ready', text: [listText([...ready.length > 3 ? [mapText(ready)] : ready, ...gunNames(info, arrived)]), gunsOf(state, 'failed').length && state.message].filter(Boolean).join('. '),
     actions: [{ id: 'close', label: back }] };
 }
 
 const WHEN = 'The weapons are made when you are back in the lobby, so that nothing slows the round down.';
 const WAITS = 'No weapon is made while you play.';
+
+/** What the ticked maps take, and all maps to tick others. While something is made they are added to it. */
+function mapsView({ mode, info, found, chosen, unfolded, state, waiting }) {
+  const running = mode === 'add', steam = running ? Boolean(state?.steam) : mode === 'steam';
+  // What the game does not have is not offered. One that was picked in the list is named.
+  const absent = steam ? [] : found?.absent ?? [], wanted = [...chosen].filter(code => !absent.includes(code)), lost = [...chosen].filter(code => absent.includes(code));
+  const busy = row => running && ['waiting', 'building'].includes(state?.maps?.[row.code]), there = row => running ? !isMissing(row, state) : row.installed && !row.extras;
+  const listed = info.maps.filter(row => !absent.includes(row.code)), free = listed.filter(row => !there(row) && !busy(row));
+  const none = !wanted.length, only = wanted.length === 1 && nameOf(info, wanted[0]), names = mapText(wanted.map(code => nameOf(info, code)));
+  const foldable = unfolded || free.some(row => !chosen.has(row.code)) || free.length > 1, allOn = free.every(row => chosen.has(row.code));
+  const groups = unfolded ? MAP_KINDS.map(({ label, has }) => ({ label, rows: listed.filter(row => has(row.code)).map(row => ({ code: row.code, name: row.name,
+    note: busy(row) ? MAP_WORDS[state.maps[row.code]] : there(row) ? 'Installed' : [sizeText(steam ? row.download : row.size), minutesText(row.seconds)].filter(Boolean).join(', '),
+    on: busy(row) || there(row) || chosen.has(row.code), disabled: busy(row) || there(row) })) })).filter(group => group.rows.length) : [];
+  const { bytes = 0, have = 0, raw = false, other = false, shared = steam, freeBytes, keptBytes } = info.steam ?? {}, more = have > 0 || !bytes, left = steam && raw && !running;
+  const need = steam ? freeBytes : info.freeBytes, short = !none && Number.isFinite(info.diskFree) && need > info.diskFree;
+  const room = Number.isFinite(info.diskFree) ? `, ${sizeText(info.diskFree)} free` : '';
+  const withShared = `${names}, the common guns, one player for each side, sounds`;
+  const from = bytes > 0 ? `About ${sizeText(bytes)} from Steam${have > 0 ? `, ${sizeText(have)} of it is here already` : ''}` : STEAM_HERE;
+  const tools = info.bytes > 0 && !running ? `${more ? '. Also' : ', and'} ${sizeText(info.bytes)} of free tools` : '';
+  const what = none ? 'None chosen' : info.maps.some(row => only && chosen.has(row.code) && row.extras) ? 'The pictures and sounds that are still missing' : shared ? withShared
+    : !steam || running ? names : `${only ? `Only ${only}` : names}. The guns, players and sounds are here already`;
+  const time = !(info.seconds > 0) ? '' : !steam ? durationText(info.seconds) : only ? `${durationText(info.seconds)} to make the map${bytes > 0 ? ' after the download' : ''}` : `${durationText(info.seconds)} to make the maps${bytes > 0 ? ', and the downloads on top' : ''}`;
+  const facts = [
+    { label: steam ? 'Files' : 'Maps', value: what, links: [...foldable ? [{ id: 'more', label: unfolded ? 'Hide the list' : 'More maps' }] : [], ...unfolded && free.length > 1 ? [{ id: 'all', label: allOn ? 'Pick none' : 'Pick all' }] : []] },
+    ...none ? [] : [{ label: 'Download', value: !steam ? info.bytes > 0 && !running ? `${sizeText(info.bytes)} of free tools that make the maps` : '' : `${from}${tools}${left && other ? `. What came for something else goes when ${only ? 'this one is' : 'these are'} ready` : ''}`,
+      links: left ? [{ id: 'discard', label: other ? 'Delete it now' : 'Delete what is here' }] : [] },
+    { label: 'Disk space', value: !(need >= 0) ? '' : steam ? `${sizeText(need)} while it works, ${sizeText(keptBytes)} afterwards${room}` : `${sizeText(need)} needed${room}`, warn: short },
+    { label: 'Time', value: time && `${time}, longer on a slower computer` }],
+  ].filter(fact => fact.value);
+  const title = `${info.maps.some(row => row.installed) || running ? 'Add' : 'Set up'} ${only || 'maps'}`;
+  const beside = unfolded ? steam ? 'Beside each map is its download and about how long it takes to make.' : 'Beside each map is the room it takes and about how long it takes to make.' : '';
+  // Steam may have it ready soon, or its drive only has to be connected.
+  const again = mode === 'steam' && ['updating', 'missing-files', 'away'].includes(found?.reason);
+  const why = ['no-steam', 'no-cs2'].includes(found?.reason) || !found?.message ? 'CS2 was not found on this computer.' : found.message;
+  const text = running ? '' : steam ? `${why} ${again ? 'Or ' : ''}cs-sim can download the files it needs from Steam, without an account. They come from Valve's servers and stay on this PC.`
+    : lost.length ? `CS2 was found in ${found.folder}, but this version of it does not have ${listText(lost.map(code => nameOf(info, code)))}.`
+    : `CS2 was found in ${found.folder}. ${info.bytes > 0 ? 'Nothing of the game' : 'Nothing'} has to be downloaded. cs-sim only reads the folder and changes nothing in it.`;
+  // The way to the weapons is here too, for a library that can take them.
+  const toGuns = !running && missingGuns(info, state).length ? [{ id: 'weapons', label: 'Add weapons instead' }] : [];
+  const main = (id, label) => ({ id, label: waiting === 'start' ? 'Starting' : label, primary: true, disabled: none || waiting === 'start' }), close = label => ({ id: 'close', label });
+  return { key: `${mode} ${facts.map(fact => [fact.label, fact.links?.map(link => link.id)])} ${groups.map(group => group.rows.map(row => [row.code, row.disabled]))} ${other} ${again} ${toGuns.length}`, title,
+    text: [text, beside].filter(Boolean).join(' '), facts, ...(unfolded && { groups }), warn: short,
+    after: short ? NO_ROOM : none ? '' : running ? `${only ? 'It comes' : 'They come'} after what is being made now.` : steam && only ? LATER : `${AS_READY} ${LATER}`,
+    actions: running ? [main('queue', only ? 'Add it too' : 'Add them too'), close('Back to the maps')]
+      : steam ? [main('steam', raw && !other ? 'Continue' : 'Download from Steam'), { id: 'folder', label: 'I have CS2, choose its folder' }, ...(again ? [{ id: 'look', label: 'Look again' }] : []), close('Cancel'), ...toGuns]
+      : [main('start', title), { id: 'folder', label: 'Choose another folder' }, close('Cancel'), ...toGuns] };
+}
 
 /** The weapons that are not there, to tick several. */
 function weaponsView({ info, found, state, waiting, guns, inBuy, kinds = [{ label: 'Weapons', has: () => true }] }) {
@@ -192,7 +196,7 @@ function weaponsView({ info, found, state, waiting, guns, inBuy, kinds = [{ labe
   const facts = [
     { label: 'Weapons', value: picked.length ? gunText(info, picked) : '' },
     { label: 'Download', value: !some ? '' : steam ? `${from}${tools && `. Also ${tools}`}${left && other ? '. What came for something else goes when this is ready' : ''}` : tools,
-      ...(left && { action: { id: 'discard', label: other ? 'Delete it now' : 'Delete what is here' } }) },
+      ...(left && { links: [{ id: 'discard', label: other ? 'Delete it now' : 'Delete what is here' }] }) },
     { label: 'Disk space', value: some && need >= 0 ? `${sizeText(need)} while it works, ${sizeText(keptBytes)} afterwards${room}` : '', warn: short },
     { label: 'Time', value: some && info.seconds > 0 ? `${durationText(info.seconds)} to make ${only ? 'it' : 'them'}, longer on a slower computer` : '' },
   ];
@@ -221,10 +225,11 @@ export function buyNote({ info, state }) {
 export function setupLine({ info, state }) {
   // Begun before the app was started again. A map that was begun then is gone on with alone, so the weapons are named again when it is ready.
   const begun = ['idle', 'done'].includes(state?.phase) ? (info?.weapons ?? []).filter(row => row.unfinished && !state.weapons?.[row.slot]).map(row => row.slot) : [];
-  const half = state?.phase === 'idle' ? [...(info?.maps ?? []).filter(row => row.unfinished).map(row => row.name), ...begun.length > 3 ? [gunText(info, begun)] : gunNames(info, begun)] : [];
-  if (half.length) return { text: `${listText(half)} ${half.length > 1 || begun.length > 1 ? 'are' : 'is'} not finished yet.`, actions: [{ id: 'resume', label: 'Continue' }] };
+  const open = (info?.maps ?? []).filter(row => row.unfinished).map(row => row.name);
+  const half = state?.phase === 'idle' ? [...open.length > 3 ? [mapText(open)] : open, ...begun.length > 3 ? [gunText(info, begun)] : gunNames(info, begun)] : [];
+  if (half.length) return { text: `${listText(half)} ${open.length + begun.length > 1 ? 'are' : 'is'} not finished yet.`, actions: [{ id: 'resume', label: 'Continue' }] };
   if (state?.phase === 'idle' && info?.maps.some(row => row.extras)) return { text: 'Some pictures and sounds of the maps are not finished yet.', actions: [{ id: 'resume', label: 'Continue' }] };
-  const ready = listText(readyNames(info, state));
+  const ready = mapText(readyNames(info, state));
   if (isRunning(state)) {
     return { text: `${doing(state)}. ${stepText(state)}, ${progressText(`${Math.floor(fraction(state) * 100)}%`, timeLeftText(state.secondsLeft))}.`, actions: [{ id: 'show', label: 'Show' }] };
   }
@@ -331,7 +336,7 @@ export function createSetupPanel({ api, root, line, live, onChange = () => {}, o
 
   function build(view) {
     const nodes = [];
-    parts = { facts: new Map(), checks: new Map(), rows: new Map(), notes: new Map(), actions: new Map() };
+    parts = { facts: new Map(), rows: new Map(), notes: new Map(), actions: new Map() };
     const button = ({ id, label, primary }, className = '') => {
       const node = el('button', primary ? 'primary' : className, label);
       node.type = 'button';
@@ -367,18 +372,20 @@ export function createSetupPanel({ api, root, line, live, onChange = () => {}, o
     if (view.groups) {
       const groups = el('div', 'setup-groups');
       for (const { label, rows } of view.groups) {
-        const list = el('ul', 'setup-picks');
+        // The note of a map has two parts, so there are two columns of them.
+        const list = el('ul', rows[0].code ? 'setup-picks is-wide' : 'setup-picks');
         list.setAttribute('aria-label', label);
-        for (const { slot, name } of rows) {
-          const item = el('li'), row = el('label'), box = el('input'), note = el('span', 'setup-note');
+        for (const { slot, code, name } of rows) {
+          const item = el('li'), row = el('label'), box = el('input'), note = el('span', 'setup-note'), ticked = code ? chosen : guns;
           box.type = 'checkbox';
-          box.dataset.setupWeapon = String(slot);
+          if (code) box.dataset.setupMap = code; else box.dataset.setupWeapon = String(slot);
           box.onchange = () => {
-            if (box.checked) guns.add(slot); else guns.delete(slot);
+            if (box.checked) ticked.add(code ?? slot); else ticked.delete(code ?? slot);
+            if (code) for (const lost of found?.absent ?? []) chosen.delete(lost);
             draw();
             void count();
           };
-          parts.rows.set(slot, { box, note });
+          parts.rows.set(String(code ?? slot), { box, note });
           row.append(box, el('span', 'setup-map', name), note);
           item.append(row);
           list.append(item);
@@ -387,38 +394,16 @@ export function createSetupPanel({ api, root, line, live, onChange = () => {}, o
       }
       nodes.push(groups);
     }
-    const pickList = () => {
-      const place = el('dd'), list = el('ul', 'setup-picks');
-      list.setAttribute('aria-label', 'Maps to make');
-      for (const { code, name } of view.picks) {
-        const item = el('li'), label = el('label'), box = el('input');
-        box.type = 'checkbox';
-        box.dataset.setupMap = code;
-        box.onchange = () => {
-          if (box.checked) chosen.add(code); else chosen.delete(code);
-          for (const lost of found?.absent ?? []) chosen.delete(lost);
-          draw();
-          void count();
-        };
-        parts.checks.set(code, box);
-        label.append(box, el('span', '', name));
-        item.append(label);
-        list.append(item);
-      }
-      place.append(list);
-      return place;
-    };
     if (view.facts) {
       const list = el('dl', 'setup-facts');
-      for (const { label, action } of view.facts) {
+      for (const { label, links = [] } of view.facts) {
         const value = el('dd');
         const words = el('span');
         value.append(words);
-        if (action) value.append(button(action, 'setup-link'));
+        value.append(...links.map(link => button(link, 'setup-link')));
         const term = el('dt', '', label);
         parts.facts.set(label, { term, value, words });
         list.append(term, value);
-        if (view.picks?.length && parts.facts.size === 1) list.append(pickList());
       }
       nodes.push(list);
     }
@@ -451,14 +436,14 @@ export function createSetupPanel({ api, root, line, live, onChange = () => {}, o
       parts.bar.setAttribute('aria-valuetext', `${view.bar.label}. ${view.bar.side}`);
     }
     for (const { code, note } of view.maps ?? []) setText(parts.notes.get(code), note);
-    for (const { code, on } of view.picks ?? []) parts.checks.get(code).checked = on;
-    for (const { slot, note, on, disabled } of view.groups?.flatMap(group => group.rows) ?? []) {
-      const row = parts.rows.get(slot);
+    for (const { slot, code, note, on, disabled } of view.groups?.flatMap(group => group.rows) ?? []) {
+      const row = parts.rows.get(String(code ?? slot));
       setText(row.note, note);
       row.box.checked = on;
       row.box.disabled = disabled;
     }
-    for (const { label, value, warn } of view.facts ?? []) {
+    for (const { label, value, warn, links = [] } of view.facts ?? []) {
+      for (const link of links) setText(parts.actions.get(link.id), link.label);
       const fact = parts.facts.get(label);
       setText(fact.words, value);
       fact.term.hidden = fact.value.hidden = !value;
@@ -478,12 +463,12 @@ export function createSetupPanel({ api, root, line, live, onChange = () => {}, o
     if (mode) {
       const view = setupView({ mode, info, found, chosen, unfolded, state, waiting, canClose: hasMaps, guns, inBuy: box !== root, kinds });
       if (view.key !== drawnKey) {
-        const inside = box.contains(document.activeElement), slot = inside ? document.activeElement.dataset.setupWeapon : undefined;
+        const inside = box.contains(document.activeElement), { setupWeapon, setupMap } = inside ? document.activeElement.dataset : {};
         drawnKey = view.key;
         build(view);
         patch(view);
         // The pressed button is gone: the keyboard goes on from the new panel's title, or from the same box of the list.
-        const same = parts.rows.get(Number(slot))?.box;
+        const same = parts.rows.get(setupMap ?? setupWeapon)?.box;
         if (inside) (same && !same.disabled ? same : parts.title).focus({ preventScroll: true });
       } else patch(view);
     }
@@ -540,10 +525,9 @@ export function createSetupPanel({ api, root, line, live, onChange = () => {}, o
     const next = await (arming && maps ? api.info([], [...guns]) : api.info(maps ?? undefined)).catch(() => null);
     if (mine === asked && next?.available) { info = next; draw(); }
   }
-  /** The game was found or not. From Steam it is one map at a time: the next one is offered when the first is ready. */
+  /** The game was found or not. */
   async function decide(next, still = () => true) {
     found = next;
-    if (!next.ok) chosen = new Set([...chosen].slice(0, 1));
     await count();
     if (still() && mode) show(arming ? 'weapons' : next.ok ? 'offer' : 'steam');
   }
@@ -577,6 +561,7 @@ export function createSetupPanel({ api, root, line, live, onChange = () => {}, o
         dismissed = false;
         if (!isRunning(state)) show(isStopped(state) ? 'job' : null);
         else if (mode === 'weapons') show('job');
+        else if (mode === 'add') { show('job'); onChange(); }
         guns.clear();
         if (state.phase === 'done') onReady();
       }
@@ -601,14 +586,16 @@ export function createSetupPanel({ api, root, line, live, onChange = () => {}, o
     speak(spokenChange(before, state, info));
     // A finished map makes way for itself: the maps come back, and the line tells about the rest.
     if (box !== root) { if (ended && mode === 'weapons') show('job'); }
+    // The maps that were just being picked for it are a work of their own now.
+    else if (ended && mode === 'add') void look();
     else if ((made && mode === 'job') || (ended && state.phase === 'done')) show(null);
     if (began || ended) onChange();
     // What is installed now, and what the next map takes.
     if (ended && state.phase === 'done') void count(null);
     draw();
     if (made) onReady();
-    // Steps that belong to no map come before the first one, which brings everything, or between two maps.
-    if (before.phase === 'building' && !before.map && (state.map || state.phase === 'done') && Object.values(before.maps).includes('done')) onFiles();
+    // Pictures and sounds that all maps share are made after the first one.
+    if (before.extras && !state.extras) onFiles();
     if (ended) readAgain();
   }
   /** The page has to start again to see new weapons. Once for all of them, and at the latest when the player is back in the lobby. */
@@ -628,7 +615,16 @@ export function createSetupPanel({ api, root, line, live, onChange = () => {}, o
     look,
     start: () => start({ folder: found.folder, maps: [...chosen].filter(code => !found.absent?.includes(code)) }),
     more() { unfolded = !unfolded; draw(); parts.actions.get('more')?.focus({ preventScroll: true }); },
+    all() {
+      const free = [...parts.rows].filter(([, { box }]) => !box.disabled).map(([code]) => code);
+      chosen = new Set(free.every(code => chosen.has(code)) ? [] : free);
+      draw();
+      parts.actions.get('all')?.focus({ preventScroll: true });
+      void count();
+    },
     list() { actions.close(); onList(); },
+    maps() { chosen = new Set(); arming = false; unfolded = true; show('add'); focusTitle(); void count(); },
+    queue: () => start({ maps: [...chosen] }),
     weapons: () => openGuns(),
     guns: () => start({ ...(isRunning(state) ? {} : found?.ok ? { folder: found.folder } : { steam: true }), weapons: [...guns] }),
     steam: () => start({ steam: true, maps: [...chosen] }),
@@ -660,8 +656,17 @@ export function createSetupPanel({ api, root, line, live, onChange = () => {}, o
   async function open(wanted) {
     if (!info) return;
     arming = false;
-    if (isRunning(state)) { show('job'); focusTitle(); return; }
-    chosen = new Set(info.maps.filter(row => (!row.installed || row.extras) && wanted(row)).map(row => row.code));
+    const rows = info.maps.filter(row => (!row.installed || row.extras) && wanted(row));
+    if (isRunning(state)) {
+      // One that is not among those of the job can be added to it.
+      const fresh = rows.filter(row => ['failed', undefined].includes(state.maps?.[row.code]));
+      if (fresh.length) { run += 1; chosen = new Set(fresh.map(row => row.code)); unfolded = false; }
+      show(fresh.length ? 'add' : 'job');
+      focusTitle();
+      if (fresh.length) await count();
+      return;
+    }
+    chosen = new Set(rows.map(row => row.code));
     unfolded = false;
     const looked = look();
     focusTitle();
@@ -696,8 +701,10 @@ export function createSetupPanel({ api, root, line, live, onChange = () => {}, o
     /** A map is being made, or was when the job stopped: its pack is not whole yet. `id` is the catalogue's. */
     making: id => (info?.maps ?? []).some(row => row.id === id && (state.maps?.[row.code] ?? (row.unfinished ? 'building' : 'done')) !== 'done'),
     makes: id => (info?.maps ?? []).some(row => row.id === id),
-    /** Opens the panel for one map code. Without one for a map that was begun, or the first that is missing: a new player starts with one and picks more when they want them. */
-    show: code => open(row => row === (code ? info.maps.find(other => other.code === code) : info.maps.find(other => other.unfinished) ?? info.maps.find(other => !other.installed))),
+    /** Something is being picked: starting the page again would lose it. */
+    get picking() { return ['offer', 'steam', 'add', 'weapons'].includes(mode); },
+    /** Opens the panel for one map code. Without one for the maps that were begun, or the first that is missing: a new player starts with one and picks more when they want them. */
+    show: code => open(row => code ? row.code === code : info.maps.some(other => other.unfinished) ? row.unfinished : row === info.maps.find(other => !other.installed)),
     /** The buy menu's places: { row, button, note } is its line, `host` where the list is drawn, open(on) makes room for it. */
     attachBuy(places) {
       buy = { ...places, map: null };

@@ -5,6 +5,9 @@
 import { DEFAULT_HUD_STYLE, HUD_STYLES } from './hud-style.mjs';
 import { isCounterStrikeMap } from './viewmodel-motion.mjs';
 
+// Legacy packs can still be read for old takes, but never populate the cs-sim lobby.
+export const lobbyMaps = maps => maps.filter(row => row.external);
+
 export const DEFAULT_MOVEMENT = 'csgo-kz';
 
 /** Whether one of the catalogue's maps that are installed is a Valorant one. */

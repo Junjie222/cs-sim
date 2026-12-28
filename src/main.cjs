@@ -662,6 +662,7 @@ app.whenReady().then(() => {
   }
   const ffmpegExport = registerFfmpegExport({ app, ipcMain, dialog, fromStudio, destination: renderDestination, sidecar: writeLookSidecar,
     windowOf: event => BrowserWindow.fromWebContents(event.sender), saved: file => { lastSavedPath = file; },
+    tools: async () => path.join(await libraryFolder(app.getPath('documents')), 'setup', 'tools'),
     opened(file, on) { ffmpegFiles[on ? 'add' : 'delete'](file); listOpenRenders(); } });
   ipcMain.handle('video-stream-open', async (event, { name, extension, quick, beside } = {}) => {
     if (!fromStudio(event) || (extension !== 'mp4' && extension !== 'webm')) throw new Error('Save is unavailable.');

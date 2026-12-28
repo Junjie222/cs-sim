@@ -13,13 +13,12 @@
   <main id="main-menu" class="lobby lobby-cs2">
     <header class="lobby-nav">
       <div class="brand-lockup">
-        <img class="brand-mark" src="assets/icon.svg" alt="" width="28" height="28">
         <h1>cs-sim</h1>
       </div>
       <!-- The old game tab: tools/smoke still clicks it before it looks for a map. -->
       <button id="lobby-game-cs2" type="button" hidden>CS2</button>
       <div class="lobby-status-right">
-        <button type="button" popovertarget="lobby-keys">Keys</button>
+        <button type="button" id="lobby-settings-open" aria-haspopup="dialog">Settings</button>
         <button id="lobby-takes" type="button" title="See, open, rename and delete your takes">Takes</button>
         <button id="lobby-open-take" type="button">Load take</button>
       </div>
@@ -131,7 +130,10 @@
       </div>
     </div>
     <p class="legal-note">Unofficial offline CS2 movement sandbox and replay editor</p>
-    <div id="lobby-keys" class="lobby-keys" popover aria-label="Keys while playing">
+    <dialog id="lobby-settings" aria-labelledby="lobby-settings-title">
+      <header><h2 id="lobby-settings-title">Settings</h2><button id="lobby-settings-close" type="button" autofocus>Done</button></header>
+      <div id="lobby-bindings"></div>
+      <details class="lobby-keys"><summary>Other shortcuts</summary>
       <p><kbd>F10</kbd><span>Save the last 15 seconds</span></p>
       <p><kbd>F9</kbd><span>Record</span></p>
       <p><kbd>C</kbd><span>Save a checkpoint</span></p>
@@ -139,7 +141,8 @@
       <p><kbd>F6</kbd><span>Record a route</span></p>
       <p><kbd>F7</kbd><span>Play the route</span></p>
       <p id="lobby-hint-buy"><kbd>B</kbd><span>Buy menu</span></p>
-    </div>
+      </details>
+    </dialog>
   </main>
 
   <!-- Shown while a map loads (src/map-loading.mjs) -->
@@ -340,7 +343,7 @@
           <button type="button" class="ed-cam-row" data-camera="free" title="Free cam (2)"><i class="ed-tape tape-free"></i><svg class="ed-cam-glyph" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="1.5" y="4.5" width="9" height="7" rx="1.5" fill="currentColor"/><path d="M11 7.2l3.5-2v5.6L11 8.8z" fill="currentColor"/></svg><span class="ed-cam-name">Free cam</span><span class="ed-cam-sub"></span><span class="ed-cam-key">2</span></button>
         </div>
       </details>
-      <details id="ed-moments-section" class="ed-ol-section moments" data-fold="moments" open>
+      <details id="ed-moments-section" class="ed-ol-section moments">
         <summary><span class="ed-ol-title">Highlights</span><span class="ed-ol-actions"><output id="ed-moment-count" class="ed-ol-count"></output></span></summary>
       </details>
       <div class="ed-ol-foot"><button type="button" data-proxy="review-takes" title="Open, rename or delete takes">Takes</button></div>
@@ -578,23 +581,40 @@
       <div class="ed-pages">
         <!-- Every section by its name: editor-rooms.mjs says which tab and fold each one goes in. -->
         <div id="ed-sections" hidden>
+          <section class="ed-sec" data-panel="cameraTitle" id="cam-title">
+            <output id="cam-key-caption"></output>
+          </section>
           <section class="ed-sec" data-panel="view">
             <div class="ed-sec-head"><span>View</span></div>
             <div class="ed-row"><span class="ed-row-label">Camera</span><div class="ed-seg" data-seg-for="cam-view" role="radiogroup" aria-label="Camera"></div><select id="cam-view" class="ed-seg-select" aria-label="Camera" disabled><option value="pov">First person</option><option value="free">Free cam</option><option value="follow">Third person</option><option value="wide">Wide</option></select></div>
-            <label class="look" for="cam-rig"><span>Follow</span><select id="cam-rig" aria-label="Follow" disabled><option value="own">Off</option><option value="watch">Look at player</option><option value="follow">Follow player</option><option value="orbit">Orbit player</option><option value="eyes">Player's eyes</option><option value="mount">Attached</option></select></label>
+          </section>
+          <section class="ed-sec" data-panel="rig">
+            <div class="ed-sec-head"><span>Actor</span></div>
+            <div class="ed-row"><span class="ed-row-label">Mode</span>
+              <div class="ed-seg" data-seg-for="cam-rig" role="radiogroup" aria-label="Follow mode"></div>
+              <select class="ed-seg-select" id="cam-rig" aria-label="Follow" disabled><option value="own">Off</option><option value="watch">Look at player</option><option value="follow">Follow player</option><option value="orbit">Orbit player</option><option value="eyes">Player's eyes</option><option value="mount">Attached</option></select>
+            </div>
           </section>
           <section class="ed-sec" data-panel="lensView">
-            <div class="ed-sec-head"><span>Lens</span></div>
+            <div class="ed-sec-head"><span>Lens</span><button type="button" class="ed-reset" id="cam-reset-lens" aria-label="Reset lens">Reset</button></div>
             <label class="look" for="cam-fov"><span>Field of view</span><input id="cam-fov" type="range" min="8" max="150" step="1" value="90" disabled><output id="cam-fov-val">90°</output></label>
           </section>
+          <section class="ed-sec" data-panel="lens" id="cam-focal-length"></section>
           <section class="ed-sec" data-panel="handheld">
-            <div class="ed-sec-head"><span>Camera shake</span></div>
-            <label class="look" for="cam-handheld"><span>Shake amount</span><input id="cam-handheld" type="range" min="0" max="1" step="0.01" value="0" disabled><output id="cam-handheld-val">Off</output></label>
-            <label class="look" for="cam-handheld-pace"><span>Shake speed</span><input id="cam-handheld-pace" type="range" min="0.25" max="4" step="0.05" value="1" disabled><output id="cam-handheld-pace-val">1.00×</output></label>
+            <div class="ed-sec-head"><span>Handheld</span></div>
+            <label class="look" for="cam-handheld"><span>Shake</span><input id="cam-handheld" type="range" min="0" max="1" step="0.01" value="0" disabled><output id="cam-handheld-val">Off</output></label>
+            <label class="look" for="cam-handheld-pace"><span>Pace</span><input id="cam-handheld-pace" type="range" min="0.25" max="4" step="0.05" value="1" disabled><output id="cam-handheld-pace-val">1.00×</output></label>
           </section>
           <section class="ed-sec" data-panel="flySpeed">
-            <div class="ed-sec-head"><span>Speed</span></div>
-            <label class="look" for="cam-speed"><span>Speed</span><input id="cam-speed" type="range" min="0.25" max="40" step="0.25" value="6" disabled><output id="cam-speed-val">6 m/s</output></label>
+            <div class="ed-sec-head"><span>Flight</span><button type="button" class="ed-reset" id="cam-reset-speed" aria-label="Reset fly speed">Reset</button></div>
+            <label class="look" for="cam-speed"><span>Fly speed</span><input id="cam-speed" type="range" min="0.25" max="40" step="0.25" value="6" disabled><output id="cam-speed-val">6 m/s</output></label>
+          </section>
+          <section class="ed-sec" data-panel="keyEase">
+            <div class="ed-sec-head"><span>Path</span><button type="button" class="ed-reset" data-proxy="cam-key-add" title="Add camera keyframe (K)">+ Keyframe</button></div>
+            <div class="ed-row"><span class="ed-row-label">Ease</span>
+              <div class="ed-seg" data-seg-for="cam-key-ease" role="radiogroup" aria-label="Keyframe easing"></div>
+              <select class="ed-seg-select" id="cam-key-ease" aria-label="Keyframe easing" disabled><option value="smooth">Smooth</option><option value="ease">Ease in-out</option><option value="ease-in">Ease in</option><option value="ease-out">Ease out</option><option value="linear">Linear</option><option value="hold">Hold</option></select>
+            </div>
           </section>
           <section class="ed-sec" data-panel="keys">
             <div class="ed-sec-head"><span>Keyframes</span><output id="cam-pick-count" class="ed-ol-count"></output></div>
@@ -603,7 +623,6 @@
               <button id="cam-key-delete" type="button" class="ed-remove" title="Delete the selected keyframes or the one at the playhead (Delete)" disabled>Delete</button>
               <button id="cam-key-clear" type="button" class="ed-remove" disabled>Clear</button>
             </div>
-            <label class="look" for="cam-key-ease"><span>Easing</span><select id="cam-key-ease" aria-label="Keyframe easing" disabled><option value="smooth">Smooth</option><option value="ease">Ease in-out</option><option value="ease-in">Ease in</option><option value="ease-out">Ease out</option><option value="linear">Linear</option><option value="hold">Hold</option></select></label>
             <div class="row ed-buttons ed-retime-row">
               <label class="look ed-seg-len" for="cam-seg-seconds" title="Seconds between keyframes"><span>Spacing</span><input id="cam-seg-seconds" type="number" min="0.1" max="60" step="0.25" value="2" disabled></label>
               <button id="cam-retime" type="button" title="Space all camera keyframes evenly" disabled>Space evenly</button>
@@ -1145,7 +1164,7 @@
             <label class="look" for="msl-pitch-limit"><span>Pitch limit</span><input id="msl-pitch-limit" type="range" min="0" max="1200" step="10" value="180"><output id="msl-pitch-limit-val">180°/s</output></label>
           </div>
 
-          <div class="drawer-group">
+          <div class="drawer-group" id="game-keybinds">
             <h3>Keybinds</h3>
             <div class="movement-bindings">
               <div class="bind-row"><span id="forward-bind-label">Forward</span><button id="forward-bind" aria-labelledby="forward-bind-label forward-bind" type="button"></button></div>

@@ -3,7 +3,7 @@
 // text in the shipped code against a list of what may stay.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { hasPlayers, hasValorantMaps, hudStyleFor, movementFor, offeredHudStyles, offeredMaps, offerValorant, VALORANT_CHOICES } from '../src/game-choices.mjs';
+import { lobbyMaps, hasPlayers, hasValorantMaps, hudStyleFor, movementFor, offeredHudStyles, offeredMaps, offerValorant, VALORANT_CHOICES } from '../src/game-choices.mjs';
 import { HUD_STYLES } from '../src/hud-style.mjs';
 import { weaponIconId } from '../src/kill-notice.mjs';
 import { CROSSHAIR_PRESETS } from '../src/kz-tools.mjs';
@@ -28,6 +28,17 @@ const FOREIGN = new RegExp(`valorant|riot games|strafe.?studio|radianite|\\b(?:$
 const counterStrikeIds = prepared.standardMaps.filter(row => row.external).map(row => row.id);
 const LIBRARIES = { 'an empty library': new Set(), 'a Counter-Strike-only library': new Set(counterStrikeIds) };
 const clean = (texts, where) => { for (const text of texts) if (text) assert.doesNotMatch(String(text), FOREIGN, where); };
+
+test('legacy packs cannot enable foreign maps, movement or HUD in the lobby', () => {
+  const maps = lobbyMaps(prepared.standardMaps);
+  const installed = new Set(prepared.maps.map(row => row.id));
+  const enabled = hasValorantMaps(maps, installed);
+  assert.deepEqual(maps.map(row => row.id), counterStrikeIds);
+  assert.equal(enabled, false);
+  assert.equal(movementFor('valorant', enabled), 'csgo-kz');
+  assert.equal(hudStyleFor('valorant', enabled), 'csgo');
+  assert.ok(!offeredHudStyles(enabled).includes('valorant'));
+});
 
 for (const [name, installed] of Object.entries(LIBRARIES)) {
   test(`with ${name} no list, preset or message names anything of Valorant`, () => {

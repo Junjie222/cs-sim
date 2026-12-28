@@ -1,5 +1,7 @@
 # Making packs
 
+If you only want to play, you don't need this page: press **Set up maps** in cs-sim, and it makes the CS2 maps for you.
+
 These tools turn game files on your own computer into the map packs, weapons and shared files cs-sim reads. They read the game and never write into its folder. Run them from the repository root.
 
 Everything goes into the library in Documents, `Documents\cs-sim`. A computer that has the data folder of an earlier version keeps using that one. Below, `$library` stands for it:
@@ -12,7 +14,7 @@ Map packs are in `$library\maps`. Pictures, sounds and finishes are in `$library
 
 ## The maps of the game in one go
 
-The app does this itself: **Set up maps** in an empty lobby makes Mirage, **Add maps** Dust II. It offers only what has been made and played from start to finish (`OFFERED_MAPS` and `OFFERED_WEAPONS` in `src/setup-steps.cjs`); start it from the source with `CSSIM_SETUP_ALL=1` to see everything. The same steps run from the command line, for all maps, without Git Bash and without an installed Python:
+The app does this itself: **Set up maps** in an empty lobby makes Mirage, **Add maps** the others. It offers only what has been made and played from start to finish (`OFFERED` and `OFFERED_WEAPONS` in `src/setup-steps.cjs`); start it from the source with `CSSIM_SETUP_ALL=1` to see everything. The same steps run from the command line, for all maps, without Git Bash and without an installed Python:
 
 ```powershell
 node tools/setup/run-steps.mjs --cs2 "<Counter-Strike 2>" --library "$library" --tools "$library\setup\tools"
