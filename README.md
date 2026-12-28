@@ -4,7 +4,7 @@
 
 Play Counter-Strike movement offline, record it, and turn the recording into a video with a free camera and camera paths.
 
-It is a Windows app of its own. It does not connect to a running CS2 or change anything in it, and it only goes online when you press a button that downloads files for a map or a weapon.
+It is a Windows app of its own. It does not connect to a running CS2 or change anything in it, and you can play offline. The Windows portable app checks GitHub for updates at startup. Downloads only start when you ask for them.
 
 ![Up the ladder on Nuke and a shot in the air above A, with motion blur](assets/readme/nuke-ladder.webp)
 
@@ -53,7 +53,9 @@ You need 64-bit Windows 10 or 11 and about 5 GB of free disk space for the first
 2. Double-click it. The first start can take a moment, because it unpacks itself.
 3. Windows may say it protected your PC, because the file is not signed. Choose "More info", then "Run anyway". Smart App Control has no such button and blocks every unsigned program.
 
-For a newer version, download it and delete the old file. Your maps, recordings and settings stay.
+When **New update** appears in the lobby, click it to download the latest stable version and restart. You can also check in **Settings**. The file keeps its name so shortcuts still work.
+
+**Coming from 0.31.1 or earlier?** Close cs-sim and download the new file once. Opening it leaves the old copy in place. Point any shortcuts at the new file, or replace the old file using the same folder and filename. Your maps, recordings and settings stay.
 
 <details>
 <summary>Run it from source</summary>

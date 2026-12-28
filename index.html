@@ -18,6 +18,7 @@
       <!-- The old game tab: tools/smoke still clicks it before it looks for a map. -->
       <button id="lobby-game-cs2" type="button" hidden>CS2</button>
       <div class="lobby-status-right">
+        <button id="new-update" type="button" hidden>New update</button>
         <button type="button" id="lobby-settings-open" aria-haspopup="dialog">Settings</button>
         <button id="lobby-takes" type="button" title="See, open, rename and delete your takes">Takes</button>
         <button id="lobby-open-take" type="button">Load take</button>
@@ -130,8 +131,15 @@
       </div>
     </div>
     <p class="legal-note">Unofficial offline CS2 movement sandbox and replay editor</p>
+    <dialog id="update-dialog" aria-labelledby="update-heading">
+      <h2 id="update-heading">Updating cs-sim</h2>
+      <progress id="update-bar" max="100" aria-label="Download progress"></progress>
+      <p id="update-info" role="status"></p>
+      <button id="update-dismiss" type="button">Cancel</button>
+    </dialog>
     <dialog id="lobby-settings" aria-labelledby="lobby-settings-title">
       <header><h2 id="lobby-settings-title">Settings</h2><button id="lobby-settings-close" type="button" autofocus>Done</button></header>
+      <div id="update-row" hidden><span id="update-version" role="status"></span><button id="update-check" type="button">Check for updates</button></div>
       <div id="lobby-bindings"></div>
       <details class="lobby-keys"><summary>Other shortcuts</summary>
       <p><kbd>F10</kbd><span>Save the last 15 seconds</span></p>

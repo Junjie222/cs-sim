@@ -1,6 +1,12 @@
 const { contextBridge, ipcRenderer, webFrame } = require('electron');
 
 contextBridge.exposeInMainWorld('studio', {
+  updates: {
+    check: () => ipcRenderer.invoke('update-check'),
+    install: () => ipcRenderer.invoke('update-install'),
+    cancel: () => ipcRenderer.send('update-cancel'),
+    onProgress: callback => ipcRenderer.on('update-progress', (_, percent) => callback(percent)),
+  },
   setEditorZoom: factor => { if (Number.isFinite(factor) && factor >= 0.5 && factor <= 2) webFrame.setZoomFactor(factor); },
   loadSettings: legacy => ipcRenderer.sendSync('profile-settings', 'load', legacy),
   saveSettings: changes => ipcRenderer.sendSync('profile-settings', 'save', changes),

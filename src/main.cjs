@@ -461,6 +461,7 @@ app.whenReady().then(() => {
   void removeOrphanTakeWrites();
   // The GPU process restarting (a driver reset, often with another game on the GPU) is logged; Chromium restarts it.
   app.on('child-process-gone', (_event, details) => logCrash('child-process-gone', details));
+  const updates = require('./app-updates.cjs').registerUpdates({ app, ipcMain, fromStudio, setup });
   // The editor saves its take as the window closes, the pack hash cache may still hold its last second of new hashes, and
   // maps may still be in the making; give the writes and the stop up to 3 s before exiting.
   let recentTakesSettled = false;
@@ -468,7 +469,7 @@ app.whenReady().then(() => {
     if (recentTakesSettled) return;
     recentTakesSettled = true;
     event.preventDefault();
-    void Promise.race([Promise.all([recentTakeWrites, flushHashCache(), setup.stop().catch(() => {})]), new Promise(resolve => setTimeout(resolve, 3000))])
+    void Promise.race([Promise.all([recentTakeWrites, flushHashCache(), updates.stop(), setup.stop().catch(() => {})]), new Promise(resolve => setTimeout(resolve, 3000))])
       .finally(() => app.quit());
   });
   const slotList = slots => Array.isArray(slots) && slots.length <= 64 && slots.every(Number.isInteger) ? slots : null;

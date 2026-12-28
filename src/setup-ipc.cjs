@@ -202,6 +202,7 @@ function registerSetup({ app, ipcMain, dialog, shell, fromStudio, windowOf, scri
   });
 
   return {
+    busy: () => starting || running(state()),
     async stop() {
       clearTimeout(timer);
       page = null;

@@ -147,6 +147,7 @@ import { cueRunboost, isOnRunboostTeammate, placeRunboostUnderPlayer, resetRunbo
 import prepared from './prepared-catalog.cjs';
 import { createFramePipeline, normalizeFrameSettings } from './frame-pipeline.mjs';
 import { MAP_GROUPS, createMapBrowser, createMapHero, mapGroup, mapPictureUrl, mapSiteLetters, normalizeMapBrowserState } from './map-browser.mjs';
+import { initUpdates } from './app-updates.mjs';
 import { createSetupPanel } from './setup-panel.mjs';
 import { createLoadingScreen, createProblemBox, mapProblem, missingPartsText, missingTakeMapText } from './map-loading.mjs';
 
@@ -5550,6 +5551,7 @@ $('run-benchmark').onclick = () => {
 };
 
 // Share the actual binding buttons and their capture handlers with the pause menu.
+initUpdates(window.studio?.updates, () => atMenu && !busy && !restoringLibrary && !pendingTake);
 const lobbySettings = $('lobby-settings');
 const gameKeys = $('game-keybinds');
 const sensitivityRow = $('cs-sensitivity-row');

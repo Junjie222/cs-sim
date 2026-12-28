@@ -1,6 +1,6 @@
 {
   "name": "cs-sim",
-  "version": "0.31.1",
+  "version": "0.31.2",
   "private": true,
   "description": "An offline movement sandbox and cinematic replay studio.",
   "author": "Junjie222",
@@ -31,6 +31,7 @@
       "build/renderer.js",
       "build/steam-fetch.cjs",
       "src/main.cjs",
+      "src/app-updates.cjs",
       "src/legacy-pov-maps.json",
       "src/asset-folders.json",
       "src/cursor-guard.cjs",
@@ -69,6 +70,7 @@
         "THIRD_PARTY_NOTICES.md"
       ],
       "extraResources": [
+        { "from": "build/cursor-guard/Update.exe", "to": "Update.exe" },
         {
           "from": "build/cursor-guard/StrafeCursorGuard.exe",
           "to": "StrafeCursorGuard.exe"
