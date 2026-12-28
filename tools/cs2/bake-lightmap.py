@@ -41,6 +41,7 @@ os.environ['OPENCV_IO_ENABLE_OPENEXR'] = '1'
 import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 from PIL import Image  # noqa: E402
+from hdr_image import read_hdr  # noqa: E402
 
 RANGE = 2.0
 SIZE = 4096
@@ -205,8 +206,7 @@ print(f'world lightmap version: {world_lightmap_version()}')
 irradiance_path = decode('irradiance')
 if irradiance_path is None:
     sys.exit(f'{args.code} has no irradiance lightmap')
-# Not cv2.imread: it cannot open a path with letters outside the Windows code page.
-irradiance = cv2.imdecode(np.fromfile(irradiance_path, np.uint8), cv2.IMREAD_UNCHANGED)
+irradiance = read_hdr(irradiance_path)
 if irradiance is None or irradiance.ndim != 3:
     sys.exit(f'could not read {irradiance_path}')
 size = min(SIZE, irradiance.shape[0], irradiance.shape[1])

@@ -570,10 +570,29 @@ const sourceSensitivityControl = $('cs-sensitivity');
 const validSourceSensitivity = value => Number.isFinite(value) && value >= 0.0001 && value <= 100;
 let sourceSensitivity = validSourceSensitivity(stored.csSensitivity) ? stored.csSensitivity :
   equivalentSourceSensitivity(elements.sensitivity.valueAsNumber);
-sourceSensitivityControl.value = sourceSensitivity.toFixed(4);
+const sensitivitySlider = $('sensitivity-slider');
+// Give the low end finer steps while keeping the full typed range available.
+function syncSensitivity() {
+  sourceSensitivityControl.value = sourceSensitivity.toFixed(4);
+  sensitivitySlider.value = Math.round(1000 * ((sourceSensitivity - 0.0001) / 99.9999) ** 0.25);
+  sensitivitySlider.setAttribute('aria-valuetext', sourceSensitivityControl.value);
+}
+syncSensitivity();
 let mslKey = typeof stored.msl?.key === 'string' && /^[A-Za-z][A-Za-z0-9]{0,31}$/.test(stored.msl.key) ? stored.msl.key : null;
 let mslToggled = false;
+function syncJumpStatsControls() {
+  const off = !$('js-enabled').checked;
+  for (const field of ['chat', 'console', 'sound', 'failed', 'min']) $('js-' + field).disabled = off;
+  $('js-pack').disabled = off || !$('js-sound').checked;
+  $('js-detail').disabled = off || !$('js-chat').checked;
+}
 function syncMslControls() {
+  const { enabled, mode, affectYaw, affectPitch } = prefs.msl;
+  for (const field of ['mode', 'air-only', 'affect-yaw', 'affect-pitch']) $('msl-' + field).disabled = !enabled;
+  for (const button of document.querySelectorAll('[data-msl-preset]')) button.disabled = !enabled;
+  $('msl-bind').disabled = !enabled || mode === 'always';
+  $('msl-yaw-limit').disabled = !enabled || !affectYaw;
+  $('msl-pitch-limit').disabled = !enabled || !affectPitch;
   const { yawLimit, pitchLimit } = prefs.msl;
   $('msl-yaw-limit-val').textContent = `${yawLimit}°/s (${(yawLimit / TICK_RATE).toFixed(1)}°/t)`;
   $('msl-pitch-limit-val').textContent = pitchLimit === 0 ? '0°/s (locked)' : `${pitchLimit}°/s`;
@@ -1433,6 +1452,8 @@ function matchingAimAssistPreset(cfg = aimAssistForMap()) {
 
 function syncAimAssistControls() {
   const current = aimAssistForMap();
+  $('aim-shortcut').textContent = bindingKeys(bindings.aimToggle).map(movementKeyLabel).join(' / ') || 'Unbound';
+  for (const field of ['strength', 'fov', 'target', 'magnet', 'wallbang']) $('aim-assist-' + field).disabled = !current.enabled;
   $('aim-assist').checked = Boolean(current.enabled);
   $('aim-assist-strength').value = String(aimAssistConfig.strength);
   $('aim-assist-strength-val').textContent = `${Math.round(aimAssistConfig.strength * 100)}%`;
@@ -3331,7 +3352,8 @@ function refresh() {
   elements['sensitivity-value'].textContent = Number(elements.sensitivity.value).toFixed(2);
   const counterStrike = isCounterStrikeMap(map);
   $('sensitivity-row').hidden = $('mouse-smoothing-row').hidden = counterStrike;
-  $('cs-sensitivity-row').hidden = $('cs-mouse-smoothing-row').hidden = !counterStrike;
+  $('cs-sensitivity-row').hidden = !counterStrike && !$('lobby-settings').open;
+  $('cs-mouse-smoothing-row').hidden = !counterStrike;
   showSoundVolumes();
   for (const [action, bound] of Object.entries(bindings)) {
     const keys = bindingKeys(bound);
@@ -3354,6 +3376,7 @@ function refresh() {
   syncAimAssistControls();
   syncBotSiteControls();
   syncMslControls();
+  syncJumpStatsControls();
   refreshCheckpointsUi();
   refreshRoutesUi();
   refreshRouteCalculator();
@@ -4878,9 +4901,19 @@ elements.checkpoints.onchange = () => {
   selectMap(map, map.checkpoints.find(point => point.id === elements.checkpoints.value), practiceLoadout?.bots);
 };
 elements.sensitivity.oninput = () => { $('sensitivity-value').textContent = Number(elements.sensitivity.value).toFixed(2); saveSettings(); };
+$('aim-shortcut').onclick = () => {
+  document.querySelector('[data-settings-page="controls"]').click();
+  $('aimToggle-bind').focus();
+};
+sensitivitySlider.oninput = () => {
+  sourceSensitivity = Number((0.0001 + 99.9999 * (sensitivitySlider.valueAsNumber / 1000) ** 4).toFixed(4));
+  sourceSensitivityControl.value = sourceSensitivity.toFixed(4);
+  sensitivitySlider.setAttribute('aria-valuetext', sourceSensitivityControl.value);
+  saveSettings();
+};
 sourceSensitivityControl.onchange = () => {
   if (validSourceSensitivity(sourceSensitivityControl.valueAsNumber)) sourceSensitivity = sourceSensitivityControl.valueAsNumber;
-  else sourceSensitivityControl.value = sourceSensitivity.toFixed(4);
+  syncSensitivity();
   saveSettings();
 };
 $('auto-hop').onchange = saveSettings;
@@ -4888,7 +4921,7 @@ $('allow-surf-jump').onchange = saveSettings;
 $('dust2-surf-collision').onchange = saveSettings;
 $('surf-head-tap').onchange = saveSettings;
 $('ej-crouch').onchange = saveSettings;
-for (const id of ['js-enabled', 'js-chat', 'js-console', 'js-sound', 'js-pack', 'js-failed', 'js-detail']) $(id).onchange = saveSettings;
+for (const id of ['js-enabled', 'js-chat', 'js-console', 'js-sound', 'js-pack', 'js-failed', 'js-detail']) $(id).onchange = () => { syncJumpStatsControls(); saveSettings(); };
 $('js-min').oninput = () => { $('js-min-val').textContent = $('js-min').value; saveSettings(); };
 $('js-enabled').addEventListener('change', () => { if (!prefs.jumpStats.enabled) cancelJumpstat(jumpstatTracker); });
 $('ej-release').onchange = () => { ejLatch = null; saveSettings(); };
@@ -5519,14 +5552,19 @@ $('run-benchmark').onclick = () => {
 // Share the actual binding buttons and their capture handlers with the pause menu.
 const lobbySettings = $('lobby-settings');
 const gameKeys = $('game-keybinds');
+const sensitivityRow = $('cs-sensitivity-row');
+const sensitivityHome = document.createComment('Mouse sensitivity');
+sensitivityRow.before(sensitivityHome);
 const keysHome = document.createComment('In-game keybinds');
 gameKeys.before(keysHome);
 $('lobby-settings-open').onclick = () => {
-  $('lobby-bindings').append(gameKeys);
+  sensitivityRow.hidden = false;
+  $('lobby-bindings').append(sensitivityRow, gameKeys);
   lobbySettings.showModal();
 };
 $('lobby-settings-close').onclick = () => lobbySettings.close();
 lobbySettings.onclose = () => {
+  sensitivityHome.after(sensitivityRow);
   keysHome.after(gameKeys);
   binding = null;
   $('binding-status').textContent = 'Select a binding to change it.';
@@ -5685,6 +5723,7 @@ function captureBinding(code) {
 function pulseBinding(action, code) {
   if (action === 'jump') jumpPulse = true;
   if (action === 'inspect') inspectRequested = true;
+  if (action === 'aimToggle') toggleAimAssist();
   if (action === 'noclip') noclipPulse = true;
   if (action && action !== 'edgebug') inputPulses.add(code);
 }
@@ -5733,8 +5772,8 @@ document.addEventListener('mousedown', event => {
   if (!active()) return;
   consumeInput(event);
   const matched = movementActionsForInput(bindings, code);
-  if (mslKey && code === mslKey) {
-    inputKeys.add(code);
+  if (mslKey && code === mslKey && prefs.msl.enabled && prefs.msl.mode !== 'always') {
+    if (!matched.length) inputKeys.add(code);
     if (prefs.msl.enabled && prefs.msl.mode === 'toggle') {
       mslToggled = !mslToggled;
       toast(`MSL ${mslToggled ? 'ON' : 'OFF'}`, 0.9);
@@ -5911,7 +5950,6 @@ document.addEventListener('keydown', event => {
     if (problem) toast(problem, 1.4);
   }
   else if (event.code === 'KeyY') cueBoost();
-  else if (event.code === 'KeyV') toggleAimAssist();
   else if (event.code === 'F6') toggleMoveRecorder();
   else if (event.code === 'F7') toggleRoutePlayback({ recordToTake: false });
   else if (event.code === 'F10') saveRollingClip();

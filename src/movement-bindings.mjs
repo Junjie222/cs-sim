@@ -1,6 +1,6 @@
 const defaults = Object.freeze({
   forward: 'KeyW', backward: 'KeyS', left: 'KeyA', right: 'KeyD', jump: 'Space', crouch: 'Control', walk: 'ShiftLeft',
-  jumpbug: 'KeyQ', edgebug: 'Mouse5', edgejump: 'AltLeft', inspect: 'KeyF', noclip: 'KeyV', pixelSurf: 'KeyX',
+  jumpbug: 'KeyQ', edgebug: 'Mouse5', edgejump: 'AltLeft', inspect: 'KeyF', noclip: 'KeyZ', aimToggle: 'KeyV', pixelSurf: 'KeyX',
 });
 const actions = Object.keys(defaults);
 const mouseInputs = ['MouseLeft', 'MouseMiddle', 'MouseRight', 'Mouse4', 'Mouse5'];
@@ -153,6 +153,11 @@ export function loadMovementBindings(stored = {}, initial = defaults) {
       const packed = packBinding(raw);
       if (packed) bindings[action] = packed;
     }
+  }
+  // Existing profiles may already use the new shortcut for another action.
+  if (stored?.aimToggle === null || (stored?.aimToggle === undefined &&
+      actions.some(other => other !== 'aimToggle' && matchesMovementKey(bindings[other], bindings.aimToggle)))) {
+    bindings.aimToggle = null;
   }
   return bindings;
 }

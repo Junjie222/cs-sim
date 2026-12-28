@@ -3704,3 +3704,8 @@ body.screen-review [data-fold-id=cameraMain] .ed-seg button { font-size: var(--e
 body.screen-review [data-panel=lensView].ed-sec { padding-bottom: 0; }
 body.screen-review :is([data-panel=cameraRoll], [data-panel=follow]).ed-sec { padding-top: 0; border-top: 0; }
 body.screen-review :is([data-panel=cameraRoll], [data-panel=follow]) > .ed-sec-head { display: none; }
+
+#cs-sensitivity-row:not([hidden]) { display: flex; align-items: center; gap: 10px; margin: 10px 0; }
+#cs-sensitivity { width: 86px; }
+#aim-shortcut { padding: 2px 7px; margin-left: 6px; font-size: 12px; }
+[data-settings-panel] label:has(:disabled), [data-msl-preset]:disabled { opacity: .5; }

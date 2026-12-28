@@ -96,7 +96,7 @@ The guns use the numbers from CS2's own weapon file: damage by body part, armour
 - **Shooting through walls**: every wall, or by material as in CS2.
 - **Scope sensitivity ratio**, and **Getting shot slows you down** (off by default).
 
-**Targets** on the same page has the enemies' armour (off, Kevlar, or Kevlar + Helmet), and **Aim assist** its strength, field of view and target. **V** switches the aim assist.
+**Targets** on the same page has the enemies' armour (off, Kevlar, or Kevlar + Helmet), and **Aim assist** its strength, field of view and target. **V** toggles aim assist by default. Change it under **Mouse and keys**.
 
 Shots move both the camera and the next shot's aim, and recoil settles after you release fire. Takes record the adjusted view angles and where each shot went. A gunshot trace continues briefly through weapon swaps. The CS scope's crosshair blur spreads as far as the sniper's real error reaches at the current zoom, so it smears wide when running, jumping or at the second zoom, and settles back over about 0.2 s.
 

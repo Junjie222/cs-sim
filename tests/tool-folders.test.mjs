@@ -95,7 +95,12 @@ test('the scripts of the set-up work in folders with any letters', () => {
   for (const name of closure(stepScripts(require('../src/setup-steps.cjs'))).filter(file => file.endsWith('.py'))) {
     const text = readFileSync(path.join(root, 'tools', name), 'utf8')
     // OpenCV opens files by the Windows code page, and Source 2 Viewer prints paths in the one of the console.
-    assert.doesNotMatch(text, /cv2\.im(?:read|write)\(/, name)
+    // EXR imdecode reopens a temp file. Only the HDR reader may read a bare
+    // filename after Python has entered the directory (see test_hdr_image.py).
+    const safeRead = /os\.chdir\(path\.parent\)\s+return cv2\.imread\(path\.name, cv2\.IMREAD_UNCHANGED\)/
+    const hdr = name === 'cs2/hdr_image.py'
+    if (hdr) assert.match(text, safeRead)
+    assert.doesNotMatch(hdr ? text.replace(safeRead, '') : text, /cv2\.im(?:read|write|decode)\(/, name)
     for (const [call] of text.matchAll(/text=True[^)]*/g)) assert.match(call, /errors=/, name)
   }
 })

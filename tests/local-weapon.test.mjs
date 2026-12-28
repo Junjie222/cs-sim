@@ -87,7 +87,7 @@ test('rejects external resources and malformed, oversized, or empty weapon geome
   await assert.rejects(loadLocalWeapon(weaponGlb({ positions: [-0.05, 0, 0, Infinity, 0, 0, 0, 0.03, -0.4] })), /finite/)
 })
 
-test('worn metal on a mostly painted gun takes the colour of its texture, and a CS:GO body stays as it is', () => {
+test('worn metal on a mostly painted gun takes the colour of its texture, and a painted legacy receiver reflects less than bare steel', () => {
   const part = (body, metalShare, slots = 1) => {
     const map = new Texture()
     const material = new MeshStandardMaterial({ roughnessMap: map, metalnessMap: map, metalness: 1 })
@@ -99,10 +99,15 @@ test('worn metal on a mostly painted gun takes the colour of its texture, and a 
   }
   const worn = part('Weapon_weapon_rif_ak47body_hd', 0.063), painted = part('Weapon_weapon_pist_p250body_hd', 0)
   const steel = part('Weapon_weapon_pist_deaglebody_hd', 0.79)
+  const receiver = part('Weapon_weapon_rif_ak47body_legacy', 0.81)
+  receiver.material.userData.painted = true
   const old = [part('Weapon_weapon_rif_ak47body_legacy', 0.063), part('weapon_rif_ak47body_legacy_1', 0.063, 2)]
-  createNativeWeaponLighting()(new Group().add(...[worn, painted, steel, ...old].map(row => row.node)))
+  createNativeWeaponLighting()(new Group().add(...[worn, painted, steel, receiver, ...old].map(row => row.node)))
   assert.deepEqual([worn.material.metalness, worn.material.envMap], [0, null])
   assert.deepEqual([painted.material.metalness, painted.material.envMap], [1, null])
+  assert.equal(receiver.material.envMap, steel.material.envMap)
+  assert.equal(steel.material.envMapIntensity, 1)
+  assert.ok(receiver.material.envMapIntensity > 0 && receiver.material.envMapIntensity < 1)
   assert.equal(steel.material.metalness, 1)
   assert.ok(steel.material.envMap, 'a gun of bare metal reflects')
   for (const { material } of old) assert.deepEqual([material.metalness, material.envMap], [1, null])

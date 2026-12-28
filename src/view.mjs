@@ -1564,6 +1564,8 @@ export function createView(scene, map, { localWeapons = new Map(), localPlayers 
     else if (object.castShadow && object.shadow) dynamicShadows = true;
     if (counterStrike && object.isDirectionalLight && object.castShadow) sceneKey ??= object;
   });
+  // A baked-only map has no direct sun. Do not add the studio key to its viewmodel.
+  if (scene.userData.csToneMapping && !sceneKey) viewmodelKey.intensity = 0;
   // The map's sun, which the World page can move (sun-placement.mjs). Its authored placement is kept to go back to.
   let sunLight = sceneKey;
   if (!sunLight) scene.traverse(object => { if (!sunLight && object.isDirectionalLight && object.castShadow) sunLight = object; });

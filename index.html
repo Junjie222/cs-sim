@@ -920,6 +920,7 @@
         <button type="button" data-settings-page="session" aria-controls="settings-session" aria-pressed="true">Session</button>
         <button type="button" data-settings-page="practice" aria-controls="settings-practice" aria-pressed="false">Practice</button>
         <button type="button" data-settings-page="movement" aria-controls="settings-movement" aria-pressed="false">Movement</button>
+        <button type="button" data-settings-page="maps" aria-controls="settings-maps" aria-pressed="false">Maps</button>
         <button type="button" data-settings-page="routes" aria-controls="settings-routes" aria-pressed="false">Routes</button>
         <p class="settings-nav-group">Settings</p>
         <button type="button" data-settings-page="controls" aria-controls="settings-controls" aria-pressed="false">Mouse and keys</button>
@@ -993,14 +994,14 @@
           </div>
 
           <div class="drawer-group">
-            <h3>Aim assist <kbd>V</kbd></h3>
+            <h3>Aim assist <button type="button" id="aim-shortcut" title="Change aim assist binding"></button></h3>
             <div class="preset-strip" id="aim-assist-presets">
               <button type="button" data-aim-preset="off" aria-pressed="false">Off</button>
               <button type="button" data-aim-preset="subtle" aria-pressed="false">Subtle</button>
               <button type="button" data-aim-preset="cinematic" aria-pressed="true">Cinematic</button>
               <button type="button" data-aim-preset="lock" aria-pressed="false">Lock-on</button>
             </div>
-            <label class="check"><input id="aim-assist" type="checkbox" checked> Enable aim assist (V)</label>
+            <label class="check"><input id="aim-assist" type="checkbox" checked> Enable aim assist</label>
             <label class="look" for="aim-assist-strength"><span>Snap strength</span><input id="aim-assist-strength" type="range" min="0" max="1" step="0.05" value="0.65"><output id="aim-assist-strength-val">65%</output></label>
             <label class="look" for="aim-assist-fov"><span>Assist FOV</span><input id="aim-assist-fov" type="range" min="2" max="90" step="1" value="12"><output id="aim-assist-fov-val">12°</output></label>
             <label class="look setting-select" for="aim-assist-target"><span>Target bone</span><select id="aim-assist-target">
@@ -1013,6 +1014,12 @@
           </div>
         </section>
 
+        <section id="settings-maps" data-settings-panel="maps" aria-label="Maps" hidden>
+          <div class="drawer-group">
+            <h3>Dust II</h3>
+            <label class="check" title="Use the original visible map collision for your movement on Dust II. Extra invisible boundaries are disabled."><input id="dust2-surf-collision" type="checkbox"> Dust II original surf collision</label>
+          </div>
+        </section>
         <section id="settings-movement" data-settings-panel="movement" aria-label="Movement" hidden>
           <div class="drawer-group">
             <h3>Jump stats</h3>
@@ -1046,7 +1053,6 @@
             <label class="look" for="gravity-scale"><span>Gravity</span><input id="gravity-scale" type="range" min="10" max="28" step="0.5" value="20"><output id="gravity-scale-val">20.0</output></label>
             <label class="look" for="jumpbug-boost"><span>Jumpbug boost</span><input id="jumpbug-boost" type="range" min="0.85" max="1.25" step="0.01" value="0.95"><output id="jumpbug-boost-val">0.95x</output></label>
             <label class="check"><input id="allow-surf-jump" type="checkbox"> Allow jumping on pixel surfs</label>
-            <label class="check" title="Use the original visible map collision for your movement on Dust II. Extra invisible boundaries are disabled."><input id="dust2-surf-collision" type="checkbox"> Dust II original surf collision</label>
             <label class="check"><input id="surf-head-tap" type="checkbox"> Crouch jump head tap on pixel surfs</label>
             <label class="check"><input id="ej-crouch" type="checkbox" checked> Crouch on edgejump (LJ)</label>
             <label class="look setting-select" for="ej-release" title="The LJ bind's -forward / -back / -moveleft / -moveright: the key is released in the air and stays released until you press it again."><span>LJ bind release</span><select id="ej-release">
@@ -1138,7 +1144,7 @@
           <div class="drawer-group">
             <h3>Mouse</h3>
             <label id="sensitivity-row" class="look" for="sensitivity"><span>Sensitivity</span><input id="sensitivity" type="range" min="0.25" max="3" step="0.05" value="0.25"><output id="sensitivity-value">0.25</output></label>
-            <label id="cs-sensitivity-row" class="look" for="cs-sensitivity" hidden><span>CS sensitivity</span><input id="cs-sensitivity" type="number" min="0.0001" max="100" step="0.0001" value="1.3022"></label>
+            <div id="cs-sensitivity-row" class="look" hidden><label for="cs-sensitivity">Mouse sensitivity</label><input id="sensitivity-slider" aria-label="Mouse sensitivity slider" type="range" min="0" max="1000" step="1"><input id="cs-sensitivity" type="number" min="0.0001" max="100" step="0.0001" value="1.3022"></div>
             <div class="row">
               <label class="check"><input id="raw-mouse" type="checkbox" checked> Raw input</label>
               <label id="mouse-smoothing-row" class="check"><input id="mouse-smoothing" type="checkbox" checked> Smooth mouse</label>
@@ -1179,10 +1185,11 @@
               <div class="bind-row"><span id="edgejump-bind-label">Edgejump</span><button id="edgejump-bind" aria-labelledby="edgejump-bind-label edgejump-bind" type="button"></button></div>
               <div class="bind-row"><span id="inspect-bind-label">Inspect</span><button id="inspect-bind" aria-labelledby="inspect-bind-label inspect-bind" type="button"></button></div>
               <div class="bind-row"><span id="noclip-bind-label">Noclip</span><button id="noclip-bind" aria-labelledby="noclip-bind-label noclip-bind" type="button"></button></div>
+              <div class="bind-row"><span id="aimToggle-bind-label">Aim assist</span><button id="aimToggle-bind" aria-labelledby="aimToggle-bind-label aimToggle-bind" type="button"></button></div>
               <div class="bind-row"><span id="pixelSurf-bind-label">Pixel surf</span><button id="pixelSurf-bind" aria-labelledby="pixelSurf-bind-label pixelSurf-bind" type="button"></button></div>
             </div>
             <p id="binding-status" class="fine-print" role="status">Select a binding to change it.</p>
-            <p id="control-info" class="fine-print">Scroll wheel jump works on unassigned wheel directions. Press V in-game to toggle Aim Assist.</p>
+            <p id="control-info" class="fine-print">Scroll wheel jump works on unassigned wheel directions.</p>
           </div>
         </section>
 

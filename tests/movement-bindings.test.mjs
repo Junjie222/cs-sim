@@ -10,7 +10,7 @@ test('loads legacy assists alongside the movement defaults', () => {
   const bindings = loadMovementBindings({ jumpbug: 'KeyJ', edgebug: 'KeyK', autoHop: false });
   assert.deepEqual(bindings, {
     forward: 'KeyW', backward: 'KeyS', left: 'KeyA', right: 'KeyD', jump: 'Space', crouch: 'Control', walk: 'ShiftLeft',
-    jumpbug: 'KeyJ', edgebug: 'KeyK', edgejump: 'AltLeft', inspect: 'KeyF', noclip: 'KeyV', pixelSurf: 'KeyX',
+    jumpbug: 'KeyJ', edgebug: 'KeyK', edgejump: 'AltLeft', inspect: 'KeyF', noclip: 'KeyZ', aimToggle: 'KeyV', pixelSurf: 'KeyX',
   });
 });
 
@@ -133,4 +133,13 @@ test('nulling (SOCD last-key-wins) resolves A+D and W+S overlap cleanly', () => 
   noteNullingPress(state, bindings, 'KeyW');
   noteNullingPress(state, bindings, 'KeyS');
   assert.equal(resolveNulledAxis(true, true, true, state, 'forward', 'backward'), -1);
+});
+
+test('aim assist can move off V and keeps legacy V assignments intact', () => {
+  const old = loadMovementBindings({ noclip: 'KeyV' });
+  assert.deepEqual(movementActionsForInput(old, 'KeyV'), ['noclip']);
+  const changed = rebindMovementKey(loadMovementBindings(), 'aimToggle', 'Mouse4');
+  const saved = loadMovementBindings(changed.bindings);
+  assert.deepEqual(movementActionsForInput(saved, 'KeyV'), []);
+  assert.deepEqual(movementActionsForInput(saved, 'Mouse4'), ['aimToggle']);
 });
