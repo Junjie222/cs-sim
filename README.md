@@ -126,8 +126,8 @@ CS:GO maps are not in there yet and are only for people who want to convert them
 ## Record and edit
 
 1. Pick a map, a mode and a movement type, and press **Play**.
-2. `F9` starts a recording. `F10` saves the last 15 seconds instead.
-3. **End game** in the pause menu (`Esc`) opens the recording in the editor.
+2. Press `F9` to start recording and again to save the take without leaving the game. `F10` saves the last 15 seconds instead.
+3. To edit the recording, press `Tab` while the prompt is visible or choose **Esc ? Open take**.
 4. Fly with `WASD` and the right mouse button, and press `K` to add a camera keyframe. Move along the timeline, fly on and press `K` again: two keyframes make a path. `F3` plays it.
 5. **Export** at the top right makes the video.
 

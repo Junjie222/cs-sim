@@ -43,7 +43,7 @@ Rounds have no time limit. cs-sim remembers your sensitivity, keys, map, loadout
 | C, T, U | In Practice: save a checkpoint, go back to it, undo that. **[** and **]** step through them, **G** takes you where you aim. |
 | Y | Runboost teammate: run again |
 | F6 / F7 / F8 | Record a route, play it, run the calculated route |
-| F9 | Start recording (stays active across rounds until you press **End game**). Shift+F9 throws the recording away. |
+| F9 | Start or end a recording. Shift+F9 discards the active recording. |
 | F10 | Save the last 15 seconds as a take |
 | Enter | Restart round (works anytime during a bot match without stopping recording) |
 | ~ | Console |
@@ -67,11 +67,11 @@ Both presets use the CS:GO player: 72 units tall, 54 crouched, eyes at 64 and 46
 
 **Teammate.** Open **Esc → Routes → Teammate runboost** and press **Place under me**: the teammate appears where you stand, with you on their head. Jump in place to let them stand. They run in the placement direction when you land back on them. Jump again to carry their speed. Reset the teammate from the same panel to retry.
 
-**Route calculator.** On the same page, set your starting pose and aim at a clear landing before pausing to mark the finish. Waypoints are optional. **Calculate** searches nearby movement paths. Use **F8** to start or stop the calculated route. **Record run** leaves the take recording after landing so you can finish the clip yourself. Press **End game** in the pause menu when done. Set the start while standing on a waiting teammate to calculate a runboost route.
+**Route calculator.** On the same page, set your starting pose and aim at a clear landing before pausing to mark the finish. Waypoints are optional. **Calculate** searches nearby movement paths. Use **F8** to start or stop the calculated route. **Record run** leaves the take recording after landing so you can finish the clip yourself. Press **F9** when done. Set the start while standing on a waiting teammate to calculate a runboost route.
 
 ## Record a take
 
-**F9** starts recording and **End game** in the pause menu finishes it. **F10** saves the last 15 seconds without a recording; the clip starts over after a reset, teleport, map change or saved clip, and **Keep the last 15 seconds** on the **Session** page turns it off. For combat takes in Practice, aim at a clear floor and use **Esc → Practice → Targets → Place at crosshair**; **Move** puts a target you already have there. Both work while you record. Targets only shoot with **Bots shoot at you** on. **File → Back to the game** in the editor takes you back to where you left the game, with the enemies still placed, for another attempt.
+**F9** starts recording across rounds. Press **F9** again or select **End recording** in the pause menu to save the take and keep playing. Press **Tab** while the prompt is visible or choose **Esc ? Open take** to edit it. Saved recordings are also in **Takes**. **F10** saves the last 15 seconds without a recording; the clip starts over after a reset, teleport, map change or saved clip, and **Keep the last 15 seconds** on the **Session** page turns it off. For combat takes in Practice, aim at a clear floor and use **Esc → Practice → Targets → Place at crosshair**; **Move** puts a target you already have there. Both work while you record. Targets only shoot with **Bots shoot at you** on. **File → Back to the game** in the editor takes you back to where you left the game, with the enemies still placed, for another attempt.
 
 Long recordings are split, after about 25 minutes with nine bots and after an hour at most: each full part goes to Recent takes and recording carries on. If the page or the GPU crashes, the app reloads it and writes the event to `crash.log` in its data folder; a GPU reset keeps the recording in progress and the editor autosave.
 

@@ -21,7 +21,7 @@ If you only remember three keys: **Ctrl+K** searches every action and setting, *
 
 ## Open a take
 
-- **Record one.** **F9** starts a recording in the game. **End game** in the pause menu finishes it and opens the editor. **F10** saves the last 15 seconds as a take without having started a recording.
+- **Record one.** **F9** starts a recording in the game. Press **F9** again to save it and keep playing. Press **Tab** while the prompt is visible or choose **Esc ? Open take** to open the editor. **F10** saves the last 15 seconds as a take without having started a recording.
 - After a recording that waits for you, **Tab** opens it and **Backspace** throws it away.
 - **Load take** (lobby, pause menu, or **File > Open a take file**) opens a saved `.json` take. A recording and an opened take go straight into the editor.
 - **Takes** (at the foot of the left side, in the lobby, or **File > Open a take**) shows all of them with a picture, newest first: click one to open it. The … on a card, or a right click, has rename, save a copy, show in folder and delete. Takes you did not save are kept with their edits too, but only the newest 12. **Ctrl+S**, or **Save a copy** on the card, keeps one for good.

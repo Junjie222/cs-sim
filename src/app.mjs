@@ -1025,6 +1025,9 @@ const matchSidearm = savedSlot(stored.matchSidearm, 1);
 let lastWeaponSlot = 1;
 let replay = null;
 let pendingTake = null;
+const savedRecordings = new WeakSet();
+const savingRecordings = new Map();
+let popupTimer;
 // Recent takes: the take under review is kept on disk with its edit whenever either changes (take-autosave.mjs).
 const takeAutosave = createAutosaver(async (name, text) => {
   if (!window.studio?.autosaveTake) return;
@@ -2545,11 +2548,19 @@ function goMenu() {
   if (busy) return;
   if (layer) return finishLayer();
   stopBenchmark();
-  if (recorder) {
-    const take = recorder.finish();
-    recorder = null;
-    stopRoutePlayback(routePlayback);
-    if (take && replayDuration(take) > 0) { openReplay(take); return; }
+  if (recorder) endRecording();
+  if (pendingTake && !savedRecordings.has(pendingTake)) {
+    const saving = savingRecordings.get(pendingTake);
+    if (saving) {
+      busy = true;
+      refresh();
+      void saving.promise.then(saved => {
+        busy = false;
+        if (saved) goMenu();
+        else refresh();
+      });
+    } else tell('Open the take to save it, or discard it before leaving.');
+    return;
   }
   void closeTakeAutosave();
   if (moveRecorder) stopMoveRecorder(false);
@@ -3262,20 +3273,28 @@ function refresh() {
   elements.engage.disabled = busy || reviewing;
   elements['rec-live'].hidden = (!recorder && !moveRecorder) || (hideRec && Boolean(recorder) && !moveRecorder);
   $('rec-label').textContent = recorder ? 'REC' : 'ROUTE';
-  const showTakePopup = Boolean(pendingTake) && !recorder && !moveRecorder && !reviewing && !atMenu;
+  const hasTake = Boolean(pendingTake) && !recorder && !reviewing && !atMenu;
+  const savedRecording = savedRecordings.has(pendingTake);
+  const savingRecording = savingRecordings.has(pendingTake);
+  const showTakePopup = hasTake && !moveRecorder && (!savedRecording || popupTimer != null);
+  $('open-last-take').hidden = !hasTake;
+  $('open-last-take').disabled = busy;
   const takePopup = $('take-popup');
   takePopup.hidden = !showTakePopup;
   takePopup.classList.toggle('interactive', showTakePopup && !active());
   if (showTakePopup) {
+    $('take-popup-title').textContent = savedRecording ? 'Recording saved' : savingRecording ? 'Saving recording…' : 'Recording not saved';
+    $('take-popup-dismiss').hidden = !savedRecording;
+    $('take-popup-discard').hidden = savedRecording || savingRecording;
     $('take-popup-duration').textContent = clock(replayDuration(pendingTake));
     $('take-popup-open').disabled = busy;
     $('take-popup-discard').disabled = busy;
   }
-  elements.record.disabled = busy || reviewing || atMenu || Boolean(recorder);
-  elements.record.textContent = recorder ? 'Recording…' : 'Record (F9)';
+  elements.record.disabled = busy || reviewing || atMenu;
+  elements.record.textContent = layer ? 'Finish actor (F9)' : recorder ? 'End recording (F9)' : 'Record (F9)';
   $('discard-rec').hidden = !recorder || reviewing || atMenu;
   $('discard-rec').disabled = busy;
-  $('return-menu').textContent = layer ? 'Finish and return to the editor' : recorder ? 'End game (save rec)' : 'End game';
+  $('return-menu').textContent = layer ? 'Finish and return to the editor' : recorder ? 'End game and save' : 'End game';
   for (const id of ['seek', 'play', 'camera', 'rate', 'mark-in', 'mark-out', 'live', 'video-still',
     'ed-to-in', 'ed-to-out', 'ed-step-back', 'ed-step-fwd',
     'video', 'review-save', 'take-discard', 'review-motion-blur', 'review-bot-esp', 'take-shading']) $(id).disabled = !available;
@@ -3547,7 +3566,10 @@ function closeTakeAutosave() {
   takePicture.cancel();
   return kept;
 }
-window.addEventListener('beforeunload', () => { void flushTakeAutosave(); });
+window.addEventListener('beforeunload', () => {
+  for (const save of savingRecordings.values()) save.flush();
+  void flushTakeAutosave();
+});
 
 function scrapActiveRecording() {
   if (!recorder || busy) return;
@@ -3786,16 +3808,74 @@ function hasActiveInspect() {
   return simulated >= inspectAt && (simulated - inspectAt) < (clip?.duration ?? 0);
 }
 
+// Finish only the capture. Keep the current match, pointer lock and route running.
+function endRecording() {
+  const take = recorder.finish();
+  recorder = null;
+  recordedTicks = 0;
+  if (!take || replayDuration(take) <= 0) {
+    toast('Recording too short to save');
+    refresh();
+    return;
+  }
+  pendingTake = take;
+  if (!window.studio?.autosaveTake) {
+    refresh();
+    return;
+  }
+
+  // Prepare long recordings in slices while the player keeps moving. Flush
+  // synchronously into the desktop write queue before opening or unloading.
+  let started = false;
+  const { promise, resolve } = Promise.withResolvers();
+  async function flush() {
+    if (started) return;
+    started = true;
+    try {
+      await window.studio.autosaveTake(autosaveName(take, replayDuration(take)), takeText.text(take, undefined));
+      savedRecordings.add(take);
+      if (pendingTake === take) {
+        clearTimeout(popupTimer);
+        popupTimer = setTimeout(() => {
+          popupTimer = null;
+          if (pendingTake === take) refresh();
+        }, 6000);
+      }
+    } catch (error) {
+      tell('Could not save the recording. Open the take to save it manually. ' + error.message);
+    } finally {
+      savingRecordings.delete(take);
+      resolve(savedRecordings.has(take));
+      if (pendingTake === take) refresh();
+    }
+  }
+  savingRecordings.set(take, { promise, flush });
+  function prepare() {
+    if (started) return;
+    if (takeText.prepare(take)) void flush();
+    else setTimeout(prepare, 32);
+  }
+  prepare();
+  refresh();
+}
+
 function openPendingTake() {
   if (!pendingTake || atMenu || reviewing || busy) return;
   const take = pendingTake;
-  pendingTake = null;
+  void savingRecordings.get(take)?.flush();
   tell();
-  openReplay(take);
+  openReplay(take, { saved: savedRecordings.has(take) });
 }
 
 function discardPendingTake() {
   if (!pendingTake || busy) return;
+  if (savingRecordings.has(pendingTake)) return;
+  if (savedRecordings.has(pendingTake)) {
+    clearTimeout(popupTimer);
+    popupTimer = null;
+    refresh();
+    return;
+  }
   pendingTake = null;
   toast('Recording discarded', 1.4);
   tell('Recording discarded.');
@@ -3894,10 +3974,9 @@ function finishLayer(keep = true) {
 function record() {
   if (atMenu || reviewing || busy) return;
   if (layer) return finishLayer();
-  if (recorder) {
-    // Recording stays continuous until End game is pressed.
-    toast('Recording stays active until End game', 1.8);
-    tell('Recording continues across rounds until you press End game.');
+  if (recorder) return endRecording();
+  if (pendingTake && !savedRecordings.has(pendingTake)) {
+    toast(savingRecordings.has(pendingTake) ? 'Saving the last take…' : 'Open or discard the unsaved take first');
     return;
   }
   pendingTake = null;
@@ -3906,7 +3985,7 @@ function record() {
   elements['rec-time'].textContent = clock(0);
   rollingClip.clear();
   captureTick(recorder, [], tickSample.take(liveState(false, hasActiveInspect(), null, undefined, hudSample())), utility.rowsAt(simulated));
-  toast('Recording started · Press End game to finish', 1.8);
+  toast('Recording started · F9 to finish', 1.8);
   tell();
   refresh();
   if (!active()) lock();
@@ -3914,7 +3993,7 @@ function record() {
 
 function saveRollingClip() {
   if (atMenu || reviewing || busy || !map || !checkpoint) return;
-  if (recorder) { toast('Already recording · Press End game to finish'); return; }
+  if (recorder) { toast('Already recording · F9 to finish'); return; }
   if (!rollingClipOn) { toast('The F10 clip is off. Turn it on under Session in the pause menu', 2.4); return; }
   if (rollingClip.length < 4) { toast('Play a moment first — clip buffer is empty'); return; }
   const rec = startTakeRecorder({ readMapProps: map.mapProps && rollingClip.readMapProps, readEyeExposure: rollingClip.readEyeExposure });
@@ -4103,7 +4182,7 @@ function advance(yawDelta = 0) {
     }
     if (step?.finished) {
       stopRoutePlayback(routePlayback);
-      toast(recorder ? 'Route finished · Recording continues until End game' : 'Route finished', 1.6);
+      toast(recorder ? 'Route finished · F9 to finish recording' : 'Route finished', 1.6);
       refresh();
     }
   } else {
@@ -4722,7 +4801,7 @@ function startCalculatedRun(recordToTake = false) {
 function finishCalculatedRun(message, keepRecording = false) {
   const save = calculatedRun?.recordToTake && recorder;
   calculatedRun = null;
-  toast(save ? `${message} · Recording continues until End game` : message, 2.4);
+  toast(save ? `${message} · F9 to finish recording` : message, 2.4);
   refreshRouteCalculator();
 }
 
@@ -4887,7 +4966,9 @@ $('return-menu').onclick = goMenu;
 $('review-menu').onclick = goMenu;
 elements.record.onclick = record;
 $('discard-rec').onclick = scrapActiveRecording;
+$('open-last-take').onclick = openPendingTake;
 $('take-popup-open').onclick = openPendingTake;
+$('take-popup-dismiss').onclick = discardPendingTake;
 $('take-popup-discard').onclick = discardPendingTake;
 elements.practice.onclick = () => switchMode('practice');
 elements.match.onclick = () => switchMode('match');
@@ -5828,7 +5909,7 @@ document.addEventListener('keydown', event => {
     if (!event.repeat) captureBinding(event.code);
     return;
   }
-  if (pendingTake && !recorder && !atMenu && !reviewing && !busy && !document.querySelector('dialog[open]')) {
+  if (pendingTake && !$('take-popup').hidden && !busy && !devConsoleOpen && !document.querySelector('dialog[open]')) {
     const editable = event.target && /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName);
     if (event.code === 'Tab' && !event.repeat && (active() || !editable)) {
       event.preventDefault();
@@ -5845,7 +5926,8 @@ document.addEventListener('keydown', event => {
   if (event.code === 'F9' && !event.repeat && !document.querySelector('dialog[open]')) {
     event.preventDefault();
     if (event.shiftKey && recorder) scrapActiveRecording();
-    else record();
+    else if (!event.shiftKey) record();
+    return;
   }
   if (event.code === 'F8' && active() && practiceLoadout && !event.repeat) {
     event.preventDefault();

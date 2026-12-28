@@ -95,7 +95,10 @@ try {
   await tap('Digit2');
   await sleep(900);
   await shot('live-pistol');
-  await evaluate(`document.getElementById('return-menu').click(), true`);
+  await tap('F9');
+  await waitFor(`document.body.classList.contains('screen-live') && !document.getElementById('take-popup').hidden && document.getElementById('rec-live').hidden`, 5000, 'recording ended in game');
+  await waitFor(`document.getElementById('take-popup-title').textContent === 'Recording saved'`, 15000, 'saved take');
+  await tap('Tab');
   await waitFor(`document.body.classList.contains('screen-review') && !document.getElementById('play').disabled`, 60_000, 'the editor');
   await sleep(2500);
   await step('take', async () => {
