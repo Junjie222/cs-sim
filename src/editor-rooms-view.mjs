@@ -1,5 +1,5 @@
 // Builds the rooms of the properties panel (editor-rooms.mjs): a page per room, its folds, and every section put where the table says.
-// Which folds are open is kept in the browser. editor-shell.mjs owns the tabs and calls this.
+// Every fold is closed when the editor opens (`collapse`). editor-shell.mjs owns the tabs and calls this.
 import { foldFor, foldValue, placeOf, ROOMS } from './editor-rooms.mjs';
 import { FOLD_WORDS, SETTING_WORDS } from './editor-words.mjs';
 
@@ -8,16 +8,15 @@ const el = (tag, className, props = {}) => Object.assign(document.createElement(
 /** Whether `node` or something around it inside `box` is taken away for now. */
 const hiddenIn = (node, box) => { const away = node.closest('[hidden]'); return away !== null && away !== box && box.contains(away); };
 
-/** `stored` is what was open last time ({ fold id: open }), `keep(state)` saves it, `changed()` runs when a fold opened or closed. */
-export function createRoomsView({ $, stored, keep, changed }) {
-  const state = { ...stored };
+/** `changed()` runs when a fold opened or closed. */
+export function createRoomsView({ $, changed }) {
   const folds = new Map();
   const pages = new Map();
   for (const room of ROOMS) {
     const page = $(`editor-${room.id}`);
     const foot = page.querySelector('.ed-export-foot');
     pages.set(room.id, page);
-    for (const { id, title, open = false, plain = false, parts } of room.folds) {
+    for (const { id, title, plain = false, parts } of room.folds) {
       const node = el(plain ? 'div' : 'details', plain ? 'ed-fold is-plain' : 'ed-fold');
       node.dataset.foldId = id;
       const body = el('div', 'ed-fold-body');
@@ -26,11 +25,7 @@ export function createRoomsView({ $, stored, keep, changed }) {
         const head = el('summary');
         head.append(el('span', 'ed-fold-title', { textContent: title }), value);
         node.append(head);
-        node.open = state[id] ?? open;
-        node.addEventListener('toggle', () => {
-          if (state[id] !== node.open && (id in state || node.open !== open)) { state[id] = node.open; keep(state); }
-          changed(id);
-        });
+        node.addEventListener('toggle', () => changed(id));
         // The mouse leaves the keyboard to the editor: Space plays, it does not fold.
         head.addEventListener('pointerup', () => head.blur());
       }
@@ -54,11 +49,11 @@ export function createRoomsView({ $, stored, keep, changed }) {
 
   /** After a section came, went or was hidden: a fold's own section needs no title under the fold's, and an empty fold is away. */
   function tidy() {
-    for (const { node, body, parts, plain, title } of folds.values()) {
+    for (const { node, body, parts, plain } of folds.values()) {
       let first = true;
       for (const section of body.children) {
-        // Sections of an open list keep their titles (Range and Video of the Export page).
-        const lead = !section.hidden && first && !(plain && title) && section.dataset.panel === parts[0];
+        // The sections that are always in view have only their own titles.
+        const lead = !section.hidden && first && !plain && section.dataset.panel === parts[0];
         if (!section.hidden) first = false;
         section.classList.toggle('is-lead', lead);
       }
@@ -88,6 +83,8 @@ export function createRoomsView({ $, stored, keep, changed }) {
   }
   tidy();
   return { put, tidy, values, open,
+    /** Closes every fold. */
+    collapse() { for (const { node, plain } of folds.values()) if (!plain) node.open = false; },
     /** Whether somebody looking at the panel sees this fold open. */
     showing: id => { const fold = folds.get(placeOf(id)?.fold); return Boolean(fold && !pages.get(fold.room).hidden && !fold.node.hidden && (fold.plain || fold.node.open)); },
     /** Every tab, section and control with a name that is there to be used, for the search: { label, group, words, row, fold }. */
@@ -103,7 +100,7 @@ export function createRoomsView({ $, stored, keep, changed }) {
           for (const section of fold.body.children) {
             if (section.hidden) continue;
             const head = section.querySelector('.ed-sec-head > span')?.textContent;
-            if (head && !section.classList.contains('is-lead') && head !== title && section.dataset.panel !== 'exportHud') rows.push({ label: head, group, words: FOLD_WORDS[head] ?? '', row: section, fold: id });
+            if (head && !section.classList.contains('is-lead') && head !== title && head !== room.label && section.dataset.panel !== 'exportHud') rows.push({ label: head, group, words: FOLD_WORDS[head] ?? '', row: section, fold: id });
             for (const row of section.querySelectorAll('.look, .check, .ed-row, .ed-buttons > button')) {
               // A setting that can have keyframes has its diamond before the name; a small text beside a name is not part of it.
               const label = row.matches('button') ? row.dataset.command ? '' : row.textContent.trim()

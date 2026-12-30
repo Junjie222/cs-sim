@@ -106,7 +106,7 @@ function registerFfmpegExport({ app, ipcMain, dialog, windowOf, fromStudio, dest
     } else if (action === 'reset') { await rm(choiceFile(), { force: true }); looking = null; }
     return await found();
   });
-  ipcMain.handle('ffmpeg-open', async (event, { name, format, width, height, rate, quick, beside, sound } = {}) => {
+  ipcMain.handle('ffmpeg-open', async (event, { name, format, width, height, rate, quick, beside, sound, takeKey } = {}) => {
     check(event);
     const whole = (value, most) => Number.isInteger(value) && value > 0 && value <= most;
     if (!Object.hasOwn(FORMATS, format) || !whole(width, 7680) || !whole(height, 7680) || width % 2 || height % 2 || !Array.isArray(rate) || rate.length !== 2 || !rate.every(value => whole(value, 1e6)) ||
@@ -114,7 +114,7 @@ function registerFfmpegExport({ app, ipcMain, dialog, windowOf, fromStudio, dest
     const ffmpeg = await found();
     if (!ffmpeg?.formats.includes(format)) throw new Error('No ffmpeg that can save this format was found.');
     const { extension, label } = FORMATS[format];
-    const goal = await destination(event, { name, extension, label, quick, beside });
+    const goal = await destination(event, { name, extension, label, quick, beside, takeKey });
     if (!goal) return null;
     const token = randomUUID();
     const temporary = path.join(path.dirname(goal.filePath), `.strafe-render-${token}.tmp`);

@@ -37,7 +37,7 @@ export function createMomentsPanel({ $, editor, replay, weaponName, victimName, 
   /** A moment is { moments: [{ t }], at, name, kind }: what the clip covers, where it slows down, and what it is called. */
   function go({ moments, kind }) {
     const at = placeOf(moments[0].t);
-    if (at === null) return editor.notify(`This ${kind} is trimmed out. Use Full take to get it back.`);
+    if (at === null) return editor.notify(`This ${kind} is trimmed out. Use Time > Restore full take to get it back.`);
     // Through a freeze or slow motion the lead is measured in the film: that is what you watch.
     editor.seek(Math.max(0, at - LEAD_SECONDS));
   }

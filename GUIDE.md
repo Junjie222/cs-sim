@@ -13,7 +13,7 @@ If you only remember three keys: **Ctrl+K** searches every action and setting, *
 3. Press **B** on the shot for slow motion, or **F** to freeze it.
 4. Press **2** for the free cam and fly to where the shot should start. Press **K** to add a camera keyframe.
 5. Move the playhead, fly on, press **K** again. Two keyframes make a path. Press **F3** to play it.
-6. Or open **Camera moves** in the **Camera** tab and press one, such as **Orbit**. It adds the keyframes for you.
+6. Or open **Camera moves** in the **Camera** tab, choose one, such as **Orbit**, and press **Add move**. It adds the keyframes for you.
 7. Press **T** to cut to your camera and **Shift+V** to cut back to first person.
 8. Pick a preset in the **Look** tab and focus with **Shift+F**.
 9. Press **P** to see the finished frame.
@@ -42,15 +42,15 @@ Everything you do in the editor is saved inside the take. **Ctrl+S** saves the t
 | Timeline, bottom | One track for each kind of keyframe |
 | Bottom line | The last message. Once you go on working, the keys that do something right now, as you have them set |
 
-- Each tab has sections that fold. Click a title to open or close it; the word on the right of a closed one says what it is set to. They stay the way you left them.
+- Each tab shows its main settings first and keeps the rest in sections that fold. Click a title to open or close it; the word on the right of a closed one says what it is set to. They are all closed when you open the editor.
 
-| Tab | Sections |
-| --- | --- |
-| Camera | View, Cameras, Lens, Keyframes, Camera path, Camera moves, Cuts, Camera shake, Free cam |
-| Scene | Players, Effects, Sky and lighting, Weather, Lights, Visibility, Viewmodel, Ragdolls |
-| HUD | Full HUD, kill feed, crosshair, speed, key hints, jump stats, weapon, Bot ESP |
-| Look | Presets, Motion blur, Colour, Depth of field, Bloom and flares, Lens and grain, Letterbox and fades, Stylize, X-ray and green screen, Kill effects |
-| Time | Speed, Freeze and rewind, Trim and loop, Markers, Sound, Versions |
+| Tab | Always in view | Sections |
+| --- | --- | --- |
+| Camera | Lens, Flight, Path, Actor, Handheld | Camera path (once there are keyframes), Camera moves, Free cam |
+| Scene | | Players, Effects, Sky and lighting, Weather, Visibility, Viewmodel |
+| HUD | Full HUD, kill feed, crosshair, speed, key hints, jump stats, weapon, Bot ESP | |
+| Look | Preset, Motion blur, Colour, Auto exposure | Depth of field, Bloom and lens, Letterbox and fades, Stylize, Kill effects, Saved looks |
+| Time | Speed, Slow motion, Sound | Freeze and rewind, Cuts, Versions |
 
 - **Search settings** finds a setting by its name or by another word for it: "slow motion", "dof" and "killfeed" all work. Press **Enter** or click a result to open its section. **Ctrl+K** finds settings and actions together.
 - Drag the seams between the panels to resize them. **View > Reset panel sizes** puts them back.
@@ -96,7 +96,7 @@ The mouse wheel over the timeline zooms it around the pointer. Shift+wheel scrol
 | J | Set in and out to the camera path |
 | L | Loop on or off |
 | Shift+[ / Shift+] | Set the loop's start / end |
-| Shift+M | Add a marker |
+| Shift+M | Add a marker. Drag it on the timeline to move it, right-click it to rename or remove it |
 | Ctrl+Left / Ctrl+Right | Previous or next marker |
 
 Mark in and Mark out say what a video covers, what **Trim to in/out** keeps and where some tools work.
@@ -107,7 +107,7 @@ The **Highlights** list on the left has the kills, one by one and as doubles, tr
 
 - Click a highlight to go there. **Mark** sets in and out around it. **Clip** trims the video to just that part, slower at its last kill or hardest trick. **Slow motion in clips** in the **▾** menu turns that off.
 - **▾** makes the clip with a camera on it: in first person, with a frozen orbit, with a whip pan to the next kill (kills only), or with a camera that runs along. It can also add the clip to the render queue and leave your video as it is.
-- A clip is one step: **Ctrl+Z** takes it back, and **Full take** brings the rest back later.
+- A clip is one step: **Ctrl+Z** takes it back, and **Time > Restore full take** brings the rest back later.
 
 ## The Time tab
 
@@ -133,8 +133,7 @@ The **Highlights** list on the left has the kills, one by one and as doubles, tr
 
 - On the **Speed** track, drag a keyframe sideways to move it and up or down to change its speed.
 - **Freeze and rewind** sets how long a freeze lasts, how far and how fast a rewind goes, and the speed it plays at afterwards. **Reverse video** plays the whole video backwards.
-- **Trim and loop** takes typed times for In, Out and Duration and has **Trim to in/out**, **Cut in to out**, **Only kills**, **Only movement** and **Full take**. Nothing is lost: Full take brings back all you cut.
-- **Loop** and **Markers** have the same things as the keys, with names for markers.
+- The **Time** menu has **Trim to in/out**, **Cut in to out**, **Keep only kills**, **Keep only movement** and **Restore full take**. Nothing is lost: Restore full take brings back all you cut.
 - **Slow motion sound** is Slowed (slower and lower), Normal or Silent. **Reverse sound** is Reversed or Silent. There is no sound during a freeze.
 - **Versions** keeps up to 12 versions of the video in one take. **New version** copies it as it is, so you can try another cut without losing this one.
 
@@ -197,16 +196,16 @@ While you fly, Shift and Alt only change the speed, so Shift+K still adds a came
 
 ### Follow
 
-**Follow** in the View section chooses how a camera relates to somebody in the scene:
+**Mode**, under Actor in the Camera tab, chooses how a camera relates to somebody in the scene:
 
 | Choice | The camera |
 | --- | --- |
 | Off | Flies only by its keyframes |
-| Look at player | Flies by its keyframes and turns to keep them in view |
-| Follow player | Moves along with them |
-| Orbit player | Goes round them |
-| Player's eyes | Sees what they see |
-| Attached | Sits on the head, chest, a hand or the hips |
+| Watch | Flies by its keyframes and turns to keep them in view |
+| Follow | Moves along with them |
+| Orbit | Goes round them |
+| Eyes | Sees what they see |
+| Mount | Sits on the head, chest, a hand or the hips |
 
 **Target** picks who and which body part. It can also be a grenade the player threw, which the camera follows until it goes off, or a position on the map that you click. Choosing another person or body part keeps the picture of every keyframe. A grenade or a position turns every keyframe to it.
 
@@ -216,20 +215,20 @@ While you fly, Shift and Alt only change the speed, so Shift+K still adds a came
 - **Duration** sets how long the path takes. **Fit to in/out** stretches it from in to out.
 - **Even speed** makes the camera fly at one speed. **Reverse** flies it the other way.
 - **Ease ends** starts and stops softly. **Ease all** does so at each keyframe. **No easing** removes it.
-- **Easing curve**, under Keyframes, has curves for one stretch, with handles to drag.
-- **Lens** has the field of view and the roll, buttons from 14 to 135 mm, and a **Focal length** that takes `35mm` or degrees. Its diamonds put the lens and the roll on tracks of their own.
-- **Camera shake** has a **Shake preset**: Off, Subtle, Floaty, Action or Bodycam, with the amount and speed beside it.
+- **Easing curve**, under Camera path, has curves for one stretch, with handles to drag.
+- **Lens** has the field of view and the roll. Right-click **Field of view** for lenses from 14 to 135 mm, or **Enter value…** to type `35mm` or degrees. The diamonds put the lens and the roll on tracks of their own.
+- **Handheld** has a **Shake preset**: Off, Subtle, Floaty, Action or Bodycam, with the amount and speed beside it.
 - Takes from before the new camera interpolation keep the old one. **Use new interpolation** switches one over.
 
 ### First person
 
-The rest of **Camera shake** changes the view without changing the take: **Aim smoothing** takes out small corrections, **View recoil** sets how much recoil shows, **Strafe roll** rolls into strafes, **First person shake** adds handheld shake, and **Gunshot shake** shakes a camera near somebody shooting.
+**First person**, under Viewmodel in the Scene tab, changes the view without changing the take: **Aim smoothing** takes out small corrections, **View recoil** sets how much recoil shows, **Strafe roll** rolls into strafes, **First person shake** adds handheld shake, and **Gunshot shake** shakes a camera near somebody shooting.
 
 ### Guides
 
-Thirds, centre, safe areas, diagonals, and the edges of another aspect ratio. They are in the View section and the View menu. Renders never include them.
+Thirds, centre, safe areas, diagonals, and the edges of another aspect ratio. They are under Letterbox and fades in the Look tab and in the View menu. Renders never include them.
 
-## Moves, cuts and recording (Camera tab)
+## Moves, cuts and recording
 
 | Key | Action |
 | --- | --- |
@@ -240,7 +239,7 @@ Thirds, centre, safe areas, diagonals, and the edges of another aspect ratio. Th
 
 ### Camera moves
 
-Choose the **Target**, **Side**, **Distance**, **Lens** and **Duration**, then press a move. The side **Automatic** looks for a place the map does not block. What you get is ordinary keyframes, so you can change them.
+In the Camera tab, choose the **Move**, **Target**, **Side**, **Distance**, **Duration** and **Lens**, then press **Add move**. The side **Automatic** looks for a place the map does not block. What you get is ordinary keyframes, so you can change them.
 
 | Move | What it does |
 | --- | --- |
@@ -258,12 +257,12 @@ Choose the **Target**, **Side**, **Distance**, **Lens** and **Duration**, then p
 
 **Cut to this camera** makes the video show the move while it runs.
 
-Not the right one? Press another move straight away and it takes the place of the last one. Once you changed something or moved the playhead off it, the next move is one more. On the cut where a move ends (**Ctrl+]**), the next move follows it. **Play move** plays just that move.
+Not the right one? Choose another and press **Add move** straight away, and it takes the place of the last one. Once you changed something or moved the playhead off it, the next move is one more. On the cut where a move ends (**Ctrl+]**), the next move follows it. **Play move** plays just that move.
 
 ### Cuts
 
-- A video can have several cameras. **Cameras** in the Camera tab has **New**, **Duplicate** and **Remove**. **K** adds a keyframe to the camera you have chosen.
-- **Add cut** shows the chosen camera from the playhead on. Cuts sit on the **Cuts** track, where you can drag, copy and delete them.
+- A video can have several cameras, listed on the left. **+** adds one, and a right click on a camera has **Duplicate** and **Remove**. **K** adds a keyframe to the camera you have chosen.
+- **Add cut**, under Cuts in the Time tab, shows the chosen camera from the playhead on. Cuts sit on the **Cuts** track, where you can drag, copy and delete them.
 - **Blend** moves over from the last camera instead of cutting.
 - **Split screen** shows two to four cameras at once until the next cut, side by side, stacked or in a grid.
 - **Remove cut** lets the camera before it go on.
@@ -273,7 +272,7 @@ Not the right one? Press another move straight away and it takes the place of th
 - **Record camera**, in the Free cam section, plays the video while you fly, and turns your flight into a path of a few keyframes. **Recording smoothing** can still be changed afterwards.
 - **Convert first person to path** copies what the player saw into a camera you can edit.
 - **Saved**, under Camera moves, keeps a path for any take, either around the player or at the same position on the map. With **Cut to this camera** on, the video cuts to it and back like a preset.
-- **Import / export camera**, under Camera path (**Export camera…** and **Import camera…** in the File menu), exports the camera as a script for Blender (`.py`) or After Effects (`.jsx`), a table (`.csv`) or a cs-sim camera (`.json`). Tables and cs-sim cameras can be imported again. The two scripts have not been tried in those programs yet, so check the first one you use.
+- **Import / export camera**, on the Export page (**Export camera…** and **Import camera…** in the File menu), exports the camera as a script for Blender (`.py`) or After Effects (`.jsx`), a table (`.csv`) or a cs-sim camera (`.json`). Tables and cs-sim cameras can be imported again. The two scripts have not been tried in those programs yet, so check the first one you use.
 
 ## Players and effects (Scene tab)
 
@@ -319,10 +318,10 @@ What is on here shows in the picture while you edit, and in the video.
 The look shows in the editor, in still frames and in the video. The game itself keeps the map's normal light.
 
 - **Presets** start a look: Night, Dusk, Overcast, Rainstorm, Snowfall, Heavy fog, Cinematic, Vivid, CS:GO classic, Noir, Golden hour, Aurora night, Toxic, Neon dusk, Red noir, Dream, VHS, Cel shading, White world and Grey world. **Map default** goes back.
-- **Save** keeps your own presets. **Export…** and **Import…** move them between takes and computers as files.
+- **Save**, under Saved looks, keeps your own presets. **Export…** and **Import…** move them between takes and computers as files.
 - **Copy look** and **Paste look** carry a look to another moment or take.
 - The sliders cover colour, bloom and flares, and the lens (chromatic aberration, distortion, vignette, sharpness, grain). **Exposure** is under Colour. Light and weather are in the Scene tab.
-- **Letterbox** adds black bars at 1.85:1, 2:1 or 2.39:1. **Motion blur** has its own section near the top and blurs with the camera.
+- **Letterbox** adds black bars at 1.85:1, 2:1 or 2.39:1. **Motion blur** is near the top and blurs with the camera.
 
 **Depth of field**
 
@@ -335,15 +334,15 @@ The look shows in the editor, in still frames and in the video. The game itself 
 
 **Auto exposure**, under Colour, steadies the brightness from in to out when a take goes from dark to light.
 
-## Stylize, X-ray and kill effects (Look tab)
+## Stylize, X-ray and kill effects
 
 | Part | What is in it |
 | --- | --- |
 | Stylize | Selective colour, cel shading, outlines, dream, VHS, and special effects: heat view, halftone print, or a ripple on kills |
-| Letterbox and fades | Black bars, **Add fade in**, **Add fade out** |
-| X-ray and green screen | Highlight players, X-ray, grey or dark map, solid map or sky colour, **Green screen** |
+| Letterbox and fades | Black bars, **Add fade in**, **Add fade out**, guides |
+| X-ray and green screen, under Visibility in the Scene tab | Highlight players, X-ray, grey or dark map, solid map or sky colour, **Green screen** |
 | Kill effects | A flash, a shockwave over the map, a zoom, a shake, or lightning with each kill, only headshots, or only the last one |
-| Lens and grain | Lens rain and grain presets |
+| Bloom and lens | Lens rain and grain presets |
 
 **Reset** in X-ray and green screen turns those changes off again. **Visibility**, in the Scene tab, hides any player, the viewmodel, or tracers and blood; **Show only** keeps one player.
 
@@ -353,9 +352,9 @@ The look shows in the editor, in still frames and in the video. The game itself 
 - **Sun**: drag it on the pad, or use Left, Front, Right, Behind and Aim. **Morning** and **Sunset** also warm the light, and **Daylight** makes it white. **Sun direction** and **Sun height** place the sun with sliders and can have keyframes. **Reset sun** goes back to the map's own sun.
 - **Fog and shadows**: ground fog, light shafts and ambient occlusion. **Reflections**: glossy floors, wet ground and puddles. They only show what is in the picture.
 - **Weather**: fog and its colour, rain, snow, dust and lightning. Rain, snow and lightning run on the take's time, so slow motion slows them and the lightning strikes at the same moments in every render.
-- **Lights**: up to four. Click where one goes, or put it at the camera. Set brightness, colour, range and cone angle, attach it to the camera or the player, and add keyframes. They light the map and the players, not the gun in your hand, and something outside the picture casts no shadow.
+- **Lights**, under Sky and lighting: up to four. Click where one goes, or put it at the camera. Set brightness, colour, range and cone angle, attach it to the camera or the player, and add keyframes. They light the map and the players, not the gun in your hand, and something outside the picture casts no shadow.
 - **Time of day**: set the hour, or add a time lapse from in to out.
-- **Ragdolls** in this take (Default, Heavy, Launch, Moon, Slow, or your own numbers).
+- **Ragdolls**, under Players, in this take (Default, Heavy, Launch, Moon, Slow, or your own numbers).
 
 ## Viewmodel (Scene tab)
 
@@ -437,6 +436,6 @@ These keys are fixed: Ctrl+Z, Ctrl+Shift+Z, Ctrl+Y, Ctrl+S, Ctrl+K, Ctrl+Space, 
 
 - **The camera does not move in playback.** You are looking through your own camera. Press **5** for the camera path.
 - **A keyframe vanished from the end.** Pasting leaves out keyframes past the end of the video.
-- **The video is shorter than the take.** Something was trimmed. **Trim and loop > Full take** in the Time tab brings it back.
+- **The video is shorter than the take.** Something was trimmed. **Time > Restore full take** brings it back.
 - **The depth of field is gone while motion blur is on.** The simple blur gives way to motion blur. Focus on a person or set an f-stop, and both work together.
 - **The render button is grey.** The page says why just above it: no range, no disk space, or a format that needs ffmpeg.

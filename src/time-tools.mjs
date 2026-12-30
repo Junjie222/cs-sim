@@ -1,12 +1,12 @@
 // Everything the replay editor offers about time: slow motion, freezes, rewinds, cuts, the loop, markers and typed times. The commands,
 // the Speed lane and the Time page are registered here (editor-registry.mjs); what they do to the film is in film-time.mjs, the ruler's
 // flags and loop bar are in time-ruler.mjs.
-import { buttons, check, field, note, select, slider } from './editor-ui.mjs';
+import { buttons, note, select, slider } from './editor-ui.mjs';
 import { keymap, keyName } from './editor-keys.mjs';
 import { freeMarkerName, loopSpan, markerAt, MARK_GAP, placeLoopEnd, putMarker, rangeSpan } from './film-marks.mjs';
 import {
   addFreeze, addRewind, applySpeedRecipe, changeHold, dropHold, dropSpeedKeys, easeSpeedKey, keepFilm, putSpeedKey, REWIND_RANGE, slowMotionAround,
-  SPEED_RANGE, SPEED_RECIPES, takeLeftOut, toggleReverse, wholeTake,
+  SPEED_RANGE, SPEED_RECIPES, toggleReverse, wholeTake,
 } from './film-time.mjs';
 import { createTimeLane } from './film-time-lane.mjs';
 import { createTimeRuler } from './time-ruler.mjs';
@@ -244,19 +244,19 @@ export function createTimeTools({ $, editor, shell, clips, rate, soundMode, back
         const key = speedKeyHere();
         if (key) bend('Speed easing', easeSpeedKey(time(), key.t, value));
       } });
-      const remove = buttons([{ text: 'Delete keyframe', danger: true, title: 'Delete the speed keyframe at the playhead', run() {
+      const clear = buttons([{ text: 'Delete keyframe', danger: true, title: 'Delete the speed keyframe at the playhead', run() {
         const key = speedKeyHere();
         if (key) bend('Delete speed keyframe', dropSpeedKeys(time(), [key.t]), 'Deleted the speed keyframe.');
-      } }]);
-      [removeSpeed] = remove.children;
-      host.append(speed.el, ease.el, remove, buttons([{ text: 'Reset speed', command: 'timeClear', title: 'Remove slow motion, freeze or rewind at the playhead' }]));
+      } }, { text: 'Reset speed', command: 'timeClear', title: 'Remove slow motion, freeze or rewind at the playhead' }]);
+      [removeSpeed] = clear.children;
+      host.append(speed.el, ease.el, clear);
     },
     // The film may be the same and the slider not, after a drag that was given up.
     refresh: () => { shownSpeed = ''; showSpeed(); }, tick: showSpeed });
   registry.panels.add({ id: 'speedPresets', page: 'time', title: 'Slow motion', order: 15,
     build(host) {
       const presets = Object.entries(SPEED_RECIPES).map(([id, { name, title }]) => ({ text: name, title, run: () => { if (editor.enabled()) recipe(id); } }));
-      host.append(buttons(presets.slice(0, 4), { columns: 4 }), buttons(presets.slice(4), { columns: 2 }));
+      host.append(buttons(presets, { columns: 2 }));
     } });
 
   let freeze, back, backSpeed, again, holdNote;
@@ -295,85 +295,6 @@ export function createTimeTools({ $, editor, shell, clips, rate, soundMode, back
     },
     refresh: () => { shownHold = ''; showHold(); }, tick: showHold });
 
-  let lengthNote, inField, outField, lengthField;
-  registry.panels.add({ id: 'length', page: 'time', title: 'Trim', order: 30,
-    build(host) {
-      const setMarks = (label, start, end) => {
-        if (end - start < TICK - 1e-9) { notify('The end has to come after the start.'); return false; }
-        editor.editRange(label, { in: start, out: end });
-        return true;
-      };
-      const mark = (label, read, write) => field({ label, title: '1:23.5, 12.25, +1.5 or t1234', commit(text) {
-        const t = read(text);
-        return t !== null && write(t);
-      } });
-      inField = mark('In', typed, t => setMarks('Mark in', t, marks().end));
-      outField = mark('Out', typed, t => setMarks('Mark out', marks().start, t));
-      lengthField = mark('Duration', text => parseTime(text), t => setMarks('Duration', marks().start, Math.min(editor.duration, marks().start + t)));
-      lengthNote = note('');
-      host.append(inField.el, outField.el, lengthField.el, buttons([{ text: 'Trim to in/out', command: 'trimToMarks', title: 'Keep only the part between Mark in and Mark out' },
-        { text: 'Cut in to out', command: 'cutMarks', title: 'Remove the part between Mark in and Mark out' }, { text: 'Only kills', command: 'onlyKills', title: 'Keep only the parts around kills' },
-        { text: 'Only movement', command: 'onlyMovement', title: 'Keep only the parts with bhops, jumpbugs and edgebugs' },
-        { text: 'Full take', command: 'wholeTake', title: 'Undo all trims' }], { columns: 2 }), lengthNote);
-    },
-    refresh() {
-      const off = { disabled: !editor.enabled() };
-      const { start, end } = marks();
-      inField.set(formatTime(start), off);
-      outField.set(formatTime(end), off);
-      lengthField.set(formatTime(end - start), off);
-      const { duration, clock } = editor;
-      const left = takeLeftOut(time(), clock.takeSeconds);
-      lengthNote.textContent = `Video ${formatTime(duration)}, take ${formatTime(clock.takeSeconds)}`;
-    } });
-
-  let loopBox, loopIn, loopOut;
-  registry.panels.add({ id: 'loop', page: 'time', title: 'Loop', order: 40,
-    build(host) {
-      loopBox = check({ label: 'Loop playback', change: on => { if (on !== Boolean(editor.film.loop?.on)) toggleLoop(); }, title: 'Loop between Mark in and Mark out, or its own start and end' });
-      const end = (label, edge) => field({ label, commit(text) {
-        const t = typed(text);
-        if (t === null) return false;
-        setLoopEnd(edge, t);
-        return true;
-      } });
-      loopIn = end('Loop start', 'in');
-      loopOut = end('Loop end', 'out');
-      host.append(loopBox.el, loopIn.el, loopOut.el, buttons([{ text: 'Set start', command: 'loopIn' }, { text: 'Set end', command: 'loopOut' },
-        { text: 'Use in/out', title: 'Loop between Mark in and Mark out', run: () => { if (editor.enabled()) editor.editLoop('Loop in/out', { on: true }); } }]));
-    },
-    refresh() {
-      const off = { disabled: !editor.enabled() };
-      const { loop, range } = editor.film;
-      const { start, end } = loopSpan({ ...loop, on: true }, range, editor.duration);
-      loopBox.set(Boolean(loop?.on), off);
-      loopIn.set(formatTime(start), off);
-      loopOut.set(formatTime(end), off);
-    } });
-
-  let markerList;
-  registry.panels.add({ id: 'markers', page: 'time', title: 'Markers', order: 50,
-    build(host) {
-      markerList = el('ol', 'time-markers');
-      host.append(buttons([{ text: 'Add marker', command: 'markerAdd' }]), markerList);
-    },
-    refresh() {
-      markerList.replaceChildren(...editor.film.markers.map(marker => {
-        const row = el('li');
-        const go = el('button', 'time-marker-go', { type: 'button', textContent: formatTime(marker.t), title: 'Go to marker' });
-        go.addEventListener('click', () => editor.seek(marker.t));
-        const name = el('input', '', { type: 'text', value: marker.name, maxLength: 40, spellcheck: false });
-        name.setAttribute('aria-label', 'Marker name');
-        name.addEventListener('change', () => editor.editMarkers('Rename marker', editor.film.markers.map(other => other === marker ? { ...other, name: name.value } : other)));
-        name.addEventListener('keydown', event => { event.stopPropagation(); if (event.code === 'Enter' || event.code === 'Escape') name.blur(); });
-        const remove = el('button', 'time-marker-drop', { type: 'button', textContent: '×', title: 'Remove marker' });
-        remove.setAttribute('aria-label', `Remove ${marker.name || 'marker'}`);
-        remove.addEventListener('click', () => dropMarker(marker));
-        row.append(go, name, remove);
-        return row;
-      }));
-    } });
-
   let sound, backwards;
   registry.panels.add({ id: 'sound', page: 'time', title: 'Sound', order: 60,
     build(host) {
@@ -393,5 +314,5 @@ export function createTimeTools({ $, editor, shell, clips, rate, soundMode, back
   soundMode.addEventListener('change', () => sound.set(soundMode.value));
   backMode.addEventListener('change', () => backwards.set(backMode.value));
 
-  createTimeRuler({ $, editor, openPage: () => shell.openPage('markers'), dropMarker, minLoop: MARK_GAP * 4 });
+  createTimeRuler({ $, editor, dropMarker, minLoop: MARK_GAP * 4 });
 }

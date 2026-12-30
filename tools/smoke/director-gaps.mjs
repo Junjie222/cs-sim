@@ -29,7 +29,7 @@ try {
   await part('moments', async () => {
     await check('moments', async () => {
       await shot('moments-1');
-      const listed = await evaluate(`[document.getElementById('ed-highlights').children.length, document.getElementById('ed-highlight-count').textContent, [...document.querySelectorAll('.ed-outliner .ed-ol-title')].map(node => node.textContent)]`);
+      const listed = await evaluate(`[[...document.querySelectorAll('.ed-outliner .ed-ol-title')].map(node => node.textContent)]`);
       const tabs = await evaluate(`[...document.querySelectorAll('.moments-tabs .moments-chip')].map(node => node.textContent)`);
       const found = [await rows()];
       if (tabs.length) { await evaluate(`document.querySelectorAll('.moments-tabs .moments-chip')[1].click(), true`); await sleep(200); found.push(await rows()); await shot('moments-2'); await evaluate(`document.querySelectorAll('.moments-tabs .moments-chip')[0].click(), true`); }

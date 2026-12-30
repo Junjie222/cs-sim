@@ -113,9 +113,11 @@ export function createExportPage({ $, editor, host }) {
   const fileName = field({ label: 'File name', title: 'Empty: automatic name',
     commit(text) { host.setName(text); refresh(); } });
   const folderRow = buttons([{ text: 'Change…', title: 'Choose the output folder', run: () => folder('choose') }, { text: 'Use Videos', title: 'Use the folder in Videos', run: () => folder('reset') }]);
+  const byTake = check({ label: 'One folder per take', title: 'Keep all scenes exported from the same recording together',
+    change: on => folder(on ? 'byTake' : 'together') });
   const ownFolder = check({ label: 'New folder for each video', title: 'Save each video, its look and layers in a new folder',
     change: on => folder(on ? 'separate' : 'together') });
-  if (studio.outputFolder) saving.append(fileName.el, where, folderRow, ownFolder.el, rowOf('video-quick-save')); else saving.hidden = true;
+  if (studio.outputFolder) saving.append(fileName.el, where, folderRow, byTake.el, ownFolder.el, rowOf('video-quick-save')); else saving.hidden = true;
   async function folder(action = 'get') {
     if (!studio.outputFolder) return;
     try {
@@ -127,6 +129,7 @@ export function createExportPage({ $, editor, host }) {
       where.title = shown;
       folderName = found.custom ? found.folder.split(/[\\/]/).filter(Boolean).at(-1) ?? '' : 'Videos';
       folderRow.children[1].disabled = !found.custom;
+      byTake.set(found.byTake);
       ownFolder.set(found.separate);
       refresh();
     } catch (error) { editor.notify(error.message); }

@@ -364,7 +364,7 @@ const WALL_GLIDE_OFFSETS = [0.01, 0.025, 0.05, 0.085, 0.12, 0.16];
 const MAX_WALL_SEAM = 0.15;
 const MAX_GROUNDED_WALL_SEAM = 8 / SOURCE_UNITS_PER_METER;
 
-function followWallSeam(position, velocity, hit, remaining, height, solids, grounded) {
+function followWallSeam(position, velocity, hit, remaining, height, solids, grounded, surfWall, retries = 3) {
   const sideAxis = hit.axis === 'x' ? 'z' : 'x';
   const along = velocity[hit.axis];
   if (Math.abs(along) < 0.8 || Math.abs(velocity[sideAxis]) > Math.abs(along) * 0.35) return false;
@@ -372,13 +372,13 @@ function followWallSeam(position, velocity, hit, remaining, height, solids, grou
   // trim bump. Only engage grounded seam-following while actually strafing.
   if (grounded && Math.abs(velocity[sideAxis]) < 0.02) return false;
   const tangent = { x: 0, z: 0, [hit.axis]: along };
-  const wall = touchingSurfWall(position, tangent, height, solids);
+  const wall = surfWall?.seamLimit ? surfWall : touchingSurfWall(position, tangent, height, solids);
   if (!wall || wall.axis !== sideAxis) return false;
 
   const extent = sideAxis === 'x' ? hit.solid.w : hit.solid.d;
   const face = hit.solid[sideAxis] + wall.normal * (extent / 2 + PLAYER_RADIUS);
   const distance = (face - position[sideAxis]) * wall.normal;
-  if (distance <= EPSILON || distance > (grounded ? MAX_GROUNDED_WALL_SEAM : MAX_WALL_SEAM)) return false;
+  if (distance <= EPSILON || distance > (grounded ? MAX_GROUNDED_WALL_SEAM : wall.seamLimit ?? MAX_WALL_SEAM)) return false;
   const side = { x: 0, y: 0, z: 0, [sideAxis]: wall.normal * (distance + EPSILON) };
   if (sweep(position, side, height, solids)) return false;
   const clear = { ...position, [sideAxis]: position[sideAxis] + side[sideAxis] };
@@ -387,6 +387,11 @@ function followWallSeam(position, velocity, hit, remaining, height, solids, grou
     [sideAxis]: sideSpeed * remaining };
   if (!fits(clear, height, solids)) return false;
   const nextHit = sweep(clear, travel, height, solids);
+  // Adjacent slivers can share a leading edge. Try the outer face from
+  // the original position, keeping one displacement limit for the whole tick.
+  if (wall.seamLimit && nextHit?.axis === hit.axis && retries > 0 && nextHit.solid !== hit.solid) {
+    return followWallSeam(position, velocity, nextHit, remaining, height, solids, grounded, wall, retries - 1);
+  }
   // The slide loop still clips against the next wall. Accept partial travel past
   // the seam so two nearby contacts do not stop the player at the first lip.
   if (nextHit && (!grounded || nextHit.time <= EPSILON)) return false;
@@ -479,7 +484,7 @@ function slide(position, velocity, height, solids, wallGlide = true, endStepHeig
       // otherwise tiny floor bumps feel like the wall is pulling the player.
       const allowSideGlide = !endStepHeight || wallGlide !== true;
       if (!stepLike && wallGlide && !glided && remAfter > EPSILON &&
-          ((wallGlide && followWallSeam(position, velocity, hit, remAfter, height, solids, endStepHeight > 0)) ||
+          ((wallGlide && followWallSeam(position, velocity, hit, remAfter, height, solids, endStepHeight > 0, wallGlide)) ||
             (allowSideGlide && tryWallGlide(position, velocity, hit, remAfter, height, solids, wallGlide)))) {
         glided = true;
         wallGlideX = position.x - x;
@@ -687,6 +692,26 @@ function prestrafeFactor(player, { strafe = 0 }, onGround, turn) {
     forwards: -Math.sin(player.yaw) * player.vx - Math.cos(player.yaw) * player.vz > 0 });
 }
 
+// A diagonal wall becomes a staircase of boxes in the collision grid. Bridge
+// nearby rises before the hull meets their leading edge, in either direction.
+// Only add clearance outside a face, never subtract from a solid.
+function surfClearance(position, velocity, height, solids, wall) {
+  const { axis, coordinate, normal } = wall;
+  const along = axis === 'x' ? 'z' : 'x';
+  const span = axis === 'x' ? 'w' : 'd';
+  const length = axis === 'x' ? 'd' : 'w';
+  const direction = Math.sign(velocity[along]);
+  let offset = 0;
+  for (const s of solids) {
+    if (s.landingEdges || position.y >= s.y + s.h / 2 - EPSILON || position.y + height <= s.y - s.h / 2 + EPSILON) continue;
+    const rise = (s[axis] - coordinate) * normal + s[span] / 2 + PLAYER_RADIUS;
+    if (rise <= offset || rise > PLAYER_RADIUS) continue;
+    const distance = direction * (s[along] - position[along]) - s[length] / 2 - PLAYER_RADIUS;
+    if (distance > 0) offset = Math.max(offset, rise - distance * 0.65);
+  }
+  return coordinate + normal * offset;
+}
+
 function touchingSurfWall(position, velocity, height, solids, previous) {
   const axis = previous?.axis ?? (Math.abs(velocity.z) >= 0.8 && Math.abs(velocity.x) <= 0.2 ? 'x'
     : Math.abs(velocity.x) >= 0.8 && Math.abs(velocity.z) <= 0.2 ? 'z' : null);
@@ -695,7 +720,8 @@ function touchingSurfWall(position, velocity, height, solids, previous) {
   if (previous && (Math.abs(velocity[tangent]) < 0.8 || velocity[axis] * previous.normal > 0.2)) return null;
   const span = axis === 'x' ? 'w' : 'd';
   const length = axis === 'x' ? 'd' : 'w';
-  let closest = previous ? PIXEL_SURF_FOLLOW_GAP : PIXEL_SURF_GAP;
+  const followGap = previous?.seamLimit ?? PIXEL_SURF_FOLLOW_GAP;
+  let closest = previous ? followGap : PIXEL_SURF_GAP;
   let wall = null;
   for (const solid of solids) {
     if (solid.landingEdges) continue;
@@ -706,9 +732,15 @@ function touchingSurfWall(position, velocity, height, solids, previous) {
     const coordinate = solid[axis] + normal * (solid[span] / 2 + PLAYER_RADIUS);
     const gap = (position[axis] - coordinate) * normal;
     if (gap < -EPSILON || gap > closest) continue;
-    if (previous && (normal !== previous.normal || Math.abs(coordinate - previous.coordinate) > PIXEL_SURF_FOLLOW_GAP)) continue;
+    if (previous && (normal !== previous.normal || Math.abs(coordinate - previous.coordinate) > followGap)) continue;
     closest = gap;
     wall = { axis, normal, coordinate };
+    if (previous?.seamLimit) {
+      // Reach a recessed face before the hull leaves its end, even on short tiles.
+      const run = (solid[tangent] - position[tangent]) * Math.sign(velocity[tangent]) + solid[length] / 2 + PLAYER_RADIUS;
+      wall.followTicks = Math.min(8, Math.max(1, Math.floor(run / (Math.abs(velocity[tangent]) * TICK))));
+      wall.seamLimit = previous.seamLimit;
+    }
   }
   return wall;
 }
@@ -768,7 +800,11 @@ export function stepPlayer(player, input, solids, { autoHop = false, physics: cu
   const jumpRequested = manualJump || (assistRelease && landedUncrouching);
   const height = player.crouched ? CROUCH_HEIGHT : STAND_HEIGHT;
   const pixelSurf = Boolean(input.pixelSurf);
-  const previousSurfWall = player.pixelSurfing ? player.surfWall : null;
+  let previousSurfWall = player.pixelSurfing ? player.surfWall : null;
+  if (previousSurfWall?.seamLimit && (!input.roughSurf || input.pixelSurfMode !== 'creative')) {
+    const { axis, normal, coordinate } = previousSurfWall;
+    previousSurfWall = { axis, normal, coordinate };
+  }
   const wantsHeadTap = input.surfHeadTap && input.crouch && player.crouched && !onGround;
   const surfJump = (input.allowSurfJump || wantsHeadTap) && pixelSurf && player.pixelSurfing && freshJump &&
     touchingSurfWall(player, { x: player.vx, z: player.vz }, height, solids, previousSurfWall);
@@ -795,6 +831,9 @@ export function stepPlayer(player, input, solids, { autoHop = false, physics: cu
   if (surfHeadTap) player.vy = Math.min(player.vy, PIXEL_SURF_HEAD_TAP_RISE / TICK + halfGravity);
   const surfContact = pixelSurf && player.pixelSurfing && !headTapRecovering && !onGround && player.vy <= 0
     ? touchingSurfWall(player, { x: player.vx, z: player.vz }, height, solids, previousSurfWall) : null;
+  // Overpass trim and stair-stepped diagonal walls often exceed the normal seam
+  // tolerance. Only follow them once attached, with a swept shift of at most one radius.
+  if (creativeSurf && surfContact && input.roughSurf) surfContact.seamLimit = PLAYER_RADIUS;
   const lockedWall = creativeSurf && surfContact;
   if (lockedWall) player.vy = 0;
   else if (!onGround) player.vy -= halfGravity;
@@ -841,11 +880,16 @@ export function stepPlayer(player, input, solids, { autoHop = false, physics: cu
     ? touchingSurfWall(position, velocity, height, solids, surfContact) : null;
   let holdHeight = false;
   if (creativeSurf && surfWall) {
-    const flush = { ...position, [surfWall.axis]: surfWall.coordinate };
+    const target = lockedWall && input.roughSurf ? surfClearance(position, velocity, height, solids, surfWall) : surfWall.coordinate;
+    const flush = { ...position, [surfWall.axis]: target };
     const touch = { x: flush.x - position.x, y: 0, z: flush.z - position.z };
     const obstacle = sweep(position, touch, height, solids);
     if ((!obstacle || obstacle.time >= 1 - EPSILON) && fits(flush, height, solids)) {
-      position[surfWall.axis] = surfWall.coordinate;
+      const gap = target - position[surfWall.axis];
+      if (lockedWall && input.roughSurf && surfWall.followTicks > 1 && Math.abs(gap) > 0.03) {
+        // Ease back into the wall instead of snapping inward after each protrusion.
+        position[surfWall.axis] += Math.sign(gap) * Math.max(0.03, Math.abs(gap) / surfWall.followTicks);
+      } else position[surfWall.axis] = target;
       velocity[surfWall.axis] = 0;
       holdHeight = true;
     }
@@ -856,6 +900,16 @@ export function stepPlayer(player, input, solids, { autoHop = false, physics: cu
     player.stepOffset = landing - previousY;
     player.wallGlideX = movement.wallGlideX;
     player.wallGlideZ = movement.wallGlideZ;
+  }
+  if (input.roughSurf && !stepOnGround) {
+    // Include both the outward collision shift and the return to the wall.
+    // Leave actual movement along the wall untouched.
+    player.wallGlideX = movement.wallGlideX;
+    player.wallGlideZ = movement.wallGlideZ;
+    if (holdHeight && lockedWall) {
+      if (surfWall.axis === 'x') player.wallGlideX = position.x - player.x;
+      else player.wallGlideZ = position.z - player.z;
+    }
   }
   player.x = position.x;
   player.y = landing ?? position.y;

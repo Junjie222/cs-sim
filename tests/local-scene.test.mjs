@@ -277,6 +277,18 @@ function triangle(overrides = {}) {
   }
 }
 
+test('only single-use GLBs release their input, leaving the loaded geometry intact', async () => {
+  const { loadEmbeddedGlb } = await import('../src/local-scene.mjs')
+  const positions = [-2, 0, -2, 2, 0, -2, 0, 0, 2]
+  const bytes = glb(triangle(), Buffer.from(new Float32Array(positions).buffer))
+  const originalSize = bytes.byteLength
+  await loadEmbeddedGlb(bytes)
+  assert.equal(bytes.byteLength, originalSize)
+  const { scene } = await loadEmbeddedGlb(bytes, { discardInput: true })
+  if (ArrayBuffer.prototype.transfer) assert.equal(bytes.byteLength, 0)
+  assert.deepEqual([...scene.getObjectByProperty('isMesh', true).geometry.attributes.position.array], positions)
+})
+
 test('loads binary geometry without copying the full GLB body', async () => {
   const payload = Buffer.alloc(1024 * 1024)
   Buffer.from(new Float32Array([-2, 0, -2, 2, 0, -2, 0, 0, 2]).buffer).copy(payload)

@@ -42,7 +42,7 @@ try {
   await setValue('seek', 1.5, 'input');
   await tap('KeyD', 700);
   await tap('KeyK');
-  results.cameraKeys = await evaluate(`document.getElementById('cam-key-count').textContent`);
+  results.cameraKeys = await evaluate(`String(document.querySelectorAll('#cam-key-markers .cam-key-marker').length)`);
   // Drag the second key's timeline marker from 1.5 s to 1.25 s.
   results.draggedKey = await evaluate(`(() => {
     const host = document.getElementById('cam-key-markers');
@@ -53,7 +53,7 @@ try {
     mark.dispatchEvent(new PointerEvent('pointerdown', { ...options, clientX: mark.getBoundingClientRect().left + 4 }));
     mark.dispatchEvent(new PointerEvent('pointermove', { ...options, clientX: x }));
     mark.dispatchEvent(new PointerEvent('pointerup', { ...options, clientX: x }));
-    return [...document.querySelectorAll('#cam-key-list li button:first-child')].map(button => button.textContent);
+    return [...document.querySelectorAll('#cam-key-markers .cam-key-marker')].map(mark => /[0-9][0-9:.]*/.exec(mark.title)[0]);
   })()`);
   // Back off so the path preview (curve, key dots and aim strokes) is in view.
   await tap('KeyS', 900);
@@ -76,7 +76,7 @@ try {
   assert.equal(results.pathFov, 72);
 
   // Clear the path, then undo and redo it.
-  const keyCount = () => evaluate(`document.getElementById('cam-key-count').textContent`);
+  const keyCount = () => evaluate(`String(document.querySelectorAll('#cam-key-markers .cam-key-marker').length)`);
   await evaluate(`document.getElementById('cam-key-clear').click(), true`);
   results.afterClear = await keyCount();
   await tap('KeyZ', 0, { ctrlKey: true });
@@ -102,7 +102,7 @@ try {
   await setValue('look-preset', 'cinematic');
   await sleep(800);
   await shot('07-cinematic');
-  results.lookLabel = await evaluate(`document.getElementById('look-preset-label').textContent`);
+  results.lookLabel = await evaluate(`document.getElementById('look-preset').selectedOptions[0].textContent`);
 
   // Transport shortcuts.
   await tap('Home');
@@ -122,14 +122,14 @@ try {
   results.tabs = await evaluate(`[...document.querySelectorAll('.ed-tabs [role=tab]')].map(tab => tab.textContent.trim())`);
   results.topButtons = await evaluate(`['play-cine', 'cam-toggle'].map(id => { const b = document.getElementById(id); return b && !b.disabled; })`);
   // A middle click keys the camera at the playhead and hands over to the free cam.
-  const keysBefore = await evaluate(`document.getElementById('cam-key-count').textContent`);
+  const keysBefore = await evaluate(`String(document.querySelectorAll('#cam-key-markers .cam-key-marker').length)`);
   await evaluate(`(() => {
     const stage = document.getElementById('stage');
     stage.dispatchEvent(new PointerEvent('pointerdown', { button: 1, bubbles: true, cancelable: true }));
     return true;
   })()`);
   await sleep(300);
-  results.middleClick = [keysBefore, await evaluate(`document.getElementById('cam-key-count').textContent`)];
+  results.middleClick = [keysBefore, await evaluate(`String(document.querySelectorAll('#cam-key-markers .cam-key-marker').length)`)];
 
   // Save the take with its edit.
   await evaluate(`document.getElementById('review-save').click(), true`);

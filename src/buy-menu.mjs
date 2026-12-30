@@ -88,7 +88,7 @@ export function gridStep(count, at, key, columns) {
 }
 const columnsOf = grid => getComputedStyle(grid).gridTemplateColumns.split(' ').length;
 
-function weaponIcon(src) {
+function weaponIcon(src, fallback) {
   const box = el('span', 'buy-menu__icon');
   box.setAttribute('aria-hidden', 'true');
   if (src) {
@@ -96,7 +96,15 @@ function weaponIcon(src) {
     image.alt = '';
     image.draggable = false;
     image.decoding = 'async';
-    image.onerror = () => { image.remove(); box.classList.add('is-empty'); };
+    image.onerror = () => {
+      if (fallback && fallback !== src) {
+        image.src = fallback;
+        fallback = null;
+        return;
+      }
+      image.remove();
+      box.classList.add('is-empty');
+    };
     image.src = src;
     box.append(image);
   } else {
@@ -109,7 +117,7 @@ function makeWeaponRow(entry) {
   const row = el('button', 'buy-menu__weapon');
   row.type = 'button';
   row.dataset.slot = String(entry.slot);
-  row.append(weaponIcon(entry.icon), el('span', 'buy-menu__name'), el('span', 'buy-menu__tag'));
+  row.append(weaponIcon(entry.icon, entry.fallbackIcon), el('span', 'buy-menu__name'), el('span', 'buy-menu__tag'));
   return row;
 }
 

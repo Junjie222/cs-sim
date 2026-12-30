@@ -648,6 +648,28 @@ test('pixel surf clips only downward speed while falling nearly flush with a wal
   assert.ok(!near.pixelSurfing && near.vy < -0.5);
 });
 
+test('Overpass creative surf follows raised trim and returns to the wall without bypassing a corner', () => {
+  function run(depth, roughSurf = true, pixelSurfMode = 'creative') {
+    const wall = { x: 1.5, y: 4, z: 0, w: 1, h: 8, d: 20 };
+    const trim = { x: 1 - depth / 2, y: 4, z: 0, w: depth, h: 8, d: 1 };
+    const player = createPlayer({ x: 1 - PLAYER_RADIUS, y: 5, z: 1.5 });
+    player.vz = -6;
+    player.vy = -1;
+    for (let i = 0; i < Math.ceil(0.5 / TICK); i++) {
+      tick(player, { pixelSurf: true, pixelSurfMode, roughSurf }, [wall, trim]);
+      assert.ok(player.z >= 0.5 + PLAYER_RADIUS - 0.001 || player.z <= -0.5 - PLAYER_RADIUS + 0.001 ||
+        player.x <= 1 - depth - PLAYER_RADIUS + 0.001, 'never inside trim');
+    }
+    return player;
+  }
+  const glide = run(0.25);
+  assert.ok(glide.pixelSurfing && glide.z < -1 && glide.vz === -6);
+  assert.ok(Math.abs(glide.x - (1 - PLAYER_RADIUS)) < 0.001);
+  assert.ok(run(0.5).z > 0);
+  assert.ok(run(0.25, false).z > 0);
+  assert.ok(run(0.25, true, 'realistic').z > 0);
+});
+
 test('creative wall surf stays flush and level until the bind is released', () => {
   const wall = { x: 1.5, y: 4, z: 0, w: 1, h: 8, d: 20 };
   const player = createPlayer({ x: 0.663, y: 5, z: 0 });
@@ -1157,4 +1179,20 @@ test('crouching and walking accelerate cleanly to cap with rifles and snipers in
     assert.ok(speed(walking) >= walkCap * 0.95, `walking speed ${speed(walking)} vs cap ${walkCap}`);
     assert.ok(speed(walking) <= walkCap + 1e-6);
   }
+});
+
+test('Overpass diagonal clip steps do not kick the player sideways every tile', () => {
+  const tiles = Array.from({ length: 10 }, (_, i) => ({
+    x: i * 0.405, y: 3, z: i * 0.202 - 1, w: 0.405, h: 6, d: 2,
+  }));
+  const p = createPlayer({ x: -0.4, y: 2, z: PLAYER_RADIUS });
+  p.vx = 1.67;
+  p.vy = -1;
+  for (let i = 0; i < 240; i++) {
+    const before = p.z;
+    tick(p, { pixelSurf: true, pixelSurfMode: 'creative', roughSurf: true }, tiles);
+    assert.ok(p.pixelSurfing && p.vx === 1.67);
+    assert.ok(Math.abs(p.z - before) < 0.035);
+  }
+  assert.ok(p.z > 1.6);
 });

@@ -55,11 +55,14 @@ export const shownScale = (text, value, max) => {
 };
 
 const ROW = 'label, .look, .ed-row';
-/** Right-click on a slider of the properties panel: type its value, put it back, key it. */
+/**
+ * Right-click on a slider of the properties panel: type its value, put it back, key it. A slider that takes more than numbers has
+ * `typedText(text)`, and one with values of its own to choose from has `menuRows()`.
+ */
 export function createSliderMenu({ panel, editor }) {
   function type(range) {
     const { left, top, width, height } = range.getBoundingClientRect();
-    const input = Object.assign(document.createElement('input'), { type: 'number', className: 'ed-type-value', step: 'any' });
+    const input = Object.assign(document.createElement('input'), { type: range.typedText ? 'text' : 'number', className: 'ed-type-value', step: 'any' });
     const scale = shownScale(range.closest(ROW).querySelector('output')?.textContent ?? '', range.valueAsNumber, range.max);
     const { show, read } = range.typedValue ?? { show: value => value * scale, read: value => value / scale };
     const shown = value => String(Number(show(Number(value)).toFixed(4)));
@@ -74,6 +77,7 @@ export function createSliderMenu({ panel, editor }) {
       done = true;
       panel.removeEventListener('scroll', scrolled, true);
       input.remove();
+      if (range.typedText) { if (commit && input.value !== shown(range.value)) range.typedText(input.value); return; }
       const value = read(Number(input.value));
       if (!commit || input.value === '' || !Number.isFinite(value)) return;
       const before = range.value;
@@ -102,6 +106,7 @@ export function createSliderMenu({ panel, editor }) {
     openContextMenu(event.clientX, event.clientY, [
       { label: 'Enter value…', run: () => type(range) },
       ...(range.dataset.resets === undefined ? [] : [{ label: 'Reset', key: 'Double click', run: () => range.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) }]),
+      ...(range.menuRows ? [null, ...range.menuRows()] : []),
       ...(diamond && !diamond.disabled ? [null, { label: diamond.getAttribute('aria-pressed') === 'true' ? 'Delete keyframe' : 'Add keyframe', run: () => diamond.click() }] : []),
     ]);
   });

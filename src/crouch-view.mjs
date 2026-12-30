@@ -70,14 +70,17 @@ export function stepCrouchView(view, player, solids, smoothWallGlide = true) {
     }
   }
   view.eyeY = eyeY;
-  // Keep the eased camera and its near plane within the grounded hull.
+  // Keep the eased camera and its near plane within the hull. Let an airborne seam correction
+  // settle even after the player releases surf or jumps off the wall.
   const eyeInsideHull = eyeY >= player.y + CAMERA_CLEARANCE && eyeY <= nominalEye + EYE_CLEARANCE - CAMERA_CLEARANCE;
-  if (smoothWallGlide && grounded && eyeInsideHull) {
+  const airGlide = !grounded && (player.wallGlideX || player.wallGlideZ || view.airGlide);
+  if (smoothWallGlide && (grounded || airGlide) && eyeInsideHull) {
     view.wallCorrectionX = wallCorrection(view.wallCorrectionX, player.wallGlideX);
     view.wallCorrectionZ = wallCorrection(view.wallCorrectionZ, player.wallGlideZ);
   } else {
     view.wallCorrectionX = view.wallCorrectionZ = 0;
   }
+  view.airGlide = !grounded && Boolean(view.wallCorrectionX || view.wallCorrectionZ);
   const ceilingCorrection = eyeY - nominalEye - view.correction - view.stepCorrection;
   if (ceilingCorrection < -SNAP_EPSILON) {
     const stepClamp = Math.min(Math.max(view.stepCorrection, 0), -ceilingCorrection);

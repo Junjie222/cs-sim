@@ -233,6 +233,8 @@
       <hr>
       <button type="button" class="ed-menu-item" role="menuitemradio" data-camera="pov">First person<kbd>1</kbd></button>
       <button type="button" class="ed-menu-item" role="menuitemradio" data-camera="free">Free cam<kbd>2</kbd></button>
+      <button type="button" class="ed-menu-item" role="menuitemradio" data-camera="follow">Third person<kbd>3</kbd></button>
+      <button type="button" class="ed-menu-item" role="menuitemradio" data-camera="wide">Wide<kbd>4</kbd></button>
       <hr>
       <button type="button" class="ed-menu-item" role="menuitemcheckbox" data-track="highlights">Movement track</button>
       <button type="button" class="ed-menu-item" role="menuitemcheckbox" data-track="kills">Kills track</button>
@@ -327,8 +329,6 @@
     </dialog>
     <!-- Camera options with no outliner row: still found by Ctrl+K. -->
     <div id="ed-palette-extra" hidden aria-label="Camera options">
-      <button type="button" class="ed-menu-item" role="menuitemradio" data-camera="follow">Third person camera</button>
-      <button type="button" class="ed-menu-item" role="menuitemradio" data-camera="wide">Wide camera</button>
       <button type="button" class="ed-menu-item" role="menuitemradio" data-camera="path">Camera path view</button>
     </div>
     <dialog id="ed-palette" class="ed-palette" aria-label="Search">
@@ -344,13 +344,13 @@
   <!-- Stage + Replay Workspace -->
   <main class="workspace">
     <aside class="ed-outliner" aria-label="Cameras and highlights">
-      <details class="ed-ol-section" data-fold="cameras" open>
-        <summary><span class="ed-ol-title">Cameras</span></summary>
+      <section class="ed-ol-section">
+        <div class="ed-ol-head"><span class="ed-ol-title">Cameras</span><span class="ed-ol-actions"><button type="button" class="ed-ol-icon" data-command="cameraNew" title="New camera" aria-label="New camera">+</button></span></div>
         <div class="ed-cam-rows" role="group" aria-label="Replay camera">
           <button type="button" class="ed-cam-row" data-camera="pov" title="First person (1)"><i class="ed-tape tape-pov"></i><svg class="ed-cam-glyph" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="1.5" y="4.5" width="9" height="7" rx="1.5" fill="currentColor"/><path d="M11 7.2l3.5-2v5.6L11 8.8z" fill="currentColor"/></svg><span class="ed-cam-name">First person</span><span class="ed-cam-sub">Player's eyes</span><span class="ed-cam-key">1</span></button>
           <button type="button" class="ed-cam-row" data-camera="free" title="Free cam (2)"><i class="ed-tape tape-free"></i><svg class="ed-cam-glyph" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="1.5" y="4.5" width="9" height="7" rx="1.5" fill="currentColor"/><path d="M11 7.2l3.5-2v5.6L11 8.8z" fill="currentColor"/></svg><span class="ed-cam-name">Free cam</span><span class="ed-cam-sub"></span><span class="ed-cam-key">2</span></button>
         </div>
-      </details>
+      </section>
       <details id="ed-moments-section" class="ed-ol-section moments">
         <summary><span class="ed-ol-title">Highlights</span><span class="ed-ol-actions"><output id="ed-moment-count" class="ed-ol-count"></output></span></summary>
       </details>
@@ -578,8 +578,12 @@
       </div>
       <!-- What the folds say that the film does not know; the rooms' headers read these (editor-shell.mjs). -->
       <div hidden>
-        <span id="cam-mode-label"></span><span id="look-preset-label">Map default</span><span id="vm-take-label"></span>
+        <span id="vm-take-label"></span>
         <button id="review-save" type="button" disabled>Save take</button>
+        <!-- The menus, the keys and the "+ Keyframe" of the Camera tab press these. -->
+        <button id="cam-key-add" type="button" title="Add a camera keyframe at the playhead (K)" disabled>Add</button>
+        <button id="cam-key-delete" type="button" title="Delete the selected keyframes or the one at the playhead (Delete)" disabled>Delete</button>
+        <button id="cam-key-clear" type="button" disabled>Clear</button>
       </div>
       <div class="ed-find">
         <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><circle cx="7" cy="7" r="4.6" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M10.4 10.4L14 14" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
@@ -593,10 +597,6 @@
           <section class="ed-sec" data-panel="cameraTitle" id="cam-title">
             <output id="cam-key-caption"></output>
           </section>
-          <section class="ed-sec" data-panel="view">
-            <div class="ed-sec-head"><span>View</span></div>
-            <div class="ed-row"><span class="ed-row-label">Camera</span><div class="ed-seg" data-seg-for="cam-view" role="radiogroup" aria-label="Camera"></div><select id="cam-view" class="ed-seg-select" aria-label="Camera" disabled><option value="pov">First person</option><option value="free">Free cam</option><option value="follow">Third person</option><option value="wide">Wide</option></select></div>
-          </section>
           <section class="ed-sec" data-panel="rig">
             <div class="ed-sec-head"><span>Actor</span></div>
             <div class="ed-row"><span class="ed-row-label">Mode</span>
@@ -606,9 +606,8 @@
           </section>
           <section class="ed-sec" data-panel="lensView">
             <div class="ed-sec-head"><span>Lens</span><button type="button" class="ed-reset" id="cam-reset-lens" aria-label="Reset lens">Reset</button></div>
-            <label class="look" for="cam-fov"><span>Field of view</span><input id="cam-fov" type="range" min="8" max="150" step="1" value="90" disabled><output id="cam-fov-val">90°</output></label>
+            <label class="look" for="cam-fov"><span>Field of view</span><input id="cam-fov" type="range" min="8" max="150" step="1" value="90" disabled><output id="cam-fov-val">90°</output><small id="cam-lens-val" class="ed-look-aside"></small></label>
           </section>
-          <section class="ed-sec" data-panel="lens" id="cam-focal-length"></section>
           <section class="ed-sec" data-panel="handheld">
             <div class="ed-sec-head"><span>Handheld</span></div>
             <label class="look" for="cam-handheld"><span>Shake</span><input id="cam-handheld" type="range" min="0" max="1" step="0.01" value="0" disabled><output id="cam-handheld-val">Off</output></label>
@@ -625,30 +624,21 @@
               <select class="ed-seg-select" id="cam-key-ease" aria-label="Keyframe easing" disabled><option value="smooth">Smooth</option><option value="ease">Ease in-out</option><option value="ease-in">Ease in</option><option value="ease-out">Ease out</option><option value="linear">Linear</option><option value="hold">Hold</option></select>
             </div>
           </section>
-          <section class="ed-sec" data-panel="keys">
-            <div class="ed-sec-head"><span>Keyframes</span><output id="cam-pick-count" class="ed-ol-count"></output></div>
-            <div class="row ed-buttons">
-              <button id="cam-key-add" type="button" title="Add a camera keyframe at the playhead (K)" disabled>Add<kbd>K</kbd></button>
-              <button id="cam-key-delete" type="button" class="ed-remove" title="Delete the selected keyframes or the one at the playhead (Delete)" disabled>Delete</button>
-              <button id="cam-key-clear" type="button" class="ed-remove" disabled>Clear</button>
-            </div>
-            <div class="row ed-buttons ed-retime-row">
-              <label class="look ed-seg-len" for="cam-seg-seconds" title="Seconds between keyframes"><span>Spacing</span><input id="cam-seg-seconds" type="number" min="0.1" max="60" step="0.25" value="2" disabled></label>
-              <button id="cam-retime" type="button" title="Space all camera keyframes evenly" disabled>Space evenly</button>
-            </div>
+          <section class="ed-sec" data-panel="keys" id="cam-spacing">
+            <div class="ed-sec-head"><span>Keyframe spacing</span></div>
+            <label class="look" for="cam-seg-seconds" title="Seconds between keyframes"><span>Spacing</span><input id="cam-seg-seconds" type="number" min="0.1" max="60" step="0.25" value="2" disabled></label>
+            <div class="row ed-buttons"><button id="cam-retime" type="button" title="Space all camera keyframes evenly" disabled>Space evenly</button></div>
             <div id="cam-motion-row" hidden>
               <p class="fine-print">This take uses the old camera interpolation.</p>
               <div class="row ed-buttons"><button id="cam-motion-upgrade" type="button" title="Smoother keyframe speed and shake" disabled>Use new interpolation</button></div>
             </div>
           </section>
-          <section class="ed-sec" data-panel="keyList">
-            <div class="ed-sec-head"><span>List</span><output id="cam-key-count" class="ed-ol-count"></output></div>
-            <ol id="cam-key-list" class="cam-key-list ed-ol-list ed-keys-path"></ol>
-            <p class="ed-ol-empty">No keyframes. Press K in Free cam.</p>
-          </section>
-          <section class="ed-sec" data-panel="preset">
-            <div class="ed-sec-head"><span>Preset</span><button id="look-reset" type="button" class="ed-reset" title="Reset the look and delete its keyframes" disabled>Reset</button></div>
+          <section class="ed-sec" data-panel="lookPreset">
+            <div class="ed-sec-head"><span>Look</span><button id="look-reset" type="button" class="ed-reset" title="Reset the look and delete its keyframes" disabled>Reset</button></div>
             <label class="look" for="look-preset"><span>Preset</span><select id="look-preset" aria-label="Look preset" disabled></select></label>
+          </section>
+          <section class="ed-sec" data-panel="presetFiles">
+            <div class="ed-sec-head"><span>Saved looks</span></div>
             <div class="preset-files">
               <div class="row ed-buttons look-preset-save">
                 <input id="look-preset-name" type="text" maxlength="40" placeholder="Name" aria-label="Preset name" spellcheck="false" disabled>
@@ -734,11 +724,6 @@
             <label class="look" for="vm-take-cycle"><span>Bob cycle</span><input id="vm-take-cycle" type="range" min="0.1" max="2" step="0.02" value="0.98" disabled><output id="vm-take-cycle-val">0.98</output></label>
             <label class="look" for="vm-take-sway" title="Weapon lag when turning"><span>Sway</span><input id="vm-take-sway" type="range" min="0" max="4" step="0.05" value="1" disabled><output id="vm-take-sway-val">1.00</output></label>
             <label class="look" for="vm-take-lower"><span>Lower amount</span><input id="vm-take-lower" type="range" min="0" max="30" step="1" value="21" disabled><output id="vm-take-lower-val">21</output></label>
-          </section>
-          <section class="ed-sec" data-panel="highlightList">
-            <div class="ed-sec-head"><span>Movement</span><output id="ed-highlight-count" class="ed-ol-count"></output></div>
-            <ol id="ed-highlights" class="ed-ol-list ed-highlights"></ol>
-            <p class="ed-ol-empty">None</p>
           </section>
           <section class="ed-sec" data-panel="hud">
             <div class="ed-sec-head"><span>HUD</span></div>

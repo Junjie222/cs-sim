@@ -117,7 +117,7 @@ try {
     await sleep(400);
     const turned = await status();
     await shot('aim-after');
-    await evaluate(`document.querySelector('#cam-key-list li button').click(), true`);
+    await evaluate(`(() => { const mark = document.querySelector('#cam-key-markers .cam-key-marker'), box = mark.getBoundingClientRect(); for (const type of ['pointerdown', 'pointerup']) mark.dispatchEvent(new PointerEvent(type, { pointerId: 9, button: 0, bubbles: true, clientX: box.left + 4, clientY: box.top + 4 })); return true; })()`);
     await sleep(200);
     const picked = await hint(), menu2 = await stageMenu(0.6, 0.7, 'Aim');
     await sleep(300);
@@ -298,7 +298,7 @@ try {
     await go(11);
     await command('shot-orbit');
     await sleep(500);
-    await pressed('Save camera move');
+    await pressed('Save camera path');
     await sleep(200);
     const kept = await status();
     await undoAll();

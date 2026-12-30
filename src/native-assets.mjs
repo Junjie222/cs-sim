@@ -9,12 +9,12 @@ import { createNativeWeaponLighting, disposeLocalWeapon, loadLocalWeapon } from 
 const MB = 1024 ** 2;
 // A match holds about 400 MB of these. The rest of the budget keeps weapons tried in the armory, so buying one again or
 // changing map reuses it.
-export const NATIVE_ASSET_BUDGET = 900 * MB;
+export const NATIVE_ASSET_BUDGET = 512 * MB;
 // While the computer is short of memory only a few spares stay beside what is in use.
-export const LOW_MEMORY_ASSET_BUDGET = 480 * MB;
+export const LOW_MEMORY_ASSET_BUDGET = 384 * MB;
 export const LOW_FREE_MEMORY = 2048 * MB;
-// In the lobby, the first look at free memory comes with the end of the lobby's map keep; later ones follow each minute.
-export const IDLE_RELEASE_MS = 3 * 60_000;
+// A late load can finish after leaving the map. Check for unowned assets again while idle.
+export const IDLE_RELEASE_MS = 5000;
 export const IDLE_CHECK_MS = 60_000;
 
 const weaponKey = rig => `weapon:${rig}`;
@@ -82,10 +82,10 @@ export function createNativeAssets({ freeMemory = () => undefined, detachWeapon 
       return await ledger.load(modelKey(name), async () => {
         let model;
         if (file.gloveLayer || name === 'ct-hands') {
-          model = await load(file.rawBytes, { textureBudget: held, lightWeapon: api.lightWeapon, textures });
+          model = await load(file.rawBytes, { discardInput: true, textureBudget: held, lightWeapon: api.lightWeapon, textures });
           if (file.gloveLayer) model = { ...model, relativePath: file.webkitRelativePath, sha256: file.gloveLayerSha256 };
         } else {
-          const rig = await load(file.rawBytes, { textureBudget: world, orphanNodes: /firstperson_sleeves/i, textures });
+          const rig = await load(file.rawBytes, { discardInput: true, textureBudget: world, orphanNodes: /firstperson_sleeves/i, textures });
           model = { scene: rig.scene, native: true, skinned: true, sleeves: rig.extras ?? null, textures: rig.textures,
             animations: Object.fromEntries(rig.animations.map(clip => [clip.name, clip])) };
         }
@@ -129,7 +129,7 @@ export function createNativeAssets({ freeMemory = () => undefined, detachWeapon 
     clearTimeout(idleTimer);
     idleTimer = null;
   }
-  // The lobby keeps the last session's models so the next map starts fast. When the computer runs short of memory while
+  // A load or a preview can still own models when the session ends. When the computer runs short of memory while
   // the lobby sits idle (another game was started, say), they go; the next map reads them again.
   function startIdle(delay = IDLE_RELEASE_MS) {
     stopIdle();

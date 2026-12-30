@@ -28,7 +28,6 @@ const SEGMENT_LABELS = {
   'look-letterbox': { 0: 'Off', 1.85: '1.85', 2: '2', 2.39: '2.39' },
   'cam-key-ease': { smooth: 'Smooth', ease: 'Ease', 'ease-in': 'In', 'ease-out': 'Out', linear: 'Linear', hold: 'Hold' },
   'cam-rig': { own: 'Off', watch: 'Watch', follow: 'Follow', orbit: 'Orbit', eyes: 'Eyes', mount: 'Mount' },
-  'cam-view': { pov: 'First', free: 'Free', follow: 'Third', wide: 'Wide' },
 };
 const CAMERA_NAMES = { pov: 'First person', follow: 'Third person', wide: 'Wide', free: 'Free cam', path: 'Camera path' };
 
@@ -40,7 +39,6 @@ const CAMERA_NAMES = { pov: 'First person', follow: 'Third person', wide: 'Wide'
 export function createEditorShell({ $, editor, seek, jumpToEvent, foldNotes = () => ({}), playCineFromHere = () => {}, previewSegment = () => {}, redraw = () => {}, aspect: exportAspect }) {
   const body = document.body;
   const panels = { outliner: true, properties: true, timeline: true, ...readStore('ed-panels', {}) };
-  const folds = readStore('ed-folds', {});
   // Panel sizes somebody dragged (editor-seams.mjs); the others follow the window.
   let sizes = readStore('ed-sizes', {});
   let shownSizes = {};
@@ -171,7 +169,7 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, foldNotes = ()
   // ── Rooms: five tabs of folds, and the export page that takes their place ──
   const pageListeners = new Set();
   const pageChanged = () => { for (const listener of pageListeners) listener(tab); };
-  const rooms = createRoomsView({ $, stored: readStore('ed-room-folds', {}), keep: state => writeStore('ed-room-folds', state), changed: () => { pageChanged(); syncSegments(); } });
+  const rooms = createRoomsView({ $, changed: () => { pageChanged(); syncSegments(); } });
   const tabButtons = [...document.querySelectorAll('.ed-tabs [role=tab]')];
   const pagesHost = document.querySelector('.ed-pages');
   const scrolled = {};
@@ -256,11 +254,13 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, foldNotes = ()
   $('ed-export-back').onclick = () => { showTab(room); update(); };
   editor.registry.commands.add({ id: 'exportPage', label: 'Export', group: 'Export', keys: ['Ctrl+KeyE'], menu: 'file', section: 'export', keywords: 'render save video mp4', run: toggleExport });
 
-  // ── The folds of the left side ──
-  for (const section of document.querySelectorAll('.ed-ol-section[data-fold]')) {
-    const name = section.dataset.fold;
-    if (typeof folds[name] === 'boolean') section.open = folds[name];
-    section.addEventListener('toggle', () => { folds[name] = section.open; writeStore('ed-folds', folds); });
+  /** The editor was opened: every fold on both sides is closed and the pages stand at their top. */
+  function collapse() {
+    find.clear();
+    rooms.collapse();
+    for (const section of document.querySelectorAll('details.ed-ol-section')) section.open = false;
+    for (const id of Object.keys(scrolled)) delete scrolled[id];
+    pagesHost.scrollTop = 0;
   }
 
   // ── Segmented strips: one button per option of a select, which stays the source of truth ──
@@ -275,9 +275,7 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, foldNotes = ()
       button.dataset.value = option.value;
       button.setAttribute('role', 'radio');
       button.onclick = () => {
-        // The camera path is the free cam keyed, so the strip shows Free while it plays: pressing Free leaves the path.
-        const leavesPath = select.id === 'cam-view' && option.value === 'free' && $('camera').value === 'path';
-        if (select.disabled || (select.value === option.value && !leavesPath)) return;
+        if (select.disabled || select.value === option.value) return;
         select.value = option.value;
         select.dispatchEvent(new Event('change', { bubbles: true }));
         syncSegments();
@@ -559,26 +557,11 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, foldNotes = ()
   for (const row of document.querySelectorAll('.ed-cam-row')) row.setAttribute('aria-pressed', 'false');
   $('camera').addEventListener('change', () => update());
 
-  // ── Highlights: one row per movement event, built when a take loads. Kills are in the rows for the jumps and the snapping, and
-  // in the list of moments (moments-panel.mjs), so they are not listed twice. ──
+  // ── Highlights: the rows for the jumps and the snapping. The list of them is in moments-panel.mjs. ──
   function setHighlights(rows) {
     highlightRows = rows;
-    const list = $('ed-highlights');
-    const listed = rows.filter(row => !row.type.startsWith('kill'));
-    list.replaceChildren(...listed.map(row => {
-      const item = document.createElement('li');
-      const button = Object.assign(document.createElement('button'), { type: 'button', className: `ed-ol-row ed-hl ed-hl-${row.type}`,
-        title: `Go to ${formatSeconds(row.t)}` });
-      button.append(Object.assign(document.createElement('i'), { className: 'ed-hl-glyph' }),
-        Object.assign(document.createElement('span'), { className: 'ed-hl-name', textContent: row.label }),
-        Object.assign(document.createElement('span'), { className: 'ed-ol-time', textContent: formatSeconds(row.t) }));
-      button.onclick = () => seek(row.t);
-      item.append(button);
-      return item;
-    }));
-    const kills = rows.length - listed.length;
+    const kills = rows.filter(row => row.type.startsWith('kill')).length;
     setText($('ed-kill-count'), kills ? String(kills) : '');
-    setText($('ed-highlight-count'), listed.length ? String(listed.length) : '');
     rulerKey = '';
   }
 
@@ -668,15 +651,11 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, foldNotes = ()
   let lastTimeline = { time: 0, duration: 0, trimIn: 0, trimOut: 0, playing: false, hasTake: false };
   function movePlayhead(time) {
     lastTimeline.time = time;
-    const { duration, hasTake } = lastTimeline;
+    const { duration } = lastTimeline;
     const fraction = duration > 0 ? Math.min(1, Math.max(0, time / duration)) : 0;
     setVar($('timeline'), '--ed-t', String(fraction));
     followPlayhead(fraction);
     registered?.tick(time);
-    const current = formatSeconds(time);
-    for (const item of $('cam-key-list').children) {
-      item.classList.toggle('is-current', hasTake && item.firstElementChild?.textContent === current);
-    }
   }
   function syncCameraName() {
     const camera = $('camera').value;
@@ -730,7 +709,7 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, foldNotes = ()
     setVar(lanes, '--span-a', spanned ? `${(low / 100 * timelineWidth).toFixed(1)}px` : '0px');
     setVar(lanes, '--span-w', spanned ? `${((high - low) / 100 * timelineWidth).toFixed(1)}px` : '0px');
     registered?.syncButtons($('play').disabled);
-    rooms.values(editor.film, { view: $('cam-mode-label').textContent, lens: $('cam-fov-val').textContent, preset: $('look-preset-label').textContent, ...foldNotes() });
+    rooms.values(editor.film, foldNotes());
     syncSegments();
     syncRanges();
   }
@@ -758,7 +737,7 @@ export function createEditorShell({ $, editor, seek, jumpToEvent, foldNotes = ()
     /** The export's shape changed: the monitor takes it. */
     refreshLayout: () => { if (inEditor()) layout(); },
     /** Shows a room, or the fold or section of that name, opening the panel first when it is closed. */
-    openPage,
+    openPage, collapse,
     /** Whether the fold with that name (or the fold that section is in) is open on screen. */
     showing: id => panels.properties && inEditor() && rooms.showing(id),
     /** The window as it is arranged, and a way to arrange it (workspace-layouts.mjs). What an arrangement leaves out stays. */

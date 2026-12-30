@@ -233,12 +233,12 @@ export function createNativeWeaponLighting() {
 
 // With `textures` (asset-textures.mjs) the model's textures belong to that pool: identical images are shared with the
 // other models in it and decoded copies close once uploaded. disposeLocalWeapon hands them back.
-export async function loadLocalWeapon(bytes, { maxTextureSize, textureBudget, lightWeapon, orphanNodes, legacyPov, textures } = {}) {
+export async function loadLocalWeapon(bytes, { discardInput = false, maxTextureSize, textureBudget, lightWeapon, orphanNodes, legacyPov, textures } = {}) {
   if (!(bytes instanceof ArrayBuffer) || bytes.byteLength > MAX_LOCAL_WEAPON_GLB_BYTES) {
     throw new Error('Choose a weapon GLB file up to 64 MiB.')
   }
   const { scene, animations, orphans, setPainted } = await loadEmbeddedGlb(bytes, {
-    maxAccessorElements: MAX_WEAPON_ACCESSOR_ELEMENTS, textureBudget, orphanNodes, contentKeys: Boolean(textures),
+    discardInput, maxAccessorElements: MAX_WEAPON_ACCESSOR_ELEMENTS, textureBudget, orphanNodes, contentKeys: Boolean(textures),
     preparePov: legacyPov ? prepareLegacyPov : undefined,
   })
   // Kept outside the scene so actor clones never copy them.

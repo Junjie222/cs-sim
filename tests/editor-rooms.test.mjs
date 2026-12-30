@@ -11,15 +11,25 @@ const source = new URL('../src/', import.meta.url);
 const code = readdirSync(source).filter(name => name.endsWith('.mjs')).map(name => readFileSync(new URL(name, source), 'utf8')).join('\n');
 const folds = ROOMS.flatMap(room => room.folds), parts = folds.flatMap(fold => fold.parts);
 
-test('Camera keeps the shot controls visible and the extra tools folded by default', () => {
+test('Camera keeps the shot controls visible and only a few extra tools in folds', () => {
   const [main, ...tools] = ROOMS.find(room => room.id === 'camera').folds;
   assert.equal(main.plain, true);
   assert.deepEqual(main.parts, ['cameraTitle', 'lensView', 'cameraRoll', 'flySpeed', 'keyEase', 'rig', 'follow', 'handheld']);
-  assert.ok(tools.every(tool => !tool.open && !tool.plain));
+  assert.deepEqual(tools.map(tool => tool.title), ['Camera path', 'Camera moves', 'Free cam']);
   for (const id of ['cam-key-ease', 'cam-rig']) {
     assert.ok(page.includes('data-seg-for="' + id + '"'));
     assert.ok(page.includes('id="' + id + '"'));
   }
+});
+
+test('no tab is a stack of folds, and none starts open', () => {
+  for (const room of ROOMS.filter(room => room.tab !== false)) {
+    assert.ok(room.folds.filter(fold => !fold.plain).length <= 6, room.id);
+    assert.ok(room.folds.every(fold => !('open' in fold)), room.id);
+  }
+  const view = readFileSync(new URL('editor-rooms-view.mjs', source), 'utf8'), app = readFileSync(new URL('app.mjs', source), 'utf8');
+  assert.match(view, /collapse\(\)/);
+  assert.match(app, /classList\.contains\('screen-review'\)\) editorShell\?\.collapse\(\)/);
 });
 
 test('there are five tabs, and every section has exactly one place', () => {
@@ -53,21 +63,21 @@ test('the tabs, pages and the export page of the table are in the page', () => {
   }
 });
 test('every name a feature or a saved layout opens leads somewhere', () => {
-  for (const id of ['camera', 'look', 'world', 'viewmodel', 'export', 'shots', 'actors', 'time', 'effects', 'cameraMore', 'lookMore', 'exportOverlays', 'exportSound', 'exportFormat', 'exportMore']) assert.ok(placeOf(id), id);
+  for (const id of ['camera', 'look', 'world', 'viewmodel', 'export', 'shots', 'actors', 'time', 'effects', 'cameraMore', 'lookMore', 'exportOverlays', 'exportSound', 'exportFormat', 'exportMore', 'view', 'cameras', 'lens', 'hand', 'lights', 'ragdoll', 'cast', 'sound']) assert.ok(placeOf(id), id);
   for (const [, id] of code.matchAll(/(?:openPage|showing)(?:\?\.)?\('([\w-]+)'\)/g)) assert.ok(placeOf(id), id);
   assert.deepEqual(placeOf('world'), { room: 'scene', fold: 'sky' });
   assert.equal(placeOf('nowhere'), null);
   assert.equal(placeOf('toString'), null);
-  assert.deepEqual(foldFor('somethingNew', 'effects'), { room: 'look', fold: 'kills', part: 'somethingNew' });
+  assert.deepEqual(foldFor('somethingNew', 'effects'), { room: 'look', fold: 'preset', part: 'somethingNew' });
 });
 test('an untouched film has nothing to say on its headers, a changed one says what', () => {
   const film = createFilm();
   for (const fold of folds) assert.equal(foldValue(fold.id, film), '', fold.id);
   const look = { ...DEFAULT_LOOK, contrast: 1.2, tint: 0.1, rain: 0.5, light2: 1, hide: 'bot:1,weapon', letterbox: 2.39, dof: 0.4, fstop: 2.8 };
   const busy = { ...film, look, lookTracks: { exposure: [{ t: 0, v: 1 }] }, camera: { ...film.camera, keys: [{ t: 1 }, { t: 2.5 }], handheld: 0.3 } };
-  const said = Object.fromEntries(['colour', 'weather', 'lights', 'hide', 'frame', 'focus', 'sky', 'keys', 'path', 'hand'].map(id => [id, foldValue(id, busy)]));
+  const said = Object.fromEntries(['weather', 'hide', 'frame', 'focus', 'sky', 'path', 'weapon'].map(id => [id, foldValue(id, busy)]));
   assert.equal(foldValue('people', { ...film, actors: [{ id: 1, of: 2, hidden: true }, { id: 2 }] }), '1 actor, 1 hidden', 'somebody of the take who is hidden is no added actor');
-  assert.deepEqual(said, { colour: 'Exposure, contrast, tint', weather: 'Rain', lights: '1 on', hide: '2 hidden', frame: '2.39:1', focus: 'f/2.8', sky: '', keys: '2 keyframes', path: '1.5 s', hand: 'Shake 30%' });
+  assert.deepEqual(said, { weather: 'Rain', hide: '2 hidden', frame: '2.39:1', focus: 'f/2.8', sky: '1 light', path: '2 keyframes, 1.5 s', weapon: '' });
 });
 test('the names are names: no leftovers drawer, no sentence, and no two the same in one tab', () => {
   for (const room of ROOMS) {
@@ -76,9 +86,10 @@ test('the names are names: no leftovers drawer, no sentence, and no two the same
     for (const title of titles) assert.ok(!/\b(more|things?|how)\b/i.test(title) && title.split(' ').length <= 5, title);
   }
 });
-test('motion blur has a section of its own that is open near the top of the Look tab, and nothing asks for code', () => {
-  const look = ROOMS.find(room => room.id === 'look').folds;
-  assert.deepEqual(look.slice(0, 2).map(({ title, open }) => [title, open]), [['Presets', true], ['Motion blur', true]]);
-  assert.deepEqual(placeOf('motionBlur'), { room: 'look', fold: 'blur', part: 'motionBlur' });
+test('motion blur stands open near the top of the Look tab, and nothing asks for code', () => {
+  const [main] = ROOMS.find(room => room.id === 'look').folds;
+  assert.equal(main.plain, true);
+  assert.deepEqual(main.parts.filter(part => part !== 'takeShading').slice(0, 2), ['lookPreset', 'motionBlur']);
+  assert.deepEqual(placeOf('motionBlur'), { room: 'look', fold: 'lookMain', part: 'motionBlur' });
   assert.ok(!/Your own code|look-shader-code|\.glsl/.test(code + page));
 });

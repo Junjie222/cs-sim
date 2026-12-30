@@ -127,3 +127,28 @@ test('eye heights match CS:GO: 64 units standing and 46 crouched', () => {
   assert.ok(Math.abs(defaultEyeY({ y: 0, crouched: false }) * SOURCE_UNITS_PER_METER - 64) < 1e-9);
   assert.ok(Math.abs(defaultEyeY({ y: 0, crouched: true }) * SOURCE_UNITS_PER_METER - 46) < 1e-9);
 });
+
+test('Overpass surf clears stacked slivers in one shift and eases both sides of the lip', () => {
+  const wall = { x: 1.5, y: 3, z: 0, w: 1, h: 6, d: 10 };
+  const solids = [wall, ...[0.06, 0.14, 0.24].map(w => ({ ...wall, x: 1 - w / 2, w, d: 0.02 }))];
+  const p = createPlayer({ x: 0.68, y: 2, z: 1 });
+  p.vy = -1;
+  p.vz = -6;
+  const view = createCrouchView(p);
+  let last = p.x, crossed = false;
+  for (let i = 0; i < 64; i++) {
+    const before = p.x;
+    stepPlayer(p, { pixelSurf: true, pixelSurfMode: 'creative', roughSurf: true }, solids);
+    assert.ok(p.x - before <= 0.03001, 'no snap back after clearing the trim');
+    stepCrouchView(view, p, solids);
+    const eye = p.x + view.wallCorrectionX;
+    assert.ok(Math.abs(eye - last) < 0.05, 'no single-tick camera snap');
+    assert.ok(p.pixelSurfing && p.vz === -6);
+    if (Math.abs(p.z) < 0.33) {
+      assert.ok(p.x <= 0.441);
+      crossed = true;
+    }
+    last = eye;
+  }
+  assert.ok(crossed && p.z < -1 && Math.abs(last - 0.68) < 0.001);
+});

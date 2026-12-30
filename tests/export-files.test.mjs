@@ -94,3 +94,20 @@ test('only the app itself may call', async t => {
   await assert.rejects(app.call('export-folder-open', { name: 'clip', quick: true }), /unavailable/);
   await assert.rejects(app.call('export-output-folder', 'get'), /unavailable/);
 });
+
+test('one folder per take keeps different scenes and repeated names without overwriting', async t => {
+  const api = await setup(t);
+  await mkdir(path.join(api.root, 'userData'));
+  const root = await outputFolder(api.app);
+  const key = 'local-csgo-overpass-11s-02d0f170';
+  await api.call('export-output-folder', 'byTake');
+  const file = async (name, id = key) => (await folderForVideo(api.app, root, name, 'mp4', id)).filePath;
+  const first = await file('scene');
+  await writeFile(first, 'original');
+  assert.equal(await file('angle'), path.join(root, key, 'angle.mp4'));
+  assert.equal(await file('scene'), path.join(root, key, 'scene (2).mp4'));
+  assert.notEqual(path.dirname(await file('scene', 'local-csgo-overpass-11s-12345678')), path.dirname(first));
+  assert.equal(await readFile(first, 'utf8'), 'original');
+  await assert.rejects(file('scene', '../bad'));
+  assert.equal((await api.call('export-output-folder', 'separate')).byTake, false);
+});

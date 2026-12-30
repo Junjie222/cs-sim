@@ -2,6 +2,7 @@
 // path and how the free cam flies. The pure parts are in film-cameras.mjs, path-tools.mjs, camera-curve.mjs and lens.mjs; every change of the
 // film goes through the editor's edit(). Shots, recipes and recording are on the Shots page (shot-tools.mjs).
 import { buttons, check, field, note, select, slider } from './editor-ui.mjs';
+import { openContextMenu } from './context-menu.mjs';
 import { BONE_LABELS } from './camera-subject.mjs';
 import { CHEST_HEIGHT } from './camera-rig.mjs';
 import { aimKeys } from './camera-aim.mjs';
@@ -93,9 +94,18 @@ export function createCameraTools({ $, editor, shell, actors, clear, throws = ()
     editor.chooseCamera(cameraId(next));
     notify(cameraName(next));
   }
-  /** Rows for the cameras, for the Camera page and the outliner. */
+  /** Rows for the cameras, for the outliner. */
   function cameraRows(className) {
     const list = el('div', className);
+    list.addEventListener('contextmenu', event => {
+      const id = Number(event.target.closest?.('[data-cam]')?.dataset.cam);
+      if (!id || !editor.enabled()) return;
+      event.preventDefault();
+      openContextMenu(event.clientX, event.clientY, [
+        { label: 'Duplicate camera', run: () => { editor.chooseCamera(id); duplicateCamera(); } },
+        { label: 'Remove camera', disabled: camerasOf(film()).length < 2, run: () => removeCamera(id) },
+      ]);
+    });
     return { el: list, refresh() {
       const { shots } = film();
       const rows = [];
@@ -120,43 +130,37 @@ export function createCameraTools({ $, editor, shell, actors, clear, throws = ()
       list.replaceChildren(...rows);
     } };
   }
-  let rows, nameField, removeButton;
+  let nameField;
   // The rows in the outliner, under First person and Free cam, once there is more than one camera to choose from.
   const outliner = cameraRows('ed-cam-rows cam-rows-outliner');
   outliner.el.hidden = true;
   document.querySelector('.ed-cam-rows')?.after?.(outliner.el);
   let shownCameras = '';
   function showCameras() {
+    if (!nameField) return;
     const on = editor.enabled();
     const list = camerasOf(film());
     const signature = JSON.stringify([on, editor.mode === 'path', editor.cutting, film().shots?.length, cameraId(camera()), list.map(entry => [cameraId(entry), entry.name, entry.keys.length])]);
     if (signature === shownCameras) return;
     shownCameras = signature;
-    rows.refresh();
     outliner.refresh();
     outliner.el.hidden = list.length < 2 && !film().shots;
     nameField.set(cameraName(camera()), { disabled: !on });
     const count = camera().keys.length;
     $('cam-title').style.setProperty('--camera-tape', cameraTape(cameraId(camera())));
-    $('cam-key-caption').textContent = count === 1 ? '1 key' : count + ' keys';
-    removeButton.disabled = !on || list.length < 2;
+    $('cam-key-caption').textContent = count === 1 ? '1 keyframe' : count ? `${count} keyframes` : 'No keyframes';
+    // Spacing keys needs two of them; without a path its fold is away.
+    $('cam-spacing').hidden = count < 2;
   }
-  registry.panels.add({ id: 'cameras', page: 'camera', title: 'Cameras', order: 1,
-    build(host) {
-      rows = cameraRows('cam-rows');
-      nameField = field({ label: 'Name', commit(text) {
-        const name = cleanCameraName(text);
-        if (name === (camera().name ?? '')) return;
-        editor.edit('Rename camera', changeCamera(film(), cameraId(camera()), { name: name || undefined }));
-      } });
-      nameField.input.maxLength = CAMERA_NAME_LENGTH;
-      const row = buttons([{ text: 'New', command: 'cameraNew', title: 'Add a camera' }, { text: 'Duplicate', command: 'cameraDuplicate', title: 'Duplicate this camera' },
-        { text: 'Remove', danger: true, title: 'Remove this camera and its cuts', run: () => { if (editor.enabled()) removeCamera(cameraId(camera())); } }]);
-      removeButton = row.children[2];
-      $('cam-title').prepend(nameField.el);
-      host.append(rows.el, row);
-    },
-    refresh: showCameras });
+  function buildName() {
+    nameField = field({ label: 'Name', commit(text) {
+      const name = cleanCameraName(text);
+      if (name === (camera().name ?? '')) return;
+      editor.edit('Rename camera', changeCamera(film(), cameraId(camera()), { name: name || undefined }));
+    } });
+    nameField.input.maxLength = CAMERA_NAME_LENGTH;
+    $('cam-title').prepend(nameField.el);
+  }
   editor.onView(showCameras);
 
   // ── Whom and what it follows ──
@@ -256,7 +260,7 @@ export function createCameraTools({ $, editor, shell, actors, clear, throws = ()
     const pose = editor.poseNow();
     if (pose) editor.flyFrom({ ...pose, ...change });
   }
-  let lensRow, lensField, roll;
+  let roll;
   let shownLens = '';
   function showLens() {
     const on = editor.enabled();
@@ -266,29 +270,29 @@ export function createCameraTools({ $, editor, shell, actors, clear, throws = ()
     if (signature === shownLens) return;
     shownLens = signature;
     showTrackButtons(on);
-    const mm = pose ? lensOfFov(pose.fov) : 0;
-    for (const [index, button] of [...lensRow.children].entries()) {
-      button.disabled = !on;
-      button.setAttribute('aria-pressed', String(Math.abs(mm - LENSES[index]) < 0.25));
-    }
-    lensField.set(pose ? lensText(pose.fov) : '', { disabled: !on });
+    $('cam-lens-val').textContent = pose ? lensText(pose.fov) : '';
     // On a track the roll counts on past a full turn; the slider shows where that ends up.
     roll.set(pose ? pose.roll / RAD : 0, { disabled: !on });
   }
   registry.panels.add({ id: 'cameraRoll', page: 'camera', title: 'Roll', order: 3,
     build(host) {
-      lensRow = buttons(LENSES.map(mm => ({ text: String(mm), title: `${mm} mm lens`, run: () => { if (editor.enabled()) nudgeView({ fov: fovOfLens(mm) }); } })), { columns: LENSES.length });
-      lensRow.classList.add('cam-lenses');
-      lensField = field({ label: 'Focal length', title: '35mm, or degrees like 75', commit(text) {
+      buildName();
+      // The lens is one slider that says both: degrees, and the millimetres a photographer would call it. A right click has the usual
+      // lenses, and takes 35mm as well as 75.
+      const lens = $('cam-fov');
+      lens.typedText = text => {
         const fov = parseLens(text);
-        if (fov === null) { notify('Enter a lens like 35mm, or a field of view like 75.'); return false; }
+        if (fov === null) return notify('Enter a lens like 35mm, or a field of view like 75.');
         nudgeView({ fov });
-      } });
+      };
+      lens.menuRows = () => {
+        const pose = editor.poseNow(), mm = pose ? lensOfFov(pose.fov) : 0;
+        return LENSES.map(size => ({ label: `${size} mm`, checked: Math.abs(mm - size) < 0.25, run: () => nudgeView({ fov: fovOfLens(size) }) }));
+      };
       roll = slider({ label: 'Roll', min: -180, max: 180, step: 0.5, value: 0, reset: 0, format: value => `${Math.round(value * 10) / 10}°`, title: 'Double click to reset',
         input: value => nudgeView({ roll: value * RAD }) });
-      addTrackButton('lens', lensField.el);
+      addTrackButton('lens', lens.closest('label'));
       addTrackButton('roll', roll.el);
-      $('cam-focal-length').append(lensRow, lensField.el);
       host.append(roll.el);
       $('cam-reset-lens').onclick = () => {
         if (!editor.enabled()) return;
@@ -309,7 +313,7 @@ export function createCameraTools({ $, editor, shell, actors, clear, throws = ()
         speed.dispatchEvent(new Event('input', { bubbles: true }));
       };
     },
-    refresh: showLens, tick: showLens });
+    refresh() { showCameras(); showLens(); }, tick: showLens });
 
   // ── A key in numbers ──
   const picked = () => picksOf(editor.selection, 'camera').times;
@@ -493,7 +497,7 @@ export function createCameraTools({ $, editor, shell, actors, clear, throws = ()
       wheel.set(flying.wheel);
       const feet = check({ label: 'Walk mode', title: 'Free cam at eye height, with collision', change: setWalking });
       showWalk = () => feet.set(walking);
-      host.append(buttons([['Slow', 2], ['Normal', 6], ['Fast', 16]].map(([text, speed]) => ({ text, title: `${speed} m/s`, run: () => editor.setFlying({ speed }) }))), glide.el, wheel.el, feet.el);
+      host.append(glide.el, wheel.el, feet.el);
     } });
 
   // ── Where the camera looks ──
@@ -536,6 +540,7 @@ export function createCameraTools({ $, editor, shell, actors, clear, throws = ()
     { ...LIST, id: 'cameraNew', label: 'New camera', keywords: 'add another angle', run: newCamera },
     { ...LIST, id: 'cameraDuplicate', label: 'Duplicate camera', keywords: 'copy variant take', run: duplicateCamera },
     { ...LIST, id: 'cameraNext', label: 'Next camera', keys: ['KeyX'], keywords: 'switch cycle angle', run: nextCamera },
+    { ...LIST, id: 'cameraRemove', label: 'Remove camera', keywords: 'delete angle', when: () => camerasOf(film()).length > 1, run: () => removeCamera(cameraId(camera())) },
     { ...VIEW, id: 'lookAtSubject', label: 'Aim at player', keys: ['KeyH'], keywords: 'aim point subject target him', run: () => lookAt(false) },
     { ...VIEW, id: 'frameSubject', label: 'Frame player', keys: ['Shift+KeyH'], keywords: 'aim fit subject him full body', run: () => lookAt(true) },
     { ...VIEW, id: 'appendKey', label: 'Add keyframe at end of path', keys: ['Shift+KeyK'], keywords: 'append add key path', run: appendKey },
@@ -555,7 +560,7 @@ export function createCameraTools({ $, editor, shell, actors, clear, throws = ()
     { ...PATH, id: 'keyRoll', label: 'Add roll keyframe', keywords: 'tilt dutch angle track keyframe', when: () => camera().keys.length > 0, run: () => toggleTrackKey('roll') },
   );
 
-  registry.lanes.add(...['lens', 'roll'].map(id => createCameraTrackLane({ editor, id, openPage: () => shell?.openPage?.(id === 'roll' ? 'cameraRoll' : 'lens') })));
+  registry.lanes.add(...['lens', 'roll'].map(id => createCameraTrackLane({ editor, id, openPage: () => shell?.openPage?.(id === 'roll' ? 'cameraRoll' : 'lensView') })));
 
   // The ways of holding the camera, over the two sliders they set.
   const slide = $('cam-handheld')?.closest?.('label');

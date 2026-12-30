@@ -1,7 +1,7 @@
 // The Shots page: ready-made moves around somebody (shot-recipes.mjs), cutting between cameras (film-shots.mjs, shot-lane.mjs), recording a
 // flight as a path (flight-path.mjs), saved moves (path-tools.mjs), and camera motion to and from other programs (camera-transfer.mjs).
 // Everything it makes is an ordinary camera with ordinary keys.
-import { buttons, check, field, note, select, slider } from './editor-ui.mjs';
+import { buttons, check, note, select, slider } from './editor-ui.mjs';
 import { fillSelect } from './camera-tools.mjs';
 import { anchorCameraPose } from './camera-rig.mjs';
 import { retimeTracks } from './camera-tracks.mjs';
@@ -147,12 +147,14 @@ export function createShotTools({ $, editor, shell, actors, clear, kills = () =>
     if (film().shots) editor.watchFilm(); else editor.setMode('path');
     playSpan(span.start, span.end);
   }
-  let replayButton = null;
+  let addButton = null, replayButton = null;
   function showReplay() { if (replayButton) replayButton.disabled = !editor.enabled() || !moveSpan(); }
-  let whom, side, size, lens, length, cutBox;
+  let chosenMove = 'orbit';
+  let moveKind, whom, side, size, lens, length, cutBox;
   registry.panels.add({ id: 'recipes', page: 'shots', title: 'Presets', order: 10,
     build(host) {
       const pick = (label, name, options, title) => select({ label, options, title, change: value => { wanted[name] = value; } });
+      moveKind = select({ label: 'Move', options: [...Object.entries(SHOT_RECIPES).map(([id, { name }]) => [id, name]), ['frozen', 'Frozen orbit']], change(value) { chosenMove = value; } });
       whom = select({ label: 'Target', options: [['', 'Player']], change: value => { wanted.subject = value === '' ? undefined : Number(value); } });
       side = pick('Side', 'side', Object.entries(SHOT_SIDES).map(([id, { name }]) => [id, name]), 'Side of the player the camera starts on');
       size = pick('Distance', 'size', Object.entries(SHOT_SIZES).map(([id, { name }]) => [id, name]));
@@ -161,14 +163,15 @@ export function createShotTools({ $, editor, shell, actors, clear, kills = () =>
       length = pick('Duration', 'length', [['auto', 'Automatic'], ...[1, 2, 3, 5, 8, 12].map(seconds => [String(seconds), `${seconds} s`]), ['marks', 'In to out']]);
       cutBox = check({ label: 'Cut to this camera', title: 'Add cuts at the start and the end of the move', change: on => { wanted.cut = on; } });
       cutBox.set(true);
-      const again = buttons([{ text: 'Play move', title: 'Play only this move', command: 'shot-replay' }]);
-      replayButton = again.children[0];
-      host.append(whom.el, side.el, size.el, lens.el, length.el, cutBox.el,
-        buttons([...Object.entries(SHOT_RECIPES).map(([id, { name, short = name, title }]) => ({ text: short, title, command: `shot-${id}` })), { text: 'Frozen orbit', command: 'shot-frozen', title: 'Freeze the take and orbit the player' }], { columns: 2 }), again);
+      const acts = buttons([{ text: 'Add move', title: 'Add it at the playhead', run: () => { if (editor.enabled()) place(chosenMove); } }, { text: 'Play move', title: 'Play only this move', command: 'shot-replay' }]);
+      [addButton, replayButton] = acts.children;
+      host.append(moveKind.el, whom.el, side.el, size.el, length.el, lens.el, cutBox.el, acts);
     },
     refresh() {
       const off = { disabled: !editor.enabled() };
       showReplay();
+      moveKind.set(chosenMove, off);
+      addButton.disabled = off.disabled;
       const list = actors();
       if (!list.some(({ id }) => id === wanted.subject)) wanted.subject = undefined;
       fillSelect(whom.input, list.map(({ id, name }) => [id === undefined ? '' : String(id), name]));
@@ -251,7 +254,7 @@ export function createShotTools({ $, editor, shell, actors, clear, kills = () =>
     cutButtons.hidden = !shot;
     cutNote.textContent = shot ? `From ${formatTime(shot.t)}` : '';
   }
-  registry.panels.add({ id: 'cuts', page: 'shots', title: 'Cuts', order: 20,
+  registry.panels.add({ id: 'cuts', page: 'time', title: 'Cuts', order: 20,
     build(host) {
       cutSelect = select({ label: 'Camera', options: [], change: value => { cutChoice = value; } });
       const cut = buttons([{ text: 'Add cut', title: 'Cut to that camera at the playhead', run: () => { if (editor.enabled()) cutHere(shotCamera(cutChoice)); } }]);
@@ -408,11 +411,18 @@ export function createShotTools({ $, editor, shell, actors, clear, kills = () =>
     show(made.id, start, cut);
     notify(cut ? `${name} added, ${formatTime(start)} to ${formatTime(end)}.` : `${name} added.`);
   }
-  let moveList, moveName, moveSpot;
+  let moveList, moveSpot, saveButton;
+  /** The camera's name, or the next free one like it: a saved move never takes the place of another. */
+  function freeMoveName() {
+    const name = cameraName(film().camera), names = new Set(moves.map(move => move.name));
+    let free = name.slice(0, 32);
+    for (let n = 2; names.has(free); n++) free = `${name.slice(0, 32 - String(n).length - 1)} ${n}`;
+    return free;
+  }
   function showMoves() {
     if (!moveList) return;
     const off = !editor.enabled();
-    moveName.set(cameraName(film().camera), { disabled: off });
+    saveButton.disabled = off || !film().camera.keys.length;
     moveList.hidden = moveSpot.el.hidden = !moves.length;
     moveList.replaceChildren(...moves.map(move => {
       const row = el('li');
@@ -427,11 +437,11 @@ export function createShotTools({ $, editor, shell, actors, clear, kills = () =>
   }
   registry.panels.add({ id: 'moves', page: 'shots', title: 'Saved', order: 40,
     build(host) {
-      moveName = field({ label: 'Name', commit: () => {} });
-      moveName.input.maxLength = 32;
       moveSpot = select({ label: 'Place at', options: [['player', 'Player'], ['map', 'Same position on the map']], change: value => { onSpot = value === 'map'; } });
       moveList = el('ol', 'cam-moves');
-      host.append(moveName.el, buttons([{ text: 'Save camera move', title: 'Save this camera path for other takes', run: () => { if (editor.enabled()) saveMove(moveName.input.value.trim() || cameraName(film().camera)); } }]), moveSpot.el, moveList);
+      const save = buttons([{ text: 'Save camera path', title: 'Save the path of this camera, under its name, for other takes', run: () => { if (editor.enabled()) saveMove(freeMoveName()); } }]);
+      [saveButton] = save.children;
+      host.append(save, moveSpot.el, moveList);
     },
     refresh: showMoves });
 
@@ -473,7 +483,7 @@ export function createShotTools({ $, editor, shell, actors, clear, kills = () =>
     importMotion(await chosen.text(), chosen.name);
   });
   let motionFormat, motionRate, motionAt, motionNote;
-  registry.panels.add({ id: 'motion', page: 'shots', title: 'Import / export camera', order: 50,
+  registry.panels.add({ id: 'motion', page: 'export', title: 'Import / export camera', order: 50,
     build(host) {
       motionFormat = select({ label: 'Format', options: Object.entries(MOTION_FORMATS).map(([id, { name }]) => [id, name]), change: value => { motion.format = value; showMotion(); } });
       motionRate = select({ label: 'Frame rate', options: MOTION_RATES.map(fps => [String(fps), `${fps} fps`]), title: 'Frame rate of the exported camera', change: value => { motion.fps = Number(value); } });

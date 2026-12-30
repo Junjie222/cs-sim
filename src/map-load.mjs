@@ -130,10 +130,11 @@ async function prepareScene(definition, manifest, model, {
   // A block encoder compresses the map's colour textures (block-encoder.mjs).
   // CS:GO's normal maps come out of the same kind of blocks, so theirs are compressed again as well.
   const textureBudget = blockEncoder ? { ...mapTextureBudget(definition.id), encoder: blockEncoder, encodeNormals: /^csgo_/.test(definition.code) } : mapTextureBudget(definition.id);
+  const ownedScene = definition.external && Object.getOwnPropertyDescriptor(model, 'rawBytes')?.writable ? model.rawBytes : null;
   const geometryPromise = model.rawBytes
-    ? loadEmbeddedGlb(model.rawBytes, { textureBudget, releaseAfterUpload: true, world })
+    ? loadEmbeddedGlb(model.rawBytes, { textureBudget, releaseAfterUpload: true, world, discardInput: Boolean(ownedScene) })
     : model.arrayBuffer().then(bytes => loadEmbeddedGlb(bytes, { textureBudget, releaseAfterUpload: true, world }));
-  if (definition.external && Object.getOwnPropertyDescriptor(model, 'rawBytes')?.writable) model.rawBytes = undefined;
+  if (ownedScene) model.rawBytes = undefined;
   const environmentPromise = definition.external
     ? loadMapEnvironment(environmentFile, definition.code).catch(() => undefined) : undefined;
   const timed = (name, promise) => {
@@ -234,7 +235,10 @@ async function prepareScene(definition, manifest, model, {
   scene.userData.ownedTextures = [...mapOwnedTextures(irradiance, bakedLighting), ...(scene.userData.ownedTextures ?? [])];
   attachMapProps(course, scene, props);
   course.eyeGrid = environment?.eyeGrid;
-  if (clips && course.nearbySolids) course.nearbyPlayerSolids = clips.wrap(course.nearbySolids);
+  if (clips && course.nearbySolids) {
+    course.nearbyPlayerSolids = clips.wrap(course.nearbySolids);
+    if (definition.id === 'local-csgo-overpass') course.nearbySurfSolids = clips.wrap(course.nearbySolids, true);
+  }
   if (traversal) traversal.ladders = checkLadderLandings(traversal.ladders, course.nearbyPlayerSolids ?? course.nearbySolids,
     { holdTop: definition.code?.startsWith('csgo_') });
   try { globalThis.performance.measure('load:scene world', { start: worldStart }); } catch { /* best-effort */ }

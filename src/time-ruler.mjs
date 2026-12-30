@@ -9,7 +9,7 @@ const TICK = 1 / 128;
 const DRAG_PIXELS = 3;
 const el = (tag, className, props = {}) => Object.assign(document.createElement(tag), { className }, props);
 
-export function createTimeRuler({ $, editor, openPage, dropMarker, minLoop }) {
+export function createTimeRuler({ $, editor, dropMarker, minLoop }) {
   const { registry } = editor;
   const timeline = $('timeline');
   const flags = el('div', 'time-flags');
@@ -47,6 +47,31 @@ export function createTimeRuler({ $, editor, openPage, dropMarker, minLoop }) {
     node.addEventListener('pointercancel', giveUp);
   }
 
+  /** The flag turns into a field you type its name in. Esc leaves the name as it was. */
+  function rename(marker) {
+    const input = el('input', 'time-flag-name', { type: 'text', value: marker.name, maxLength: 40, spellcheck: false, autocomplete: 'off' });
+    input.setAttribute('aria-label', 'Marker name');
+    input.style.left = percent(marker.t);
+    let done = false;
+    const close = save => {
+      if (done) return;
+      done = true;
+      const name = input.value.trim();
+      input.remove();
+      if (save && name !== marker.name) editor.editMarkers('Rename marker', editor.film.markers.map(other => other === marker ? { ...other, name } : other));
+    };
+    input.addEventListener('pointerdown', event => event.stopPropagation());
+    input.addEventListener('contextmenu', event => event.stopPropagation());
+    input.addEventListener('keydown', event => {
+      event.stopPropagation();
+      if (event.code === 'Enter' || event.code === 'NumpadEnter') close(true);
+      else if (event.code === 'Escape') { event.preventDefault(); close(false); }
+    });
+    input.addEventListener('blur', () => close(true));
+    flags.append(input);
+    input.focus();
+    input.select();
+  }
   function markerFlag(marker) {
     const flag = el('button', 'time-flag', { type: 'button', tabIndex: -1, title: `${marker.name || 'Marker'} · ${formatTime(marker.t)} (click to go, drag to move)` });
     flag.append(el('span', '', { textContent: marker.name }));
@@ -60,7 +85,7 @@ export function createTimeRuler({ $, editor, openPage, dropMarker, minLoop }) {
       if (!editor.enabled()) return;
       event.preventDefault();
       event.stopPropagation();
-      openContextMenu(event.clientX, event.clientY, [{ label: 'Go to marker', run: () => editor.seek(marker.t) }, { label: 'Rename…', run: openPage }, { label: 'Remove marker', run: () => dropMarker(marker) }]);
+      openContextMenu(event.clientX, event.clientY, [{ label: 'Go to marker', run: () => editor.seek(marker.t) }, { label: 'Rename…', run: () => rename(marker) }, { label: 'Remove marker', run: () => dropMarker(marker) }]);
     });
     return flag;
   }

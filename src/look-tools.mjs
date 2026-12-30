@@ -164,7 +164,7 @@ export function createLookTools({ $, editor, shell, actors, subjectAt, camera, s
 
   // ── Players and the world (Effects page) ──
   const flat = value => value.worldFlat > 0 || (value.killWave > 0 && value.waveStyle === 'white');
-  registry.panels.add({ id: 'cast', page: 'effects', title: 'X-ray and green screen', order: 30,
+  registry.panels.add({ id: 'cast', page: 'actors', title: 'X-ray and green screen', order: 30,
     build(host) {
       host.append(control('xray', { title: 'Shows the highlighted players through walls' }), control('xrayColor', { when: value => value.xray === 'tint' }), control('cast', { title: 'Players that keep their colours and show through walls' }), control('worldGrey'), control('worldDark'),
         control('worldFlat'), control('worldColor', { when: flat }), control('worldShade', { title: 'Amount of map light and shadow kept', when: flat }),
@@ -202,7 +202,7 @@ export function createLookTools({ $, editor, shell, actors, subjectAt, camera, s
     const bodies = people().map(([id]) => id), left = bodies.filter(id => !away.has(id));
     solo.set(left.length === 1 && bodies.length > 1 ? left[0] : '', { disabled: off });
   }
-  registry.panels.add({ id: 'hide', page: 'effects', title: 'Visibility', order: 40,
+  registry.panels.add({ id: 'hide', page: 'actors', title: 'Visibility', order: 40,
     build(host) {
       solo = select({ label: 'Show only', options: [], title: 'Hides all other players', change(value) {
         const next = hidden();
@@ -403,8 +403,8 @@ export function createLookTools({ $, editor, shell, actors, subjectAt, camera, s
         buttons([{ text: 'Add time lapse', command: 'sunSweep', title: 'Moves the sun from start to end between Mark in and Mark out' }]));
     } });
 
-  // ── The feel of the camera (Camera page) ──
-  registry.panels.add({ id: 'feel', page: 'camera', title: 'First person', order: 60,
+  // ── The feel of the first person view (with the viewmodel) ──
+  registry.panels.add({ id: 'feel', page: 'viewmodel', title: 'First person', order: 60,
     build(host) {
       host.append(control('povShake'), control('povShakePace', { when: value => value.povShake > 0 }), control('aimSmooth', { title: 'Smooths the recorded aim in first person' }), control('viewKick', { title: 'How much recoil moves the first person view' }),
         control('strafeLean', { title: 'Rolls the first person view into strafes' }),

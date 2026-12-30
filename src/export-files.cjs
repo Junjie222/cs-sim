@@ -1,7 +1,7 @@
 // The files an export writes besides one video or picture: the folder renders go to, a folder of numbered frames, and a frame on the
 // clipboard. The page only ever names files inside a folder opened here; where that folder is, is the user's choice or the default.
 const { randomUUID } = require('node:crypto');
-const { mkdir, readFile, rm, rmdir, stat, statfs, writeFile } = require('node:fs/promises');
+const { lstat, mkdir, readFile, rm, rmdir, stat, statfs, writeFile } = require('node:fs/promises');
 const path = require('node:path');
 const { videosFolder } = require('./app-folders.cjs');
 const { validExportName } = require('./export-name.cjs');
@@ -32,6 +32,16 @@ async function chosenFolder(app) {
 async function outputFolder(app) {
   return smokeFolder(app) || await chosenFolder(app) || standardFolder(app);
 }
+// Use the recording's stable autosave key, independent of scene name and trim.
+async function takeFolder(app, parent, key) {
+  if (!key || !(await choices(app)).byTake) return null;
+  if (typeof key !== 'string' || !/^[a-z0-9-]{1,96}-[0-9]+s-[0-9a-f]{8}$/.test(key)) throw new Error('Invalid take name.');
+  const folder = path.basename(parent) === key ? parent : path.join(parent, key);
+  await mkdir(folder, { recursive: true });
+  if (!(await lstat(folder)).isDirectory()) throw new Error('Invalid take folder.');
+  return folder;
+}
+
 /** Makes a new folder for one export, never one that exists. */
 async function newFolder(parent, name) {
   await mkdir(parent, { recursive: true });
@@ -46,7 +56,18 @@ async function newFolder(parent, name) {
  * With "Make a folder for each video" on, makes the folder of a video that would be `parent`/`name`.`extension` and answers
  * { filePath, folder }: the video is named like its folder, and its look and layers go in beside it. Null while it is off.
  */
-async function folderForVideo(app, parent, name, extension) {
+async function folderForVideo(app, parent, name, extension, takeKey) {
+  const grouped = await takeFolder(app, parent, takeKey);
+  if (grouped) {
+    for (let i = 1; i < 1000; i++) {
+      const filePath = path.join(grouped, name + (i === 1 ? '' : ' (' + i + ')') + '.' + extension);
+      try { await lstat(filePath); } catch (error) {
+        if (error.code === 'ENOENT') return { filePath };
+        throw error;
+      }
+    }
+    throw new Error('Too many saved files share this name.');
+  }
   if ((await choices(app)).separate !== true) return null;
   const folder = await newFolder(parent, name);
   return { filePath: path.join(folder, `${path.basename(folder)}.${extension}`), folder };
@@ -69,7 +90,7 @@ function registerExportFiles({ app, ipcMain, dialog, clipboard, nativeImage, win
     await rmdir(open.folder).catch(() => {});
   }
 
-  ipcMain.handle('export-folder-open', async (event, { name, quick } = {}) => {
+  ipcMain.handle('export-folder-open', async (event, { name, quick, takeKey } = {}) => {
     check(event);
     if (!validExportName(name) || folders.size >= MAX_OPEN_FOLDERS) throw new Error('Export is unavailable.');
     let parent = await outputFolder(app);
@@ -80,7 +101,7 @@ function registerExportFiles({ app, ipcMain, dialog, clipboard, nativeImage, win
       if (choice.canceled || !choice.filePaths[0]) return null;
       parent = choice.filePaths[0];
     }
-    const folder = await newFolder(parent, name);
+    const folder = await newFolder(await takeFolder(app, parent, takeKey) ?? parent, name);
     const token = randomUUID();
     folders.set(token, { folder, sender: event.sender.id, files: new Set(), layers: new Map() });
     return { token, folder: path.basename(folder) };
@@ -116,11 +137,11 @@ function registerExportFiles({ app, ipcMain, dialog, clipboard, nativeImage, win
         properties: ['openDirectory', 'createDirectory'] });
       if (!choice.canceled && choice.filePaths[0]) await choose(app, { folder: choice.filePaths[0] });
     } else if (action === 'reset') await choose(app, { folder: undefined });
-    else if (action === 'separate' || action === 'together') await choose(app, { separate: action === 'separate' });
+    else if (action === 'separate' || action === 'together' || action === 'byTake') await choose(app, { separate: action === 'separate', byTake: action === 'byTake' });
     const folder = await outputFolder(app);
     // The folder itself may not be made yet: ask the drive.
     const disk = await statfs(folder).catch(() => statfs(path.parse(folder).root)).catch(() => null);
-    return { folder, custom: folder !== await standardFolder(app), separate: (await choices(app)).separate === true, freeBytes: disk ? disk.bavail * disk.bsize : null };
+    return { folder, byTake: (await choices(app)).byTake === true, custom: folder !== await standardFolder(app), separate: (await choices(app)).separate === true, freeBytes: disk ? disk.bavail * disk.bsize : null };
   });
 
   ipcMain.handle('export-copy-image', (event, data) => {

@@ -1911,7 +1911,7 @@ body.screen-review[data-ed-left=drawer] .ed-outliner {
 }
 body.screen-review .ed-ol-section { padding-bottom: 4px; }
 body.screen-review .ed-ol-section + .ed-ol-section { border-top: 1px solid var(--ed-line); }
-body.screen-review .ed-ol-section > summary {
+body.screen-review .ed-ol-section > :is(summary, .ed-ol-head) {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -1985,51 +1985,6 @@ body.screen-review .ed-cam-key { grid-area: 1 / 4 / 3 / 5; color: var(--ed-text-
 
 /* Key, cut, speed, mark and highlight rows */
 body.screen-review .ed-ol-list { margin: 0; padding: 0 6px; list-style: none; }
-body.screen-review .cam-key-list li {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: 26px;
-  padding: 0 4px 0 24px;
-  border-radius: 4px;
-}
-body.screen-review .cam-key-list li:hover { background: var(--ed-raised); }
-body.screen-review .cam-key-list li.is-current { background: linear-gradient(#434343, #323232); box-shadow: 0 0 0 1px var(--ed-seam), inset 0 1px 0 #5a5a5a; }
-body.screen-review .cam-key-list li::before {
-  content: '';
-  position: absolute;
-  left: 9px;
-  top: 50%;
-  width: 7px;
-  height: 7px;
-  translate: 0 -50%;
-  rotate: 45deg;
-  background: var(--tape-path);
-  box-shadow: 0 0 0 1px var(--ed-seam);
-}
-body.screen-review .cam-key-list li button:first-child {
-  flex: 1;
-  justify-content: flex-start;
-  height: 100%;
-  padding: 0;
-  background: none;
-  box-shadow: none;
-  font-variant-numeric: tabular-nums;
-}
-body.screen-review .cam-key-list li .fine-print { margin: 0; color: var(--ed-text-dim); font-size: var(--ed-fs-cap); font-variant-numeric: tabular-nums; white-space: nowrap; }
-body.screen-review .cam-key-list li .icon {
-  flex: none;
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  background: none;
-  box-shadow: none;
-  color: var(--ed-text-dim);
-  opacity: 0;
-}
-body.screen-review .cam-key-list li:is(:hover, :focus-within) .icon { opacity: 1; }
-body.screen-review .cam-key-list li .icon:hover:not(:disabled) { color: var(--ed-record); }
 body.screen-review .ed-ol-row {
   position: relative;
   justify-content: flex-start;
@@ -2052,13 +2007,6 @@ body.screen-review .ed-flag {
   height: 12px;
   background: linear-gradient(#ababab, #ababab) 0 0 / 2px 100% no-repeat, linear-gradient(#ababab, #ababab) 2px 0 / 7px 7px no-repeat;
 }
-body.screen-review .ed-highlights .ed-hl-glyph { flex: none; width: 2px; height: 12px; margin: 0 3px; background: var(--hl, var(--tape-highlights)); box-shadow: 0 0 0 1px var(--ed-seam); }
-body.screen-review .ed-hl-bhop { --hl: #d9b98a; }
-body.screen-review .ed-hl-jumpbug { --hl: #a07bf2; }
-body.screen-review .ed-hl-edgebug { --hl: #35c2b7; }
-body.screen-review .ed-hl-kill { --hl: #ececec; }
-body.screen-review .ed-hl-kill .ed-hl-glyph { height: 14px; }
-body.screen-review .ed-hl.headshot .ed-hl-glyph { border-radius: 0; box-shadow: 0 0 0 1px var(--ed-seam), 0 -3px 0 -1px var(--ed-text); }
 
 /* Take library */
 
@@ -2218,7 +2166,7 @@ body.screen-review .ed-reset:hover:not(:disabled) { background: none; color: var
 body.screen-review .inspector :is(.look, .ed-row) {
   display: grid;
   /* A long name takes the room it needs from the control beside it. */
-  grid-template-columns: minmax(50%, max-content) minmax(64px, 1fr);
+  grid-template-columns: minmax(var(--ed-name, 50%), max-content) minmax(64px, 1fr);
   align-items: center;
   gap: 0;
   min-height: var(--ed-control);
@@ -2662,7 +2610,6 @@ body.screen-review .ed-sweep-box {
   pointer-events: none;
   z-index: 6;
 }
-body.screen-review .cam-key-list li.is-picked { background: color-mix(in srgb, var(--ed-accent) 18%, transparent); }
 body.screen-review .cam-key-ease-tag {
   font-size: 9px;
   text-transform: uppercase;
@@ -2672,16 +2619,11 @@ body.screen-review .cam-key-ease-tag {
   border-radius: 2px;
   background: var(--ed-inset);
 }
-body.screen-review .ed-retime-row { grid-auto-flow: column; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
-body.screen-review .ed-retime-row > button { padding: 0 8px; }
-body.screen-review .inspector .ed-seg-len { margin: 0; grid-template-columns: auto minmax(0, 1fr); }
-body.screen-review .ed-seg-len input { width: 100%; min-width: 0; padding: 2px 4px; }
 body.screen-review .look-key-marker.is-new { animation: ed-key-flash .9s ease-out; }
 /* A key just added or updated flashes once, in the list and on the timeline. */
 @keyframes ed-key-flash { 0% { box-shadow: 0 0 0 1px var(--ed-seam), 0 0 0 0 var(--ed-accent); } 40% { box-shadow: 0 0 0 1px var(--ed-seam), 0 0 0 7px transparent; background-color: var(--ed-accent); } 100% { box-shadow: 0 0 0 1px var(--ed-seam), 0 0 0 0 transparent; } }
 body.screen-review .cam-key-marker.is-new { animation: ed-key-flash .9s ease-out; }
 @keyframes ed-row-flash { 0% { background: var(--ed-accent); } 100% { background: transparent; } }
-body.screen-review .cam-key-list li.is-new { animation: ed-row-flash 1.2s ease-out; }
 body.screen-review .ed-playhead {
   position: absolute;
   z-index: 7;
@@ -2854,7 +2796,7 @@ body.screen-review .ed-buttons.rd-presets { grid-auto-flow: row; grid-template-c
 body.screen-review .ed-buttons.rd-presets > button[aria-pressed=true] { border-color: var(--ed-accent, #e8a04c); color: var(--ed-text); }
 
 /* Keyframe diamonds: every Look and World setting has one. Hollow is plain, outlined in the effects colour is animated, filled is keyed here. */
-body.screen-review .inspector :is(.look, .ed-row).has-key { grid-template-columns: 20px minmax(calc(50% - 20px), max-content) minmax(64px, 1fr); }
+body.screen-review .inspector :is(.look, .ed-row).has-key { grid-template-columns: 20px minmax(calc(var(--ed-name, 50%) - 20px), max-content) minmax(64px, 1fr); }
 body.screen-review .inspector :is(.look, .ed-row).has-key > span:first-of-type {
   grid-column: 2; min-width: 0; padding-right: 8px; overflow: hidden; color: var(--ed-text); text-overflow: ellipsis; white-space: nowrap;
 }
@@ -3323,6 +3265,7 @@ body.screen-review .time-flag {
 }
 body.screen-review .time-flag > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 body.screen-review .time-flag:hover:not(:disabled) { background: color-mix(in srgb, var(--ed-go) 45%, var(--ed-base)); }
+body.screen-review .time-flag-name { position: absolute; bottom: 0; width: 120px; height: 15px; min-height: 0; padding: 0 4px; border: 0; border-radius: 0; background: var(--ed-base); box-shadow: 0 0 0 1px var(--ed-accent); color: var(--ed-text); font: 400 10.5px/15px var(--ed-font); pointer-events: auto; }
 body.screen-review .time-markers { margin: 0 0 var(--ed-gap); padding: 0; list-style: none; }
 body.screen-review .time-markers li { display: grid; grid-template-columns: auto minmax(0, 1fr) 26px; align-items: center; gap: 6px; margin-bottom: 4px; }
 body.screen-review .time-markers :is(button, input) { height: 26px; font-variant-numeric: tabular-nums; }
@@ -3415,11 +3358,9 @@ body.screen-review .ed-fold-body > .ed-sec.is-lead { padding-top: 0; border-top:
 body.screen-review .ed-fold-body > .ed-sec:first-child { border-top: 0; padding-top: 2px; }
 body.screen-review .ed-sec.is-lead > .ed-sec-head > span { visibility: hidden; }
 body.screen-review .ed-sec.is-lead > .ed-sec-head:not(:has(> :is(button, output:not(:empty)))), body.screen-review .ed-page[data-page=hud] .ed-fold.is-plain .ed-sec-head, body.screen-review [data-panel=exportHud] > .ed-sec-head { display: none; }
-body.screen-review [data-panel=keyList] > .ed-sec-head > output { display: none; }
-body.screen-review :is([data-panel=length], [data-panel=loop]) .ed-buttons kbd { display: none; }
-body.screen-review :is([data-panel=length], [data-panel=loop]) .ed-buttons > button { padding: 0 4px; }
+body.screen-review [data-panel=cuts] .ed-buttons kbd { display: none; }
+body.screen-review [data-panel=cuts] .ed-buttons > button { padding: 0 4px; }
 body.screen-review .ed-buttons.vm-take-presets { grid-auto-flow: row; grid-template-columns: repeat(3, minmax(0, 1fr)); }
-body.screen-review .ed-fold :is(.cam-key-list, .ed-highlights) { max-height: 170px; margin: 0 -6px; overflow: hidden auto; }
 body.screen-review .ed-flash { animation: ed-flash 1.4s ease-out; }
 @keyframes ed-flash { 0%, 40% { border-radius: 4px; box-shadow: 0 0 0 2px var(--ed-accent); } 100% { border-radius: 4px; box-shadow: 0 0 0 2px transparent; } }
 
@@ -3428,7 +3369,7 @@ body.screen-review .ed-outliner { display: flex; flex-direction: column; padding
 /* Many cameras scroll by themselves before they push the moments off the side. */
 body.screen-review .ed-ol-section { flex: 0 1 auto; min-height: 0; overflow: hidden auto; }
 body.screen-review .ed-ol-section.moments[open] { flex: 1 1 0; min-height: min(150px, 45%); }
-body.screen-review .ed-ol-section:not([open]) { flex: none; }
+body.screen-review details.ed-ol-section:not([open]) { flex: none; }
 body.screen-review .ed-ol-foot { flex: none; margin-top: auto; padding: 8px 10px 10px; box-shadow: 0 -1px 0 var(--ed-line); }
 body.screen-review .ed-ol-foot button { width: 100%; height: 30px; }
 
@@ -3531,8 +3472,6 @@ body.screen-review :is(.cam-rows-outliner, .cam-nums, .ed-rec, .cam-moves, .insp
 body.screen-review .cam-rows .cam-row { grid-template-columns: 12px minmax(0, 1fr); height: 34px; }
 body.screen-review .cam-rows .cam-row > .ed-cam-name { grid-area: 1 / 2; }
 body.screen-review .cam-rows .cam-row > .ed-cam-sub { grid-area: 2 / 2; }
-body.screen-review .ed-buttons.cam-lenses { gap: 3px; }
-body.screen-review .ed-buttons.cam-lenses > button { min-width: 0; padding: 0; font-variant-numeric: tabular-nums; }
 body.screen-review .cam-nums { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-bottom: var(--ed-gap); }
 body.screen-review .inspector .cam-nums .look { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; margin: 0; }
 body.screen-review .inspector .cam-nums .look > span { color: var(--ed-text-dim); font-size: var(--ed-fs-cap); line-height: var(--ed-lh-cap); }
@@ -3705,16 +3644,29 @@ body.screen-review #cam-title input {
 }
 body.screen-review #cam-title input:not(:hover, :focus) { background: transparent; box-shadow: none; }
 body.screen-review #cam-key-caption { display: block; padding: 0 5px; color: var(--ed-text-dim); font-size: var(--ed-fs-cap); }
-body.screen-review [data-fold-id=cameraMain] .ed-sec { padding-block: 6px; }
-body.screen-review [data-fold-id=cameraMain] .ed-sec-head { margin-bottom: 3px; color: var(--ed-text-dim); }
-body.screen-review [data-fold-id=cameraMain] .look { grid-template-columns: minmax(42%, max-content) minmax(64px, 1fr); }
-body.screen-review [data-fold-id=cameraMain] .look.has-key { grid-template-columns: 20px minmax(calc(42% - 20px), max-content) minmax(64px, 1fr); }
+/* The names on the Camera tab are short, so its wells are wider. */
+body.screen-review #editor-camera { --ed-name: 42%; }
+body.screen-review :is([data-fold-id=cameraMain], [data-fold-id=lookMain], [data-fold-id=speed]) .ed-sec { padding-block: 6px; }
+body.screen-review :is([data-fold-id=cameraMain], [data-fold-id=lookMain], [data-fold-id=speed]) .ed-sec-head { margin-bottom: 3px; color: var(--ed-text-dim); }
+/* What else a slider's value is called, at the right end of its well. */
+body.screen-review .inspector .look > .ed-look-aside {
+  grid-row: 1;
+  grid-column: 3;
+  align-self: start;
+  justify-self: end;
+  padding: calc(var(--ed-control) / 2 - var(--ed-fs) / 2 - 2px) 9px 0 0;
+  color: var(--ed-text-dim);
+  font: 400 var(--ed-fs) / 1 var(--ed-font);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
 body.screen-review [data-fold-id=cameraMain] .ed-seg { grid-template-columns: 1.35fr 1fr 1fr 1fr 1.15fr 1fr; }
 body.screen-review [data-panel=rig] .ed-seg { grid-template-columns: .72fr 1.1fr 1.16fr .95fr .92fr 1.15fr; }
 body.screen-review [data-fold-id=cameraMain] .ed-seg button { font-size: var(--ed-fs-cap); }
-body.screen-review [data-panel=lensView].ed-sec { padding-bottom: 0; }
-body.screen-review :is([data-panel=cameraRoll], [data-panel=follow]).ed-sec { padding-top: 0; border-top: 0; }
-body.screen-review :is([data-panel=cameraRoll], [data-panel=follow]) > .ed-sec-head { display: none; }
+/* These go on from the section above them, without a line and a title of their own. */
+body.screen-review :is([data-panel=lensView], [data-panel=lookPreset], [data-panel=takeShading], [data-panel=look-colour]).ed-sec { padding-bottom: 0; }
+body.screen-review :is([data-panel=cameraRoll], [data-panel=follow], [data-panel=takeShading], [data-panel=motionBlur], [data-panel=autoExposure]).ed-sec { padding-top: 0; border-top: 0; }
+body.screen-review :is([data-panel=cameraRoll], [data-panel=follow], [data-panel=motionBlur], [data-panel=autoExposure]) > .ed-sec-head { display: none; }
 
 #cs-sensitivity-row:not([hidden]) { display: flex; align-items: center; gap: 10px; margin: 10px 0; }
 #cs-sensitivity { width: 86px; }

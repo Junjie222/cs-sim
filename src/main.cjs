@@ -632,7 +632,7 @@ app.whenReady().then(() => {
   }
   // `beside` names a layer (depth, matte, plate) of the video that was just saved: it goes next to it as <video>-<layer>. `folder` in the
   // answer was made for this video alone, and goes again (while empty) when nothing is saved.
-  async function renderDestination(event, { name, extension, label, quick, beside }) {
+  async function renderDestination(event, { name, extension, label, quick, beside, takeKey }) {
     if (!validExportName(name)) throw new Error('Save is unavailable.');
     let filePath, made;
     if (beside !== undefined) {
@@ -644,11 +644,11 @@ app.whenReady().then(() => {
       }
       if (!filePath) throw new Error('Too many saved files share this name.');
     } else if (quick === true) {
-      made = await folderForVideo(app, await outputFolder(app), name, extension);
+      made = await folderForVideo(app, await outputFolder(app), name, extension, takeKey);
       filePath = made?.filePath ?? await quickSavePath(name, extension);
     } else {
       const result = await showSaveDialog(BrowserWindow.fromWebContents(event.sender), {
-        title: `Save ${label.toLowerCase()}`, defaultPath: `${name}.${extension}`,
+        title: `Save ${label.toLowerCase()}`, defaultPath: path.join(await outputFolder(app), `${name}.${extension}`),
         filters: [{ name: label, extensions: [extension] }], properties: ['showOverwriteConfirmation'],
       });
       if (result.canceled) return null;
@@ -656,7 +656,7 @@ app.whenReady().then(() => {
     }
     if (path.extname(filePath).toLowerCase() !== `.${extension}`) throw new Error(`Use the .${extension} extension for this export.`);
     if (beside === undefined && quick !== true) {
-      made = await folderForVideo(app, path.dirname(filePath), path.basename(filePath, path.extname(filePath)), extension);
+      made = await folderForVideo(app, path.dirname(filePath), path.basename(filePath, path.extname(filePath)), extension, takeKey);
       filePath = made?.filePath ?? filePath;
     }
     return { filePath, folder: made?.folder, layer: beside !== undefined };
@@ -665,9 +665,9 @@ app.whenReady().then(() => {
     windowOf: event => BrowserWindow.fromWebContents(event.sender), saved: file => { lastSavedPath = file; },
     tools: async () => path.join(await libraryFolder(app.getPath('documents')), 'setup', 'tools'),
     opened(file, on) { ffmpegFiles[on ? 'add' : 'delete'](file); listOpenRenders(); } });
-  ipcMain.handle('video-stream-open', async (event, { name, extension, quick, beside } = {}) => {
+  ipcMain.handle('video-stream-open', async (event, { name, extension, quick, beside, takeKey } = {}) => {
     if (!fromStudio(event) || (extension !== 'mp4' && extension !== 'webm')) throw new Error('Save is unavailable.');
-    const goal = await renderDestination(event, { name, extension, label: formats.get(extension), quick, beside });
+    const goal = await renderDestination(event, { name, extension, label: formats.get(extension), quick, beside, takeKey });
     if (!goal) return null;
     const { filePath, layer, folder } = goal;
     const temporary = path.join(path.dirname(filePath), `.strafe-render-${randomUUID()}.tmp`);

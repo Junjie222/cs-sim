@@ -57,14 +57,14 @@ test('spare weapons stay within the budget, which shrinks while the computer is 
   let free = LOW_FREE_MEMORY * 4;
   const detached = [];
   const assets = createNativeAssets({ freeMemory: () => free, detachWeapon: asset => detached.push(asset.slot), dispose: () => {} });
-  const size = 50; // each weapon counts 100 MB
+  const size = 30; // each weapon counts 60 MiB, eight fit at startup and six under pressure
   for (let slot = 0; slot < 8; slot++) await assets.loadWeapon(slot, async () => ({ ...model(size), slot }));
   assert.ok(8 * 2 * size * 1024 ** 2 < NATIVE_ASSET_BUDGET);
   assets.hold('loadout', { weapons: [0, 1, undefined, -1] });
   assert.deepEqual(assets.trim(), []);
   free = LOW_FREE_MEMORY / 2;
   assets.trim();
-  assert.deepEqual(detached, [2, 3, 4, 5], 'the oldest spares go, the loadout stays');
+  assert.deepEqual(detached, [2, 3], 'the oldest spares go, the loadout stays');
   assert.ok(assets.stats().totalBytes <= LOW_MEMORY_ASSET_BUDGET);
   assert.ok(assets.weapon(0) && assets.weapon(7) && !assets.weapon(2));
   assert.equal(assets.knowsWeapon(2), false);

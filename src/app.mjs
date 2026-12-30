@@ -7,7 +7,7 @@ import {
 } from './cs-environment.mjs';
 import { openLocalLibrary } from './local-library.mjs';
 import { disposeLocalWeapon, loadLocalWeapon } from './local-weapon.mjs';
-import { createNativeAssets, IDLE_RELEASE_MS } from './native-assets.mjs';
+import { createNativeAssets } from './native-assets.mjs';
 import { warmReflection } from './pass-warm.mjs';
 import { prepareLocalMap } from './map-load.mjs';
 import { DEFAULT_WORLD_DETAIL, normalizeWorldDetail, WorldBatchError, worldDetailPixels, worldLayerFiles, worldStreamFile } from './map-world.mjs';
@@ -36,6 +36,7 @@ import { createRollingClip, createSampleStore } from './live-sample.mjs';
 import { createLivePose, finishFramePose, setFrameCamera } from './frame-pose.mjs';
 import { createLiveEye, createReviewEye } from './eye-exposure.mjs';
 import { createLiveUtility, createThrowHold, utilityOnRadar } from './utility-live.mjs';
+import { grenadeBuyIcon } from './grenade-buy-icons.mjs';
 import { decoyShots, groundedBodies, takeTimeline } from './utility.mjs';
 import { createFlickFollow, createFlickTravel, humanFlickAngles } from './aim-humanize.mjs';
 import { createFrameLog } from './frame-log.mjs';
@@ -892,6 +893,8 @@ window.__strafePerf = () => {
     // Dev: megabytes of binary data (typed arrays, array buffers) under each part of the map, match and scene, counting
     // a shared buffer once under the first part that reaches it (memory checks).
     memoryCensus: () => {
+      // Reading the lazy solids getter builds every collision box just to measure it.
+      const entriesOf = object => Object.keys(object).filter(key => key !== 'solids').map(key => [key, object[key]]);
       const seen = new Set();
       const bytesUnder = root => {
         let bytes = 0;
@@ -907,7 +910,7 @@ window.__strafePerf = () => {
           if (value instanceof ArrayBuffer) { bytes += value.byteLength; continue; }
           if (value instanceof Node || value instanceof Window || typeof value.getContext === 'function') continue;
           if (value instanceof Map || value instanceof Set) { for (const entry of value) stack.push(entry); continue; }
-          for (const key in value) { try { stack.push(value[key]); } catch { /* getter */ } }
+          for (const key in value) { if (key === 'solids') continue; try { stack.push(value[key]); } catch { /* getter */ } }
         }
         return Math.round(bytes / 1048576);
       };
@@ -917,10 +920,10 @@ window.__strafePerf = () => {
         ['checkpoints', checkpointsByMap], ['sharedPlayerData', sharedPlayerData], ['replayHands', replayHands]];
       for (const [name, root] of roots) {
         if (!root || typeof root !== 'object') continue;
-        const entries = root instanceof Map ? [...root.entries()].map(([key, value]) => [String(key).slice(0, 40), value]) : Object.entries(root);
+        const entries = root instanceof Map ? [...root.entries()].map(([key, value]) => [String(key).slice(0, 40), value]) : entriesOf(root);
         for (const [key, value] of entries) {
           if (root instanceof Map && value && typeof value === 'object' && !ArrayBuffer.isView(value)) {
-            for (const [inner, part] of Object.entries(value)) {
+            for (const [inner, part] of entriesOf(value)) {
               const mb = bytesUnder(part);
               if (mb >= 4) out[`${name}[${key}].${inner}`] = mb;
             }
@@ -1601,35 +1604,10 @@ function evictMap(id) {
   return true;
 }
 
-// The CS map just played stays loaded while the lobby still has it selected, so Play again starts the session instead
-// of reloading the map (5-10 s). Choosing another map, LOBBY_MAP_KEEP_MS in the lobby or performance mode releases it:
-// a loaded CS map holds about 1-2 GB of textures, meshes and decoded audio that other programs may want back.
-const LOBBY_MAP_KEEP_MS = 3 * 60_000;
-let lobbyKeptMapId = null;
-let lobbyKeptTimer = null;
-function keepLobbyMap(id) {
-  clearTimeout(lobbyKeptTimer);
-  lobbyKeptTimer = null;
-  lobbyKeptMapId = id;
-  if (!lobbyKeptMapId) return;
-  lobbyKeptTimer = setTimeout(() => {
-    lobbyKeptTimer = null;
-    lobbyKeptMapId = null;
-    if (atMenu && !busy) releaseUnusedMaps();
-    if (atMenu) nativeAssets.startIdle(0);
-  }, LOBBY_MAP_KEEP_MS);
-}
-
+// Keep only active sessions. A selected CS card needs its thumbnail, not a live scene.
 function releaseUnusedMaps(loadingId) {
   const menuMap = atMenu ? chosenMap() : null;
-  // Loading another map from the menu (a take of Train while Mirage is still kept) ends the lobby keep first, so two
-  // CS maps are never resident at once.
-  if (lobbyKeptMapId && loadingId !== undefined && loadingId !== lobbyKeptMapId) {
-    clearTimeout(lobbyKeptTimer);
-    lobbyKeptTimer = null;
-    lobbyKeptMapId = null;
-  }
-  const menuKeep = menuMap && (!menuMap.external || menuMap.id === lobbyKeptMapId) ? menuMap.id : undefined;
+  const menuKeep = menuMap && !menuMap.external ? menuMap.id : undefined;
   const keep = new Set([loadingId, menuMap ? menuKeep : map?.id,
     liveReturnSnapshot?.map.id, pendingTake?.mapId]);
   let released = false;
@@ -2567,7 +2545,6 @@ function goMenu() {
   stopRoutePlayback(routePlayback);
   resetRouteDraft();
   runboostTeammate = null;
-  keepLobbyMap(standardMaps.find(row => row.id === map?.id)?.external ? map.id : null);
   if (map) {
     const def = standardMaps.find(row => row.id === map.id);
     if (def) {
@@ -2591,10 +2568,14 @@ function goMenu() {
   checkpoint = null;
   match = null;
   practiceLoadout = null;
-  // A map that stays loaded keeps its decoded weapon audio for the next Play; evictMap drops it with the map.
+  armoryPrimedFor = null;
   releaseUnusedMaps();
   for (const owner of ['loadout', 'take', 'armory']) nativeAssets.hold(owner);
-  nativeAssets.startIdle(IDLE_RELEASE_MS);
+  rollingClip.release();
+  framePipeline?.release();
+  monitorPipeline?.release();
+  nativeAssets.releaseIdle();
+  nativeAssets.startIdle();
   overlay = null;
   unlock();
   tell();
@@ -2968,9 +2949,8 @@ function armoryWeaponEntry(loadout, index, exclusive) {
   return {
     slot: index,
     name: armoryWeaponTitle(loadout, index, exclusive),
-    // CS maps ship one rendered silhouette per armory slot under assets/weapon-icons. Slots
-    // without a packaged file and non-CS maps keep the kill-notice data-URL fallback.
-    icon: silhouette ?? noticeIconUrl(noticeWeapon(index).weapon) ?? undefined,
+    fallbackIcon: silhouette ?? undefined,
+    icon: grenadeBuyIcon(index) ?? silhouette ?? noticeIconUrl(noticeWeapon(index).weapon) ?? undefined,
     equipped: index === loadout.weapon || equippedKnife,
     selected: index === armoryFocusedSlot,
     loading: armoryLoadingSlot === index,
@@ -3254,6 +3234,7 @@ function refresh() {
   }
   const screenClass = atMenu ? 'screen-menu' : reviewing ? 'screen-review' : 'screen-live';
   const inEditor = reviewing;
+  if (inEditor && !document.body.classList.contains('screen-review')) editorShell?.collapse();
   document.body.className = `${screenClass} hud-${hudStyle}`;
   const dockRight = $('left-hand').checked;
   elements.pause.classList.toggle('dock-right', dockRight);
@@ -3340,7 +3321,7 @@ function refresh() {
   $('run-benchmark').disabled = !canBenchmark();
   $('save-fps-log').disabled = busy || !frameLog.latest();
   const liveSolo = isSoloMap(map);
-  elements.practice.disabled = busy || reviewing || Boolean(recorder);
+  elements.practice.disabled = busy || reviewing || Boolean(layer);
   elements.match.hidden = liveSolo;
   const enemies = !map || canShowSide(map);
   elements.match.disabled = liveSolo || elements.practice.disabled || !map?.matchSpawns || !enemies;
@@ -3583,7 +3564,30 @@ function scrapActiveRecording() {
   refresh();
 }
 
-function returnToSandbox() {
+// Opening a file loads its recorded weapons. Only a transition into playable
+// mode needs the user's live loadout, including saved purchases.
+async function prepareLiveArmory(course, requestedMode) {
+  const armory = course.nativeArmory;
+  busy = true;
+  refresh();
+  try {
+    const saved = sessionLoadouts[sessionKey(course, requestedMode)];
+    const slots = new Set([...mapWeaponSlots(armory.definition), csKnifeSlot, ...Object.values(saved ?? {})]);
+    await Promise.all([...slots].map(slot => ensureNativeMapWeapon(course, slot)));
+    armory.replayOnly = false;
+    return true;
+  } catch (error) {
+    tell(plainError(error));
+    return false;
+  } finally {
+    busy = false;
+    refresh();
+  }
+}
+
+async function returnToSandbox() {
+  if (busy) return;
+  if (!liveReturnSnapshot && map?.nativeArmory?.replayOnly && !await prepareLiveArmory(map, mode)) return;
   void closeTakeAutosave();
   replayKnives.clear();
   replayHands = undefined;
@@ -3886,8 +3890,9 @@ function discardPendingTake() {
 // The take stays open behind it, with its film and its undo steps, and the live game runs around its people. `back` is what the
 // editor and the live game before it had.
 let layer = null;
-function startLayer() {
+async function startLayer() {
   if (!replay || !reviewing || busy || videoJob || layer) return;
+  if (map?.nativeArmory?.replayOnly && !await prepareLiveArmory(map, 'practice')) return;
   const { probe } = actorHost, camera = viewFor(map).camera, look = camera.getWorldDirection(camera.position.clone());
   const start = takeAt(time), taken = sampleReplay(replay, start, SMOOTH);
   const session = createLayerSession({ take: replay, film: replayEditor.film, start, trace: probe.trace, floor: probe.floor, scene: () => map });
@@ -4230,6 +4235,7 @@ function advance(yawDelta = 0) {
       allowSurfJump: prefs.allowSurfJump,
       surfHeadTap: prefs.surfHeadTap,
       pixelSurfMode: prefs.pixelSurfMode,
+      roughSurf: map.id === 'local-overpass' || map.id === 'local-csgo-overpass',
       tagged: prefs.csTagging ? loadout.playerTag?.velocity : undefined,
     };
     tickKeys = keyBits(moveInput);
@@ -4568,7 +4574,7 @@ function advance(yawDelta = 0) {
 }
 
 async function switchMode(next) {
-  if (recorder || reviewing || busy) return;
+  if (layer || reviewing || busy) return;
   if (next === 'match' && isSoloMap(map)) return;
   unlock();
   if (mode === next) {
@@ -4576,6 +4582,9 @@ async function switchMode(next) {
     return;
   }
   await prepareSavedWeapons(map, next);
+  // Respawning in a different mode is a cut within the same take.
+  pendingResetTeleport = true;
+  clearRoundNotices();
   lobbyMode = mode = next;
   saveSettings();
   overlay = 'settings';
@@ -4643,6 +4652,7 @@ function handleAimTeleport() {
 // Bot routes and generated checkpoints still use the bounded map.
 function localMovementQuery(course) {
   if (course.id === 'local-dust2' && prefs.dust2SurfCollision) return course.nearbySolids;
+  if (course.nearbySurfSolids && prefs.pixelSurfMode === 'creative') return course.nearbySurfSolids;
   return course.nearbyPlayerSolids ?? course.nearbySolids;
 }
 
@@ -6090,7 +6100,7 @@ async function openTakeText(text) {
   const def = prepared.maps.find(row => row.id === parsed.mapId);
   if (def && !def.external) await ensureStartupDirectorArmory();
   if (def && !maps.has(def.id)) {
-    const ok = await ensureMenuMap(def, { takeOnly: true });
+    const ok = await ensureMenuMap(def, { take: parsed });
     if (!ok) throw new Error(startupError || `Could not load ${def.name}.`);
   }
   if (def && !def.external) await readValorantPlayers();
@@ -6810,7 +6820,7 @@ function videoStreamFactory(name, opened, { quick, sidecar, beside }) {
     let token;
     return new WritableStream({
       async start() {
-        const file = await window.studio.openVideoStream({ name, extension, quick, beside });
+        const file = await window.studio.openVideoStream({ name, extension, quick, beside, takeKey: takeAutosaveName });
         if (!file) throw new DOMException('Save canceled.', 'AbortError');
         token = file.token;
         opened(file);
@@ -6841,7 +6851,7 @@ const filmExport = createFilmExport({
   freeMemory: () => window.studio?.freeMemory?.() ?? Infinity,
   videoStream: videoStreamFactory,
   async ffmpeg(details) {
-    const file = await window.studio.ffmpeg.open(details);
+    const file = await window.studio.ffmpeg.open({ ...details, takeKey: takeAutosaveName });
     if (!file) throw new DOMException('Save canceled.', 'AbortError');
     return { write: frame => window.studio.ffmpeg.write(file.token, frame), close: (commit, sidecar) => window.studio.ffmpeg.close(file.token, commit, sidecar) };
   },
@@ -6850,7 +6860,7 @@ const filmExport = createFilmExport({
     ...replayEditor.film.markers.map(marker => ({ f: marker.t, kind: 'marker', name: marker.name }))]
     .filter(event => event.f >= start && event.f < end).sort((a, b) => a.f - b.f).map(({ f, ...event }) => ({ ...event, seconds: timeMap.outputTimeAt(f) })),
   async openFolder(details) {
-    const folder = await window.studio.exportFolder.open(details);
+    const folder = await window.studio.exportFolder.open({ ...details, takeKey: takeAutosaveName });
     if (!folder) throw new DOMException('Save canceled.', 'AbortError');
     return { write: (name, data) => window.studio.exportFolder.write(folder.token, name, data), close: commit => window.studio.exportFolder.close(folder.token, commit) };
   },
@@ -6967,7 +6977,7 @@ refreshVideoSummary();
 async function showFilm(take, edit, saved = true) {
   const def = prepared.maps.find(row => row.id === take.mapId);
   if (def && !def.external) await ensureStartupDirectorArmory();
-  if (def && !maps.has(def.id) && !await ensureMenuMap(def, { takeOnly: true })) throw new Error(startupError || `Could not load ${def.name}.`);
+  if (def && !maps.has(def.id) && !await ensureMenuMap(def, { take })) throw new Error(startupError || `Could not load ${def.name}.`);
   const target = maps.get(take.mapId);
   // openReplay would load them too, but gives the editor back once they are there.
   if (target?.nativeArmory) await Promise.allSettled(takeArmorySlots(take).filter(slot => target.nativeArmory.entries.has(slot) && !target.weapons.has(slot)).map(slot => ensureNativeMapWeapon(target, slot)));
@@ -7144,7 +7154,8 @@ $('video-still').onclick = () => void saveStill({ scale: exportMore.stillScale }
 pressTwice(elements.cancel, 'Stop the render?', () => videoJob?.abort());
 
 // ── Map & Asset Bootstrapping ──
-async function ensureMenuMap(definition, { takeOnly = false } = {}) {
+async function ensureMenuMap(definition, { take } = {}) {
+  const takeOnly = Boolean(take);
   cancelGraphicsWarmup();
   startupError = '';
   lobbyIssue = null;
@@ -7162,7 +7173,7 @@ async function ensureMenuMap(definition, { takeOnly = false } = {}) {
   startupError = `Loading ${definition.name}…`;
   refresh();
   try {
-    await loadAdditionalMap(definition);
+    await loadAdditionalMap(definition, undefined, take);
     startupError = '';
     return true;
   } catch (error) {
@@ -7305,8 +7316,6 @@ $('play-haven').onclick = async () => {
   const definition = chosenMap();
   if (busy || restoringLibrary || !availableMapIds.has(definition.id)) return;
   cancelGraphicsWarmup();
-  // The kept map is the one starting: its lobby timeout must not release it while the session prepares.
-  clearTimeout(lobbyKeptTimer);
   nativeAssets.stopIdle();
   lobbyIssue = null;
   startupError = '';
@@ -7399,7 +7408,7 @@ async function playChosenMap(definition) {
   if (course.nativeArmory) {
     trimNativeMapWeapons();
     // Warm any remaining starting armory slots (e.g. AWP, grenade, off-side pistol) right after spawn.
-    if (!solo) {
+    if (!solo && !nativeAssets.memoryIsLow()) {
       const deferred = CS_STARTING_ARMORY.filter(slot => !course.weapons.has(slot) && course.nativeArmory.entries.has(slot));
       if (deferred.length) {
         void warmDeferredWeapons(course, deferred);
@@ -7557,6 +7566,7 @@ function detachNativeWeapon(asset) {
 
 // The GPU copy of a shared model's textures is the only one drawing reads: close the decoded ones once they are uploaded.
 let nativeSourcesClosing = false, nativeSourcesDue = false;
+let lastReviewUpload = -1;
 async function releaseNativeTextureSources() {
   nativeSourcesDue = true;
   if (nativeSourcesClosing) return;
@@ -7571,11 +7581,6 @@ async function releaseNativeTextureSources() {
   } finally { nativeSourcesClosing = false; }
 }
 
-function preloadSharedCs2Weapons(definition) {
-  if (!definition?.external || !availableMapIds.has(definition.id)) return;
-  void loadNativeWeapons(definition, [0, 1, USP_SLOT, FIREFLY_SLOT]);
-  nativeAssets.startIdle(IDLE_RELEASE_MS);
-}
 
 // The weapons a CS map's sessions always need: they stay loaded with the map.
 const mapWeaponSlots = definition => definition.solo ? [USP_SLOT, 1, FIREFLY_SLOT] : CS_STARTING_ARMORY;
@@ -7662,13 +7667,17 @@ async function loadMapWeapon(definition, file, pov, weaponAudio, lightWeapon, te
   if (nativeExtra && !definition.external) return null;
   if (isP250 && (!pov || !['fire', 'equip', 'reload'].every(action =>
     weaponAudio.some(clip => clip.slot === P250_SLOT && clip.action === action)))) return null;
-  const asset = await loadLocalWeapon(file.rawBytes, { textureBudget: definition.external ? CS_WORLD_MODEL_TEXTURES : undefined, legacyPov: definition.external, lightWeapon, textures });
-  if (definition.external) file.rawBytes = undefined;
+  const asset = await loadLocalWeapon(file.rawBytes, { discardInput: definition.external, textureBudget: definition.external ? CS_WORLD_MODEL_TEXTURES : undefined, legacyPov: definition.external, lightWeapon, textures });
+  if (definition.external) {
+    file.rawBytes = undefined;
+  }
   const firstPerson = pov && await loadLocalWeapon(pov.rawBytes, {
-    legacyPov: definition.external,
+    discardInput: definition.external, legacyPov: definition.external,
     textureBudget: definition.external ? CS_HELD_MODEL_TEXTURES : undefined, lightWeapon, textures,
   }).catch(() => undefined);
-  if (definition.external && pov) pov.rawBytes = undefined;
+  if (definition.external && pov) {
+    pov.rawBytes = undefined;
+  }
   const requiredClips = isP250 ? ['idle', 'equip', 'fire', 'reload'] : ['idle', 'equip'];
   if (nativeExtra && firstPerson && !requiredClips.every(name => firstPerson.animations.some(clip => clip.name === name))) {
     disposeLocalWeapon(asset);
@@ -7763,13 +7772,13 @@ function acquireArmoryLoad(armory) {
 
 // Loads the CS agents, chosen gloves and active starting weapons of a map pack together; what an earlier map or the lobby
 // already loaded is reused. Resolves to the map's [slot, weapon] rows.
-async function loadNativeMapAssets(definition, files, entries, weaponAudio) {
+async function loadNativeMapAssets(definition, files, entries, weaponAudio, take) {
   const models = Promise.all(files.filter(file => file.gloveLayer || file.teamModel).map(loadNativeModel));
   // Block map entry only on the immediate active loadout (primary, team sidearm, knife, saved slots);
   // solo LJ/KZ maps only load knife + USP-S (no rifles, grenades, or full buy).
   const team = definition.solo ? 'ct' : $('lobby-team')?.value;
   const saved = definition.solo ? [] : Object.values(sessionLoadouts[sessionKey({ id: definition.id, team }, lobbyMode)] ?? {});
-  const immediateSlots = (definition.solo
+  const immediateSlots = (take ? takeWeaponSlots(take) : definition.solo
     ? [...new Set([USP_SLOT, 1, FIREFLY_SLOT, csKnifeSlot])]
     : [...new Set([0, team === 'ct' ? USP_SLOT : 1, FIREFLY_SLOT, csKnifeSlot, ...saved])]
   ).filter(slot => Number.isInteger(slot) && entries.has(slot));
@@ -7777,7 +7786,7 @@ async function loadNativeMapAssets(definition, files, entries, weaponAudio) {
   // change of gloves meanwhile gives back what nobody names.
   nativeAssets.holdMap(definition.id, { weapons: [...mapWeaponSlots(definition), ...immediateSlots], models: neededModels() });
   // Include any other CS_STARTING_ARMORY slots already decoded from a prior map at zero cost (non-solo only).
-  const cachedExtras = definition.solo ? [] : CS_STARTING_ARMORY.filter(slot =>
+  const cachedExtras = take || definition.solo ? [] : CS_STARTING_ARMORY.filter(slot =>
     !immediateSlots.includes(slot) && entries.has(slot) && nativeAssets.weapon(slot));
   const [weapons] = await Promise.all([loadNativeWeapons(definition, [...immediateSlots, ...cachedExtras], weaponAudio), models]);
   await nativeAssets.modelsReady(neededModels());
@@ -7789,7 +7798,7 @@ function measureLoad(name, start) {
   try { performance.measure(`load:${name}`, { start }); } catch { /* Measuring is best-effort. */ }
 }
 
-async function loadAdditionalMap(definition, worldDetail = $('world-detail').value) {
+async function loadAdditionalMap(definition, worldDetail = $('world-detail').value, take) {
   try {
     let phaseStart = performance.now();
     // The new map's shared models are named before the read, so nothing it will reuse is released meanwhile.
@@ -7818,7 +7827,7 @@ async function loadAdditionalMap(definition, worldDetail = $('world-detail').val
       const indexFile = files.find(file => file.name === 'armory-index.json');
       const entries = new Map(indexFile ? JSON.parse(await indexFile.text()) : []);
       // The agents, gloves and starting weapons read and decode while the scene is prepared.
-      native = { entries, weapons: loadNativeMapAssets(definition, files, entries, weaponAudio) };
+      native = { entries, weapons: loadNativeMapAssets(definition, files, entries, weaponAudio, take) };
       // Awaited after the scene; a scene that fails first must not leave this rejection unhandled.
       native.weapons.catch(() => {});
     }
@@ -7831,7 +7840,7 @@ async function loadAdditionalMap(definition, worldDetail = $('world-detail').val
       files.length = 0;
       const { entries } = native;
       course.sharedNativeAssets = true;
-      course.nativeArmory = { definition, entries, pending: new Map(), active: 0, waiting: [] };
+      course.nativeArmory = { definition, entries, replayOnly: Boolean(take), pending: new Map(), active: 0, waiting: [] };
       course.weapons = new Map(await native.weapons);
       measureLoad('native-assets', phaseStart);
       course.gloveLayers = nativeAssets.gloveLayers;
@@ -7858,7 +7867,7 @@ async function loadAdditionalMap(definition, worldDetail = $('world-detail').val
     // The source textures failed after the scene's own were left out: read the map again without them.
     if (freshError instanceof WorldBatchError && worldDetail !== 'original') {
       console.warn(`${definition.name} loads without its source textures:`, freshError);
-      return loadAdditionalMap(definition, 'original');
+      return loadAdditionalMap(definition, 'original', take);
     }
     if (!definition.external) {
       const cached = await localLibrary?.getScene(definition.id).catch(() => null);
@@ -8158,8 +8167,6 @@ async function bootstrapAssets() {
   restoringLibrary = false;
   refresh();
   void openLaunchTake();
-  // Pre-decode the 4 shared core CS2 weapons quietly if the user pauses on the lobby before clicking Play.
-  setTimeout(() => { if (atMenu && !busy) preloadSharedCs2Weapons(chosenMap()); }, 800);
 
   const [cosmetics, weaponAudioCatalog] = await Promise.all([cosmeticsPromise, weaponAudioPromise]);
   indexCosmetics(cosmetics);
@@ -8837,6 +8844,12 @@ function runFrame(now, callbackAge) {
     // The last of the temporal frames is the clean one.
     if (takePicture.due && pictureFits() && (!temporal || frameSettle === 0)) void takePicture.take(renderer.domElement);
     if (reviewing && !busy) workspace.afterFrame();
+    // Director can bypass hotbar warmup. Close decoded images after the
+    // first draw that uploads them, including when scrubbing to a new gun.
+    if (reviewing && map?.sharedNativeAssets && lastReviewUpload !== renderer.info.memory.textures) {
+      lastReviewUpload = renderer.info.memory.textures;
+      void releaseNativeTextureSources();
+    }
     lastResolution = resolution;
     if (validGpuQueue(latencyModeControl.value) > 0 || liveResolution.needsFences()) gpuQueue.submitted(gl, performance.now(), resolution);
     frameBusy = true;

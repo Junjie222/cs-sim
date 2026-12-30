@@ -361,8 +361,14 @@ export async function loadEmbeddedGlb(bytes, options) {
     boundedImages?.close()
     throw new Error('The GLB could not be loaded. Re-export it with embedded images and without mesh or texture compression.', { cause: error })
   } finally {
+    // Each buffer view above is a slice. Once the parser has finished, a
+    // single-use pack can give its source bytes back even in a paused editor.
+    const discard = binary && options?.discardInput
     binary = null
     boundedImages?.releaseInput()
+    if (discard) {
+      try { bytes.transfer?.(0) } catch { /* Non-transferable buffers are collected normally. */ }
+    }
   }
 }
 
@@ -1209,6 +1215,24 @@ function applyEmissiveFixtureFallback(material) {
   return true
 }
 
+// Legacy Overpass packs include two opaque brush faces across B Heaven.
+// The same mesh seals gaps elsewhere, so remove only the doorway triangles.
+function clearOverpassDoorway(geometry) {
+  const position = geometry.getAttribute('position')
+  const index = geometry.index
+  if (!index) return
+  const inDoorway = i => {
+    const x = position.getX(i), y = position.getY(i), z = position.getZ(i)
+    return x > 11.6 && x < 14.7 && y > 6.4 && y < 9.4 && z > -45 && z < -43.2
+  }
+  const kept = []
+  for (let i = 0; i < index.count; i += 3) {
+    const a = index.getX(i), b = index.getX(i + 1), c = index.getX(i + 2)
+    if (!(inDoorway(a) && inDoorway(b) && inDoorway(c))) kept.push(a, b, c)
+  }
+  if (kept.length !== index.count) geometry.setIndex(kept)
+}
+
 function applyPreparedMapPolish(materials, mapId, maps) {
   const swapCache = new Map()
   const pickMap = names => {
@@ -2021,6 +2045,9 @@ export function createLocalWorldFromModel(map, model, { castShadows = true, terr
     }
     if (typeof node.userData.mvmSourceMap === 'string') hasSourcePlacements = true
     if (node.isMesh && node.geometry.getAttribute('position')?.count >= 3) {
+      if (map.id === 'local-csgo-overpass' && node.name.startsWith('brush_toolsblack_')) {
+        clearOverpassDoorway(node.geometry)
+      }
       hasGeometry = true
       // The batches of the map's source textures shade this mesh; it only counts for shadows and lightmap here.
       const batched = Boolean(world?.covers(node))

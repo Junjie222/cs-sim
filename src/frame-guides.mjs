@@ -91,7 +91,7 @@ export function createFrameGuides({ stage, editor, aspect }) {
 
   registry.commands.add({ id: 'guides', label: 'Guides', group: 'View', keys: ['Quote'], menu: 'view', section: 'picture',
     keywords: 'thirds grid safe composition overlay gate crop aspect', run: () => set({ on: !guides.on }), checked: () => guides.on });
-  registry.panels.add({ id: 'guides', page: 'camera', title: 'Guides', order: 95, build(host) {
+  registry.panels.add({ id: 'guides', page: 'look', title: 'Guides', order: 95, build(host) {
     const on = check({ label: 'Show guides', change: value => set({ on: value }) });
     rows.push(() => on.set(guides.on));
     host.append(on.el);

@@ -12,16 +12,27 @@ const saved = "!document.getElementById('take-popup').hidden && document.getElem
 const now = () => evaluate('window.__strafePerf().utility().now');
 try {
   await app.waitForMenu();
+  const recent = path.join(out, 'profile', 'Recent takes');
+  const existing = new Set(await fs.readdir(recent).catch(() => []));
   await setValue('map-choice', 'local-mirage');
-  await setValue('lobby-mode', 'match');
+  await setValue('lobby-mode', 'practice');
   await click('play-haven');
   await waitFor(live, 180000, 'Mirage');
   await sleep(1800);
   await evaluate('window.__strafePerf().playWithoutLock(true)');
   await tap('F9');
+  await sleep(800);
+  await tap('Escape');
+  await click('match');
+  await waitFor("document.getElementById('match').getAttribute('aria-pressed') === 'true'", 15000, '1v5 during recording');
+  await tap('Escape');
   await sleep(1200);
   await tap('F9');
   await waitFor(saved, 15000, 'saved recording');
+  const file = (await fs.readdir(recent)).find(name => !existing.has(name) && name.endsWith('.take.json'));
+  const { frames } = JSON.parse(await fs.readFile(path.join(recent, file), 'utf8'));
+  const change = frames.findIndex(frame => frame.bots?.length === 5);
+  assert.ok(change > 0 && frames[change].teleport, 'one take with a cut from practice to five bots');
   const stopped = await now();
   await sleep(600);
   assert.ok(await evaluate(live));

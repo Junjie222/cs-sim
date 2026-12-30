@@ -748,8 +748,6 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   };
   $('cam-key-ease').onchange = () => setKeyEase($('cam-key-ease').value);
   $('cam-retime').onclick = retimeKeys;
-  // Follow and Wide are options of the Camera page, not rows of the camera list.
-  $('cam-view').onchange = () => { if ($('cam-view').value) setMode($('cam-view').value); };
   /**
    * Changes how the camera follows, or whom or what: { rig, subject, bone, turn }. Every key keeps its picture at its own moment; what
    * changes is how the camera gets from one to the next. Eyes and Mount start with a key of their own when there is none, and so does a
@@ -836,12 +834,6 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     // Only a take filmed before the camera's motion changed has another one to offer.
     $('cam-motion-row').hidden = math === CAMERA_MATH || !cameraMoves(filmCam());
     refreshKeyEase();
-    const picksLabel = $('cam-pick-count');
-    if (picksLabel) picksLabel.textContent = cameraPicks().times.length ? `${cameraPicks().times.length} selected` : '';
-    // The camera path is the free cam keyed, so the view strip shows Free while it plays.
-    $('cam-view').value = mode() === 'path' ? 'free' : mode();
-    const labels = { pov: 'First person', follow: 'Third person', wide: 'Wide', free: 'Free cam', path: pathLabel() };
-    $('cam-mode-label').textContent = labels[mode()] ?? '';
     for (const listener of viewListeners) listener();
   }
 
@@ -876,38 +868,9 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   });
   function refreshKeys() {
     const { keys } = filmCam();
-    $('cam-key-count').textContent = `${keys.length} ${keys.length === 1 ? 'keyframe' : 'keyframes'}`;
     const flash = justKeyed;
     justKeyed = null;
     const fresh = key => flash !== null && Math.abs(key.t - flash) <= KEY_SNAP_SECONDS;
-    const list = $('cam-key-list');
-    list.replaceChildren(...keys.map(key => {
-      const item = document.createElement('li');
-      const classes = [];
-      if (fresh(key)) classes.push('is-new');
-      if (isKeyPicked(cameraPicks(), key.t)) classes.push('is-picked');
-      if (classes.length) item.className = classes.join(' ');
-      const jump = Object.assign(document.createElement('button'), { type: 'button', textContent: formatSeconds(key.t),
-        title: `Go to ${formatSeconds(key.t)} (Ctrl: toggle, Shift: range)` });
-      jump.onclick = event => {
-        const toggle = event.ctrlKey || event.metaKey;
-        setSelection(withPicks(selection, 'camera', clickKeyPick(cameraPicks(), keyTimes(keys), key.t, { toggle, extend: event.shiftKey }),
-          { adds: toggle || event.shiftKey }));
-        if (!toggle && !event.shiftKey) seek(key.t);
-      };
-      const detail = Object.assign(document.createElement('span'), { className: 'fine-print', textContent: `FOV ${Math.round(key.fov)}°` });
-      const children = [jump, detail];
-      if (key.ease && key.ease !== 'smooth') {
-        children.push(Object.assign(document.createElement('span'), { className: 'cam-key-ease-tag', textContent: easeName(key.ease) }));
-      }
-      const remove = Object.assign(document.createElement('button'), { type: 'button', className: 'icon', textContent: '×',
-        title: 'Delete keyframe' });
-      remove.onclick = () => deleteKey([key.t]);
-      children.push(remove);
-      item.append(...children);
-      return item;
-    }));
-    list.querySelector('.is-new')?.scrollIntoView({ block: 'nearest' });
     const total = duration();
     $('cam-key-markers').replaceChildren(...(total > 0 ? keys.map(key => {
       const mark = document.createElement('i');
@@ -929,7 +892,7 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
   function refreshEnabled() {
     const on = enabled();
     const { keys } = filmCam();
-    for (const id of ['cam-view', 'cam-rig', 'cam-fov', 'cam-speed', 'cam-handheld', 'cam-handheld-pace', 'cam-motion-upgrade', 'cam-key-add',
+    for (const id of ['cam-rig', 'cam-fov', 'cam-speed', 'cam-handheld', 'cam-handheld-pace', 'cam-motion-upgrade', 'cam-key-add',
       'look-preset', 'look-reset', 'look-fogColor', 'look-sunColor',
       'look-ambientColor', 'look-letterbox', 'look-skybox', 'look-preset-name', 'look-preset-save',
       'look-preset-export', 'look-preset-import']) $(id).disabled = !on;
@@ -1499,7 +1462,6 @@ export function createReplayEditor({ $, stage, cameraSelect, enabled, currentTim
     refreshSunPad(true);
     const saved = userLookFor(look.preset);
     presetSelect.value = saved || Object.hasOwn(LOOK_PRESETS, look.preset) ? look.preset : 'custom';
-    $('look-preset-label').textContent = saved?.name ?? LOOK_PRESETS[look.preset]?.name ?? 'Custom';
     $('look-preset-delete').disabled = !enabled() || !saved;
     $('look-fogColor').value = look.fogColor;
     $('look-sunColor').value = look.sunColor;
